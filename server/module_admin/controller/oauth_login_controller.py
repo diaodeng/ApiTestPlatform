@@ -3,7 +3,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.get_db import async_get_db
 from module_admin.annotation.log_annotation import log_decorator
-from module_admin.entity.vo.user_auth_vo import OAuthBindModel, OAuthLoginModel, OAuthUnbindModel
+from module_admin.entity.vo.user_auth_vo import OAuthBindModel, OAuthLarkLoginModel, OAuthLoginModel, OAuthUnbindModel
 from module_admin.service.login_service import LoginService
 from module_admin.service.oauth_login_service import (
     OAuthLoginError,
@@ -76,6 +76,35 @@ async def oauth_login(
     except OAuthLoginError as e:
         logger.warning(f'三方扫码登录失败，provider={login_data.provider}，code={e.code}，原因：{e.message}')
         # 错误码随响应下发：前端据此区分"邮箱已存在需登录绑定"与普通失败
+        return ResponseUtil.failure(msg=e.message, dict_content={'errorCode': e.code})
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@oauthLoginController.post('/larkLogin', response_model=None)
+@log_decorator(title='飞书客户端免登', business_type=0, log_type='login')
+async def oauth_lark_login(
+    request: Request,
+    login_data: OAuthLarkLoginModel,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    飞书客户端内免登：飞书 webview 打开平台时注入的免登码直接换身份登录（无state，跳过state校验）
+    :param request: Request对象
+    :param login_data: 渠道（固定feishu）与免登码
+    :param query_db: 异步orm对象
+    :return: 正式token或按错误码返回失败信息
+    """
+    try:
+        token = await OAuthLoginService.login_by_oauth(
+            request, query_db, login_data.provider, login_data.code, '',
+            skip_state_check=True,
+        )
+        logger.info('飞书客户端免登成功')
+        return ResponseUtil.success(msg='登录成功', dict_content={'token': token})
+    except OAuthLoginError as e:
+        logger.warning(f'飞书客户端免登失败，code={e.code}，原因：{e.message}')
         return ResponseUtil.failure(msg=e.message, dict_content={'errorCode': e.code})
     except Exception as e:
         logger.exception(e)

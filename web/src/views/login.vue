@@ -74,8 +74,9 @@
         <div class="oauth-buttons">
           <el-tooltip v-for="item in oauthProviders" :key="item.provider" :content="item.name" placement="top">
             <button class="oauth-btn" type="button" :disabled="oauthLoading" @click="handleOauthLogin(item)">
-              <svg-icon v-if="item.provider === 'wecom'" icon-class="wechat" class="oauth-icon"/>
-              <span v-else>{{ item.name }}</span>
+            <svg-icon v-if="item.provider === 'wecom'" icon-class="wechat" class="oauth-icon"/>
+            <svg-icon v-else-if="item.provider === 'feishu'" icon-class="feishu" class="oauth-icon"/>
+            <span v-else>{{ item.name }}</span>
             </button>
           </el-tooltip>
         </div>
@@ -94,7 +95,8 @@
 
 <script setup>
 import {getCodeImg} from "@/api/login";
-import {getOauthAuthUrl, getOauthProviders} from "@/api/oauth";
+import {getOauthAuthUrl, getOauthProviders, loginByLark} from "@/api/oauth";
+import {setToken} from '@/utils/auth';
 import Cookies from "js-cookie";
 import {encrypt, decrypt} from "@/utils/jsencrypt";
 import useUserStore from '@/store/modules/user'
@@ -243,9 +245,30 @@ function handleOauthLogin(item) {
   });
 }
 
+// 飞书客户端内免登：飞书 webview 打开平台主页时 URL 会自动注入一次性免登码 code（无 state），
+// 检测到「UA 为飞书 + 带 code」时先尝试免登，成功直接进系统；失败静默停留账号登录页（不弹错）
+function tryLarkAutoLogin() {
+  const ua = navigator.userAgent || '';
+  const isLarkWebview = /lark/i.test(ua);
+  const authCode = String(route.query.code || '');
+  const hasState = !!route.query.state;
+  if (!isLarkWebview || !authCode || hasState) {
+    return;
+  }
+  loginByLark({provider: 'feishu', code: authCode}).then(res => {
+    if (res.token) {
+      setToken(res.token);
+      router.replace(redirect.value || '/');
+    }
+  }).catch(() => {
+    // 免登失败（code过期/未开通/账号未匹配等）：静默降级为账号登录，文案不打扰用户
+  });
+}
+
 getOauthProviderList();
 getCode();
 getCookie();
+tryLarkAutoLogin();
 </script>
 
 <style lang='scss' scoped>

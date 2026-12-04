@@ -41,6 +41,21 @@ export function loginByOauth(data) {
   })
 }
 
+// 飞书客户端内免登（webview 打开平台时携带免登码调用，无 state）
+// showErrorMessage:false：免登失败静默降级为账号登录，不弹全局错误
+export function loginByLark(data) {
+  return request({
+    url: '/oauth/larkLogin',
+    headers: {
+      isToken: false,
+      repeatSubmit: false,
+      showErrorMessage: false
+    },
+    method: 'post',
+    data: data
+  })
+}
+
 // 查询当前用户三方绑定列表与可用渠道（个人中心-账号绑定）
 export function getMyOauthBindings() {
   return request({

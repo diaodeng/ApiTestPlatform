@@ -6,6 +6,7 @@ from config.env import RedisInitKeyConfig
 from module_admin.entity.vo.user_auth_vo import (
     OAUTH_CONFIG_KEY,
     OAuthConfigModel,
+    OAuthFeishuConfigModel,
     OAuthWecomConfigModel,
 )
 from utils.log_util import logger
@@ -31,6 +32,9 @@ class OAuthConfigService:
         wecom = config.wecom or OAuthWecomConfigModel()
         if str(wecom.app_secret or '').strip():
             wecom.app_secret = CryptoUtil.mask_secret(wecom.app_secret)
+        feishu = config.feishu or OAuthFeishuConfigModel()
+        if str(feishu.app_secret or '').strip():
+            feishu.app_secret = CryptoUtil.mask_secret(feishu.app_secret)
         return config
 
     @classmethod
@@ -43,13 +47,21 @@ class OAuthConfigService:
         """
         wecom = config.wecom or OAuthWecomConfigModel()
         secret_raw = str(wecom.app_secret or '').strip()
-        if not secret_raw or MASK_MARK in secret_raw:
-            # 掩码或空：保留数据库原值
+        feishu = config.feishu or OAuthFeishuConfigModel()
+        feishu_secret_raw = str(feishu.app_secret or '').strip()
+        # 两个渠道存在掩码或空 Secret 时统一回读数据库原值（一次加载复用）
+        if (not secret_raw or MASK_MARK in secret_raw) or (not feishu_secret_raw or MASK_MARK in feishu_secret_raw):
             existing = await _load_config(redis)
             existing_wecom = existing.wecom or OAuthWecomConfigModel()
-            wecom.app_secret = existing_wecom.app_secret or ''
+            existing_feishu = existing.feishu or OAuthFeishuConfigModel()
+            if not secret_raw or MASK_MARK in secret_raw:
+                wecom.app_secret = existing_wecom.app_secret or ''
+            if not feishu_secret_raw or MASK_MARK in feishu_secret_raw:
+                feishu.app_secret = existing_feishu.app_secret or ''
         if not secret_raw:
             wecom.app_secret = ''
+        if not feishu_secret_raw:
+            feishu.app_secret = ''
 
         payload = json.dumps(config.model_dump(by_alias=True, exclude_none=True), ensure_ascii=False)
         from config.get_db import SessionLocal
@@ -79,6 +91,11 @@ class OAuthConfigService:
         if corp_id:
             from module_admin.service.oauth_wecom_service import OAuthWecomService
             await OAuthWecomService.clear_corp_access_token(redis, corp_id)
+        # 飞书 app_access_token 缓存同理清除
+        feishu_app_id = str(feishu.app_id or '').strip()
+        if feishu_app_id:
+            from module_admin.service.oauth_feishu_service import OAuthFeishuService
+            await OAuthFeishuService.clear_app_access_token(redis, feishu_app_id)
         logger.info('三方登录配置已更新')
 
 

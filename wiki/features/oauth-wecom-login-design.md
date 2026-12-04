@@ -1,6 +1,6 @@
-# 三方登录（企业微信扫码）设计文档
+# 三方登录（企业微信/飞书扫码）设计文档
 
-> 状态：一期实施完成（2026-12-01，企业微信扫码；微信开放平台与 app 端二期预留）
+> 状态：一期企业微信扫码（2026-12-01）；二期飞书扫码 + 飞书客户端内免登（2026-12-04，未部署）
 
 ## 1. 目标与范围
 
@@ -131,8 +131,50 @@ module_admin/
 
 服务端重启（自动建表 + 配置键补齐 + 菜单注册）+ Web 重建 dist + 企业微信管理后台配置（自建应用 corpid/agentId/secret、WW 登录开通、可信域名、通讯录读权限）+ 管理页填配置并启用 + 非管理员角色按需授权 `system:oauthConfig:*`。
 
-## 11. 二期预留
+## 11. 二期：飞书渠道（2026-12-04）
+
+### 11.1 渠道差异
+
+| 维度 | 企业微信 | 飞书 |
+|---|---|---|
+| 授权页 | login.work.weixin.qq.com/wwlogin/sso/login | accounts.feishu.cn/open-apis/authen/v1/authorize |
+| 渠道 token | corptoken（/gettoken） | app_access_token（/authen/v2/app_access_token） |
+| code 换 token | /auth/getuserinfo 直接出 userid | /authen/v2/oauth/token（grant_type=authorization_code）出 user_access_token |
+| 身份接口 | /user/get（userid→name/email） | /authen/v2/user_info（Bearer user_access_token → open_id/union_id/name/email） |
+| 身份唯一键 | userid | open_id（落 sys_user_auth.open_id）；union_id 落预留列 |
+| state | 必须（防 CSRF/重放） | 扫码链路必须；**客户端内免登无 state，跳过校验** |
+| token 缓存 | Redis `oauth:wecom:access_token:{corp_id}` | Redis `oauth:feishu:app_access_token:{app_id}` |
+
+### 11.2 免登链路（飞书 webview）
+
+飞书客户端内打开平台主页时 webview 自动注入一次性免登码 `code`（URL query，无 state）。登录页 `tryLarkAutoLogin()`：UA 含 `lark` 且带 `code` 且无 `state` → `POST /oauth/larkLogin {provider:'feishu', code}` → 后端 `login_by_oauth(..., skip_state_check=True)` 复用同一编排（渠道校验/换身份/绑定命中/email 匹配/自动注册全复用）→ 成功 setToken 进系统；失败静默停留账号登录页（不弹错，降级账号登录）。
+
+### 11.3 后端改动清单
+
+- `user_auth_vo.py`：`OAUTH_PROVIDER_FEISHU` 常量/标签、`OAuthFeishuConfigModel`（enabled/appId/appSecret/redirectUri）、`OAuthFeishuIdentityModel`（open_id/union_id/name/email）、`OAuthLarkLoginModel`（免登请求，provider 仅限 feishu）；`OAuthConfigModel` 加 feishu 段。
+- 新增 `service/oauth_feishu_service.py`：纯 API 客户端（build_auth_url / get_app_access_token（Redis 缓存，提前 300s 失效）/ get_identity_by_code / clear_app_access_token / get_user_detail 预留）。
+- `oauth_login_service.py`：渠道分发辅助 `_check_provider_enabled/_get_identity/_get_identity_open_id/_get_identity_open_id union/_get_identity_union_id`；`login_by_oauth` 加 `skip_state_check` 参数（免登链路）；`build_user_auth_entity` 加 `union_id` 可选参数（飞书落预留列）；种子 JSON 补 feishu 段（启动幂等，存量环境自动补齐）。
+- `oauth_config_service.py`：飞书 Secret 脱敏/掩码保留原值；保存后清飞书 token 缓存。
+- `oauth_login_controller.py`：新增 `POST /oauth/larkLogin`（免鉴权，log_decorator login 日志，跳过 state 校验）。
+
+### 11.4 前端改动清单
+
+- `assets/icons/svg/feishu.svg` 新增；`login.vue` 图标分支 + `tryLarkAutoLogin()` 免登；`api/oauth.js` 加 `loginByLark`。
+- `system/oauthConfig/index.vue` 加飞书配置段（与企微段同构：开关联动、Secret 掩码占位、redirectUri 说明）。
+- 回调路由 `/oauth/callback/:provider` 动态段天然支持 feishu；`oauthBinding.vue` 的 providerLabelMap 一期已预留 feishu，零改动。
+
+### 11.5 飞书后台配置要点（复用工单推送应用时）
+
+1. 应用「网页应用」能力开启，重定向 URL 加 `https://<域名>/oauth/callback/feishu`，主页地址设为平台首页（webview 打开时注入免登 code）。
+2. 申请「获取用户基本信息」等身份权限（authen 范围）；**邮箱字段权限未开通时接口返回的 email 缺失/脱敏 → 无法 email 匹配/自动注册，只能先登录后在个人中心绑定**。
+3. 免登依赖应用主页配置；仅在飞书客户端内打开才注入免登 code，浏览器直接访问不带 code 不触发免登分支。
+
+### 11.6 二期测试
+
+`test_oauth_login_service.py` 23→35 用例：`TestOAuthFeishu` 12 例（providers 双渠道下发、配置完整性、authUrl 拼参与 state 落库、登录绑定命中/自动注册含 union_id 落库/email 匹配不自动绑定、免登跳 state、绑定成功/渠道关闭拒绝、Secret 脱敏与掩码保留、客户端 build_auth_url 纯函数）。
+
+## 12. 后续预留
 
 - 微信开放平台网站应用扫码（auth_type 扩 'wechat'，需企业资质认证）。
 - app(uni-app) 端 OAuth（webview + 回调 schema）。
-- union_id 字段已预留；飞书 OAuth 可复用本套 state/绑定框架。
+- 企微侧 unionid 获取（当前预留列仅飞书写入）。

@@ -98,7 +98,14 @@ class UserAuthDao:
         await db.flush()
 
 
-def build_user_auth_entity(user_id: int, auth_type: str, open_id: str, nick_name: str, remark: str = '') -> SysUserAuth:
+def build_user_auth_entity(
+    user_id: int,
+    auth_type: str,
+    open_id: str,
+    nick_name: str,
+    remark: str = '',
+    union_id: str = '',
+) -> SysUserAuth:
     """
     构造三方绑定实体对象（统一 create_time/update_time 赋值口径）
     :param user_id: 用户ID
@@ -106,6 +113,7 @@ def build_user_auth_entity(user_id: int, auth_type: str, open_id: str, nick_name
     :param open_id: 三方身份标识
     :param nick_name: 三方侧昵称快照
     :param remark: 备注
+    :param union_id: 三方跨应用唯一标识（飞书渠道写入，其余渠道留空）
     :return: 绑定实体对象
     """
     now = datetime.now()
@@ -113,6 +121,7 @@ def build_user_auth_entity(user_id: int, auth_type: str, open_id: str, nick_name
         user_id=user_id,
         auth_type=auth_type,
         open_id=open_id,
+        union_id=union_id or '',
         nick_name=nick_name or '',
         create_time=now,
         update_time=now,

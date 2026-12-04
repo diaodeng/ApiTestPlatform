@@ -4,13 +4,15 @@ from typing import Optional
 from pydantic import BaseModel, ConfigDict, field_validator
 from pydantic.alias_generators import to_camel
 
-# 三方登录渠道常量（一期仅企业微信）
+# 三方登录渠道常量（一期企业微信，二期飞书）
 OAUTH_PROVIDER_WECOM = 'wecom'
-# 一期支持的渠道集合
-OAUTH_SUPPORTED_PROVIDERS = [OAUTH_PROVIDER_WECOM]
+OAUTH_PROVIDER_FEISHU = 'feishu'
+# 当前支持的渠道集合
+OAUTH_SUPPORTED_PROVIDERS = [OAUTH_PROVIDER_WECOM, OAUTH_PROVIDER_FEISHU]
 # 渠道展示名映射（返回给前端使用）
 OAUTH_PROVIDER_LABELS = {
     OAUTH_PROVIDER_WECOM: '企业微信',
+    OAUTH_PROVIDER_FEISHU: '飞书',
 }
 
 # 三方登录 sys_config 配置键
@@ -46,6 +48,23 @@ class OAuthWecomConfigModel(BaseModel):
     redirect_uri: Optional[str] = ''
 
 
+class OAuthFeishuConfigModel(BaseModel):
+    """
+    飞书渠道配置模型（sys.login.oauth JSON 内嵌段）
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    # 渠道开关：关闭时登录页不展示入口、authUrl/login 接口直接拒绝
+    enabled: Optional[bool] = False
+    # 飞书应用 App ID（复用工单推送应用或独立登录应用均可）
+    app_id: Optional[str] = ''
+    # 飞书应用 App Secret（管理端回显脱敏，掩码提交时保留原值）
+    app_secret: Optional[str] = ''
+    # 授权回调地址（完整 URL，须与飞书开放平台应用的重定向 URL 一致）
+    redirect_uri: Optional[str] = ''
+
+
 class OAuthConfigModel(BaseModel):
     """
     三方登录管理员配置读取/保存模型（对应 sys_config 键 sys.login.oauth 的 JSON 内容）
@@ -54,6 +73,7 @@ class OAuthConfigModel(BaseModel):
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
     wecom: Optional[OAuthWecomConfigModel] = OAuthWecomConfigModel()
+    feishu: Optional[OAuthFeishuConfigModel] = OAuthFeishuConfigModel()
     # 首次扫码登录且邮箱无法匹配到已有账号时，是否自动注册新系统账号
     auto_register: Optional[bool] = False
 
@@ -116,6 +136,43 @@ class OAuthLoginModel(BaseModel):
         normalized = (value or '').strip()
         if not normalized:
             raise ValueError('授权码或状态码不能为空')
+        return normalized
+
+
+class OAuthLarkLoginModel(BaseModel):
+    """
+    飞书客户端内免登请求模型（webview打开平台时携带免登码，无state）
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    provider: str
+    code: str
+
+    @field_validator('provider')
+    @classmethod
+    def validate_provider(cls, value: str) -> str:
+        """
+        校验渠道取值合法性（免登仅支持飞书）
+        :param value: 渠道值
+        :return: 归一化后的渠道值
+        """
+        normalized = (value or '').strip().lower()
+        if normalized != OAUTH_PROVIDER_FEISHU:
+            raise ValueError(f'免登仅支持飞书渠道，不支持：{value}')
+        return normalized
+
+    @field_validator('code')
+    @classmethod
+    def validate_code(cls, value: str) -> str:
+        """
+        校验免登码非空
+        :param value: 免登码
+        :return: 归一化后的值
+        """
+        normalized = (value or '').strip()
+        if not normalized:
+            raise ValueError('免登码不能为空')
         return normalized
 
 
@@ -236,4 +293,21 @@ class OAuthWecomIdentityModel(BaseModel):
     # 成员姓名（可能为空）
     name: Optional[str] = None
     # 成员邮箱（可能为空；匹配与自动注册均依赖该字段）
+    email: Optional[str] = None
+
+
+class OAuthFeishuIdentityModel(BaseModel):
+    """
+    飞书授权码换取的用户身份模型（服务端内部流转，不出接口）
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    # 飞书用户 open_id（应用内唯一，作为 sys_user_auth.open_id 落库）
+    open_id: Optional[str] = None
+    # 飞书用户 union_id（开发者下唯一，落 sys_user_auth 预留列）
+    union_id: Optional[str] = None
+    # 用户姓名（可能为空）
+    name: Optional[str] = None
+    # 用户邮箱（可能为空或脱敏；匹配与自动注册均依赖该字段）
     email: Optional[str] = None
