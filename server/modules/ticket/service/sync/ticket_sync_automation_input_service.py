@@ -98,7 +98,8 @@ class TicketSyncAutomationInputService:
         1. 商家ID优先取字段识别结果，其次已落库 hints 与任务级 logPullConfig；
         2. 环境取 logPullDefaults.environment 的分组部分（冒号前），与 detect_fields 的门店映射口径一致；
         3. 调用 resolve_store_by_external_value 按 sap_org_no → org_no 唯一候选映射；
-           商家未知或候选不唯一时返回原值，不视为映射成功，交由提交前门店校验拦截；
+           商家未知或候选不唯一时返回空串（2026-12-04 修正失败契约，不再原值透传），
+           映射结果与 AI 原值相等即视为未命中，交由提交前门店校验拦截；
         4. 映射成功时写入 aiStoreMappedFrom 保留原始编码，供自动化审计追溯。
 
         :param db: 数据库会话

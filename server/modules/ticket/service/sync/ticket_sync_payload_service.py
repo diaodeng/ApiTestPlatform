@@ -156,6 +156,14 @@ class TicketSyncPayloadService:
             normalized_date = cls.normalize_auto_log_pull_date_text(candidate)
             if normalized_date:
                 return normalized_date
+        # SN（snow_pull）兜底：原始负载为 {table, sysId, record:{...}} 结构，时间嵌套在
+        # record 内层（sys_updated_on/sys_created_on），顶层白名单覆盖不到导致 SN 工单
+        # modifyTime 恒空。取 record 内更新时间（优先）与创建时间作为最后兜底。
+        sn_record = raw_payload.get("record") if isinstance(raw_payload.get("record"), dict) else {}
+        for record_key in ("sys_updated_on", "sys_created_on"):
+            normalized_date = cls.normalize_auto_log_pull_date_text(sn_record.get(record_key, ""))
+            if normalized_date:
+                return normalized_date
         return ""
 
     @classmethod
@@ -192,9 +200,12 @@ class TicketSyncPayloadService:
         )
         store_id_hint = str((detected or {}).get("storeId") or "").strip()
         # storeMappingMatched 由 detect_fields 输出：True 表示 storeId 来自当前源数据的
-        # 唯一成功映射（org_no 空间）；显式 False 且 storeId 非空时，storeId 是匹配失败后
-        # 原样透传的外部门店编码（store_code 空间），绝不能当 org_no 落入 hints。
+        # 唯一成功映射（org_no 空间，含精确查表与级联补位命中）；False 且 storeId 非空时，
+        # storeId 来自 hints/任务级配置回填而非本次映射，同样不能当作本次映射结果落 hints。
         # 键缺失（旧调用方/手工构造的 detected）时按旧口径视为已匹配，保持向后兼容。
+        # 2026-12-04 起 resolve_store_by_external_value 失败契约改为返回空串，未匹配时
+        # detected.storeId 只会来自 hints 回填分支（automation_service :414-417），
+        # 原始门店文本始终经 sourceStoreCode 保全。
         detected_mapping_matched = (detected or {}).get("storeMappingMatched")
         store_mapping_matched = True if detected_mapping_matched is None else bool(detected_mapping_matched)
         pos_no_hint = (
@@ -217,10 +228,10 @@ class TicketSyncPayloadService:
         if store_id_hint and store_mapping_matched:
             log_pull_hints["storeId"] = store_id_hint
         elif store_id_hint and not store_mapping_matched:
-            # 未匹配成功时 detected.storeId 是 resolve_store_by_external_value 失败后
-            # 原样透传的外部门店编码（store_code 空间），绝不能当 org_no 落 hints。
+            # 未匹配成功时 detected.storeId 来自 hints/配置回填（本次映射失败返回空串），
+            # 不是本次源数据的映射结果，不能更新 hints.storeId。
             if store_id_hint == source_store_code_hint:
-                # 确认是源编码透传：本次源数据指向的门店在配置中不存在，
+                # 回填值等于源编码：本次源数据指向的门店在配置中不存在，
                 # 旧 storeId（上次映射结果）已不可信，一并清除避免 web 回显串店。
                 log_pull_hints.pop("storeId", None)
                 log_pull_hints.pop("store_id", None)

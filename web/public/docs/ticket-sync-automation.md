@@ -66,7 +66,7 @@
 
 步骤 ③④⑤⑥⑦⑧ 都受 ⓪ 总闸门约束：范围外工单只执行同步与映射。
 
-该执行顺序对四种入库场景统一生效：外部推送、远端拉取、多维表格拉取和手动创建（页面手工新增工单）。各场景是否执行某一步骤由"场景 × 步骤 开关总表"决定。
+该执行顺序对四种入库场景统一生效：外部推送、远端拉取、多维表格拉取和手动创建（页面手工新增工单），SN（ServiceNow）拉取复用同一管线、按"场景 × 步骤 开关总表"中的 `*OnSnowPull` / `snowPullEnabled` 键独立控制。各场景是否执行某一步骤由"场景 × 步骤 开关总表"决定。
 
 ---
 
@@ -74,15 +74,15 @@
 
 所有"哪个场景执行哪一步"的开关都集中在这一张表里，避免同一开关散落在多个卡片。**每个开关只在这一处出现**；下方各步骤卡片只维护参数（Provider、模型、提示词、模板等）。
 
-| 步骤 ↓ / 场景 → | 外部推送 | 远端拉取 | 多维表格拉取 | 手动创建 | 对应配置键 |
-|----------------|---------|---------|-------------|---------|-----------|
-| ③ AI 同步提取 | `externalPushEnabled` | `remotePullEnabled` | `bitablePullEnabled` | `manualCreateEnabled` | `aiSyncExtract.*` |
-| ⑤ 翻译（含总开关） | `translateOnExternalSync` | `translateOnRemotePull` | `translateOnBitablePull` | `translateOnManualCreate` | `translateConfig.*`，总开关 `enabled` |
-| ⑥ AI 自动分类（含总开关） | `runOnExternalSync` | `runOnRemotePull` | `runOnBitablePull` | `runOnManualCreate` | `aiClassification.*`，总开关 `enabled` |
-| ⑦ 自动识别 | `autoIdentifyOnExternalSync` | `autoIdentifyOnRemotePull` | `autoIdentifyOnBitablePull` | `autoIdentifyOnManualCreate` | `automationConfig.*` |
-| ⑦ 自动拉日志 | `autoLogPullOnExternalSync` | `autoLogPullOnRemotePull` | `autoLogPullOnBitablePull` | `autoLogPullOnManualCreate` | `automationConfig.*` |
-| ⑦ 自动 AI 分析 | `autoAiAnalysisOnExternalSync` | `autoAiAnalysisOnRemotePull` | `autoAiAnalysisOnBitablePull` | `autoAiAnalysisOnManualCreate` | `automationConfig.*` |
-| ⑧ 自动群推送（含总开关） | `sendAfterExternalSync` | `sendAfterRemotePull` | `sendAfterBitablePull` | `sendAfterManualCreate` | `groupPush.*`，总开关 `enabled` |
+| 步骤 ↓ / 场景 → | 外部推送 | 远端拉取 | 多维表格拉取 | 手动创建 | SN 拉取 | 对应配置键 |
+|----------------|---------|---------|-------------|---------|---------|-----------|
+| ③ AI 同步提取 | `externalPushEnabled` | `remotePullEnabled` | `bitablePullEnabled` | `manualCreateEnabled` | `snowPullEnabled` | `aiSyncExtract.*` |
+| ⑤ 翻译（含总开关） | `translateOnExternalSync` | `translateOnRemotePull` | `translateOnBitablePull` | `translateOnManualCreate` | `translateOnSnowPull` | `translateConfig.*`，总开关 `enabled` |
+| ⑥ AI 自动分类（含总开关） | `runOnExternalSync` | `runOnRemotePull` | `runOnBitablePull` | `runOnManualCreate` | `runOnSnowPull` | `aiClassification.*`，总开关 `enabled` |
+| ⑦ 自动识别 | `autoIdentifyOnExternalSync` | `autoIdentifyOnRemotePull` | `autoIdentifyOnBitablePull` | `autoIdentifyOnManualCreate` | `autoIdentifyOnSnowPull` | `automationConfig.*` |
+| ⑦ 自动拉日志 | `autoLogPullOnExternalSync` | `autoLogPullOnRemotePull` | `autoLogPullOnBitablePull` | `autoLogPullOnManualCreate` | `autoLogPullOnSnowPull` | `automationConfig.*` |
+| ⑦ 自动 AI 分析 | `autoAiAnalysisOnExternalSync` | `autoAiAnalysisOnRemotePull` | `autoAiAnalysisOnBitablePull` | `autoAiAnalysisOnManualCreate` | `autoAiAnalysisOnSnowPull` | `automationConfig.*` |
+| ⑧ 自动群推送（含总开关） | `sendAfterExternalSync` | `sendAfterRemotePull` | `sendAfterBitablePull` | `sendAfterManualCreate` | `sendAfterSnowPull` | `groupPush.*`，总开关 `enabled` |
 
 说明：
 
@@ -242,6 +242,8 @@
 ### 3.1 门店级联提取（⑦ 同步后自动化卡片内）
 
 工单的门店字段（SN 的 `u_site` 等）原始值形态多样：有的工单正文明确写门店，有的编码带字母后缀（`SEHK-1449F`），有的是"Store N"文本（`WEHK Store 196`），有的干脆是裸编号。默认链路只支持"门店编码 == SAP机构编号"精确匹配，形态对不上就提不出来。**门店级联提取**在精确匹配失败时补位，用多口径查表把更多形态收敛到正确门店。
+
+> 2026-12-04 修正：精确匹配失败的返回契约由"原样透传门店原文"改为"返回空"，级联补位自此可真实触发（此前触发条件恒假，级联实际从未执行）。未匹配工单的门店原文始终保留在 `external_field_mapping.ticketStore` 快照与 `log_pull_hints.sourceStoreCode` 中，工单详情页手动拉日志弹窗的原始门店编码提示不受影响。
 
 **入口**：工单同步自动化 → 入库流程 → ⑦ 同步后自动化卡片 →「门店级联提取」分区。默认**关闭**，开启后生效。
 

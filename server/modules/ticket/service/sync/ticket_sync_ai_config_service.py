@@ -335,6 +335,10 @@ class TicketSyncAiConfigService:
         """
         判断指定同步场景是否启用 AI 参数提取。
 
+        2026-12-04 补齐 snow_pull 场景键：此前映射表漏登记 snow_pull，导致
+        snowPullEnabled 配置为死键（阿里云配置已开但 SN 工单 AI 统一提取仍被
+        代码层拦死，当日 289 次"场景 snow_pull 未启用"跳过即此根因）。
+
         :param db: 数据库会话。
         :param sync_scene: 同步场景编码。
         :return: 是否启用该场景的参数提取。
@@ -344,6 +348,7 @@ class TicketSyncAiConfigService:
             "remote_pull": "remotePullEnabled",
             "bitable_pull": "bitablePullEnabled",
             "manual_create": "manualCreateEnabled",
+            "snow_pull": "snowPullEnabled",
         }
         field_name = scene_field_map.get(str(sync_scene or "").strip())
         if not field_name:

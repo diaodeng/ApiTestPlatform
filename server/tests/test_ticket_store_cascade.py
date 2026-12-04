@@ -14,6 +14,7 @@ import unittest
 from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullStoreConfig
 from modules.ticket.service.sync.ticket_store_cascade_service import TicketStoreCascadeService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from modules.ticket.util.ticket_store_candidate_util import (
     extract_candidates_from_image_json,
     extract_candidates_from_reporter,
@@ -209,6 +210,59 @@ class StoreExtractionConfigTests(unittest.TestCase):
         )
         self.assertTrue(config["storeExtractionConfig"]["enabled"])
         self.assertFalse(config["storeExtractionConfig"]["tail3Enabled"])
+
+
+class ResolveStoreEmptyOnMissTests(unittest.TestCase):
+    """resolve_store_by_external_value 失败契约测试（2026-12-04 修正）。
+
+    背景（阿里云 SN 工单 AI 分析断链排查）：失败契约历史上为"原样透传门店原文"，
+    导致 detect_fields 的级联补位条件 `if not store_id and ticket_store` 永假、
+    门店级联提取成为死代码。修正为失败返回 ("", "") 后级联可真实触发。
+    """
+
+    def test_miss_returns_empty_not_passthrough(self):
+        """无商家/候选非唯一时返回空串，不再把门店原文塞进 store_id。"""
+        # 无商家：返回空。
+        self.assertEqual(
+            TicketSyncFieldMappingService.resolve_store_by_external_value(
+                None, vendor_id=None, ticket_store="FWD Tower (DHHK-0001C)"
+            ),
+            ("", ""),
+        )
+
+    def test_unique_candidate_still_maps(self):
+        """唯一候选仍正常映射（成功路径不因契约修正变化）。"""
+        stores = [
+            _store("446329", "1171", "Ping Hay House, Tai Ping Estate"),
+        ]
+
+        class _SingleQuery:
+            """单行查询桩：filter 返回自身，all 返回给定行。"""
+
+            def __init__(self, rows):
+                self._rows = rows
+
+            def filter(self, *args, **kwargs):
+                return self
+
+            def order_by(self, *args, **kwargs):
+                return self
+
+            def all(self):
+                return self._rows
+
+        class _Db:
+            def __init__(self, rows):
+                self._rows = rows
+
+            def query(self, *_args, **_kwargs):
+                return _SingleQuery(self._rows)
+
+        store_id, store_name = TicketSyncFieldMappingService.resolve_store_by_external_value(
+            _Db(stores), vendor_id=59108, ticket_store="1171", environment="PROD"
+        )
+        self.assertEqual(store_id, "446329")
+        self.assertEqual(store_name, "Ping Hay House, Tai Ping Estate")
 
 
 if __name__ == "__main__":

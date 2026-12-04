@@ -4603,6 +4603,17 @@ updated: 2026-12-04
 - 坑：①PyInstaller 打包后源码不以 .py 落盘，运行包内无法抽查源码文本，验证靠构建产物时间戳+运行日志；②远程部署脚本 Copy-Item 复制目录时把内容直接放进目标（不嵌套同名子目录），备份 storage 恢复时路径层级要想清楚；③PowerShell ConvertFrom-Json 遇 GBK 乱码中文值直接报错，读远端 JSON 用 findstr/裸输出更稳。
 - 部署：目标机 10.12.211.179 已完成热更新（备份 storage→替换目录→恢复 storage→schtasks 重启），agent 已连 test 环境状态[connected] 能力上报 version=1.2.2.0。
 
+## 2026-12-04 SN 工单 AI 自动分析断链修复（级联死代码 + snow_pull 提取场景键缺失 + modifyTime 兜底）
+
+- 现象（阿里云环境）：ticket_ai_analysis_task 与 ticket_log_pull_record 均为 0 条，SN 工单自动拉日志 36/36 跳过（reason=参数不完整：storeId 未匹配 org_no + posNo/SCO + modifyTime），自动 AI 分析被联动跳过。prod 正常（770 条 AI 任务），差异根因=prod 成功链路在 bitable_pull 场景（工单门店生来是纯数字 sap 编码精确匹配直过），阿里云在 snow_pull 场景（SN 门店是自由文本如 `1449 Thomson Road (SEHK-1449F)`）。
+- 根因1（级联死代码）：12-03 提交 52aea15b 的门店级联提取补位挂在 `if not store_id and ticket_store` 条件下，而 resolve_store_by_external_value 失败契约是"原样透传门店原文"（store_id 恒非空）→ 条件永假，级联从未执行（部署端日志"门店级联提取命中"0 条实锤）。候选提取函数、四级联仲裁、字典数据（SEHK 编码数字段=sap_org_no，1171/0489/0670/0225 等全部在池）三层分别实跑验证全部正常，就卡在接线条件。
+- 根因2（场景键缺失）：is_sync_extract_enabled_for_scene 的 scene_field_map 漏登记 snow_pull → aiSyncExtract.snowPullEnabled 是死键，SN 工单 AI 统一提取（posNo/scoNo/logDate/storeName 来源，prod 同款链路）被代码层拦死（当日 289 次"场景 snow_pull 未启用"跳过实锤）。web 开关（syncAutomation index.vue/useSyncConfig.js）读写两端都存在，纯后端缺键。
+- 根因3（modifyTime 兜底不认 SN）：resolve_auto_log_pull_modify_time 的 raw_payload 白名单只认顶层键，SN 负载时间嵌套在 record.sys_updated_on/sys_created_on（INC00002304202 实证有值）导致 modifyTime 恒空。
+- 修复：①失败契约改为返回 ("", "")（resolve_store_by_external_value + 调用方 automation_service matched 注释/payload_service 防护注释同步收敛）；②scene_field_map 补 "snow_pull": "snowPullEnabled"；③raw_payload 兜底追加 SN record 内层 sys_updated_on（优先）/sys_created_on。原始数据保全口径不变：门店原文经 external_field_mapping.ticketStore 快照 + hints.sourceStoreCode 双落点留痕，手动拉日志弹窗提示消费 sourceStoreCode 不受影响（前端 LogPullConfigFields.vue/useLogViewer.js 链路已核）。
+- 测试：test_ticket_sync_store_hints_space 的透传用例改为锁定新契约（storeId="" + sourceStoreCode 保全断言）；test_ticket_store_cascade 新增 ResolveStoreEmptyOnMissTests（失败空串/唯一候选正常映射）。相关 10 个测试文件 123 passed + ruff 清零。
+- 关键结论（勿重查）：ticket.source=external_sync 是写死常量（SOURCE_CODE），所有同步管线工单同值，SN 场景在 extra_data.sync_state.sync_scene；sys_job 空不是本次断点（自动链路由同步实时驱动，prod 也只登记了测试/促销任务）；分支兜底不前置（AI 任务创建后 Agent 自带 ls-remote 兜底+repoResolution 回传）。
+- 部署欠账：阿里云/服务端重启 + dist 重建（文档改动）；改后预期 SEHK 编码类/前缀数字类门店级联自动命中（字典已验证覆盖），posNo/logDate 由 AI 统一提取产出（需确认阿里云 aiSyncExtract.snowPullEnabled=true 已配置——已确认 true），剩余不可自动化的只有字典真没有的门店与办公室/SSC 单（SSPH/DHHK 形态，设计内过滤）。
+
 ## 2026-12-04 关联已有问题搜索 moduleId 过滤误杀修复
 
 - 现象：INC00002357902 工单详情"关联已有问题"弹窗搜"截断"搜不到 ISS202608262043357173623808（标题/摘要均含"截断"）。

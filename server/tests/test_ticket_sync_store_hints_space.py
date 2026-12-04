@@ -1,9 +1,14 @@
 """日志拉取 hints 门店编码空间测试。
 
-背景（INC00002013662）：resolve_store_by_external_value 匹配失败时会原样返回外部门店
+背景（INC00002013662）：resolve_store_by_external_value 匹配失败时历史上原样返回外部门店
 编码（store_code 空间），旧逻辑无条件把它写进 log_pull_hints.storeId，导致 web 弹窗
 回显把 store_code 当 org_no 提交。修复后 detect_fields 输出 storeMappingMatched 标记，
 refresh_log_pull_hints 按标记决定写入/清除，保证 hints.storeId 恒为 org_no 空间或缺失。
+
+2026-12-04 二次修正：resolve_store_by_external_value 失败契约改为返回空串（不再透传
+原文），同时解除级联提取补位条件永假的死代码问题。本用例同步锁定新契约：
+商家无法解析时 detect_fields 输出 storeId 为空（org_no 回填走 hints 兜底分支）且
+storeMappingMatched=False，原始门店编码仅经 sourceStoreCode 保全。
 """
 import unittest
 from types import SimpleNamespace
@@ -131,7 +136,7 @@ class StoreHintsSpaceTests(unittest.TestCase):
         self.assertEqual(hints["storeId"], "188")
 
     def test_detect_fields_marks_store_mapping_unmatched_on_passthrough(self):
-        """商家无法解析时门店编码走透传分支：storeId=原值 且 storeMappingMatched=False。"""
+        """商家无法解析时门店匹配走失败分支：storeId 为空 且 storeMappingMatched=False（2026-12-04 新契约）。"""
         sync_object = SimpleNamespace(
             ticket_no="INC-TEST-STORE-SPACE",
             title="标题",
@@ -180,9 +185,18 @@ class StoreHintsSpaceTests(unittest.TestCase):
             apply_external_mappings=True,
         )
 
-        self.assertEqual(detected["storeId"], "215087")
+        self.assertEqual(detected["storeId"], "")
         self.assertFalse(detected["storeMappingMatched"])
         self.assertEqual(detected["storeMappingCandidates"], [])
+        # 原始门店编码保全口径：未匹配时 hints 只经 sourceStoreCode 留痕，storeId 不落原文。
+        hints = TicketSyncPayloadService.refresh_log_pull_hints(
+            extra_data={"log_pull_hints": {"sourceStoreCode": "215087"}},
+            sync_object=sync_object,
+            detected=detected,
+            incoming_project_value=False,
+        )
+        self.assertEqual(hints.get("sourceStoreCode"), "215087")
+        self.assertNotIn("storeId", hints)
 
 
 if __name__ == "__main__":

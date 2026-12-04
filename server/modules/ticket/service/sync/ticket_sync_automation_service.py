@@ -364,9 +364,10 @@ class TicketSyncAutomationService:
                 environment=default_log_pull_environment,
             )
             if not store_id and ticket_store:
-                # 门店级联提取补位（2026-12-03 松绑定案）：精确查表未命中时，从门店原文/
-                # 报告人快照/图片识别 storeNo/AI 提取值多来源提取候选键，按四级联口径
-                # （sap精确→去字母→倒数第2-3-4位唯一→parent上家）确定性查表。
+                # 门店级联提取补位（2026-12-03 松绑定案；2026-12-04 起可真实触发）：
+                # 精确查表未命中（resolve_store_by_external_value 失败契约已改为返回空串）
+                # 时，从门店原文/报告人快照/图片识别 storeNo/AI 提取值多来源提取候选键，
+                # 按四级联口径（sap精确→去字母→倒数第2-3-4位唯一→parent上家）确定性查表。
                 # 唯一命中才采纳（多候选/未命中保持原值透传，不静默选值）。
                 store_cascade_audit = cls.resolve_store_by_cascade(
                     db,
@@ -398,8 +399,10 @@ class TicketSyncAutomationService:
             # 多个 org_no 命中同一外部编码时禁止静默选值，交由自动日志参数校验中断。
             store_id, store_name = "", ""
         # 标记 storeId 是否来自当前源数据的唯一成功映射（org_no 空间）。
-        # 匹配失败时 resolve_store_by_external_value 会原样返回外部门店编码（store_code 空间），
-        # 该标记供 hints 写入端区分空间，避免把 store_code 当作 org_no 落库回显。
+        # 2026-12-04 起 resolve_store_by_external_value 失败契约改为返回空串（不再原样
+        # 透传门店原文），store_id 非空即代表精确查表或级联命中（org_no 空间）。
+        # hints 写入端（TicketSyncPayloadService）按 store_mapping_matched 防护：
+        # 未匹配时绝不把门店原文写进 hints.storeId，只写 sourceStoreCode 保全原值。
         # 级联补位命中时 storeId 已是级联查表返回的 org_no（org_no 空间），同样视为已匹配；
         # 精确查表本身歧义（len>1）时上面已清空 store_id，此处级联结果不再参与，保持拦截语义。
         store_mapping_matched = (bool(store_id) and len(store_candidates) == 1) or (

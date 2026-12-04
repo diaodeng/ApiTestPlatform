@@ -783,17 +783,26 @@ class TicketSyncFieldMappingService:
     ) -> tuple[str, str]:
         """
         按商家ID + 外部门店字段（sap_org_no）匹配门店配置。
+
+        2026-12-04 修正失败契约：匹配失败（无商家/候选非唯一）返回 ("", "") 而不是
+        原值透传。历史版本失败时把门店原文塞进 store_id（store_code 空间），导致
+        detect_fields 的级联提取补位条件 `if not store_id and ticket_store` 永假，
+        门店级联提取从未执行（阿里云 SN 工单 36/36 拉日志跳过的根因之一）。
+        原始门店文本保全口径不变：调用方经 external_field_mapping.ticketStore 快照
+        与 log_pull_hints.sourceStoreCode 双落点留痕，payload 写入端已有
+        store_mapping_matched 防护，未匹配时绝不会把原文写进 hints.storeId。
+
         :param db: 数据库会话
         :param vendor_id: 已匹配商家ID
         :param ticket_store: 外部门店字段
         :param environment: 环境分组 key，传入时只匹配该环境的门店配置
-        :return: (store_id, store_name)
+        :return: (store_id, store_name)；未匹配返回 ("", "")
         """
         store_text = str(ticket_store or "").strip()
         if not store_text:
             return "", ""
         if not vendor_id:
-            return store_text, ""
+            return "", ""
 
         candidates = cls.list_store_candidates_by_external_value(
             db,
@@ -802,7 +811,7 @@ class TicketSyncFieldMappingService:
             environment=environment,
         )
         if len(candidates) != 1:
-            return store_text, ""
+            return "", ""
         candidate = candidates[0]
         return candidate["orgNo"], candidate["orgName"]
 
