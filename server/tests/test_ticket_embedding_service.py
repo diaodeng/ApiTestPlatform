@@ -1,12 +1,19 @@
 import asyncio
 import json
 import unittest
+from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch
 
 import httpx
 
+from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.vo.ticket_vo import TicketEmbeddingRebuildRequestModel
-from modules.ticket.service.ai.ticket_embedding_service import ExternalEmbeddingUnavailableError, TicketEmbeddingService
+from modules.ticket.service.ai.ticket_embedding_service import (
+    ExternalEmbeddingErrorClassifier,
+    ExternalEmbeddingItemError,
+    ExternalEmbeddingUnavailableError,
+    TicketEmbeddingService,
+)
 from modules.ticket.service.ai.ticket_hybrid_similarity_service import TicketHybridSimilarityService
 from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimilarityQueryService
 
@@ -975,6 +982,199 @@ class TicketQdrantFallbackTests(unittest.TestCase):
         local_mock.assert_called_once()
         self.assertEqual(scored, {2: 0.92})
         self.assertEqual(data_source, "local_db")
+
+    def test_embed_text_error_classifier_unavailable(self):
+        """连接失败/鉴权404等接口级异常应分类为熔断异常，消息带底层异常类型名。"""
+        cases = [
+            httpx.ConnectError("connection refused"),
+            httpx.ConnectTimeout("connect timeout"),
+            httpx.HTTPStatusError(
+                "Embedding请求失败: status=404",
+                request=httpx.Request("POST", "http://embedding.local/v1/embeddings"),
+                response=httpx.Response(404, content=b'{"error":{"message":"Invalid URL"}}'),
+            ),
+            RuntimeError("未知异常按接口级熔断"),
+        ]
+        for exc in cases:
+            with self.assertRaises(ExternalEmbeddingUnavailableError) as ctx:
+                ExternalEmbeddingErrorClassifier.wrap("openai_compatible", exc)
+            # 消息必须带底层异常类型名，规避超时等 str(exc) 空串问题
+            self.assertIn(type(exc).__name__, str(ctx.exception))
+            self.assertEqual(ctx.exception.__cause__, exc)
+
+    def test_embed_text_error_classifier_item_level(self):
+        """单条超时/400参数错/429限流/5xx应分类为单条级异常，批量重建据此跳过。"""
+        request = httpx.Request("POST", "http://embedding.local/v1/embeddings")
+        cases = [
+            httpx.ReadTimeout("read timeout"),
+            httpx.WriteTimeout("write timeout"),
+            httpx.HTTPStatusError(
+                "Embedding请求失败: status=400",
+                request=request,
+                response=httpx.Response(400, content=b'{"error":{"message":"Range of input length"}}'),
+            ),
+            httpx.HTTPStatusError(
+                "Embedding请求失败: status=429",
+                request=request,
+                response=httpx.Response(429, content=b"rate limited"),
+            ),
+            httpx.HTTPStatusError(
+                "Embedding请求失败: status=503",
+                request=request,
+                response=httpx.Response(503, content=b"upstream error"),
+            ),
+        ]
+        for exc in cases:
+            with self.assertRaises(ExternalEmbeddingItemError) as ctx:
+                ExternalEmbeddingErrorClassifier.wrap("openai_compatible", exc)
+            self.assertIn(type(exc).__name__, str(ctx.exception))
+
+    def test_embed_text_async_wraps_timeout_as_item_error(self):
+        """异步 embed 单条读超时应抛单条级异常（阿里云批量重建超时场景），不再终止整个任务。"""
+        config = {
+            "embedding": {
+                "provider": "openai_compatible",
+                "endpoint": "http://embedding.local/v1/embeddings",
+                "model": "mock-embedding",
+                "dimension": 1024,
+                "timeoutSeconds": 15,
+            }
+        }
+
+        async def scenario():
+            with patch.object(
+                TicketEmbeddingService, "_embed_text_openai_compatible_async", side_effect=httpx.ReadTimeout("")
+            ):
+                await TicketEmbeddingService.embed_text_async("测试文本", config)
+
+        with self.assertRaises(ExternalEmbeddingItemError) as ctx:
+            asyncio.run(scenario())
+        # 超时异常 str 为空串，消息必须仍带类型名 ReadTimeout
+        self.assertIn("ReadTimeout", str(ctx.exception))
+
+    def _rebuild_mocks(self, tickets: list, config: dict, fake_vectorize):
+        """构造同步重建测试的公共 patch 上下文：DAO 分页/计数与向量化方法。"""
+
+        def list_page(db, *, offset=0, limit=100, ticket_ids=None):
+            return tickets[offset : offset + limit]
+
+        return (
+            patch.object(TicketEmbeddingService, "ensure_default_config", return_value=config),
+            patch.object(TicketDao, "count_tickets_for_embedding", return_value=len(tickets)),
+            patch.object(TicketDao, "list_tickets_for_embedding", side_effect=list_page),
+            patch.object(TicketDao, "list_rca_by_ticket_ids_sync", return_value={}),
+            patch.object(TicketEmbeddingService, "vectorize_ticket", side_effect=fake_vectorize),
+            patch.object(TicketEmbeddingService, "_write_embedding_execution_record", return_value=None),
+            patch("modules.ticket.service.ai.ticket_embedding_service.SessionLocal"),
+        )
+
+    @staticmethod
+    def _mock_db():
+        """构造带 commit 的最小数据库桩对象。"""
+        return type("MockDb", (), {"commit": lambda self: None})()
+
+    def test_rebuild_continues_on_item_error_and_respects_idempotent_skip(self):
+        """同步重建：单条级异常应跳过该条继续处理，不终止整个任务。"""
+        tickets = [
+            type("MockTicket", (), {"ticket_id": index, "ticket_no": f"INC{index:08d}"})() for index in range(1, 6)
+        ]
+        config = {
+            "provider": "embedding",
+            "embedding": {
+                "provider": "openai_compatible",
+                "endpoint": "http://embedding.local/v1/embeddings",
+                "model": "mock-embedding",
+                "version": "v1",
+                "dimension": 2,
+                "timeoutSeconds": 15,
+            },
+        }
+
+        def fake_vectorize(query_db, ticket, **kwargs):
+            """第 2、4 条工单模拟单条超时失败，其余成功返回带复用标记的记录。"""
+            if ticket.ticket_id in (2, 4):
+                raise ExternalEmbeddingItemError("外部Embedding单条生成失败: error=ReadTimeout: ")
+            return type("MockRecord", (), {"_embedding_reused": False, "_qdrant_synced_from_cache": False})()
+
+        with ExitStack() as stack:
+            for patcher in self._rebuild_mocks(tickets, config, fake_vectorize):
+                stack.enter_context(patcher)
+            result = TicketEmbeddingService.rebuild_ticket_embeddings(self._mock_db())
+
+        # 3 成功 + 2 单条失败，全部处理完，没有提前熔断
+        self.assertEqual(result["processed"], 3)
+        self.assertEqual(result["failed"], 2)
+        self.assertEqual(result["itemFailed"], 2)
+        self.assertEqual(result["skipped"], 0)
+        self.assertIsNone(result["abortReason"])
+
+    def test_rebuild_aborts_immediately_on_unavailable_error(self):
+        """同步重建：接口级异常（如 endpoint 404）应立即熔断，剩余工单计入 skipped。"""
+        tickets = [
+            type("MockTicket", (), {"ticket_id": index, "ticket_no": f"INC{index:08d}"})() for index in range(1, 6)
+        ]
+        config = {
+            "provider": "embedding",
+            "embedding": {
+                "provider": "openai_compatible",
+                "endpoint": "http://embedding.local/v1/embeddings",
+                "model": "mock-embedding",
+                "version": "v1",
+                "dimension": 2,
+                "timeoutSeconds": 15,
+            },
+        }
+
+        def fake_vectorize(query_db, ticket, **kwargs):
+            """首条工单即接口级失败（endpoint 配错场景）。"""
+            raise ExternalEmbeddingUnavailableError(
+                "外部Embedding接口不可用，严格模式不回退本地哈希: error=HTTPStatusError: 404"
+            )
+
+        with ExitStack() as stack:
+            for patcher in self._rebuild_mocks(tickets, config, fake_vectorize):
+                stack.enter_context(patcher)
+            result = TicketEmbeddingService.rebuild_ticket_embeddings(self._mock_db())
+
+        # 首条熔断：1 失败，其余 4 条 skipped，abortReason 带接口级消息
+        self.assertEqual(result["processed"], 0)
+        self.assertEqual(result["failed"], 1)
+        self.assertEqual(result["skipped"], 4)
+        self.assertIsNotNone(result["abortReason"])
+        self.assertIn("接口不可用", result["abortReason"])
+
+    def test_rebuild_aborts_after_consecutive_item_failures(self):
+        """同步重建：单条级异常连续达到阈值应熔断，防止接口大面积故障下盲跑全量。"""
+        tickets = [
+            type("MockTicket", (), {"ticket_id": index, "ticket_no": f"INC{index:08d}"})() for index in range(1, 21)
+        ]
+        config = {
+            "provider": "embedding",
+            "embedding": {
+                "provider": "openai_compatible",
+                "endpoint": "http://embedding.local/v1/embeddings",
+                "model": "mock-embedding",
+                "version": "v1",
+                "dimension": 2,
+                "timeoutSeconds": 15,
+            },
+        }
+
+        def fake_vectorize(query_db, ticket, **kwargs):
+            """所有工单都单条失败，模拟鉴权失效以外的持续性单条报错。"""
+            raise ExternalEmbeddingItemError("外部Embedding单条生成失败: error=HTTPStatusError: 429")
+
+        with ExitStack() as stack:
+            for patcher in self._rebuild_mocks(tickets, config, fake_vectorize):
+                stack.enter_context(patcher)
+            result = TicketEmbeddingService.rebuild_ticket_embeddings(self._mock_db())
+
+        # 连续失败达到阈值 10 即熔断：10 失败 + 10 skipped，不跑完全部 20 条
+        self.assertEqual(result["failed"], TicketEmbeddingService.REBUILD_ITEM_FAILURE_ABORT_LIMIT)
+        self.assertEqual(result["itemFailed"], TicketEmbeddingService.REBUILD_ITEM_FAILURE_ABORT_LIMIT)
+        self.assertEqual(result["skipped"], len(tickets) - TicketEmbeddingService.REBUILD_ITEM_FAILURE_ABORT_LIMIT)
+        self.assertIsNotNone(result["abortReason"])
+        self.assertIn("连续", result["abortReason"])
 
 
 if __name__ == "__main__":

@@ -24,8 +24,83 @@ from utils.log_util import logger
 
 class ExternalEmbeddingUnavailableError(RuntimeError):
     """
-    外部 Embedding 不可用异常，用于批量重建时熔断后续外部接口请求。
+    外部 Embedding 接口级不可用异常，批量重建时熔断后续外部接口请求。
+
+    仅用于"继续请求没有意义"的故障：网络不通、鉴权失败、endpoint 配错等，
+    这类故障对任何输入都会复现，应立即终止批量任务。
     """
+
+
+class ExternalEmbeddingItemError(RuntimeError):
+    """
+    外部 Embedding 单条级异常，批量重建时跳过当前条目继续处理。
+
+    仅用于"换个输入就可能成功"的故障：单条文本超限、参数无效、单条请求超时、
+    上游瞬时限流或 5xx 等；连续大量出现时由批量重建的熔断计数兜底终止。
+    """
+
+
+class ExternalEmbeddingErrorClassifier:
+    """
+    外部 Embedding 异常分类器。
+
+    在 embed_text/embed_text_async 包装层把底层异常分为接口级（不可用）与
+    单条级（单条数据问题或瞬时故障），供批量重建决定熔断还是跳过。
+    判定依据：
+    - 接口级：连接建立失败、请求体发送失败、HTTP 401/403（鉴权）、404（endpoint 配错）、
+      405/501（方法不支持，通常是网关路径错误）；
+    - 单条级：单条请求超时（读超时，上游还在处理或该条文本过大）、HTTP 400（参数/长度
+      无效）、413（载荷过大）、422（校验失败）、429（限流）、5xx（上游瞬时故障）；
+    - 其余未知异常按接口级处理（宁可提前熔断，避免盲跑全量）。
+    """
+
+    # 接口级 HTTP 状态码：这些错误与输入内容无关，逐条重试必然复现
+    UNAVAILABLE_STATUS_CODES = {401, 403, 404, 405, 501}
+
+    @classmethod
+    def classify(cls, exc: BaseException) -> type[BaseException]:
+        """
+        判定底层异常属于接口级还是单条级。
+        :param exc: embed 底层抛出的原始异常
+        :return: 异常类；接口级返回 ExternalEmbeddingUnavailableError，单条级返回 ExternalEmbeddingItemError
+        """
+        # httpx 请求异常：区分连接失败（接口级）与读写超时（单条级）
+        if isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout)):
+            return ExternalEmbeddingUnavailableError
+        if isinstance(exc, (httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout)):
+            # 读/写超时多为单条大文本或上游处理慢，换一条可能就正常，按单条级跳过
+            return ExternalEmbeddingItemError
+        if isinstance(exc, httpx.HTTPStatusError):
+            status = exc.response.status_code
+            if status in cls.UNAVAILABLE_STATUS_CODES:
+                return ExternalEmbeddingUnavailableError
+            # 400/413/422 参数或长度问题、429 限流、5xx 瞬时故障都按单条级跳过
+            return ExternalEmbeddingItemError
+        # httpx.TimeoutException 兜底（未细分的超时类型）按单条级；
+        # 其余未知异常按接口级熔断，避免大面积故障下盲跑全量
+        if isinstance(exc, httpx.TimeoutException):
+            return ExternalEmbeddingItemError
+        return ExternalEmbeddingUnavailableError
+
+    @classmethod
+    def wrap(cls, provider: str, exc: BaseException) -> RuntimeError:
+        """
+        按分类结果包装底层异常并直接抛出，消息统一带异常类型名，规避 str(exc) 为空串（超时）问题。
+        :param provider: 归一化后的 embedding provider 编码
+        :param exc: 底层原始异常
+        :return: 无（方法内部始终抛出包装后的异常）
+        """
+        exc_type = cls.classify(exc)
+        detail = f"{type(exc).__name__}: {exc}"
+        if exc_type is ExternalEmbeddingUnavailableError:
+            wrapped: RuntimeError = ExternalEmbeddingUnavailableError(
+                f"外部Embedding接口不可用，严格模式不回退本地哈希: provider={provider}, error={detail}"
+            )
+        else:
+            wrapped = ExternalEmbeddingItemError(
+                f"外部Embedding单条生成失败: provider={provider}, error={detail}"
+            )
+        raise wrapped from exc
 
 
 class TicketEmbeddingService:
@@ -41,6 +116,9 @@ class TicketEmbeddingService:
     # 以 BAAI/bge-m3 8192 token 上限为基准：中文约 1 字符/token，英文约 1.6 字符/token，
     # 12000 字符对中英混合文本留有安全余量；0 表示不限制。
     DEFAULT_MAX_TEXT_CHARS = 12000
+    # 批量重建中单条级 Embedding 异常的连续失败熔断阈值：
+    # 单条超时/超限/限流跳过继续，但连续达到阈值说明接口大面积故障，终止避免盲跑全量
+    REBUILD_ITEM_FAILURE_ABORT_LIMIT = 10
     PROVIDER_LOCAL_HASH = "local_hash"
     PROVIDER_EMBEDDING = "embedding"
     PROVIDER_QDRANT = "qdrant"
@@ -666,9 +744,9 @@ class TicketEmbeddingService:
             try:
                 return cls._embed_text_openai_compatible(text, embedding_config, token_usage_out)
             except Exception as exc:
-                raise ExternalEmbeddingUnavailableError(
-                    f"外部Embedding生成失败，严格模式不回退本地哈希: provider={provider}, error={exc}"
-                ) from exc
+                # 按异常类型分流：接口级（网络/鉴权/endpoint错）与单条级（单条超限/超时/限流），
+                # 批量重建据此决定熔断还是跳过，避免单条问题终止整个任务
+                raise ExternalEmbeddingErrorClassifier.wrap(provider, exc) from exc
         dimension = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
         return cls._embed_text_local_hash(text, dimension)
 
@@ -914,6 +992,10 @@ class TicketEmbeddingService:
         idempotent_skipped = 0
         qdrant_synced_from_cache = 0
         abort_reason: str | None = None
+        # 单条级异常连续计数：连续失败达到阈值视为接口大面积故障，熔断终止
+        consecutive_item_failures = 0
+        # 单条级异常累计计数：用于结果摘要与日志
+        item_failed = 0
         offset = 0
         while processed + failed < total and not abort_reason:
             current_offset = offset if not ticket_ids else processed + failed
@@ -945,15 +1027,39 @@ class TicketEmbeddingService:
                         if getattr(record, "_qdrant_synced_from_cache", False):
                             qdrant_synced_from_cache += 1
                     processed += 1
+                    # 成功一条就清零连续单条失败计数，只统计"连续"失败
+                    consecutive_item_failures = 0
                 except ExternalEmbeddingUnavailableError as exc:
+                    # 接口级异常（网络不通/鉴权失败/endpoint错误）：后续请求必然复现，立即熔断
                     failed += 1
                     abort_reason = str(exc)
                     failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
                     logger.error(
-                        f"外部Embedding异常，停止本次重建后续外部请求: ticket_id={ticket.ticket_id}, "
+                        f"外部Embedding接口级异常，停止本次重建后续外部请求: ticket_id={ticket.ticket_id}, "
                         f"ticket_no={ticket.ticket_no}, processed={processed}, failed={failed}, error={exc}"
                     )
                     break
+                except ExternalEmbeddingItemError as exc:
+                    # 单条级异常（单条超限/超时/限流/瞬时5xx）：跳过该条继续，由连续失败熔断兜底
+                    failed += 1
+                    item_failed += 1
+                    consecutive_item_failures += 1
+                    failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
+                    logger.warning(
+                        f"工单向量重建单条失败，跳过继续: ticket_id={ticket.ticket_id}, "
+                        f"ticket_no={ticket.ticket_no}, processed={processed}, failed={failed}, "
+                        f"consecutiveItemFailures={consecutive_item_failures}, error={exc}"
+                    )
+                    if consecutive_item_failures >= cls.REBUILD_ITEM_FAILURE_ABORT_LIMIT:
+                        abort_reason = (
+                            f"单条级Embedding异常连续{consecutive_item_failures}次，疑似接口大面积故障，熔断终止: "
+                            f"lastError={exc}"
+                        )
+                        logger.error(
+                            f"工单向量重建连续单条失败达到阈值，熔断终止: "
+                            f"threshold={cls.REBUILD_ITEM_FAILURE_ABORT_LIMIT}, processed={processed}, failed={failed}"
+                        )
+                        break
                 except Exception as exc:
                     failed += 1
                     failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
@@ -980,6 +1086,7 @@ class TicketEmbeddingService:
             "total": total,
             "processed": processed,
             "failed": failed,
+            "itemFailed": item_failed,
             "skipped": skipped,
             "idempotentSkipped": idempotent_skipped,
             "qdrantSyncedFromCache": qdrant_synced_from_cache,
@@ -2754,9 +2861,9 @@ class TicketEmbeddingService:
             try:
                 return await cls._embed_text_openai_compatible_async(text, embedding_config, token_usage_out)
             except Exception as exc:
-                raise ExternalEmbeddingUnavailableError(
-                    f"外部Embedding生成失败，严格模式不回退本地哈希: provider={provider}, error={exc}"
-                ) from exc
+                # 按异常类型分流：接口级（网络/鉴权/endpoint错）与单条级（单条超限/超时/限流），
+                # 批量重建据此决定熔断还是跳过，避免单条问题终止整个任务
+                raise ExternalEmbeddingErrorClassifier.wrap(provider, exc) from exc
         dimension = cls._safe_int(embedding_config.get("dimension"), cls.DIMENSION, 1, 16384)
         return cls._embed_text_local_hash(text, dimension)
 
@@ -3249,6 +3356,10 @@ class TicketEmbeddingService:
         idempotent_skipped = 0
         qdrant_synced_from_cache = 0
         abort_reason: str | None = None
+        # 单条级异常连续计数：连续失败达到阈值视为接口大面积故障，熔断终止
+        consecutive_item_failures = 0
+        # 单条级异常累计计数：用于结果摘要与日志
+        item_failed = 0
         offset = 0
         while processed + failed < total and not abort_reason:
             current_offset = offset if not ticket_ids else processed + failed
@@ -3280,15 +3391,39 @@ class TicketEmbeddingService:
                         if getattr(record, "_qdrant_synced_from_cache", False):
                             qdrant_synced_from_cache += 1
                     processed += 1
+                    # 成功一条就清零连续单条失败计数，只统计"连续"失败
+                    consecutive_item_failures = 0
                 except ExternalEmbeddingUnavailableError as exc:
+                    # 接口级异常（网络不通/鉴权失败/endpoint错误）：后续请求必然复现，立即熔断
                     failed += 1
                     abort_reason = str(exc)
                     failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
                     logger.error(
-                        f"外部Embedding异常，停止本次重建后续外部请求: ticket_id={ticket.ticket_id}, "
+                        f"外部Embedding接口级异常，停止本次重建后续外部请求: ticket_id={ticket.ticket_id}, "
                         f"ticket_no={ticket.ticket_no}, processed={processed}, failed={failed}, error={exc}"
                     )
                     break
+                except ExternalEmbeddingItemError as exc:
+                    # 单条级异常（单条超限/超时/限流/瞬时5xx）：跳过该条继续，由连续失败熔断兜底
+                    failed += 1
+                    item_failed += 1
+                    consecutive_item_failures += 1
+                    failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
+                    logger.warning(
+                        f"工单向量重建单条失败，跳过继续: ticket_id={ticket.ticket_id}, "
+                        f"ticket_no={ticket.ticket_no}, processed={processed}, failed={failed}, "
+                        f"consecutiveItemFailures={consecutive_item_failures}, error={exc}"
+                    )
+                    if consecutive_item_failures >= cls.REBUILD_ITEM_FAILURE_ABORT_LIMIT:
+                        abort_reason = (
+                            f"单条级Embedding异常连续{consecutive_item_failures}次，疑似接口大面积故障，熔断终止: "
+                            f"lastError={exc}"
+                        )
+                        logger.error(
+                            f"工单向量重建连续单条失败达到阈值，熔断终止: "
+                            f"threshold={cls.REBUILD_ITEM_FAILURE_ABORT_LIMIT}, processed={processed}, failed={failed}"
+                        )
+                        break
                 except Exception as exc:
                     failed += 1
                     failed_items.append({"ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no, "error": str(exc)})
@@ -3315,6 +3450,7 @@ class TicketEmbeddingService:
             "total": total,
             "processed": processed,
             "failed": failed,
+            "itemFailed": item_failed,
             "skipped": skipped,
             "idempotentSkipped": idempotent_skipped,
             "qdrantSyncedFromCache": qdrant_synced_from_cache,

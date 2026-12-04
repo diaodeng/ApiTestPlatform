@@ -8,6 +8,16 @@ updated: 2026-12-04
 
 # 操作日志
 
+## [2026-12-04] FIX | 向量批量重建异常分类（接口级熔断/单条级跳过/连续失败熔断）
+
+- 现象：阿里云批量重建三次提前终止（processed=0/194/296 即 abort）。第一次是 endpoint 少 `/embeddings` 404（接口级，终止合理）；后两次是不同工单在不同位置单条请求超时（发起时间与失败时间正好 15 秒=timeoutSeconds 默认值，httpx ReadTimeout 的 str() 为空串导致日志 `error=` 后空白），单条问题终止整个任务不合理。
+- 根因（两层叠加）：①`embed_text`/`embed_text_async` 包装层把外部调用所有异常统一包成 `ExternalEmbeddingUnavailableError`，单条数据问题与接口故障在源头丢失类型；②重建主循环捕获该异常即 abort，无分类。
+- 改法：①新增 `ExternalEmbeddingItemError`（单条级）与 `ExternalEmbeddingErrorClassifier`（模块级分类器）：连接失败/连接超时/401/403/404/405/501 → 接口级；读/写/池超时、400/413/422/429/5xx → 单条级；未知异常按接口级熔断兜底。包装消息统一 `类型名: 详情` 格式，根治超时空串。②两版重建循环（同步/异步）拆分处理：接口级立即 abort；单条级记 `itemFailed` 跳过继续；连续单条失败达 `REBUILD_ITEM_FAILURE_ABORT_LIMIT`（10）熔断；成功清零连续计数。③结果摘要新增 `itemFailed` 字段。
+- 设计取舍：429/5xx 归单条级而非接口级——限流和瞬时故障换条重试可能成功，且哈希幂等保证重跑只补失败条；未知异常宁熔断不盲跑。
+- 坑：①`httpx.ReadTimeout("")` 的 str 是空串，日志必须带 `type(exc).__name__`；②测试桩函数签名须对齐真实调用形态（DAO 分页 `db 位置参数+关键字`、`query_db.commit()` 存在），裸 `object()`/lambda 位置参数会 TypeError/AttributeError；③`return X(...) from exc` 是语法错误（raise 语句专属），包装异常要用 `raise wrapped from exc`。
+- 验证：test_ticket_embedding_service.py 48 passed（新增分类器 2 + 异步包装 1 + 重建行为 3）+ conclusion_vector/similarity_cache 回归 15 passed + ruff 全净。
+- 部署欠账：服务端重启（阿里云端需 git pull 后重启 fastapi+celery）；另建议阿里云相似度配置把 embedding timeoutSeconds 从 15 调到 30~60（本次两条大文本工单即超时于此）。
+
 ## [2026-12-04] FEAT | 相似工单 Qdrant 读侧异常回退本地库 + 熔断 + dataSource 标注
 
 - 背景：provider=qdrant 时读侧严格模式（Qdrant 异常直接抛错不降级），用户提出"双写+Qdrant 优先+异常回退本地"诉求。分析确认写侧本就双写（vectorize_ticket 始终先落 embedding_record，provider=qdrant 时额外同步 Qdrant），只差读侧回退。
