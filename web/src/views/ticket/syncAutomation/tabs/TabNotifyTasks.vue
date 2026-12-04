@@ -9,9 +9,62 @@
               <div class="sync-card-header">
                 <span>工单汇总统计通知</span>
                 <el-tag type="success" effect="plain">推送配置</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="summaryReportDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.summaryReport.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；发送模式：{{ form.summaryReport.sendMode || '未配置' }}；数据源：
+                  {{ form.summaryReport.dataSource || '未配置' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">统计窗口</div>
+                <div class="card-summary-item__value">
+                  窗口 {{ form.summaryReport.windowMinutes || '-' }} 分钟；结束延迟
+                  {{ form.summaryReport.endDelayMinutes || 0 }} 分钟；包含已关闭：
+                  {{ form.summaryReport.includeClosed ? '是' : '否' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">AI 解读</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.summaryReport.aiEnabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />；{{ form.summaryReport.aiProviderCode || '未配置 Provider' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 汇总统计通知设置弹窗：数据源/窗口/连接覆盖/AI解读/模板收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="summaryReportDialogVisible"
+            title="工单汇总统计通知设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.summaryReport" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -338,16 +391,65 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="summaryReportDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>按人催办通知</span>
                 <el-tag type="warning" effect="plain">按人和时间阈值聚合后通知</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="personReminderDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.personReminder.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；发送模式：{{ form.personReminder.sendMode || '未配置' }}；数据源：
+                  {{ form.personReminder.dataSource || '未配置' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">催办口径</div>
+                <div class="card-summary-item__value">
+                  阈值 {{ form.personReminder.thresholdMinutes || '-' }} 分钟；收件人圈定：{{ form.personReminder.circleMode === 'rule' ? '按条件圈人规则' : '按数据人员字段' }}；明细上限 {{ form.personReminder.maxRowsPerPerson || '-' }} 条/人
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">圈人规则</div>
+                <div class="card-summary-item__value">
+                  {{ (form.personReminder.receiverRules || []).length }} 条催办圈人规则；固定收件人 {{ (form.personReminder.receivers || []).length }} 个
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 按人催办设置弹窗：数据源/阈值/圈人规则/模板收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="personReminderDialogVisible"
+            title="按人催办通知设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.personReminder" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -599,16 +701,67 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="personReminderDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>工单版本登记对账</span>
                 <el-tag type="warning" effect="plain">未登记提醒</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="versionCheckDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.versionRegistrationCheck.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；发送模式：{{ form.versionRegistrationCheck.sendMode || '未配置' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">表格配置</div>
+                <div class="card-summary-item__value">
+                  {{ form.versionRegistrationCheck.spaceUrl ? '表格链接已配置' : '未配置表格链接' }}；tableId
+                  {{ form.versionRegistrationCheck.tableId ? '已配置' : '未配置' }}；登记工单号字段
+                  {{ form.versionRegistrationCheck.crField || '未配置' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">版本口径</div>
+                <div class="card-summary-item__value">
+                  {{ form.versionRegistrationCheck.versionField ? `发布版本字段 ${form.versionRegistrationCheck.versionField}` : '只做登记对比，不做版本一致性检查' }}；对比范围
+                  {{ form.versionRegistrationCheck.minVersion || '不限' }} ~ {{ form.versionRegistrationCheck.maxVersion || '不限' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 版本登记对账设置弹窗：表格/字段/版本范围/模板/连接覆盖收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="versionCheckDialogVisible"
+            title="工单版本登记对账设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.versionRegistrationCheck" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -675,15 +828,11 @@
                       v-model="form.versionRegistrationCheck.tableId"
                       placeholder="链接中 table= 参数，如 tblQnG5BlbSaS5Nw"
                     />
+                    <HelpTip :width="460">
+                      <p>对账始终按全表数据对比，忽略视图筛选：视图自带过滤会把部分登记记录滤掉，导致「表里有却报未登记」的误报。</p>
+                      <p>全表数据只在后台分页拉取，消息中仅展示缺失/不一致清单。</p>
+                    </HelpTip>
                   </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <el-alert type="info" :closable="false" show-icon>
-                    <template #title>
-                      对账始终按全表数据对比，忽略视图筛选：视图自带过滤会把部分登记记录滤掉，
-                      导致「表里有却报未登记」的误报。全表数据只在后台分页拉取，消息中仅展示缺失/不一致清单。
-                    </template>
-                  </el-alert>
                 </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item label="登记工单号字段名">
@@ -830,7 +979,11 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="versionCheckDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
@@ -848,6 +1001,11 @@
                       active-text="开"
                       inactive-text="关"
                     />
+                    <HelpTip :width="440">
+                      <p>按群列表定时拉取飞书群成员（姓名+open_id）并补齐邮箱，落到本地缓存表，</p>
+                      <p>供「操作」页手动发消息的 @ 人下拉查询（支持姓名/拼音全拼/拼音首字母/邮箱模糊搜索）。</p>
+                      <p>群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。</p>
+                    </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="16">
@@ -861,15 +1019,11 @@
                       placeholder="输入飞书群 chat_id 后回车，可添加多个"
                       style="width: 100%"
                     />
+                    <HelpTip :width="440">
+                      <p>留空时自动回退「群推送 → 优先级路由」中配置的所有群。</p>
+                      <p>被回调用的飞书应用需在目标群的可见范围内。</p>
+                    </HelpTip>
                   </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <div class="mapping-desc">
-                    按上方群列表定时拉取飞书群成员（姓名+open_id）并补齐邮箱，落到本地缓存表，
-                    供「操作」页手动发消息的 @ 人下拉查询（支持姓名/拼音全拼/拼音首字母/邮箱模糊搜索）。
-                    同步群列表留空时自动回退「群推送 → 优先级路由」中配置的所有群；
-                    被回调用的飞书应用需在目标群的可见范围内。群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。
-                  </div>
                 </el-col>
                 <el-col :span="24">
                   <el-form-item label="独立凭证">
@@ -888,9 +1042,10 @@
                         placeholder="App Secret（留空用统一凭证）"
                       />
                     </el-col>
-                    <div class="mapping-desc">
-                      默认使用「飞书应用凭证」统一凭证；仅在群成员同步需要用另一个应用时才填写，独立凭证与统一凭证都留空时最终回退群推送配置的凭证。
-                    </div>
+                    <HelpTip :width="440">
+                      <p>默认使用「飞书应用凭证」统一凭证；仅在群成员同步需要用另一个应用时才填写。</p>
+                      <p>独立凭证与统一凭证都留空时最终回退群推送配置的凭证。</p>
+                    </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
@@ -927,8 +1082,16 @@
 </template>
 
 <script setup name="TicketSyncNotifyTasks">
-  import { inject } from 'vue';
+  import { inject, ref } from 'vue';
 import MentionRuleEditor from '../components/MentionRuleEditor.vue';
+import HelpTip from '@/views/ticket/components/HelpTip.vue';
+
+  // === 配置卡片收敛（摘要卡 + 设置弹窗）：本页签弹窗可见性状态 ===
+  // 弹窗 destroy-on-close 惰性渲染，表单值仍存在共享 form 对象中，弹窗开关不丢值
+  const summaryReportDialogVisible = ref(false); // 工单汇总统计通知
+  const personReminderDialogVisible = ref(false); // 按人催办通知
+  const versionCheckDialogVisible = ref(false); // 工单版本登记对账
+  const groupMemberSyncDialogVisible = ref(false); // 群成员同步
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {

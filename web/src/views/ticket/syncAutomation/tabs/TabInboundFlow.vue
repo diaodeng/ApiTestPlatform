@@ -11,8 +11,56 @@
                 <el-tag type="warning" effect="plain"
                   >范围外只同步与映射，不调用 AI 或自动群推送</el-tag
                 >
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="scopeDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.automationScope.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">范围条件</div>
+                <div class="card-summary-item__value">
+                  模块 ID {{ (form.automationScope.moduleIds || []).length }} 个 / 模块 Code
+                  {{ (form.automationScope.moduleCodes || []).length }} 个 / 名称关键字
+                  {{ (form.automationScope.moduleNameIncludes || []).length }} 个；任一命中即进入范围，统计默认跟随：<el-switch
+                    v-model="form.automationScope.applyToStatisticsDefault"
+                    :disabled="!form.automationScope.enabled"
+                    inline-prompt
+                    active-text="是"
+                    inactive-text="否"
+                    size="small"
+                  />
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- ⓪ 关注范围设置弹窗：条件配置收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="scopeDialogVisible"
+            title="⓪ 自动化关注范围设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.automationScope" label-width="180px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="8">
@@ -86,7 +134,11 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="scopeDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
@@ -660,12 +712,51 @@
               <div class="sync-card-header">
                 <span>③ 工单同步 AI 提取</span>
                 <el-tag type="info" effect="plain">参数配置；场景开关见顶部总表</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="aiSyncExtractDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">Provider / 模型</div>
+                <div class="card-summary-item__value">
+                  {{ form.aiSyncExtract.providerCode || '未配置' }} /
+                  {{ form.aiSyncExtract.modelName || 'Provider 默认模型' }}；超时
+                  {{ form.aiSyncExtract.timeoutSec || 90 }} 秒
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">提取字段</div>
+                <div class="card-summary-item__value">
+                  {{
+                    (form.aiSyncExtract.extractFields || [])
+                      .map((key) => aiSyncExtractFieldLabels[key] || key)
+                      .join('、') || '未勾选任何字段'
+                  }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- ③ AI 提取设置弹窗：Provider/模型/提示词/提取字段收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="aiSyncExtractDialogVisible"
+            title="③ 工单同步 AI 提取设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.aiSyncExtract" label-width="150px">
               <div class="mapping-desc">
-                场景开关已聚合到「场景 × 步骤 开关总表」；本卡片仅维护
+                场景开关已聚合到「场景 × 步骤 开关总表」；本弹窗仅维护
                 Provider、模型、提示词与提取字段。
               </div>
               <el-row :gutter="16">
@@ -760,16 +851,59 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="aiSyncExtractDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>④ 工单标题总结</span>
                 <el-tag type="info" effect="plain">缺少标题时执行</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="titleSummaryDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.titleSummaryConfig.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">Provider / 模型</div>
+                <div class="card-summary-item__value">
+                  {{ form.titleSummaryConfig.providerCode || '未配置' }} /
+                  {{ form.titleSummaryConfig.modelName || 'Provider 默认模型' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- ④ 标题总结设置弹窗：Provider/模型/提示词/超时收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="titleSummaryDialogVisible"
+            title="④ 工单标题总结设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.titleSummaryConfig" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -856,16 +990,72 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="titleSummaryDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>④b 工单状态总结</span>
                 <el-tag type="warning" effect="plain">流转到指定状态后生成一句话总结</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="statusSummaryDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.statusSummaryConfig.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">触发条件</div>
+                <div class="card-summary-item__value">
+                  状态变更触发：<el-switch
+                    v-model="form.statusSummaryConfig.runOnStatusChange"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />；
+                  触发状态 {{ (form.statusSummaryConfig.statusChangeTriggerStatuses || []).length }} 个
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">Provider / 模型</div>
+                <div class="card-summary-item__value">
+                  {{ form.statusSummaryConfig.providerCode || '未配置' }} /
+                  {{ form.statusSummaryConfig.modelName || 'Provider 默认模型' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- ④b 状态总结设置弹窗：触发条件/Provider/模型/提示词收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="statusSummaryDialogVisible"
+            title="④b 工单状态总结设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.statusSummaryConfig" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -1009,19 +1199,58 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="statusSummaryDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>⑤ 工单翻译</span>
                 <el-tag type="warning" effect="plain">参数配置；场景开关见顶部总表</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="translateDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">Provider / 模型</div>
+                <div class="card-summary-item__value">
+                  {{ form.translateConfig.providerCode || '未配置' }} /
+                  {{ form.translateConfig.modelName || 'Provider 默认模型' }}；超时
+                  {{ form.translateConfig.timeoutSec || 90 }} 秒
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">说明</div>
+                <div class="card-summary-item__value">
+                  翻译总开关与各场景开关在「场景 × 步骤 开关总表」维护；已有成功翻译结果时跳过
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- ⑤ 翻译设置弹窗：Provider/模型/提示词/超时收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="translateDialogVisible"
+            title="⑤ 工单翻译设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.translateConfig" label-width="150px">
               <div class="mapping-desc">
-                翻译总开关与各场景开关已聚合到「场景 × 步骤 开关总表」；本卡片仅维护
+                翻译总开关与各场景开关已聚合到「场景 × 步骤 开关总表」；本弹窗仅维护
                 Provider、模型与提示词。
               </div>
               <el-row :gutter="16">
@@ -1099,7 +1328,11 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="translateDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
@@ -1108,9 +1341,64 @@
                 <el-tag type="warning" effect="plain"
                   >参数与状态变更触发；场景开关见顶部总表</el-tag
                 >
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="classificationDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">Provider / 模型</div>
+                <div class="card-summary-item__value">
+                  {{ form.aiClassification.providerCode || '未配置' }} /
+                  {{ form.aiClassification.modelName || 'Provider 默认模型' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">状态变更触发</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.aiClassification.runOnStatusChange"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />
+                  ；强制覆盖：
+                  <el-switch
+                    v-model="form.aiClassification.statusChangeForceReclassify"
+                    inline-prompt
+                    active-text="是"
+                    inactive-text="否"
+                    size="small"
+                  />
+                  ；触发状态 {{ (form.aiClassification.statusChangeTriggerStatuses || []).length }} 个
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">模块候选扩展名单</div>
+                <div class="card-summary-item__value">
+                  {{ (form.aiClassification.moduleOptions || []).length }} 个业务模块名；与模块字典自动合并注入 AI 候选
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- ⑥ AI 分类设置弹窗：状态触发/Provider/模型/提示词/候选名单收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="classificationDialogVisible"
+            title="⑥ AI 分类统计配置设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.aiClassification" label-width="150px">
               <div class="mapping-desc">
                 AI 分类总开关与各场景开关已聚合到「场景 × 步骤
@@ -1256,7 +1544,11 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="classificationDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
@@ -1272,13 +1564,67 @@
                 >
                   日志拉取设置
                 </el-button>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  style="margin-left: 8px"
+                  @click="automationPostDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
 
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">门店级联提取</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.storeExtractionConfig.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />
+                  ；仅在门店编码精确匹配失败时补位，多候选歧义时保持拦截
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">自动化结果通知</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.automationNotification.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />
+                  ；推送配置 {{ (form.automationNotification.pushIds || []).length }} 个；成功/失败推送明细点右上角「设置」维护
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">自动拉日志 / 自动 AI 分析</div>
+                <div class="card-summary-item__value">
+                  场景开关见顶部总表；参数、AI 分析条件与停止条件点右上角「日志拉取设置」在弹窗中维护
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- ⑦ 同步后自动化设置弹窗：门店级联提取与结果通知参数收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="automationPostDialogVisible"
+            title="⑦ 同步后自动化设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.automationConfig" label-width="180px">
               <div class="mapping-desc">
                 识别、自动拉日志、自动 AI 分析的场景开关已聚合到「场景 × 步骤
-                开关总表」；自动拉日志的参数与停止条件点击右上角「日志拉取设置」在弹窗中维护。
+                开关总表」；自动拉日志的参数与停止条件在「日志拉取设置」弹窗中维护。
               </div>
 
               <el-divider content-position="left">门店级联提取</el-divider>
@@ -1291,6 +1637,11 @@
                       active-text="开"
                       inactive-text="关"
                     />
+                    <HelpTip :width="480">
+                      <p>级联提取仅在门店编码精确匹配失败时补位。</p>
+                      <p>候选来源依次为：门店原文编码（括号编码/Store号/前缀编码/裸数字/字母码）→ 报告人快照 → 图片识别门店号。</p>
+                      <p>任一候选在商家门店池内唯一命中才采纳；多候选歧义时保持拦截不静默选值。</p>
+                    </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col v-if="form.storeExtractionConfig.enabled" :xs="24" :md="9">
@@ -1347,14 +1698,6 @@
                   </el-form-item>
                 </el-col>
               </el-row>
-              <el-alert
-                class="mt8"
-                type="info"
-                show-icon
-                :closable="false"
-                title="级联提取仅在门店编码精确匹配失败时补位"
-                description="候选来源依次为：门店原文编码（括号编码/Store号/前缀编码/裸数字/字母码）→ 报告人快照 → 图片识别门店号。任一候选在商家门店池内唯一命中才采纳；多候选歧义时保持拦截不静默选值。"
-              />
 
               <el-divider content-position="left">自动化结果通知</el-divider>
               <el-row :gutter="16">
@@ -1366,6 +1709,9 @@
                       active-text="开"
                       inactive-text="关"
                     />
+                    <HelpTip :width="440">
+                      <p>定时任务参数中指定的 automation 配置优先级最高，此处配置仅在没有任务级参数时作为默认值。</p>
+                    </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col v-if="form.automationNotification.enabled" :xs="24" :md="9">
@@ -1430,17 +1776,12 @@
                 <el-descriptions-item label="${detail}">任务、日志或异常详情</el-descriptions-item>
                 <el-descriptions-item label="${ticket_url}">工单详情链接</el-descriptions-item>
               </el-descriptions>
-
-              <el-alert
-                class="mt8"
-                type="info"
-                show-icon
-                :closable="false"
-                title="定时任务优先"
-                description="定时任务参数中指定的 automation 配置优先级最高，此处配置仅在没有任务级参数时作为默认值。"
-              />
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="automationPostDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
@@ -2299,9 +2640,48 @@
               <div class="sync-card-header">
                 <span>旁路 · 工单知识提炼</span>
                 <el-tag type="info" effect="plain">关闭或手动提炼时执行</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="knowledgeDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.knowledgeConfig.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">Provider / 模型</div>
+                <div class="card-summary-item__value">
+                  {{ form.knowledgeConfig.providerCode || '未配置' }} /
+                  {{ form.knowledgeConfig.modelName || 'Provider 默认模型' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 旁路·知识提炼设置弹窗：Provider/模型/提示词/超时收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="knowledgeDialogVisible"
+            title="旁路 · 工单知识提炼设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.knowledgeConfig" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -2388,16 +2768,88 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="knowledgeDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>旁路 · 工单附件图片识别</span>
                 <el-tag type="info" effect="plain">识别结果缓存，一张图只识别一次</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="imageRecognizeDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.imageRecognizeConfig.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">Provider / 模型</div>
+                <div class="card-summary-item__value">
+                  {{ form.imageRecognizeConfig.providerCode || '未配置' }} /
+                  {{ form.imageRecognizeConfig.modelName || 'Provider 默认模型' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">注入链路</div>
+                <div class="card-summary-item__value">
+                  统一提取：<el-switch
+                    v-model="form.imageRecognizeConfig.injectIntoSyncExtract"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                    :disabled="!form.imageRecognizeConfig.enabled"
+                  />
+                  自动分类：<el-switch
+                    v-model="form.imageRecognizeConfig.injectIntoClassification"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                    :disabled="!form.imageRecognizeConfig.enabled"
+                  />
+                  深度分析：<el-switch
+                    v-model="form.imageRecognizeConfig.injectIntoAnalysis"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                    :disabled="!form.imageRecognizeConfig.enabled"
+                  />
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 旁路·图片识别设置弹窗：Provider/模型/注入链路/限额收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="imageRecognizeDialogVisible"
+            title="旁路 · 工单附件图片识别设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.imageRecognizeConfig" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -2435,9 +2887,10 @@
                           :value="item.providerCode"
                         />
                       </el-select>
-                      <div class="mapping-desc" style="font-size: 12px">
-                        候选为「支持用途=工单图片识别」的 Provider（能力体系过滤）；无候选时回退显示轻量AI Provider，需自行确认模型支持视觉。模型可在 AI Provider 页为单个模型声明视觉能力/协议覆盖
-                      </div>
+                      <HelpTip :width="480">
+                        <p>候选为「支持用途=工单图片识别」的 Provider（能力体系过滤）；无候选时回退显示轻量AI Provider，需自行确认模型支持视觉。</p>
+                        <p>模型可在 AI Provider 页为单个模型声明视觉能力/协议覆盖。视觉模型为推理模型，max_tokens 建议不低于 2000。</p>
+                      </HelpTip>
                     </el-form-item>
                   </el-col>
                   <el-col :xs="24" :md="12">
@@ -2581,16 +3034,47 @@
                 </el-row>
               </template>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="imageRecognizeDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>提示词模板</span>
                 <el-tag effect="plain">后续扩展 AI 识别时复用</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="promptTemplateDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">分类提示词</div>
+                <div class="card-summary-item__value">
+                  {{ form.promptTemplates.classificationHint ? '已自定义（' + form.promptTemplates.classificationHint.length + ' 字）' : '留空，使用系统默认' }}；用于项目、模块、状态、处理人等识别场景
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 提示词模板设置弹窗：正文较长收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="promptTemplateDialogVisible"
+            title="提示词模板设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form label-width="150px">
               <el-form-item label="分类提示词">
                 <el-input
@@ -2601,14 +3085,40 @@
                 />
               </el-form-item>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="promptTemplateDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 </template>
 
 <script setup name="TicketSyncInboundFlow">
-  import { inject } from 'vue';
+  import { inject, ref } from 'vue';
 import UserSelect from '@/views/ticket/components/UserSelect.vue';
 import MentionRuleEditor from '../components/MentionRuleEditor.vue';
 import HelpTip from '@/views/ticket/components/HelpTip.vue';
+
+  // === 配置卡片收敛（摘要卡 + 设置弹窗）：本页签弹窗可见性状态 ===
+  // 弹窗 destroy-on-close 惰性渲染，表单值仍存在共享 form 对象中，弹窗开关不丢值
+  const scopeDialogVisible = ref(false); // ⓪ 自动化关注范围
+  const aiSyncExtractDialogVisible = ref(false); // ③ AI 同步提取
+  const titleSummaryDialogVisible = ref(false); // ④ 标题总结
+  const statusSummaryDialogVisible = ref(false); // ④b 状态总结
+  const translateDialogVisible = ref(false); // ⑤ 翻译
+  const classificationDialogVisible = ref(false); // ⑥ AI 分类统计
+  const automationPostDialogVisible = ref(false); // ⑦ 同步后自动化
+  const knowledgeDialogVisible = ref(false); // 旁路 · 知识提炼
+  const imageRecognizeDialogVisible = ref(false); // 旁路 · 图片识别
+  const promptTemplateDialogVisible = ref(false); // 提示词模板
+
+  // ③ 摘要卡提取字段编码 → 中文名（与弹窗内 checkbox 文案一致）
+  const aiSyncExtractFieldLabels = {
+    storeName: '门店名称',
+    posNo: 'POS编号',
+    scoNo: 'SCO编号',
+    logDate: '日志日期',
+    versionKey: '版本号',
+  };
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {

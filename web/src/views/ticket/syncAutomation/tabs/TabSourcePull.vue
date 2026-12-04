@@ -43,8 +43,45 @@
               <div class="sync-card-header">
                 <span>多维表格公共配置</span>
                 <el-tag type="info" effect="plain">公共覆盖基座</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="bitableCommonDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">默认表配置</div>
+                <div class="card-summary-item__value">
+                  appToken {{ form.bitableCommon.appToken ? '已配置' : '未配置' }} / tableId
+                  {{ form.bitableCommon.tableId ? '已配置' : '未配置' }} / viewId
+                  {{ form.bitableCommon.viewId ? '已配置' : '未配置' }}；分页大小
+                  {{ form.bitableCommon.pageSize || 500 }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">默认过滤条件</div>
+                <div class="card-summary-item__value">
+                  {{ form.bitableCommon.filterFormula ? '已配置 JSON 过滤' : '未配置' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- 多维表格公共配置设置弹窗：连接与过滤配置收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="bitableCommonDialogVisible"
+            title="多维表格公共配置设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.bitableCommon" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -96,22 +133,23 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="bitableCommonDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>连接解析预览</span>
                 <el-tag type="info" effect="plain">只读：展示各使用方实际生效的连接配置</el-tag>
+                <HelpTip :width="440">
+                  <p>解析顺序：模块自身配置 → 多维表格公共配置 → 统一凭证；留空的覆盖字段不会覆盖继承值。</p>
+                  <p>修改请在各模块卡片的「连接与凭证覆盖」中填写，公共默认值在「多维表格公共配置」维护。</p>
+                </HelpTip>
               </div>
             </template>
-            <el-alert
-              type="info"
-              show-icon
-              :closable="false"
-              title="解析顺序：模块自身配置 → 多维表格公共配置 → 统一凭证"
-              description="下表为实时解析结果；留空的覆盖字段不会覆盖继承值。修改请在各模块卡片的「连接与凭证覆盖」中填写，公共默认值在上方「多维表格公共配置」维护。"
-            />
             <el-table
               :data="connectionPreviewRows"
               border
@@ -147,9 +185,60 @@
               <div class="sync-card-header">
                 <span>飞书多维表格主动拉取</span>
                 <el-tag type="warning" effect="plain">定时调度、过滤条件与字段映射</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="bitablePullDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.bitablePull.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；分页大小 {{ form.bitablePull.pageSize || 500 }}；强制同步：
+                  <el-switch
+                    v-model="form.bitablePull.forceSync"
+                    inline-prompt
+                    active-text="是"
+                    inactive-text="否"
+                    size="small"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">字段映射</div>
+                <div class="card-summary-item__value">
+                  {{ form.bitablePull.fieldMappings.length }} 条多维字段→接口字段映射规则
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">冲突策略</div>
+                <div class="card-summary-item__value">
+                  {{ form.bitablePull.conflictPolicy === 'overwrite' ? '覆盖（以多维表格数据为准）' : '跳过（SN 直连来源单不覆盖）' }}；SN 前缀过滤 {{ (form.bitablePull.skipNumberPrefixes || []).length }} 个
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 飞书多维表格主动拉取设置弹窗：调度/连接覆盖/冲突策略/字段映射收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="bitablePullDialogVisible"
+            title="飞书多维表格主动拉取设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.bitablePull" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -324,7 +413,11 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="bitablePullDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <!-- 多维表格主动拉取-字段映射设置弹窗：映射表内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
           <el-dialog
@@ -438,9 +531,47 @@
               <div class="sync-card-header">
                 <span>外部推送多维表格邮箱补全</span>
                 <el-tag type="warning" effect="plain">外部推送记录邮箱补全</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="externalSyncBitableDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.externalSyncBitable.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">工作方式</div>
+                <div class="card-summary-item__value">
+                  外部推送传入的 recordId 查询多维表格固定人员字段补全邮箱；连接覆盖点右上角「设置」维护
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 邮箱补全设置弹窗：连接与凭证覆盖收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="externalSyncBitableDialogVisible"
+            title="外部推送多维表格邮箱补全设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.externalSyncBitable" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -518,7 +649,11 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="externalSyncBitableDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
   </template>
 
   <template v-else-if="sourceGroup === 'remote'">
@@ -527,9 +662,57 @@
               <div class="sync-card-header">
                 <span>远端同步链接</span>
                 <el-tag type="warning" effect="plain">内网定时拉取公网工单的连接配置</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="remoteSyncDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.remoteSync.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；抓取超时 {{ form.remoteSync.timeoutSec || 60 }} 秒；每次拉取
+                  {{ form.remoteSync.limit || 50 }} 条
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">拉取 / 回写地址</div>
+                <div class="card-summary-item__value">
+                  {{ form.remoteSync.pullUrl ? '已配置' : '未配置' }} /
+                  {{ form.remoteSync.ackUrl ? '已配置' : '未配置' }}；消费者
+                  {{ form.remoteSync.consumer || '未配置' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">凭证绑定</div>
+                <div class="card-summary-item__value">
+                  {{ form.remoteSync.credentialBindingId ? '已绑定 API Key' : '未绑定' }}；包含已关闭：
+                  {{ form.remoteSync.includeClosed ? '是' : '否' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 远端同步设置弹窗：连接与凭证配置收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="remoteSyncDialogVisible"
+            title="远端同步链接设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form
               ref="remoteFormRef"
               :model="form.remoteSync"
@@ -629,7 +812,11 @@
                 ></el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="remoteSyncDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
   </template>
 
   <template v-else-if="sourceGroup === 'snow'">
@@ -638,9 +825,74 @@
               <div class="sync-card-header">
                 <span>ServiceNow 拉取</span>
                 <el-tag type="warning" effect="plain">Table API 只读拉取，增量按更新时间窗口</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="snowPullDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.snowPull.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；凭证绑定 {{ form.snowPull.credentialBindingId ? '已绑定' : '未绑定' }}；增量窗口
+                  {{ form.snowPull.windowMinutes || 30 }} 分钟
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">评论同步 / 对账 / 回写</div>
+                <div class="card-summary-item__value">
+                  评论同步：<el-switch
+                    v-model="form.snowPull.commentSync.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />
+                  对账：<el-switch
+                    v-model="form.snowPull.reconcile.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />
+                  回写多维表格：<el-switch
+                    v-model="form.snowPull.bitableWriteback.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">拉取表</div>
+                <div class="card-summary-item__value">
+                  {{ (form.snowPull.tables || []).map((table) => table.table).join('、') || '未配置' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- ServiceNow 拉取设置弹窗：连接/窗口/冲突策略/评论同步/对账/回写收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="snowPullDialogVisible"
+            title="ServiceNow 拉取设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.snowPull" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -1137,7 +1389,11 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="snowPullDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 
           <!-- SN 拉取-字段映射设置弹窗：映射表内容较多收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
           <el-dialog
@@ -1231,6 +1487,15 @@
 <script setup name="TicketSyncSourcePull">
   import { inject, ref } from 'vue';
 import BackendLogConfigCard from '../components/BackendLogConfigCard.vue';
+import HelpTip from '@/views/ticket/components/HelpTip.vue';
+
+  // === 配置卡片收敛（摘要卡 + 设置弹窗）：本页签弹窗可见性状态 ===
+  // 弹窗 destroy-on-close 惰性渲染，表单值仍存在共享 form 对象中，弹窗开关不丢值
+  const bitableCommonDialogVisible = ref(false); // 多维表格公共配置
+  const bitablePullDialogVisible = ref(false); // 飞书多维表格主动拉取
+  const externalSyncBitableDialogVisible = ref(false); // 外部推送邮箱补全
+  const remoteSyncDialogVisible = ref(false); // 远端同步链接
+  const snowPullDialogVisible = ref(false); // ServiceNow 拉取
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {

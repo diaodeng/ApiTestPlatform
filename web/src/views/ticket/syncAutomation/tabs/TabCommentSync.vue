@@ -9,9 +9,57 @@
               <div class="sync-card-header">
                 <span>工单评论同步</span>
                 <el-tag type="warning" effect="plain">默认关闭</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="messageSyncDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.messageSync.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；Webhook 入站：
+                  {{ form.messageSync.feishuEventEnabled ? '开' : '关' }}；长连接入站：
+                  {{ form.messageSync.feishuWsEnabled ? '开' : '关' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">机器人能力</div>
+                <div class="card-summary-item__value">
+                  卡片快捷操作：{{ form.messageSync.cardActionEnabled ? '开' : '关' }}；@机器人AI指令：
+                  {{ form.messageSync.aiCommandEnabled ? '开' : '关' }}；自由问答：
+                  {{ form.messageSync.aiFreeCommandEnabled ? '开' : '关' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">评论互通</div>
+                <div class="card-summary-item__value">
+                  飞书评论→工单：{{ form.messageSync.syncFeishuCommentToTicket ? '开' : '关' }}；飞书评论→多维：{{ form.messageSync.syncFeishuCommentToBitable ? '开' : '关' }}；系统评论→多维：{{ form.messageSync.syncTicketCommentToBitable ? '开' : '关' }}；系统评论→话题：{{ form.messageSync.syncTicketCommentToFeishuThread ? '开' : '关' }}；多维新增→话题：{{ form.messageSync.syncBitableNewStepToFeishuThread ? '开' : '关' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
 
+          <!-- 评论同步设置弹窗：入站/机器人/互通/对账参数收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="messageSyncDialogVisible"
+            title="工单评论同步设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-form :model="form.messageSync" label-width="170px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
@@ -169,6 +217,10 @@
                       :step="10"
                       style="width: 100%"
                     />
+                    <HelpTip :width="440">
+                      <p>长连接无法保证消息必达（断链、重启、队列满都可能漏消息），建议配合「飞书群消息对账兜底」定时任务按回看窗口定时拉取群历史消息自动补录。</p>
+                      <p>对账群必须同时在该页「允许群 chat_id」白名单内。</p>
+                    </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
@@ -183,13 +235,6 @@
                       style="width: 100%"
                     />
                   </el-form-item>
-                </el-col>
-                <el-col :span="24">
-                  <div class="mapping-desc">
-                    长连接无法保证消息必达（断链、重启、队列满都可能漏消息），建议配合
-                    「飞书群消息对账兜底」定时任务按上面的回看窗口定时拉取群历史消息自动补录；
-                    对账群必须同时在该页"允许群 chat_id"白名单内。
-                  </div>
                 </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item label="飞书评论写入工单">
@@ -267,11 +312,20 @@
                 </el-col>
               </el-row>
             </el-form>
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="messageSyncDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 </template>
 
 <script setup name="TicketSyncCommentSync">
-  import { inject } from 'vue';
+  import { inject, ref } from 'vue';
+import HelpTip from '@/views/ticket/components/HelpTip.vue';
+
+  // === 配置卡片收敛（摘要卡 + 设置弹窗）：本页签弹窗可见性状态 ===
+  // 弹窗 destroy-on-close 惰性渲染，表单值仍存在共享 form 对象中，弹窗开关不丢值
+  const messageSyncDialogVisible = ref(false); // 工单评论同步
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {

@@ -4,18 +4,15 @@
   - 模板内容从 index.vue 原样搬运，标识符经 inject 后按名解构，行为与拆分前一致
 -->
 <template>
-          <el-alert
-            title="统计结果不写入快照表。任务运行时按当前工单数据聚合；同一历史区间在工单后续状态变化后可能得到不同结果。"
-            type="warning"
-            show-icon
-            :closable="false"
-          />
-
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
                 <span>统计枚举配置</span>
                 <el-tag effect="plain">基础配置</el-tag>
+                <HelpTip :width="440">
+                  <p>统计结果不写入快照表：任务运行时按当前工单数据聚合；</p>
+                  <p>同一历史区间在工单后续状态变化后可能得到不同结果。</p>
+                </HelpTip>
                 <el-button
                   type="primary"
                   plain
@@ -522,6 +519,10 @@
               <div class="sync-card-header">
                 <span>话题统计指令默认数据源</span>
                 <el-tag effect="plain">独立保存</el-tag>
+                <HelpTip :width="440">
+                  <p>仅控制话题内 @机器人 统计指令的数据源兜底（用户未说环境时使用）；</p>
+                  <p>不影响 AI 分析等其他链路。清空并保存 = 不启用默认数据源兜底（恢复多数据源时提示指定）。</p>
+                </HelpTip>
                 <el-button
                   type="primary"
                   plain
@@ -534,13 +535,6 @@
                 </el-button>
               </div>
             </template>
-            <el-alert
-              title="仅控制话题内 @机器人 统计指令的数据源兜底（用户未说环境时使用）；不影响 AI 分析等其他链路。"
-              type="info"
-              show-icon
-              :closable="false"
-              class="mb16"
-            />
             <el-form label-width="140px">
               <el-form-item label="默认数据源">
                 <el-select
@@ -558,7 +552,6 @@
                     :value="item.code"
                   />
                 </el-select>
-                <div class="stats-command-tip">清空并保存 = 不启用默认数据源兜底（恢复多数据源时提示指定）</div>
               </el-form-item>
             </el-form>
           </el-card>
@@ -570,8 +563,43 @@
                 <el-button link type="primary" icon="Plus" @click="addCustomStatisticsProfile"
                   >新增方案</el-button
                 >
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="statisticsProfilesDialogVisible = true"
+                >
+                  设置
+                </el-button>
               </div>
             </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">方案数量</div>
+                <div class="card-summary-item__value">
+                  共 {{ form.customStatisticsProfiles.length }} 个方案，启用
+                  {{ form.customStatisticsProfiles.filter((profile) => profile.enabled).length }} 个
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">方案明细</div>
+                <div class="card-summary-item__value">
+                  {{ form.customStatisticsProfiles.map((profile) => profile.label || profile.profileCode).join('、') || '暂无方案，点击右上角「设置」新增' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- 统计方案设置弹窗：方案列表（编码/时间/范围/分组/通知）收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
+          <el-dialog
+            v-model="statisticsProfilesDialogVisible"
+            title="当前系统工单统计方案设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
             <el-card
               v-for="(profile, profileIndex) in form.customStatisticsProfiles"
               :key="profileIndex"
@@ -898,13 +926,22 @@
               v-if="!form.customStatisticsProfiles.length"
               description="暂无统计方案，请新增后保存配置"
             />
-          </el-card>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="statisticsProfilesDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
 </template>
 
 <script setup name="TicketSyncStatsClassify">
   import { inject, onMounted, ref } from 'vue';
   import { ElMessage } from 'element-plus';
   import { getStatsCommandConfig, saveStatsCommandConfig } from '@/api/unidata';
+  import HelpTip from '@/views/ticket/components/HelpTip.vue';
+
+  // === 配置卡片收敛（摘要卡 + 设置弹窗）：本页签弹窗可见性状态 ===
+  // 弹窗 destroy-on-close 惰性渲染，表单值仍存在共享 form 对象中，弹窗开关不丢值
+  const statisticsProfilesDialogVisible = ref(false); // 当前系统工单统计方案
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {

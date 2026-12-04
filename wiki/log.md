@@ -8,6 +8,16 @@ updated: 2026-12-04
 
 # 操作日志
 
+## [2026-12-04] REFACTOR | 工单同步配置页卡片全面收敛为摘要卡+设置弹窗、提示统一问号化
+
+- 背景：12-01 一期只收敛了含规则表/字段表的 6 张卡（①/①.5/①.6/②/⑧/统计枚举），其余 22 张参数卡仍整卡平铺，页面长、首屏渲染重；本次按用户要求把全部页签剩余卡片统一收敛，并把该模式沉淀为 AGENTS.md 硬性规则。
+- 改法（纯前端 6 个文件，form 数据结构与保存 payload 零改动）：五个页签共 22 张卡改为"摘要卡（card-summary-grid 摘要块 + card-setting-btn 设置按钮）+ destroy-on-close 设置弹窗"，弹窗表单整体从原卡片搬入，配置跟随页面底部「保存配置」语义不变（弹窗 footer 统一带"此处修改跟随保存配置一起生效"提示）。摘要块只展示启用开关/条数/Provider 等轻量只读信息，个别摘要内嵌小尺寸 el-switch（size=small）保持可用性。
+- 提示收敛：首屏大段 el-alert 与长 mapping-desc 说明改为 HelpTip 问号（`views/ticket/components/HelpTip.vue`），放在卡片标题或表单 label 后紧挨（vertical-align -2px 内联对齐，不换行）；涉及统计页顶部统计口径、连接解析预览继承顺序、级联提取候选来源、定时任务优先、对账全表口径、群成员同步说明、评论同步对账建议、图片识别 Provider 口径等 9 处；仅"保存方式说明"类重要口径保留 alert。
+- 坑与细节：① Playwright 定位 `.sync-config-card` 配 hasText 会命中父容器（15 个匹配），浏览器验证时须用 header 内首个 span 文本精确匹配卡片；② Vue 模板内 el-dialog 的 v-model 绑本地 ref（Tab 组件内自持），无需回填父组件 provide——弹窗只是渲染位置搬移，值全部存在共享 form 对象；③ remoteFormRef 等 template ref 在弹窗内仍随 inject 上下文工作，保存前校验链路未断。
+- 验证：`npm run build:prod` 通过（47s 无报错）；前后端本地起服务用 IAB 实机验证——panda 登录→工单同步配置页 6 页签遍历：⓪/⑥/ServiceNow/评论同步/通知任务/统计方案卡片摘要回显真实值、设置弹窗打开且回显完整（SN 弹窗 31 个表单项含对账/回写段）、问号 popover 内容正确；未点"保存配置"提交（避免写入测试环境配置），保存链路未改动属低风险。
+- 部署欠账：Web 重建 dist（本次已本地构建，未发布）。
+- 规则沉淀：AGENTS.md「工程实现边界」新增配置页摘要卡+设置弹窗与小问号提示规范；用户说明 ticket-sync-automation.md 收敛清单已扩展为全量卡片口径。
+
 ## [2026-12-04] FIX | CaseRunModel.ids 单值归一化（程序化调用裸数字炸 .in_() 根治）
 
 - 现象：程序化调用方（API Key 客户端/定时任务参数）POST /hrm/runner/test 传 `"ids": 1845586631248896` 裸数字，后台执行炸 `IN expression list, SELECT construct, or bound parameter object expected`。Web 页面操作从不触发（运行弹窗始终传数组且前置校验非空），故长期未暴露。

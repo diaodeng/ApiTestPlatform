@@ -194,15 +194,13 @@
               <div class="sync-card-header">
                 <span>指定工单手动自动化</span>
                 <el-tag effect="plain">按工单号补跑多维表格拉取或数据库快照自动化</el-tag>
+                <HelpTip :width="460">
+                  <p>可在关闭定时主动拉取时补跑指定工单。</p>
+                  <p>查询多维表格模式仅按工单号查询，忽略主动拉取开关、常规过滤条件和时间窗口；</p>
+                  <p>数据库快照模式不覆盖工单字段，只重新执行后处理自动化。</p>
+                </HelpTip>
               </div>
             </template>
-            <el-alert
-              title="指定工单手动自动化"
-              type="info"
-              :closable="false"
-              show-icon
-              description="可在关闭定时主动拉取时补跑指定工单。查询多维表格模式仅按工单号查询，忽略主动拉取开关、常规过滤条件和时间窗口；数据库快照模式不覆盖工单字段，只重新执行后处理自动化。"
-            />
             <el-form :model="manualAutomationForm" label-width="150px" style="margin-top: 16px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="10">
@@ -344,12 +342,12 @@
                   </el-form-item>
                 </el-col>
                 <el-col v-if="autoCategoryForm.strategy === 'external_mapping'" :span="24">
-                  <el-alert
-                    title="映射归类会根据工单已保存的原始外部字段与“系统字段”中的工单类型映射规则重新匹配；不会调用 AI。人工确认的工单类型默认不会被覆盖。"
-                    type="info"
-                    show-icon
-                    :closable="false"
-                  />
+                  <el-form-item label="映射归类说明">
+                    <HelpTip :width="460">
+                      <p>映射归类会根据工单已保存的原始外部字段与“系统字段”中的工单类型映射规则重新匹配；不会调用 AI。</p>
+                      <p>人工确认的工单类型默认不会被覆盖。</p>
+                    </HelpTip>
+                  </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
@@ -384,6 +382,7 @@
 
 <script setup name="TicketSyncOperations">
   import { inject } from 'vue';
+import HelpTip from '@/views/ticket/components/HelpTip.vue';
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {
