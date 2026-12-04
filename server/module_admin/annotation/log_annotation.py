@@ -176,14 +176,16 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
                 if request_from_swagger or request_from_redoc:
                     pass
                 else:
+                    # 账号登录端点的 form_data 有 username 属性；三方登录端点没有 form_data
+                    # （body 模型名不同），跳过登录日志记录不阻断登录响应
                     user = kwargs.get("form_data")
-                    user_name = user.username
-                    login_log["loginTime"] = oper_time
-                    login_log["userName"] = user_name
-                    login_log["status"] = str(status)
-                    login_log["msg"] = result_dict.get("msg")
+                    if user is not None and hasattr(user, "username"):
+                        login_log["loginTime"] = oper_time
+                        login_log["userName"] = user.username
+                        login_log["status"] = str(status)
+                        login_log["msg"] = result_dict.get("msg")
 
-                    await _record_login_log(LogininforModel(**login_log))
+                        await _record_login_log(LogininforModel(**login_log))
             else:
                 await _record_operation_log(
                     request=request,
