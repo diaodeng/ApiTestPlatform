@@ -516,6 +516,53 @@
             </template>
           </el-dialog>
 
+          <!-- 统计指令默认数据源：独立端点独立保存（sys_config 键 unidata.statsCommand），不跟随页面底部「保存配置」 -->
+          <el-card shadow="never" class="sync-config-card mt16">
+            <template #header>
+              <div class="sync-card-header">
+                <span>话题统计指令默认数据源</span>
+                <el-tag effect="plain">独立保存</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  :loading="statsCommandSaving"
+                  @click="handleSaveStatsCommandConfig"
+                >
+                  保存
+                </el-button>
+              </div>
+            </template>
+            <el-alert
+              title="仅控制话题内 @机器人 统计指令的数据源兜底（用户未说环境时使用）；不影响 AI 分析等其他链路。"
+              type="info"
+              show-icon
+              :closable="false"
+              class="mb16"
+            />
+            <el-form label-width="140px">
+              <el-form-item label="默认数据源">
+                <el-select
+                  v-model="statsCommandForm.defaultSource"
+                  clearable
+                  filterable
+                  placeholder="未配置时多数据源环境需在指令中指定"
+                  style="width: 320px"
+                  @visible-change="handleStatsDatasourceOptionsVisible"
+                >
+                  <el-option
+                    v-for="item in statsDatasourceOptions"
+                    :key="item.code"
+                    :label="`${item.name}（${item.code}）`"
+                    :value="item.code"
+                  />
+                </el-select>
+                <div class="stats-command-tip">清空并保存 = 不启用默认数据源兜底（恢复多数据源时提示指定）</div>
+              </el-form-item>
+            </el-form>
+          </el-card>
+
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
@@ -855,7 +902,9 @@
 </template>
 
 <script setup name="TicketSyncStatsClassify">
-  import { inject } from 'vue';
+  import { inject, onMounted, ref } from 'vue';
+  import { ElMessage } from 'element-plus';
+  import { getStatsCommandConfig, saveStatsCommandConfig } from '@/api/unidata';
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {
@@ -1044,4 +1093,48 @@
     logPullConfigLoaded,
     openLogPullDialog,
   } = inject('syncAutomationCtx');
+
+  // ===================== 统计指令默认数据源（独立端点独立保存，不混入页面主配置 payload） =====================
+  // 配置键 unidata.statsCommand（sys_config），作用域仅话题统计指令数据源兜底
+  const statsCommandForm = ref({ defaultSource: '' });
+  const statsCommandSaving = ref(false);
+  const statsCommandLoaded = ref(false);
+  const statsDatasourceOptions = ref([]);
+
+  // 读取配置与数据源选项（进入页签首次渲染时拉取；失败不打断页面主配置加载）
+  const loadStatsCommandConfig = async () => {
+    try {
+      const res = await getStatsCommandConfig();
+      statsCommandForm.value.defaultSource = String(res?.data?.defaultSource || '');
+      statsCommandLoaded.value = true;
+    } catch (error) {
+      // 读取失败静默：该配置是兜底增强项，不阻塞页签其余功能
+      console.warn('统计指令默认数据源配置读取失败', error);
+    }
+  };
+
+  // 数据源下拉首次展开时懒加载启用选项（与大数据查询页同源接口）
+  const handleStatsDatasourceOptionsVisible = async (visible) => {
+    if (!visible || statsDatasourceOptions.value.length) return;
+    try {
+      const { listDatasourceOptions } = await import('@/api/unidata');
+      const res = await listDatasourceOptions();
+      statsDatasourceOptions.value = res?.data || [];
+    } catch (error) {
+      console.warn('数据源选项加载失败', error);
+    }
+  };
+
+  // 独立保存：不经过父组件 handleSave 的整 dict 重建链路，避免收编遗漏清键风险
+  const handleSaveStatsCommandConfig = async () => {
+    statsCommandSaving.value = true;
+    try {
+      await saveStatsCommandConfig({ defaultSource: statsCommandForm.value.defaultSource || '' });
+      ElMessage.success('统计指令默认数据源已保存');
+    } finally {
+      statsCommandSaving.value = false;
+    }
+  };
+
+  onMounted(loadStatsCommandConfig);
 </script>

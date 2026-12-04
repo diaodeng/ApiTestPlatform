@@ -4594,6 +4594,15 @@ updated: 2026-12-04
 - 部署欠账：阿里云服务端重启（代码三处改动）+ 本地未提交；snippet/defaultSource/诊断配置三项纯配置即时生效无需重启。
 - 边界澄清：诊断配置字段字典对"场景 1（按工单券号统计）"非必需（券号提取靠工单描述、WHERE 字段模板已写死），价值在防幻觉与未来"按状态/类型过滤"类语义扩展；AI 仍不做白名单外目标选择与 SQL 结构改写（"= 改 IN"靠模板预置 IN 结构实现，AI 只填值）。
 
+## 2026-12-04 统计指令默认数据源 Web 可配置化（作用域拍板=仅会话统计指令链路）
+
+- 背景：`unidata.statsCommand.defaultSource` 此前只能维护库（无 UI）；用户问"是否可以 Web 配置、是否该控制所有 AI 分析"。两问都实证后拍板：可配置，但作用域**只控制会话消息执行链路**（飞书统计指令数据源五级解析第③级兜底）。
+- 不扩到 AI 分析的理由：①当前唯一消费方就是统计指令服务（代码实证）；②AI 分析数据源走诊断配置资源卡（按模块显式 db_key），全局默认会引入"模块没配卡静默落默认库"的隐式覆盖，违背"不用大范围兜底掩盖问题"；③域自治范式——键名 statsCommand 已声明作用域，AI 分析未来需要默认库应在诊断配置域加独立键。
+- 后端：`UnidataStatsCommandConfigService.save_config_async`（upsert sys_config 键；编码非空先走 `get_enabled_datasource` 校验与读取侧同口径，空串=清空兜底合法；config_type 'Y'——该列 varchar(1)，插入 'YJS' 报 1406 是本次第二坑）；`unidata_datasource_controller` 新增 GET/PUT `/unidata/datasources/stats-command-config`（Pydantic `UnidataStatsCommandConfigModel`，登录鉴权同源）。
+- 前端：TabStatsClassify.vue 新增「话题统计指令默认数据源」配置卡（数据源下拉懒加载 options 接口 + 清空说明）；**独立保存独立端点**——绝不混进 useSyncConfig.js 的保存 payload（该页签是整 dict 重建式，历史坑=漏收编键被默认值覆盖清空），卡片右上角「保存」按钮直调 PUT。
+- 测试坑两连：①同步 sessionmaker 会话不能 await `db.execute`——save_config_async 是异步接口专用，测试 fixture 换 create_async_engine + AsyncSession；②`Base.metadata.create_all` 把全库 DO 都建出来，SQLite 对复合主键自增表 DDL 编译炸（单跑顺序侥幸、组合运行必炸）——改为只 `SysConfig.__table__.create`。utf8_general_ci collation 注册沿用既有手法。
+- 验证：46 测试全绿（新增 4：插入/更新回环、清空兜底、停用源拒绝不落库、归一化链路 roundtrip）+ ruff 全净 + SFC compileScript 编译通过。
+- 部署欠账：服务端重启 + Web 重建 dist（与 6c768bc4 一起）；阿里云端 sys_config 已手工配过 `{"defaultSource": "prod"}`，UI 上线后读回即为当前值，无迁移动作。
 
 
 - 现象：阿里云 INC00002356902 / SCTASK000000668162 模块均含 POS，但当前处理人是兜底规则的 andrew.wong（id=None 纯邮箱人特征），POS 规则（userId=3=panda/jie.xiong@dmall.com，199 条已正确命中）未生效。

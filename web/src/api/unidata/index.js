@@ -133,3 +133,15 @@ export function removeDatasource(datasourceId) {
 export function testDatasourceConnection(data) {
   return request({ url: '/unidata/datasources/test-connection', method: 'post', data })
 }
+
+// ===================== 飞书统计指令配置 =====================
+
+// 统计指令配置：读取（默认数据源兜底；作用域仅会话统计指令链路）
+export function getStatsCommandConfig() {
+  return request({ url: '/unidata/datasources/stats-command-config', method: 'get' })
+}
+
+// 统计指令配置：保存（defaultSource 空串=清空兜底；编码须对应已启用数据源）
+export function saveStatsCommandConfig(data) {
+  return request({ url: '/unidata/datasources/stats-command-config', method: 'put', data })
+}

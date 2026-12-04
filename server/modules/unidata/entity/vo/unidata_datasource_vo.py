@@ -119,3 +119,15 @@ class UnidataDatasourceTestModel(UnidataDatasourceSaveModel):
     """
 
     datasource_id: str = Field(default="", max_length=32, description="已保存数据源主键；为空表示测试当前表单值")
+
+
+class UnidataStatsCommandConfigModel(BaseModel):
+    """飞书统计指令配置读写体（sys_config 键 unidata.statsCommand）。
+
+    作用域口径（2026-12-04 用户拍板）：只控制会话消息执行链路（飞书统计指令
+    数据源解析第③级兜底），不扩大到 AI 分析等其他链路。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    default_source: str = Field(default="", max_length=64, description="默认数据源编码；空串=不启用兜底")

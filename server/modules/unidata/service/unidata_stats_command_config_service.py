@@ -15,6 +15,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.entity.do.config_do import SysConfig
+from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from utils.log_util import logger
 
 
@@ -48,6 +49,44 @@ class UnidataStatsCommandConfigService:
     async def get_default_source_async(cls, db: AsyncSession) -> str:
         """默认数据源编码（空串=未配置）。"""
         return str((await cls.load_config_async(db)).get("defaultSource") or "").strip()
+
+    @classmethod
+    async def save_config_async(cls, db: AsyncSession, default_source: str, operator: str) -> None:
+        """保存统计指令配置（upsert sys_config 键，Web 配置入口专用）。
+
+        实现过程：编码归一化后校验必须对应已启用数据源（与读取侧
+        `_resolve_default_source_async` 校验同口径，防配置指向停用/不存在源）；
+        键存在则更新 config_value 与操作人，不存在则插入新行（config_type 'Y'）。
+        :param db: 异步会话
+        :param default_source: 默认数据源编码；空串表示清空兜底（合法）
+        :param operator: 操作人（sys_config.create_by/update_by 留痕）
+        :raises ValueError: 数据源编码非空但不存在或未启用
+        """
+        code = str(default_source or "").strip()
+        if code:
+            # 复用数据源服务校验（enabled + del_flag 口径一致）
+            await UnidataDatasourceService.get_enabled_datasource(db, code)
+        row = (
+            await db.execute(select(SysConfig).where(SysConfig.config_key == cls.CONFIG_KEY))
+        ).scalars().first()
+        value = json.dumps({"defaultSource": code}, ensure_ascii=False)
+        if row is None:
+            db.add(
+                SysConfig(
+                    config_key=cls.CONFIG_KEY,
+                    config_name="飞书统计指令配置",
+                    config_value=value,
+                    config_type="Y",
+                    create_by=operator,
+                    update_by=operator,
+                    remark="统计指令默认数据源兜底（显式语法>LLM语义>本键>唯一数据源）",
+                )
+            )
+        else:
+            row.config_value = value
+            row.update_by = operator
+        await db.commit()
+        logger.info(f"统计指令配置已保存: defaultSource={code!r}, operator={operator}")
 
     @classmethod
     def _merge_config(cls, raw_value: Any) -> dict[str, Any]:
