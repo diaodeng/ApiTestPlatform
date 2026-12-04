@@ -4582,7 +4582,19 @@ updated: 2026-12-04
 - 坑：①PyInstaller 打包后源码不以 .py 落盘，运行包内无法抽查源码文本，验证靠构建产物时间戳+运行日志；②远程部署脚本 Copy-Item 复制目录时把内容直接放进目标（不嵌套同名子目录），备份 storage 恢复时路径层级要想清楚；③PowerShell ConvertFrom-Json 遇 GBK 乱码中文值直接报错，读远端 JSON 用 findstr/裸输出更稳。
 - 部署：目标机 10.12.211.179 已完成热更新（备份 storage→替换目录→恢复 storage→schtasks 重启），agent 已连 test 环境状态[connected] 能力上报 version=1.2.2.0。
 
-## 2026-12-03 AI 补模块后重放工单人员规则（INC00002356902 竞态定案与根治）
+## 2026-12-04 飞书统计指令智能填充三件套（snippet 模板化 + 工单上下文注入 + 值级安全防线）
+
+- 背景：INC00002359181（HKVMS GV 差异日报）话题内统计指令"不智能"——12-04 三次意图均正确命中 snippet 但取消未执行。排查定案三缺口：①snippet 全硬编码无 `${变量}` 占位符，LLM 识别出日期/券号也无槽可填（7 条 pending variables_json 全 `{}`）；②意图提示词看不到工单内容，无法从工单描述提取 voucherNumber（提示词规则只允许"从用户原话"提取）；③阿里云诊断配置两表 0 条，表结构/字段注释知识为空。
+- snippet 模板化（纯配置，阿里云已执行并验证）：snippet 15/18 硬编码 vender_no/日期改 `${venderNo}/${startDate}/${endDate}`，snippet 23 单值改 `voucher_number IN (${voucherNumbers})`（单值放 IN 兼容老用法）；sys_config 新增 `unidata.statsCommand` = `{"defaultSource": "prod"}`（数据源五级解析第③级兜底，该键无 UI 入口只能维护库）。备份 `~/snippet_syconfig_backup_20261204.sql.gz`。
+- 工单上下文注入（代码）：统一意图层 user_prompt 新增【工单上下文】块（标题+商家/模块快照+描述截断 6000 字符，`_build_ticket_context_block` 工单缺失/空内容返回空串退化原口径）；系统提示词规则改为"变量值优先从用户原话提取；用户说按工单统计时从工单描述表格提取字段值（voucherNumber 列提取为逗号分隔列表、日期提取为 YYYYMMDD）"。
+- 值级安全防线（代码）：`unidata_sql_variables` 新增 `split_list_values/sanitize_scalar_value/normalize_list_value` 纯函数；统计执行层 `normalize_intent_variables` 按变量名关键词（numbers/ids/codes/list 等）分流——列表值拆分隔符→逐项白名单校验（数字/字母/下划线/短横线/点）→双引号拼接供 `IN (${变量})` 嵌入；标量值剥成对包裹引号（LLM 常见包装产物）后白名单校验。脏值整体置空串（apply_sql_variables 视为缺失→回帖提示），绝不嵌入、不转义兜底。
+- 关键坑（测试抓出真实缺陷）：注入串 `abc" OR "1` 被"先拆分再逐项校验"原子化成 abc/OR/1 三个干净项全部通过——引号在拆分剥引号步骤被吃掉。根因修复=结构字符守卫（引号/括号/分号/--/块注释）必须放在拆分之前对原始值整体拒绝；标量单值则先剥一对成对包裹引号再守卫（非成对引号剥不掉自然落入守卫拒绝）。
+- 诊断配置 prod→阿里云导入（纯配置）：prod `ai_diag_config_entry` 17 条（知识 6/资源 11，含 code_repo/playbook）+ `ai_diag_db_column_dict` 549 行（cpos_df 15 表含 voucher_opt_record 25 字段注释 + dmall_order 3 表）幂等导入（INSERT ON DUPLICATE KEY UPDATE，主键原样保留）；4 个 project_id 阿里云字典同 ID 零差异验证后才带 scope 过去；导出前敏感信息扫描（password/secret/内网 IP）为空才上传。
+- 验证：42 测试全绿（新增 7：split/sanitize/normalize_list/上下文块/变量归一化/意图提示词注入）+ 改动文件 ruff 全净（全库 165 错误均为未改动文件存量）。
+- 部署欠账：阿里云服务端重启（代码三处改动）+ 本地未提交；snippet/defaultSource/诊断配置三项纯配置即时生效无需重启。
+- 边界澄清：诊断配置字段字典对"场景 1（按工单券号统计）"非必需（券号提取靠工单描述、WHERE 字段模板已写死），价值在防幻觉与未来"按状态/类型过滤"类语义扩展；AI 仍不做白名单外目标选择与 SQL 结构改写（"= 改 IN"靠模板预置 IN 结构实现，AI 只填值）。
+
+
 
 - 现象：阿里云 INC00002356902 / SCTASK000000668162 模块均含 POS，但当前处理人是兜底规则的 andrew.wong（id=None 纯邮箱人特征），POS 规则（userId=3=panda/jie.xiong@dmall.com，199 条已正确命中）未生效。
 - 根因（时序竞态）：ticketAssignments 规则在同步入库时求值；SN 原始单不带模块（module_mapping.mappingMatched=false，条件里 module_name 空）→ POS 规则不命中 → 条件为空的兜底规则截走；AI 分类 1~1.5 分钟后补出模块但不重放规则；下一轮 SN 同步（INC 11:30 实锤重跑）SN 侧仍无模块，兜底人复写固化；再后续轮次 snapshotHash 未变化直接跳过（ticket_service_now_pull_service.py:943），规则永远没有第二次带模块求值的机会。

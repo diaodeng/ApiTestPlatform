@@ -420,6 +420,28 @@ async def test_logpull_intent_without_history_replies_hint(monkeypatch):
     assert any("还没有日志拉取记录" in item.get("content", "") for item in sent)
 
 
+def test_build_intent_user_prompt_injects_ticket_context():
+    """意图用户提示词：工单上下文块注入在候选清单之前；无内容工单不注入。"""
+    ticket = SimpleNamespace(
+        ticket_id=1001,
+        ticket_no="T1001",
+        title="HKVMS GV 差异",
+        description="voucherNumber\n30000500035727017921",
+        merchant_name="万宁",
+        module_name="优惠券",
+    )
+    prompt = TicketFeishuCommandService._build_intent_user_prompt([], "统计工单中的礼券使用记录", ticket)
+    assert "【工单上下文】" in prompt
+    assert "30000500035727017921" in prompt
+    assert "【统计目标候选】" in prompt
+    # 空工单 → 不注入上下文块
+    bare_prompt = TicketFeishuCommandService._build_intent_user_prompt(
+        [], "统计门店日活", SimpleNamespace(ticket_id=1, ticket_no="T1", title="", description="")
+    )
+    assert "【工单上下文】" not in bare_prompt
+    assert "【统计目标候选】" in bare_prompt
+
+
 def test_friendly_error_message_mapping():
     """异常映射友好文案：超时/Provider/配额/其他。"""
     assert "超时" in TicketFeishuCommandService.friendly_error_message(Exception("request timeout"))

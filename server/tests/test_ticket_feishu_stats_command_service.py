@@ -28,7 +28,13 @@ from modules.ticket.service.collaboration.ticket_feishu_stats_command_service im
     INTENT_CONFIDENCE_THRESHOLD,
     TicketFeishuStatsCommandService,
 )
-from modules.unidata.util.unidata_sql_variables import apply_sql_variables, extract_sql_variables
+from modules.unidata.util.unidata_sql_variables import (
+    apply_sql_variables,
+    extract_sql_variables,
+    normalize_list_value,
+    sanitize_scalar_value,
+    split_list_values,
+)
 
 # ======================================================================
 # 变量替换 util
@@ -50,6 +56,45 @@ def test_apply_sql_variables_replaces_and_reports_missing():
     # 值为 None 视为缺失
     sql2, missing2 = apply_sql_variables("WHERE a=${a}", {"a": None})
     assert sql2 == "WHERE a=${a}" and missing2 == ["a"]
+
+
+def test_split_list_values():
+    """列表值拆分：中英文分隔符/空白/换行拆项，去空去重保序。"""
+    assert split_list_values("30000500035727017921\n30000500035727024080, 30000500035727030241") == [
+        "30000500035727017921",
+        "30000500035727024080",
+        "30000500035727030241",
+    ]
+    assert split_list_values("a,b,,c") == ["a", "b", "c"]
+    # 含引号/括号/注释等结构字符 → 整体拒绝（拆分前守卫，防注入片段原子化绕过）
+    assert split_list_values('"a"; "b"') == []
+    assert split_list_values("1,2); -- x") == []
+    assert split_list_values("") == []
+    assert split_list_values(None) == []
+
+
+def test_sanitize_scalar_value():
+    """单值清洗：成对包裹引号剥离、去空白；含 SQL 结构字符返回空串。"""
+    assert sanitize_scalar_value(' "20261202" ') == "20261202"
+    assert sanitize_scalar_value("'20261201'") == "20261201"
+    assert sanitize_scalar_value("2026-12-02") == "2026-12-02"
+    assert sanitize_scalar_value('abc" OR "1') == ""
+    assert sanitize_scalar_value("a;b--") == ""
+    assert sanitize_scalar_value("") == ""
+    assert sanitize_scalar_value(None) == ""
+
+
+def test_normalize_list_value():
+    """IN 列表归一化：拆项校验后双引号拼接；脏项整体失败；超限整体失败。"""
+    assert normalize_list_value("30000500035727017921\n30000500035727024080") == (
+        '"30000500035727017921","30000500035727024080"'
+    )
+    # 含脏项（引号注入形态）→ 整体空串
+    assert normalize_list_value('123, abc" OR "1') == ""
+    # 超过 max_items → 整体空串
+    assert normalize_list_value("1,2,3", max_items=2) == ""
+    assert normalize_list_value("1,2", max_items=2) == '"1","2"'
+    assert normalize_list_value("") == ""
 
 
 # ======================================================================
@@ -74,6 +119,52 @@ def test_extract_source_code():
     assert svc._extract_source_code("统计 门店日活 数据源：big_query") == "big_query"
     assert svc._extract_source_code("统计 门店日活") == ""
     assert svc._extract_source_code("") == ""
+
+
+def test_build_ticket_context_block():
+    """工单上下文块：标题/快照/描述截断齐全；空工单与空内容返回空串。"""
+    svc = TicketFeishuStatsCommandService
+    ticket = SimpleNamespace(
+        ticket_id=1,
+        title="HKVMS GV 差异",
+        description="voucherNumber\n30000500035727017921",
+        merchant_name="万宁",
+        module_name="优惠券",
+    )
+    block = svc._build_ticket_context_block(ticket)
+    assert "工单标题：HKVMS GV 差异" in block
+    assert "商家=万宁" in block
+    assert "voucherNumber" in block
+    # 描述超长截断
+    long_ticket = SimpleNamespace(
+        ticket_id=1, title="t", description="x" * (svc.TICKET_CONTEXT_DESC_LIMIT + 100),
+        merchant_name="", module_name="",
+    )
+    long_block = svc._build_ticket_context_block(long_ticket)
+    assert "…（已截断）" in long_block
+    # 空工单/无标题无描述 → 空串
+    assert svc._build_ticket_context_block(None) == ""
+    assert svc._build_ticket_context_block(SimpleNamespace(ticket_id=1, title="", description="")) == ""
+
+
+def test_normalize_intent_variables():
+    """变量归一化：列表名按 IN 拼接、标量安全清洗、脏值/空值处理。"""
+    svc = TicketFeishuStatsCommandService
+    normalized = svc.normalize_intent_variables(
+        {
+            "voucherNumbers": "30000500035727017921\n30000500035727024080",
+            "startDate": '"20261201"',
+            "endDate": "20261202",
+            "empty": "",
+        }
+    )
+    assert normalized["voucherNumbers"] == '"30000500035727017921","30000500035727024080"'
+    assert normalized["startDate"] == "20261201"
+    assert normalized["endDate"] == "20261202"
+    assert normalized["empty"] == ""
+    # 脏值（注入形态）→ 空串（apply_sql_variables 视为已提供但嵌入空值前还有缺失提示链路）
+    dirty = svc.normalize_intent_variables({"voucherNumbers": '123, abc" OR "1'})
+    assert dirty["voucherNumbers"] == ""
 
 
 def test_build_intent_candidates():

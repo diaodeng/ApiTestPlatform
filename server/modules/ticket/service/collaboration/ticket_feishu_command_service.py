@@ -325,15 +325,30 @@ class TicketFeishuCommandService:
             "规则：\n"
             "- 只能在意图清单内选择；拿不准时 intent=chat 且 confidence 给低值；\n"
             "- confidence 低于 0.6 会被要求改说法，请诚实评估；\n"
-            "- 统计目标必须在候选清单内选择，变量值必须从用户原话提取，找不到输出空字符串，绝不猜测；\n"
+            "- 统计目标必须在候选清单内选择，变量值优先从用户原话提取；\n"
+            "- 用户说\"按工单统计/统计工单中的xxx\"且工单上下文可用时，从工单描述的"
+            "表格/文本中提取字段值作为变量值（如 voucherNumber 列提取为逗号分隔列表、"
+            "日期提取为 YYYYMMDD）；上下文里找不到时输出空字符串，绝不猜测编造；\n"
             "- statsTarget.source 只做语义到编码的映射（生产/线上→prod、测试→test 等，以候选数据源编码为准），"
             "用户没提环境/数据源时输出 null，绝不猜测；\n"
             '- "重新拉取日志继续分析"= intent=logpull 且 resume=true；只说拉日志未提分析 = resume=false。'
         )
 
     @classmethod
-    def _build_intent_user_prompt(cls, candidates: list[dict[str, Any]], instruction: str) -> str:
-        """统一意图识别用户提示词：统计目标候选清单 + 用户原话。"""
+    def _build_intent_user_prompt(
+        cls, candidates: list[dict[str, Any]], instruction: str, ticket: Any = None
+    ) -> str:
+        """
+        统一意图识别用户提示词：工单上下文 + 统计目标候选清单 + 用户原话。
+
+        工单上下文由统计指令服务构造（标题/快照/描述截断），供统计意图从
+        工单内容提取变量值（如 GV 差异日报里的 voucherNumber 列表）；工单
+        缺失或无内容时该块为空串，不影响原有候选+原话结构。
+        """
+        from modules.ticket.service.collaboration.ticket_feishu_stats_command_service import (
+            TicketFeishuStatsCommandService,
+        )
+
         candidate_lines = []
         for item in candidates[:INTENT_CANDIDATE_LIMIT]:
             if item.get("type") == "profile":
@@ -345,7 +360,9 @@ class TicketFeishuCommandService:
                     f"备注={str(item.get('remark') or '')[:80]} 变量={variable_text}"
                 )
         candidate_text = "\n".join(candidate_lines) if candidate_lines else "（无候选）"
-        return f"【统计目标候选】\n{candidate_text}\n\n【用户的话】\n{instruction}"
+        ticket_context = TicketFeishuStatsCommandService._build_ticket_context_block(ticket)
+        context_part = f"{ticket_context}\n\n" if ticket_context else ""
+        return f"{context_part}【统计目标候选】\n{candidate_text}\n\n【用户的话】\n{instruction}"
 
     @classmethod
     async def _resolve_unified_intent_async(
@@ -390,7 +407,7 @@ class TicketFeishuCommandService:
             raw_text, _token_usage = await TicketLightAiService._call_model_api_async(
                 provider=provider,
                 system_prompt=cls._build_intent_system_prompt(),
-                user_prompt=cls._build_intent_user_prompt(candidates, instruction),
+                user_prompt=cls._build_intent_user_prompt(candidates, instruction, ticket),
                 temperature=0.0,
                 timeout_sec=timeout_sec,
                 model_name=model_name or None,

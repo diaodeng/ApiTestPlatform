@@ -40,7 +40,12 @@ from modules.unidata.dao.unidata_snippet_dao import UnidataSnippetDao
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.service.unidata_stats_command_config_service import UnidataStatsCommandConfigService
 from modules.unidata.util.unidata_dialect_util import is_gateway_request_type
-from modules.unidata.util.unidata_sql_variables import apply_sql_variables, extract_sql_variables
+from modules.unidata.util.unidata_sql_variables import (
+    apply_sql_variables,
+    extract_sql_variables,
+    normalize_list_value,
+    sanitize_scalar_value,
+)
 from utils.log_util import logger
 
 # 意图识别候选/结果上限：片段过多时截断防提示词过长
@@ -353,6 +358,75 @@ class TicketFeishuStatsCommandService:
         """意图识别用户提示词：候选清单 + 用户原话。"""
         return f"候选统计目标：\n{json.dumps(candidates, ensure_ascii=False)}\n\n用户请求：{instruction}"
 
+    # 工单上下文注入提示词的描述截断长度（GV 差异日报等邮件工单可达数万字符，
+    # 截断保底防止轻量 AI 提示词超长；表格头部列名在前部，截断通常不伤提取）
+    TICKET_CONTEXT_DESC_LIMIT = 6000
+
+    @classmethod
+    def _build_ticket_context_block(cls, ticket: Any) -> str:
+        """
+        构造工单上下文块（注入统一意图层提示词，供变量从工单内容提取）。
+
+        实现过程：标题 + 描述截断 + 商家/模块/门店快照；工单实体缺失或描述
+        为空时返回空串（意图提示词退化为仅用户原话口径，不影响原链路）。
+        :param ticket: 工单 ORM 实体（可空）
+        :return: 上下文 Markdown 文本；无可用内容返回空串
+        """
+        if ticket is None:
+            return ""
+        title = str(getattr(ticket, "title", "") or "").strip()
+        description = str(getattr(ticket, "description", "") or "").strip()
+        merchant = str(getattr(ticket, "merchant_name", "") or "").strip()
+        module_name = str(getattr(ticket, "module_name", "") or "").strip()
+        if not title and not description:
+            return ""
+        lines = ["【工单上下文】（用户说\"按工单统计/工单中的xxx\"时，从以下内容提取变量值）"]
+        if title:
+            lines.append(f"工单标题：{title}")
+        meta_parts = []
+        if merchant:
+            meta_parts.append(f"商家={merchant}")
+        if module_name:
+            meta_parts.append(f"模块={module_name}")
+        if meta_parts:
+            lines.append("工单快照：" + "、".join(meta_parts))
+        if description:
+            if len(description) > cls.TICKET_CONTEXT_DESC_LIMIT:
+                description = description[: cls.TICKET_CONTEXT_DESC_LIMIT] + "…（已截断）"
+            lines.append(f"工单描述：\n{description}")
+        return "\n".join(lines)
+
+    # IN 列表变量的命名特征：变量名含这些关键词时按列表值归一化（拆分隔符+逐项校验+引号包裹）
+    LIST_VARIABLE_NAME_KEYWORDS = ("numbers", "number_list", "ids", "codes", "list", "numberslist")
+
+    @classmethod
+    def normalize_intent_variables(cls, variables: dict[str, Any]) -> dict[str, str]:
+        """
+        归一化意图层提取的变量值（值级安全防线，模板结构不改动）。
+
+        实现过程：
+        1. 标量值：剥引号/去空白，含 SQL 结构字符（引号/括号/分号等）时置空串
+           （apply_sql_variables 将其视为缺失并回帖提示，不嵌入脏值）；
+        2. 列表值（变量名命中 LIST_VARIABLE_NAME_KEYWORDS 或值本身含分隔符）：
+           拆项→逐项安全校验→`"a","b"` 双引号拼接，供 `IN (${变量})` 直接嵌入；
+           任一项不安全整体置空串回帖提示；
+        3. 空串值保留（apply_sql_variables 口径：None/缺失算 missing，空串原样
+           嵌入——这里空串仅在原值就为空时出现，语义为"LLM 没提取到"）。
+        :param variables: 意图层 variables dict（值可能来自工单描述，含分隔符/引号/噪音）
+        :return: 归一化后的变量 dict（值均为字符串）
+        """
+        normalized: dict[str, str] = {}
+        for name, value in (variables or {}).items():
+            key = str(name or "").strip()
+            if not key:
+                continue
+            is_list_var = any(keyword in key.lower() for keyword in cls.LIST_VARIABLE_NAME_KEYWORDS)
+            if is_list_var:
+                normalized[key] = normalize_list_value(value)
+            else:
+                normalized[key] = sanitize_scalar_value(value)
+        return normalized
+
     @classmethod
     def _parse_intent_json(cls, raw_text: str) -> dict[str, Any] | None:
         """解析意图 JSON（兼容 ```json 包裹），非法返回 None。"""
@@ -431,7 +505,8 @@ class TicketFeishuStatsCommandService:
             await cls._reply_text_async(sync_config, message_id, f"⚠️ SQL 片段不存在：{snippet_id}")
             return {"skipped": "snippet_missing"}
 
-        variables = intent.get("variables") if isinstance(intent.get("variables"), dict) else {}
+        raw_variables = intent.get("variables") if isinstance(intent.get("variables"), dict) else {}
+        variables = cls.normalize_intent_variables(raw_variables)
         sql_text, missing = apply_sql_variables(getattr(snippet, "sql_text", "") or "", variables)
         if missing:
             await cls._reply_text_async(
