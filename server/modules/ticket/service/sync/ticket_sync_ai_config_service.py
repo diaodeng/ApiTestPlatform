@@ -103,6 +103,15 @@ class TicketSyncAiConfigService:
             "maxImageBytes": 5242880,
             "allowedMimeTypes": ["image/png", "image/jpeg", "image/webp", "image/gif"],
         },
+        # 工单建议回复（相似案例消费端）：基于已验证案例由 AI 生成回复草稿，
+        # 前端弹窗展示可编辑文本，人工审核后手动插入回复编辑器发送，全程无自动发送。
+        "suggestedReplyConfig": {
+            "enabled": False,
+            "providerCode": "",
+            "modelName": "",
+            "promptCode": "ticket_suggested_reply_default",
+            "timeoutSec": DEFAULT_TIMEOUT_SEC,
+        },
     }
     BOOLEAN_FIELDS = {
         "enabled",

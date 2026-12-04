@@ -17,6 +17,8 @@ from modules.ticket.entity.vo.ticket_read_vo import (
     TicketMessagesPageQueryModel,
     TicketSimilarQueryModel,
     TicketSnapshotsPageQueryModel,
+    TicketSuggestedReplyModel,
+    TicketSuggestedReplyReferenceModel,
 )
 from modules.ticket.entity.vo.ticket_vo import (
     TicketAssignModel,
@@ -35,6 +37,7 @@ from modules.ticket.entity.vo.ticket_vo import (
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.ai.ticket_similar_result_cache_service import TicketSimilarResultCacheService
 from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimilarityCaseService
+from modules.ticket.service.ai.ticket_suggested_reply_service import TicketSuggestedReplyService
 from modules.ticket.service.attachment.ticket_attachment_url_service import TicketAttachmentUrlService
 from modules.ticket.service.attachment.ticket_comment_media_url_service import TicketCommentMediaUrlService
 from modules.ticket.service.collaboration.ticket_comment_file_service import TicketCommentFileService
@@ -439,6 +442,44 @@ async def update_ticket_similarity_case_status(
         )
     except Exception as exc:
         await query_db.rollback()
+        logger.exception(exc)
+        return ResponseUtil.error(msg=str(exc))
+
+
+@ticketCrudController.post(
+    "/{ticket_id:int}/suggested-reply", dependencies=[Depends(CheckUserInterfaceAuth("ticket:similarity:case"))]
+)
+async def generate_ticket_suggested_reply(
+    request: Request,
+    ticket_id: int,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    基于已验证案例生成建议回复草稿。
+
+    权限沿用 ticket:similarity:case（建议回复是相似案例能力的消费端）。
+    服务层返回 success=False 时按业务错误 400 返回 errorCode/errorMessage；
+    全程无自动发送，前端弹窗展示后人工审核插入回复编辑器。
+    """
+    try:
+        operator_name = current_user.user.user_name if current_user and current_user.user else "system"
+        result = await TicketSuggestedReplyService.generate_reply_async(query_db, ticket_id, operator_name)
+        if not result.get("success"):
+            return ResponseUtil.failure(
+                msg=str(result.get("errorMessage") or "生成失败"), data={"errorCode": result.get("errorCode")}
+            )
+        data = TicketSuggestedReplyModel(
+            success=True,
+            reply_text=str(result.get("replyText") or ""),
+            references=[TicketSuggestedReplyReferenceModel(**ref) for ref in result.get("references") or []],
+            provider_code=str(result.get("providerCode") or ""),
+            model_name=str(result.get("modelName") or ""),
+            token_usage=result.get("tokenUsage") or {},
+        )
+        # by_alias 输出 camelCase 键，统一走 Pydantic 模型校验与序列化边界
+        return ResponseUtil.success(msg="生成成功", data=data.model_dump(by_alias=True))
+    except Exception as exc:
         logger.exception(exc)
         return ResponseUtil.error(msg=str(exc))
 

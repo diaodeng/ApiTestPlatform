@@ -119,6 +119,35 @@ class TicketSimilarResponseModel(BaseModel):
     case_tickets: list[TicketSimilarItemModel] = Field(default_factory=list)
 
 
+class TicketSuggestedReplyReferenceModel(BaseModel):
+    """建议回复引用来源条目（相似已验证案例投影）。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    ticket_id: str = ""
+    ticket_no: str = ""
+    title: str = ""
+    score: float | None = None
+    case_status: str = "verified"
+    root_cause_summary: str = ""
+    solution_summary: str = ""
+
+
+class TicketSuggestedReplyModel(BaseModel):
+    """建议回复生成响应 data 模型（回复文本 + 引用来源 + 生成元信息）。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    success: bool = True
+    error_code: str = ""
+    error_message: str = ""
+    reply_text: str = ""
+    references: list[TicketSuggestedReplyReferenceModel] = Field(default_factory=list)
+    provider_code: str = ""
+    model_name: str = ""
+    token_usage: dict[str, Any] = Field(default_factory=dict)
+
+
 class TicketMessagePageItemModel(BaseModel):
     """按需消息返回模型，主键统一序列化为字符串。"""
 

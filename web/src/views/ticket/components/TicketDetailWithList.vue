@@ -6,10 +6,12 @@
   import TicketDetailCommentsTab from './detail-tabs/TicketDetailCommentsTab.vue';
   import TicketDetailHistoryTab from './detail-tabs/TicketDetailHistoryTab.vue';
   import TicketDescriptionBlock from './detail-shared/TicketDescriptionBlock.vue';
+  import SuggestedReplyDialog from './detail-shared/SuggestedReplyDialog.vue';
   import {
     addTicketAiAnalysis,
     bindTicketIssue,
     createAndBindTicketIssue,
+    generateTicketSuggestedReply,
     getTicketSimilarTickets,
     getTicketSummary,
     getTicketLogPullProjectVendorMap,
@@ -551,6 +553,77 @@
 
   // 案例状态变更请求进行中状态
   const caseActionLoading = ref(false);
+
+  // ------- 建议回复（AI 生成草稿 → 弹窗编辑 → 插入回复编辑器人工发送） -------
+  // 建议回复弹窗显示状态
+  const suggestedReplyVisible = ref(false);
+  // 生成请求进行中状态（面板按钮与弹窗内重新生成共用）
+  const suggestedReplyLoading = ref(false);
+  // 弹窗内的回复草稿文本（可编辑，插入时取当前值）
+  const suggestedReplyText = ref('');
+  // 引用来源列表（相似已验证案例投影）
+  const suggestedReplyReferences = ref([]);
+  // 生成模型名称（展示用元信息）
+  const suggestedReplyModelName = ref('');
+  // 弹窗内错误提示（CASE_NOT_VERIFIED / 未启用 / Provider 未配置等业务错误）
+  const suggestedReplyError = ref('');
+  // 待插入回复编辑器的文本；CommentsTab watch 到非空值后注入并 emit inserted 清空
+  const pendingCommentInsertText = ref('');
+
+  /**
+   * 生成建议回复草稿：调后端接口（基于已验证案例），成功后弹出编辑弹窗。
+   * 由相似面板"生成建议回复"按钮触发，也可从弹窗"重新生成"复用。
+   * @returns {Promise<void>}
+   */
+  async function handleGenerateSuggestedReply() {
+    if (!currentTicketId.value || suggestedReplyLoading.value) {
+      return;
+    }
+    suggestedReplyLoading.value = true;
+    suggestedReplyError.value = '';
+    try {
+      const response = await generateTicketSuggestedReply(currentTicketId.value);
+      const payload = response?.data || {};
+      if (payload.success === false) {
+        suggestedReplyError.value = payload.errorMessage || '生成失败，请稍后重试';
+        suggestedReplyVisible.value = true;
+        return;
+      }
+      suggestedReplyText.value = String(payload.replyText || '');
+      suggestedReplyReferences.value = Array.isArray(payload.references) ? payload.references : [];
+      suggestedReplyModelName.value = String(payload.modelName || '');
+      suggestedReplyVisible.value = true;
+    } catch (error) {
+      // 兼容两种失败形态：后端 400 业务错误（msg 携带提示）与网络异常
+      suggestedReplyError.value = error?.msg || error?.message || '生成失败，请检查建议回复配置';
+      suggestedReplyVisible.value = true;
+    } finally {
+      suggestedReplyLoading.value = false;
+    }
+  }
+
+  /**
+   * 弹窗确认插入：切换到评论 tab 并记录待插入文本，由 CommentsTab 注入编辑器。
+   * 插入后不自动发送，人工在编辑器中审核修改后再点发送。
+   * @param {string} text 弹窗中（可能已编辑的）回复文本
+   * @returns {void}
+   */
+  function handleInsertSuggestedReply(text) {
+    const insertText = String(text || '').trim();
+    if (!insertText) {
+      return;
+    }
+    pendingCommentInsertText.value = insertText;
+    detailMainTab.value = 'comments';
+  }
+
+  /**
+   * CommentsTab 完成编辑器注入后回调，清空待插入文本避免重复插入。
+   * @returns {void}
+   */
+  function handleCommentInsertDone() {
+    pendingCommentInsertText.value = '';
+  }
 
   // 案例状态对应的确认文案；verified 需要说明确认知情，rejected 需要填写驳回原因
   const CASE_ACTION_CONFIRM = {
@@ -1780,6 +1853,7 @@
               :similar-status="similarStatus"
               :similarity-case="detail.similarityCase || null"
               :case-action-loading="caseActionLoading"
+              :generate-reply-loading="suggestedReplyLoading"
               @run-ai="openAiAnalysisDialog"
               @refresh-ai="refreshAiAnalysisData"
               @open-ai-history="openAiTaskHistory"
@@ -1787,6 +1861,7 @@
               @open-project-vendor-map="openProjectVendorMapDialog"
               @changed="refreshDetailAndNotify"
               @case-action="handleCaseAction"
+              @generate-reply="handleGenerateSuggestedReply"
             />
           </el-tab-pane>
 
@@ -1814,7 +1889,9 @@
             <TicketDetailCommentsTab
               :ticket-id="currentTicketId"
               :active="detailMainTab === 'comments'"
+              :insert-text="pendingCommentInsertText"
               @changed="refreshDetailAndNotify"
+              @inserted="handleCommentInsertDone"
             />
           </el-tab-pane>
 
@@ -2658,6 +2735,18 @@
     v-model="issueDrawerOpen"
     v-model:issue-id="currentIssueId"
     @changed="handleIssueDrawerChanged"
+  />
+
+  <!-- 建议回复弹窗：AI 生成草稿后可编辑，确认后插入评论编辑器人工发送 -->
+  <SuggestedReplyDialog
+    v-model="suggestedReplyVisible"
+    v-model:reply-text="suggestedReplyText"
+    :loading="suggestedReplyLoading"
+    :references="suggestedReplyReferences"
+    :model-name="suggestedReplyModelName"
+    :error-message="suggestedReplyError"
+    @insert="handleInsertSuggestedReply"
+    @regenerate="handleGenerateSuggestedReply"
   />
 </template>
 

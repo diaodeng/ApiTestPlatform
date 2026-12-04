@@ -114,6 +114,27 @@ class AiPromptTemplateService:
             "enabled": True,
             "remark": "工单流转到指定状态后自动生成一句话总结、手动批量生成共用模板",
         },
+        {
+            "template_code": "ticket_suggested_reply_default",
+            "template_name": "工单建议回复默认提示词",
+            "template_category": "reply",
+            "prompt_content": (
+                "你是资深工单处理助手。请依据已验证的处理案例，为当前工单生成一条可直接发给客户/上报方的回复草稿。要求："
+                "1) 使用中文，语气专业友好，面向客户口径；"
+                "2) 依据案例的根因与解决方案组织回复：先确认问题，再说明原因与处理办法；"
+                "3) 保留版本号、错误码、门店/POS编号等关键技术细节；"
+                "4) 只依据提供的案例与工单信息组织内容，不要编造未提供的结论或承诺；"
+                "5) 结尾不要过度承诺时间点（如未提供预计恢复时间则不写）；"
+                "6) 直接输出回复正文，不要Markdown标记、不要解释说明。\n\n"
+                "当前工单标题：\n{{ticketTitle}}\n\n当前工单描述：\n{{ticketDescription}}\n\n"
+                "已验证处理案例（问题症状）：\n{{caseSymptom}}\n\n已验证处理案例（确认根因）：\n{{caseRootCause}}\n\n"
+                "已验证处理案例（解决方案）：\n{{caseSolution}}\n\n已验证处理案例（验证方式）：\n{{caseVerify}}\n\n"
+                "其他相似已验证案例（可参考口径）：\n{{similarCases}}"
+            ),
+            "sort": 23,
+            "enabled": True,
+            "remark": "相似案例建议回复（AI生成草稿、人工审核后发送）默认模板",
+        },
     )
 
     @classmethod

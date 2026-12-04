@@ -649,7 +649,27 @@
     if (editor.value) editor.value.commands.focus();
   }
 
-  defineExpose({ serialize, clear, removeImages, focus });
+  /**
+   * 在光标位置插入纯文本（按换行拆分为多个段落，供建议回复草稿注入）。
+   * 编辑器未初始化时静默忽略；插入后刷新序列化状态。
+   * @param {string} text 待插入的纯文本（可含换行）
+   * @returns {void}
+   */
+  function insertTextAtCursor(text) {
+    if (!editor.value) return;
+    const content = String(text || '').replace(/\r\n/g, '\n').trim();
+    if (!content) return;
+    const paragraphs = content
+      .split('\n')
+      .map((line) => line.trim())
+      .filter((line) => line.length > 0)
+      .map((line) => ({ type: 'paragraph', content: [{ type: 'text', text: line }] }));
+    if (!paragraphs.length) return;
+    editor.value.chain().focus().insertContent(paragraphs).run();
+    emitState();
+  }
+
+  defineExpose({ serialize, clear, removeImages, focus, insertTextAtCursor });
 </script>
 
 <style scoped>

@@ -81,6 +81,8 @@ updated: 2026-11-09
 - [ServiceNow 工单拉取（snowPull）完整设计](features/ticket-snow-pull-design.md)
 - [工单→人员映射（ticketAssignments）设计](features/ticket-assignment-rules.md)
 - [工单字段归属规则（ticketFieldRules）设计](features/ticket-field-rules.md)
+- [工单处理演进方向分析（多源接入/知识沉淀/复盘机制）](features/ticket-process-evolution-analysis.md)
+- [工单建议回复（已验证案例→AI草稿→人工审核发送）](features/ticket-suggested-reply.md)
 
 ## 流程
 

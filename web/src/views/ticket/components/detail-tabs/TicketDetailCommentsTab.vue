@@ -1,5 +1,5 @@
 <script setup name="TicketDetailCommentsTab">
-  import { ref, watch } from 'vue';
+  import { nextTick, ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
   import { Document } from '@element-plus/icons-vue';
   import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
@@ -19,9 +19,14 @@
       type: Boolean,
       default: false,
     },
+    // 待插入编辑器的文本（建议回复草稿）；父级持有，注入完成后 emit inserted 清空
+    insertText: {
+      type: String,
+      default: '',
+    },
   });
 
-  const emit = defineEmits(['changed']);
+  const emit = defineEmits(['changed', 'inserted']);
   const { proxy } = getCurrentInstance();
 
   const commentLoading = ref(false);
@@ -555,6 +560,30 @@
       }
     },
     { immediate: true }
+  );
+
+  /**
+   * 建议回复插入：父级（详情弹窗）从相似面板生成草稿后切到本 tab，
+   * insertText 非空即注入编辑器（追加在现有内容之后，不覆盖），完成后回传 inserted。
+   * active 由 false 转 true 时编辑器可能尚未挂载，用 nextTick 等待 DOM 更新后再注入。
+   */
+  watch(
+    () => props.insertText,
+    (text) => {
+      const insertContent = String(text || '').trim();
+      if (!insertContent) return;
+      nextTick(() => {
+        if (editorRef.value?.insertTextAtCursor) {
+          editorRef.value.insertTextAtCursor(insertContent);
+          editorRef.value?.focus?.();
+          emit('inserted');
+        } else {
+          // 编辑器未就绪（极少见）：提示人工粘贴，同时清空父级待插入文本防悬挂
+          proxy.$modal.msgWarning('回复编辑器尚未就绪，请手动复制建议回复内容');
+          emit('inserted');
+        }
+      });
+    }
   );
 </script>
 

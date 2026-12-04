@@ -131,6 +131,14 @@ export function updateTicketSimilarityCaseStatus(ticketId, data) {
   });
 }
 
+// 生成建议回复草稿（基于已验证案例，AI 生成后人工审核插入回复编辑器）
+export function generateTicketSuggestedReply(ticketId) {
+  return request({
+    url: `/ticket/${ticketId}/suggested-reply`,
+    method: 'post',
+  });
+}
+
 // 查询工单编辑回填数据（轻量：仅编辑表单字段，主键为字符串，不含消息/快照/相似工单）
 export function getTicketEditDetail(ticketId) {
   return request({

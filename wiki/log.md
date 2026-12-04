@@ -8,6 +8,16 @@ updated: 2026-12-04
 
 # 操作日志
 
+## [2026-12-04] FEAT | 工单建议回复（已验证案例 → AI 草稿 → 人工审核插入回复编辑器）
+
+- 背景：工单处理演进分析（ticket-process-evolution-analysis.md 方向 A2）定案——相似检索与案例生命周期均已上线，唯一缺口是"基于已验证案例生成建议回复"。用户拍板先做本功能；入口选相似面板方案（案例数据在面板内，上下文自然），全程无自动发送（自动应答是远期 A3，需引用准确率数据）。
+- 实现（后端四件）：①新子服务 ticket_suggested_reply_service（按 AGENTS.md 子服务拆分规范）：校验案例 verified → 配置段 suggestedReplyConfig（Provider 留空回退 aiClassification→translateConfig，与 aiStatsIntent 同口径）→ 复用 TicketSimilarityQueryService 召回参考案例（只取 verified 前 3 条、排除自身、主键字符串化、召回失败仅告警跳过）→ 复用 TicketLightAiService._call_model_api_async（temperature 0.3）+ 审计全闭环（task_type=ticket_suggested_reply，skipped/failed/success 均落 ai_task_execution）；②SECTION_DEFAULTS 追加 suggestedReplyConfig（默认关）；③DEFAULT_PROMPT_TEMPLATES 追加 ticket_suggested_reply_default（category=reply，AUTO_SEED 幂等导入免 SQL）；④POST /ticket/{id}/suggested-reply 权限沿用 ticket:similarity:case（相似案例消费端，不新增权限点免菜单 SQL），响应 VO TicketSuggestedReplyModel（to_camel+主键字符串化）。
+- 实现（前端六件）：ticket.js API 封装；TicketSimilarPanel 案例卡片加"生成建议回复"按钮（仅 verified 可见）；新建 SuggestedReplyDialog（可编辑 textarea + 引用来源 + 重新生成/插入）；TicketDetailWithList 编排（handleGenerateSuggestedReply/handleInsertSuggestedReply/pendingCommentInsertText + 切 comments tab）；TicketDetailCommentsTab 新 prop insertText + nextTick watch 注入 + emit inserted；CommentRichEditor 新 expose insertTextAtCursor（按换行拆段落 insertContent）。
+- 关键取舍：无结果缓存（重复生成不同措辞属预期）；不改评论链路 source_type（保持 local，草稿只是编辑器来源）；不做前端配置卡（一期依赖回退链即可用）；同步版服务方法不提供（相似查询链只有异步版且无同步消费方，禁止无调用方 shim）。
+- 坑与教训：①AiProviderDao 在 module_admin/dao 不在 modules/ticket/dao（import 路径先 grep 再写）；②_resolve_error_code 只识别 httpx 异常类型名，测试用 TimeoutError 判不出 AI_TIMEOUT，须抛 httpx.ReadTimeout；③相似查询服务只有异步版 search_similar_tickets_by_ticket_async（探索结论勿凭记忆补"同步版"）。
+- 验证：test_ticket_suggested_reply.py 7 passed（案例缺失/非 verified 拒绝、开关关闭、Provider 缺失写 skipped 审计、成功结构/只取 verified/审计闭环、参考上限 3 排除自身、超时写 failed 审计）+ ruff 清零 + npm run build:prod 通过。
+- 部署欠账：服务端重启 + dist 重建；提示词种子随 AUTO_SEED 自动导入；无建表无菜单 SQL。使用前需开启 suggestedReplyConfig.enabled。
+
 ## [2026-12-04] FEAT | SN 同步变更回写多维表格（bitableWriteback）+ POS toast 换行补漏
 
 - 背景与需求溯源：用户提出 SN 同步时反向同步飞书多维表格——表格没有该单则新增记录，有则按状态/人员变更更新对应记录；要求可设置目标表、查询条件、更新字段及与内部字段的对应关系。分析阶段确认现有能力覆盖 70%：records/search+filter 查询、单条读、PUT 更新封装、条件表达式引擎、延后后处理挂点全部现成，缺 POST 新增封装与编排层。用户拍板四点：人员字段写 open_id、失败仅告警不重试、触发范围=全部同步变更单、查询方式=自定义字段反查（查到改/查不到建，工单已存记录 ID 仅作免查表优化）。

@@ -61,9 +61,14 @@
       type: Boolean,
       default: false,
     },
+    // 建议回复生成请求进行中状态，用于按钮 loading
+    generateReplyLoading: {
+      type: Boolean,
+      default: false,
+    },
   });
 
-  const emit = defineEmits(['bind-issue', 'case-action']);
+  const emit = defineEmits(['bind-issue', 'case-action', 'generate-reply']);
   const router = useRouter();
 
   /**
@@ -180,6 +185,14 @@
   function emitCaseAction(status) {
     emit('case-action', status);
   }
+
+  /**
+   * 向父组件透传"生成建议回复"事件（仅已验证案例可见入口，API 调用与弹窗由父级编排）。
+   * @returns {void}
+   */
+  function emitGenerateReply() {
+    emit('generate-reply');
+  }
 </script>
 
 <template>
@@ -288,6 +301,16 @@
               v-hasPermi="['ticket:similarity:case']"
             >
               驳回案例
+            </el-button>
+            <el-button
+              v-if="similarityCase.caseStatus === 'verified'"
+              link
+              type="primary"
+              :loading="generateReplyLoading"
+              @click="emitGenerateReply"
+              v-hasPermi="['ticket:similarity:case']"
+            >
+              生成建议回复
             </el-button>
             <span v-if="!canVerifyCase(similarityCase) && similarityCase.caseStatus !== 'verified'" class="similar-meta">
               确认案例需要根因、解决方案以及证据或验证方式
