@@ -163,13 +163,21 @@ module_admin/
 - `system/oauthConfig/index.vue` 加飞书配置段（与企微段同构：开关联动、Secret 掩码占位、redirectUri 说明）。
 - 回调路由 `/oauth/callback/:provider` 动态段天然支持 feishu；`oauthBinding.vue` 的 providerLabelMap 一期已预留 feishu，零改动。
 
-### 11.5 飞书后台配置要点（复用工单推送应用时）
+### 11.5 回调路径与 hash 路由兼容（2026-12-05 实测修复）
+
+平台前端是 hash 路由（`createWebHashHistory`），而三方授权回调落地的是 **history 形式路径**（`https://host/oauth/callback/feishu?code=xx&state=yy`，无 `#` 段）。hash 模式的 vue-router 只解析 `#` 后内容，直接进入会命中默认重定向到登录页 → **回调组件从未执行**（POST /oauth/login 不发出，表现即"确认授权后回到登录页/绑定无效"）。
+
+修复（`web/index.html` 内联脚本，先于任何模块执行）：`pathname` 以 `/oauth/callback/` 开头且无 hash 时，`location.replace` 改写为 `origin/#<path><search>`（query 并入 `#` 后），路由器正确命中回调路由，code/state 不丢失。**redirect_uri 必须配置为不含 hash 的形式**（`https://host/oauth/callback/feishu`），改写由前端自动完成。
+
+实测排障记录：IIFE 放 main.js 模块顶部（v2）未生效——模块 bundle 下载执行前页面已被守卫重定向（同一次加载内 hash 已变 `#/login`，IIFE 条件 `!hash` 恒假）；内联到 index.html 才保证最先执行。
+
+### 11.6 飞书后台配置要点（复用工单推送应用时）
 
 1. 应用「网页应用」能力开启，重定向 URL 加 `https://<域名>/oauth/callback/feishu`，主页地址设为平台首页（webview 打开时注入免登 code）。
 2. 申请「获取用户基本信息」等身份权限（authen 范围）；**邮箱字段权限未开通时接口返回的 email 缺失/脱敏 → 无法 email 匹配/自动注册，只能先登录后在个人中心绑定**。
 3. 免登依赖应用主页配置；仅在飞书客户端内打开才注入免登 code，浏览器直接访问不带 code 不触发免登分支。
 
-### 11.6 二期测试
+### 11.7 二期测试
 
 `test_oauth_login_service.py` 23→35 用例：`TestOAuthFeishu` 12 例（providers 双渠道下发、配置完整性、authUrl 拼参与 state 落库、登录绑定命中/自动注册含 union_id 落库/email 匹配不自动绑定、免登跳 state、绑定成功/渠道关闭拒绝、Secret 脱敏与掩码保留、客户端 build_auth_url 纯函数）。
 
