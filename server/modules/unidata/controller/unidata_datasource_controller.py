@@ -45,6 +45,34 @@ async def list_datasource_options(request: Request, query_db: AsyncSession = Dep
     return ResponseUtil.success(data=[item.model_dump(by_alias=True) for item in data])
 
 
+@datasourceController.get("/stats-command-config")
+async def get_stats_command_config(query_db: AsyncSession = Depends(async_get_db)):
+    """读取飞书统计指令配置（默认数据源兜底；作用域仅会话统计指令链路）。
+
+    静态路由必须先于动态路由 /{datasource_id} 注册：否则 PUT /stats-command-config
+    会被动态路由吞掉（datasource_id 绑成字符串后 int 校验失败前按 SaveModel
+    验 body 报 422 字段错，不回退匹配静态路由）。
+    """
+    config = await UnidataStatsCommandConfigService.load_config_async(query_db)
+    return ResponseUtil.success(data=UnidataStatsCommandConfigModel(**config).model_dump(by_alias=True))
+
+
+@datasourceController.put("/stats-command-config")
+async def save_stats_command_config(
+    request: Request,
+    model: UnidataStatsCommandConfigModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user=Depends(LoginService.get_current_user),
+):
+    """保存飞书统计指令配置（编码须对应已启用数据源；空串=清空兜底）。"""
+    operator = current_user.user.user_name if current_user.user else "unknown"
+    try:
+        await UnidataStatsCommandConfigService.save_config_async(query_db, model.default_source, operator)
+    except ValueError as exc:
+        return ResponseUtil.failure(msg=str(exc))
+    return ResponseUtil.success(msg="保存成功")
+
+
 @datasourceController.post("")
 async def create_datasource(
     request: Request,
@@ -104,26 +132,3 @@ async def test_connection(
     except ValueError as exc:
         return ResponseUtil.failure(msg=str(exc))
     return ResponseUtil.success(data=data, msg="连接成功" if data.get("success") else "连接失败")
-
-
-@datasourceController.get("/stats-command-config")
-async def get_stats_command_config(query_db: AsyncSession = Depends(async_get_db)):
-    """读取飞书统计指令配置（默认数据源兜底；作用域仅会话统计指令链路）。"""
-    config = await UnidataStatsCommandConfigService.load_config_async(query_db)
-    return ResponseUtil.success(data=UnidataStatsCommandConfigModel(**config).model_dump(by_alias=True))
-
-
-@datasourceController.put("/stats-command-config")
-async def save_stats_command_config(
-    request: Request,
-    model: UnidataStatsCommandConfigModel,
-    query_db: AsyncSession = Depends(async_get_db),
-    current_user=Depends(LoginService.get_current_user),
-):
-    """保存飞书统计指令配置（编码须对应已启用数据源；空串=清空兜底）。"""
-    operator = current_user.user.user_name if current_user.user else "unknown"
-    try:
-        await UnidataStatsCommandConfigService.save_config_async(query_db, model.default_source, operator)
-    except ValueError as exc:
-        return ResponseUtil.failure(msg=str(exc))
-    return ResponseUtil.success(msg="保存成功")
