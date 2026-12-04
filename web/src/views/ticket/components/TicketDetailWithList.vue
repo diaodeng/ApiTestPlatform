@@ -732,8 +732,8 @@
     issueBindExistingLoading.value = true;
     return listTicketIssues({
       keyword: text,
+      // 只按项目收敛：问题实例的 module_id 经常为空，等值过滤会把它们全部排除（如 ISS202608262043357173623808）
       projectId: detail.value.projectId || undefined,
-      moduleId: detail.value.moduleId || undefined,
       pageNum: 1,
       pageSize: 20,
     })
