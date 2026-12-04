@@ -113,7 +113,8 @@ class OAuthFeishuService:
         # 预检凭证有效性：换取 app_access_token 失败（凭证错误/接口异常）在此提前暴露为业务错误
         await cls.get_app_access_token(redis, feishu.app_id or '', feishu.app_secret or '')
         # 授权码换 user_access_token（grant_type=authorization_code；免登码与OAuth授权码同接口）
-        # 接口要求 client_id/client_secret（即 app_id/app_secret）随请求传递
+        # 接口要求 client_id/client_secret（即 app_id/app_secret）与 redirect_uri 随请求传递，
+        # redirect_uri 必须与发起授权时完全一致，否则报 20063 missing required parameter
         async with httpx.AsyncClient(timeout=FEISHU_API_TIMEOUT_SECONDS) as client:
             token_resp = await client.post(
                 f'{FEISHU_API_BASE}/authen/v2/oauth/token',
@@ -122,6 +123,7 @@ class OAuthFeishuService:
                     'code': code,
                     'client_id': feishu.app_id or '',
                     'client_secret': feishu.app_secret or '',
+                    'redirect_uri': feishu.redirect_uri or '',
                 },
                 headers={'Content-Type': 'application/json'},
             )
