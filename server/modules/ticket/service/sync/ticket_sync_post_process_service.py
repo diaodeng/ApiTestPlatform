@@ -503,11 +503,15 @@ class TicketSyncPostProcessService:
             )
         else:
             try:
+                # 2026-12-05 补齐 snow_pull 场景映射：此前 SN 工单落入 externalSync 兜底，
+                # 而 similarity.config 的 sceneTriggers.externalSync=false 时全部被跳过
+                #（阿里云 291 次/日"跳过工单场景向量刷新"实锤），改按独立 snowPull 键判定。
                 vector_scene_map = {
                     "remote_pull": "remotePull",
                     "bitable_pull": "bitablePull",
                     "external_sync": "externalSync",
                     "manual_create": "manualCreate",
+                    "snow_pull": "snowPull",
                 }
                 vector_scene = vector_scene_map.get(sync_scene, "externalSync")
                 TicketEmbeddingService.vectorize_ticket_for_scene(db, ticket, vector_scene)

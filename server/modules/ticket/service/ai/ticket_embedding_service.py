@@ -234,6 +234,9 @@ class TicketEmbeddingService:
             "manualUpdate": True,
             "import": True,
             "closeKnowledge": True,
+            # SN 拉取场景（2026-12-05 补齐）：默认 false 保持存量行为不变，
+            # 需要在相似工单配置中显式开启后才对 SN 工单同步时刷新向量。
+            "snowPull": False,
         },
     }
 
