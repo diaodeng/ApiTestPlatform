@@ -4603,6 +4603,7 @@ updated: 2026-12-04
 - 测试坑两连：①同步 sessionmaker 会话不能 await `db.execute`——save_config_async 是异步接口专用，测试 fixture 换 create_async_engine + AsyncSession；②`Base.metadata.create_all` 把全库 DO 都建出来，SQLite 对复合主键自增表 DDL 编译炸（单跑顺序侥幸、组合运行必炸）——改为只 `SysConfig.__table__.create`。utf8_general_ci collation 注册沿用既有手法。
 - 验证：46 测试全绿（新增 4：插入/更新回环、清空兜底、停用源拒绝不落库、归一化链路 roundtrip）+ ruff 全净 + SFC compileScript 编译通过。
 - 部署欠账：服务端重启 + Web 重建 dist（与 6c768bc4 一起）；阿里云端 sys_config 已手工配过 `{"defaultSource": "prod"}`，UI 上线后读回即为当前值，无迁移动作。
+- 部署后实报修复（d7875504）：保存报 422 `datasource_id sourceCode sourceName sourceType`——PUT /stats-command-config 被 `PUT /{datasource_id}` 动态路由吞掉（FastAPI 不回退匹配静态路由，int 路径参数绑住字符串后 body 按 SaveModel 校验即炸）。修复=静态路由移到动态路由之前（router routes 顺序实证：stats-command-config GET/PUT 排 1/2 位）；与既有"静态路由先于动态"教训同源，新增 controller 时静态路径端点必须写在路径参数端点之前。46 测试回归全绿。
 
 
 - 现象：阿里云 INC00002356902 / SCTASK000000668162 模块均含 POS，但当前处理人是兜底规则的 andrew.wong（id=None 纯邮箱人特征），POS 规则（userId=3=panda/jie.xiong@dmall.com，199 条已正确命中）未生效。
