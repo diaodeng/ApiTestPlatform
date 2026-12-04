@@ -4603,6 +4603,16 @@ updated: 2026-12-04
 - 坑：①PyInstaller 打包后源码不以 .py 落盘，运行包内无法抽查源码文本，验证靠构建产物时间戳+运行日志；②远程部署脚本 Copy-Item 复制目录时把内容直接放进目标（不嵌套同名子目录），备份 storage 恢复时路径层级要想清楚；③PowerShell ConvertFrom-Json 遇 GBK 乱码中文值直接报错，读远端 JSON 用 findstr/裸输出更稳。
 - 部署：目标机 10.12.211.179 已完成热更新（备份 storage→替换目录→恢复 storage→schtasks 重启），agent 已连 test 环境状态[connected] 能力上报 version=1.2.2.0。
 
+## 2026-12-05 相似工单向量化补 SN 场景（snowPull 独立场景键，默认关）
+
+- 现象（阿里云）：SN 工单同步时向量刷新全部被跳过（当日 291 次"跳过工单场景向量刷新 scene=externalSync"实锤），向量数据 1806 条全靠"相似查询补偿"链路（similar_query_compensation，用户打开详情页触发）与既有存量补的，SN 新单无实时向量。
+- 根因：①ticket_sync_post_process_service 的 vector_scene_map 漏 snow_pull → SN 工单落入 externalSync 兜底，而阿里云 similarity.config 的 sceneTriggers.externalSync=false → 全跳；②sceneTriggers 配置段/默认配置/前端配置页均无 snowPull 键（与 aiSyncExtract 场景键缺失同款模式）。
+- 修复：①vector_scene_map 加 "snow_pull": "snowPull"；②DEFAULT_CONFIG["sceneTriggers"] 加 "snowPull": False（用户拍板默认关，保持存量行为；归一化循环遍历 DEFAULT_CONFIG，3 处循环自动纳入新键无需额外改）；③web similarityConfig/index.vue 场景开关加 SN 选项（sceneOptions+默认值，加载/保存是展开合并自动覆盖无需另改）。
+- 与补偿链路的关系：similar_query_compensation 不走场景开关（refresh_ticket_vector 直执），场景键修好只是让"同步时实时刷新"成为可选；未开启时现状（查询时补偿）继续工作。
+- 配置数据：阿里云 ticket.similarity.config 的 sceneTriggers 已构造 snowPull=true 的 UPDATE SQL 上传至 /home/xj/sim_cfg_snowpull.sql（转义+JSON 可逆性已校验），按"数据处理由用户执行"规则留用户执行；执行后 SN 工单同步即实时打外部 Embedding API（注意单量与 API 开销，不执行则维持补偿链路）。
+- 验证：embedding/similarity/vector 相关 63 passed + ruff 改动文件清零；提交 e490184e。
+- 部署欠账：服务端重启 + dist 重建 + （可选）用户在阿里云执行 SQL 或在配置页开 SN 开关。
+
 ## 2026-12-04 SN 工单 AI 自动分析断链修复（级联死代码 + snow_pull 提取场景键缺失 + modifyTime 兜底）
 
 - 现象（阿里云环境）：ticket_ai_analysis_task 与 ticket_log_pull_record 均为 0 条，SN 工单自动拉日志 36/36 跳过（reason=参数不完整：storeId 未匹配 org_no + posNo/SCO + modifyTime），自动 AI 分析被联动跳过。prod 正常（770 条 AI 任务），差异根因=prod 成功链路在 bitable_pull 场景（工单门店生来是纯数字 sap 编码精确匹配直过），阿里云在 snow_pull 场景（SN 门店是自由文本如 `1449 Thomson Road (SEHK-1449F)`）。
