@@ -122,7 +122,7 @@ class CaseRunModel(BaseModel):
                               populate_by_name=True
                               )
     user_name: Optional[str] = None
-    ids: Optional[int | List | None] = None  # 执行的数据源的ID
+    ids: Optional[List] = None  # 执行的数据源的ID（单值由 normalize_ids 归一为单元素列表）
     run_type: Optional[int] = RunTypeEnum.case.value  # 用例执行数据源，项目、模块、套件、用例
     run_model: Optional[int | None] = None  # 执行方式，1手动，2定时任务
     report_name: Optional[str] = None  # 测试报告名称
@@ -137,6 +137,38 @@ class CaseRunModel(BaseModel):
     step_timeout: float = 5.0  # 步骤默认兜底超时秒数：未启用步骤级超时的请求使用该值，防止无限等待
     case_data: Optional[CaseModel | dict | None] = None  # 用例数据
     runner: Any = None  # 用户ID
+
+    @model_validator(mode="before")
+    def normalize_ids(cls, values: Dict[str, Any]) -> Dict[str, Any]:
+        """
+        归一化执行范围 ids：裸数字（int 或纯数字字符串）统一包成单元素列表。
+
+        背景：字段原定义为 int | List 联合类型，Pydantic 对裸数字优先按 int 校验，
+        程序化调用方（定时任务参数、API Key 客户端）传 "ids": 1845586631248896 这类
+        单值时，下游 HrmCase.case_id.in_(裸int) 直接抛 SQLAlchemy ArgumentError。
+        Web 前端运行弹窗始终传数组，本归一化对其零影响。
+        :param values: 原始输入字典（mode="before" 在字段类型校验前执行）
+        :return: ids 已归一化的输入字典
+        """
+        if not isinstance(values, dict):
+            return values
+        ids = values.get("ids")
+        if ids is None:
+            return values
+        if isinstance(ids, list):
+            # 空列表保持原样，交给既有"请选择要执行的数据"校验链路提示
+            return values
+        if isinstance(ids, str):
+            stripped = ids.strip()
+            # 纯数字字符串（含负数与超大整数）按单值归一；带分隔符/其余形态维持原值
+            # 交由字段校验报参数错误，避免把"1,2"这类误拼静默拆分改变语义
+            if stripped.lstrip("-").isdigit():
+                values["ids"] = [int(stripped)]
+            return values
+        # 剩余裸标量（int/bool 之外的数字形态已被 int 覆盖）统一包列表
+        if isinstance(ids, int) and not isinstance(ids, bool):
+            values["ids"] = [ids]
+        return values
     dept_id: Optional[int|str] = None
 
     forward_config: Optional[ForwardConfigModel] = ForwardConfigModel()

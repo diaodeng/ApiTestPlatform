@@ -8,6 +8,27 @@ updated: 2026-12-04
 
 # 操作日志
 
+## [2026-12-04] FIX | CaseRunModel.ids 单值归一化（程序化调用裸数字炸 .in_() 根治）
+
+- 现象：程序化调用方（API Key 客户端/定时任务参数）POST /hrm/runner/test 传 `"ids": 1845586631248896` 裸数字，后台执行炸 `IN expression list, SELECT construct, or bound parameter object expected`。Web 页面操作从不触发（运行弹窗始终传数组且前置校验非空），故长期未暴露。
+- 根因：`ids: Optional[int | List | None]` 联合类型中 int 排前，Pydantic 对裸数字优先按 int 校验通过；下游 `get_case_data` 的 `HrmCase.case_id.in_(裸int)` 直接抛 SQLAlchemy ArgumentError（service 内部签名虽标 `ids: list` 但无人归一）。
+- 改法（case_vo.py 单文件，模型层收口）：`ids` 类型收紧为 `Optional[List]`，新增 `model_validator(mode="before") normalize_ids`——裸 int（排除 bool 子类）与纯数字字符串（含负数）包成单元素列表；list/None/空列表原样放行（空列表走既有"请选择要执行的数据"提示链路）；非数字字符串不静默拆分（"1,2"这类误拼维持参数校验报错，避免静默改变语义）。所有下游消费点（runner_service 两处 `.in_()`）无需改动。
+- 设计取舍：validator 放模型层而非 service 入口——定时任务 `CaseRunModel(**kwargs)`、debug 接口、未来任何新调用方全部自动收敛到同一契约；归一化点唯一，不在消费点散落 `isinstance` 分支。
+- 验证：八场景行为验证全过（裸int/数字串/数组/null/缺省/空数组/非法串拒绝/布尔拒绝）+ 新增 test_case_run_model_ids_normalization.py 7 passed + log_annotation/memory_leak 回归 6 passed + `import app` 冒烟 OK；ruff 对该文件报 3 错均为 HEAD 基线存量（typing.Dict/List UP035 + 181 行 E501），非本次引入。
+- 部署欠账：服务端重启（与 log_decorator 会话隔离修复一起部署）。
+- 关联：同请求链的响应被拖成 500 由 [[log_decorator 会话隔离修复]] 根治；本条只解决"裸 ids 执行失败"本身。
+
+## [2026-12-04] FIX | log_decorator 操作日志会话隔离（同步 Session 路由鉴权崩溃根治）
+
+- 现象：未异步化域（module_hrm 等）带 `@log_decorator` 的接口在响应后记录操作日志时炸 `TypeError: object ChunkedIteratorResult can't be used in 'await' expression`（HTTP 500），操作日志丢失。
+- 根因（两层）：①装饰器从 `kwargs.get("query_db")` 借用路由注入的会话——未异步化域注入的是同步 Session（`Depends(get_db)`），而 `get_current_user` 鉴权链（`6c2b62b0` 异步化收口）只接受 AsyncSession，await 同步会话的 execute 即崩；②日志记录异常未兜底，把原本正常的业务响应拖成 500（日志装饰器在响应链内执行）。
+- 改法（log_annotation.py 单文件）：①删除对路由 `query_db` 的借用，新增 `_record_operation_log`/`_record_login_log` 两个私有函数，各自 `async with AsyncSessionLocal()` 自开独立短会话完成鉴权+落库，与请求会话彻底解耦；②两个记录函数整体 try/except 兜底，失败只 `logger.warning`（含 title/url/status/error），绝不向装饰器传播——审计日志丢失可接受，业务响应被拖死不可接受。
+- 设计取舍：会话粒度选"每条日志一个短会话"而非复用请求会话——低频路径（每请求一次），短会话开销可忽略，换来与路由会话类型/生命周期/事务边界的完全解耦；不在装饰器层做 Session 类型判断分支（同步走同步链/异步走异步链），避免维护两套落库口径。
+- 坑：测试桩 `current_user` 用裸 MagicMock 时，`OperLogModel` 的 Pydantic 校验拒收（`operName: str` 字段收到 MagicMock），须给桩赋真实 str 属性。
+- 验证：新增 test_log_annotation_session_isolation.py 2 passed（独立会话断言=鉴权与落库收到同一自开会话；鉴权链崩溃不传播）+ memory_leak 回归 4 passed + ruff 全净 + `import app` 完整导入冒烟 OK。
+- 部署欠账：服务端重启。阿里云端 git pull 后重启 fastapi+celery 时一并生效。
+- 关联背景：排查过程定位到该环境三个异常均非 753176b5 引入（文件面零重叠）；本案修复其中异常3；异常1（CaseRunModel.ids 联合类型单值未归一列表）与异常2（TestResultPushHandler 兜底分支读未加载 ORM 属性）为存量缺陷，用户拍板暂不处理。
+
 ## [2026-12-04] FIX | 向量批量重建异常分类（接口级熔断/单条级跳过/连续失败熔断）
 
 - 现象：阿里云批量重建三次提前终止（processed=0/194/296 即 abort）。第一次是 endpoint 少 `/embeddings` 404（接口级，终止合理）；后两次是不同工单在不同位置单条请求超时（发起时间与失败时间正好 15 秒=timeoutSeconds 默认值，httpx ReadTimeout 的 str() 为空串导致日志 `error=` 后空白），单条问题终止整个任务不合理。

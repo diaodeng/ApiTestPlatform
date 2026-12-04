@@ -10,10 +10,12 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, ORJSONResponse, UJSONResponse
 from user_agents import parse
 
+from config.database import AsyncSessionLocal
 from module_admin.entity.vo.log_vo import LogininforModel, OperLogModel
 from module_admin.service.global_config_service import GlobalConfigService
 from module_admin.service.log_service import LoginLogService, OperationLogService
 from module_admin.service.login_service import LoginService
+from utils.log_util import logger
 
 IP_LOCATION_CACHE_TTL_SECONDS = 60 * 60
 # 缓存条目数上限：超过后触发一次全表过期清理，仍超限时按写入时间淘汰最旧条目。
@@ -64,7 +66,6 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
             # 获取上下文信息
             request: Request = kwargs.get("request")
             token = request.headers.get("Authorization")
-            query_db = kwargs.get("query_db")
             request_method = request.method
             operator_type = 0
             user_agent = request.headers.get("User-Agent")
@@ -160,7 +161,12 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
                 status = 0
             else:
                 error_msg = result_dict.get("msg")
-            # 根据日志类型向对应的日志表插入数据
+            # 根据日志类型向对应的日志表插入数据。
+            # 注意：此处不能借用路由注入的 query_db——未异步化域（module_hrm 等）注入的是
+            # 同步 Session，而 get_current_user 鉴权链只接受 AsyncSession，历史上
+            # 传入同步会话导致 ChunkedIteratorResult await 崩溃、操作日志记录失败并把
+            # 原本正常的响应拖成 500。这里统一自开独立短会话，与请求会话解耦；
+            # 日志记录失败只告警不抛出，绝不影响业务响应。
             if log_type == "login":
                 # 登录请求来自于api文档时不记录登录日志，其余情况则记录
                 if request_from_swagger or request_from_redoc:
@@ -173,36 +179,117 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
                     login_log["status"] = str(status)
                     login_log["msg"] = result_dict.get("msg")
 
-                    await LoginLogService.add_login_log_services(query_db, LogininforModel(**login_log))
+                    await _record_login_log(LogininforModel(**login_log))
             else:
-                current_user = await LoginService.get_current_user(request, token, query_db)
-                oper_name = current_user.user.user_name
-                dept_name = current_user.user.dept.dept_name if current_user.user.dept else None
-                operation_log = OperLogModel(
+                await _record_operation_log(
+                    request=request,
+                    token=token,
                     title=title,
-                    businessType=business_type,
-                    method=func_path,
-                    requestMethod=request_method,
-                    operatorType=operator_type,
-                    operName=oper_name,
-                    deptName=dept_name,
-                    operUrl=oper_url,
-                    operIp=oper_ip,
-                    operLocation=oper_location,
-                    operParam=oper_param,
-                    jsonResult=json_result,
+                    business_type=business_type,
+                    func_path=func_path,
+                    request_method=request_method,
+                    operator_type=operator_type,
+                    oper_url=oper_url,
+                    oper_ip=oper_ip,
+                    oper_location=oper_location,
+                    oper_param=oper_param,
+                    json_result=json_result,
                     status=status,
-                    errorMsg=error_msg,
-                    operTime=oper_time,
-                    costTime=int(cost_time),
+                    error_msg=error_msg,
+                    oper_time=oper_time,
+                    cost_time=cost_time,
                 )
-                await OperationLogService.add_operation_log_services(query_db, operation_log)
 
             return result
 
         return wrapper
 
     return decorator
+
+
+async def _record_login_log(page_object: LogininforModel) -> None:
+    """
+    记录登录日志：自开独立异步短会话落库，失败只告警不阻断登录响应。
+    :param page_object: 登录日志数据
+    :return: 无
+    """
+    try:
+        async with AsyncSessionLocal() as session:
+            await LoginLogService.add_login_log_services(session, page_object)
+    except Exception as exc:
+        logger.warning(f"登录日志记录失败（不影响登录响应）: userName={page_object.user_name}, error={exc}")
+
+
+async def _record_operation_log(
+    *,
+    request: Request,
+    token: str,
+    title: str,
+    business_type: int,
+    func_path: str,
+    request_method: str,
+    operator_type: int,
+    oper_url: str,
+    oper_ip: str,
+    oper_location: str,
+    oper_param: str,
+    json_result: str,
+    status: int,
+    error_msg: str,
+    oper_time: datetime,
+    cost_time: float,
+) -> None:
+    """
+    记录操作日志：自开独立异步短会话完成鉴权与落库，失败只告警不阻断业务响应。
+
+    历史缺陷：装饰器借用路由注入的 query_db——未异步化域（module_hrm 等）注入同步
+    Session，而 get_current_user 鉴权链只接受 AsyncSession，导致
+    "ChunkedIteratorResult can't be used in 'await' expression" 崩溃，
+    操作日志丢失且把业务响应拖成 500。
+    :param request: 当前请求对象（鉴权需要解析 API Key 请求头）
+    :param token: Authorization 请求头原始值
+    :param title: 日志标题
+    :param business_type: 业务类型编码
+    :param func_path: 被装饰函数路径
+    :param request_method: 请求方法
+    :param operator_type: 客户端类型
+    :param oper_url: 请求地址
+    :param oper_ip: 操作 IP
+    :param oper_location: IP 归属地
+    :param oper_param: 请求参数（已截断）
+    :param json_result: 响应结果摘要
+    :param status: 操作状态（0成功 1失败）
+    :param error_msg: 错误信息
+    :param oper_time: 操作时间
+    :param cost_time: 请求耗时（毫秒）
+    :return: 无
+    """
+    try:
+        async with AsyncSessionLocal() as session:
+            current_user = await LoginService.get_current_user(request, token, session)
+            operation_log = OperLogModel(
+                title=title,
+                businessType=business_type,
+                method=func_path,
+                requestMethod=request_method,
+                operatorType=operator_type,
+                operName=current_user.user.user_name,
+                deptName=current_user.user.dept.dept_name if current_user.user.dept else None,
+                operUrl=oper_url,
+                operIp=oper_ip,
+                operLocation=oper_location,
+                operParam=oper_param,
+                jsonResult=json_result,
+                status=status,
+                errorMsg=error_msg,
+                operTime=oper_time,
+                costTime=int(cost_time),
+            )
+            await OperationLogService.add_operation_log_services(session, operation_log)
+    except Exception as exc:
+        logger.warning(
+            f"操作日志记录失败（不影响业务响应）: title={title}, url={oper_url}, status={status}, error={exc}"
+        )
 
 
 async def get_ip_location(oper_ip: str | None):
