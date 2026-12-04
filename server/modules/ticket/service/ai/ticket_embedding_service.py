@@ -2,6 +2,7 @@ import hashlib
 import json
 import math
 import re
+import time
 from datetime import datetime
 from typing import Any
 
@@ -51,6 +52,13 @@ class TicketEmbeddingService:
     # 页内实体含 1024 维 JSON 向量约 32KB，500 条一页的瞬时内存约 16MB，
     # 远小于 yield_per 全量迭代在 session 身份映射中累积的 85MB+。
     EMBEDDING_SCAN_PAGE_SIZE = 500
+    # Qdrant 读侧回退：结果来源标注与熔断参数。
+    DATA_SOURCE_QDRANT = "qdrant"
+    DATA_SOURCE_LOCAL_DB = "local_db"
+    QDRANT_FALLBACK_BREAKER_THRESHOLD = 3
+    QDRANT_FALLBACK_BREAKER_SECONDS = 300
+    # 熔断状态：进程级共享，记录 (连续失败次数, 熔断截止时间戳)；0 次失败或熔断已过期时不生效。
+    _qdrant_breaker_state: dict[str, Any] = {"consecutive_failures": 0, "open_until": 0.0}
 
     @classmethod
     def _write_embedding_execution_record(
@@ -135,6 +143,10 @@ class TicketEmbeddingService:
             "timeoutSeconds": 15,
             "createCollection": True,
             "recreateCollectionOnDimensionMismatch": False,
+            # 读侧故障回退：Qdrant 查询异常（连接/超时/HTTP错误/维度不一致）时
+            # 回退本地 embedding_record 向量扫描；连续失败达到阈值后熔断，
+            # 熔断期内直接走本地不再等待 Qdrant 超时。写侧不受影响仍严格报错。
+            "fallbackToLocal": True,
         },
         "sceneTriggers": {
             "externalSync": True,
@@ -189,6 +201,7 @@ class TicketEmbeddingService:
         qdrant_config["recreateCollectionOnDimensionMismatch"] = bool(
             qdrant_config.get("recreateCollectionOnDimensionMismatch", False)
         )
+        qdrant_config["fallbackToLocal"] = bool(qdrant_config.get("fallbackToLocal", True))
         config["qdrant"] = qdrant_config
         scene_triggers = config.get("sceneTriggers") if isinstance(config.get("sceneTriggers"), dict) else {}
         bitable_pull_default = cls.DEFAULT_CONFIG["sceneTriggers"]["bitablePull"]
@@ -246,6 +259,7 @@ class TicketEmbeddingService:
         qdrant_config["recreateCollectionOnDimensionMismatch"] = bool(
             qdrant_config.get("recreateCollectionOnDimensionMismatch", False)
         )
+        qdrant_config["fallbackToLocal"] = bool(qdrant_config.get("fallbackToLocal", True))
         config["qdrant"] = qdrant_config
         scene_triggers = config.get("sceneTriggers") if isinstance(config.get("sceneTriggers"), dict) else {}
         bitable_pull_default = cls.DEFAULT_CONFIG["sceneTriggers"]["bitablePull"]
@@ -1047,13 +1061,14 @@ class TicketEmbeddingService:
             return []
         provider = cls._normalize_provider(config.get("provider"))
         logger.info(f"工单相似度检索开始: provider={provider}, keywordChars={len(keyword or '')}, limit={safe_limit}")
+        data_source = cls.DATA_SOURCE_LOCAL_DB
         if provider == cls.PROVIDER_QDRANT:
-            scored = cls._search_qdrant(query_db, keyword, safe_limit, config)
+            scored, data_source = cls._search_qdrant_with_fallback(query_db, keyword, safe_limit, config)
         elif provider == cls.PROVIDER_EMBEDDING:
             scored = cls._search_embedding(query_db, keyword, safe_limit, config)
         else:
             scored = cls._search_local_hash(query_db, keyword, safe_limit, config)
-        return cls._build_ticket_search_result(query_db, scored, safe_limit, config)
+        return cls._build_ticket_search_result(query_db, scored, safe_limit, config, data_source=data_source)
 
     @classmethod
     def search_tickets_by_vector(
@@ -1076,13 +1091,33 @@ class TicketEmbeddingService:
         """
         provider = cls._normalize_provider(config.get("provider"))
         safe_limit = min(max(limit or 5, 1), 100)
+        data_source = cls.DATA_SOURCE_LOCAL_DB
         if provider == cls.PROVIDER_QDRANT:
-            scored = cls.search_qdrant_by_vector(query_vector, safe_limit + 1, config)
+            if cls._qdrant_fallback_enabled(config) and cls._qdrant_breaker_open():
+                logger.warning("Qdrant熔断期内，缓存向量检索直接走本地库")
+                scored = cls.search_embedding_records_by_vector(
+                    query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                )
+                data_source = cls.DATA_SOURCE_LOCAL_DB
+            else:
+                try:
+                    scored = cls.search_qdrant_by_vector(query_vector, safe_limit + 1, config)
+                    cls._record_qdrant_success()
+                    data_source = cls.DATA_SOURCE_QDRANT
+                except Exception as exc:
+                    if not cls._qdrant_fallback_enabled(config):
+                        raise
+                    cls._record_qdrant_failure(exc)
+                    logger.warning(f"Qdrant缓存向量查询异常，回退本地向量扫描: error={exc}")
+                    scored = cls.search_embedding_records_by_vector(
+                        query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                    )
+                    data_source = cls.DATA_SOURCE_LOCAL_DB
         else:
             scored = cls.search_embedding_records_by_vector(query_db, query_vector, safe_limit + 1, config, provider)
         if exclude_ticket_id:
             scored.pop(int(exclude_ticket_id), None)
-        return cls._build_ticket_search_result(query_db, scored, safe_limit, config)
+        return cls._build_ticket_search_result(query_db, scored, safe_limit, config, data_source=data_source)
 
     @classmethod
     def search_embedding_records_by_vector(
@@ -1310,54 +1345,13 @@ class TicketEmbeddingService:
             pass
 
     @classmethod
-    def _search_qdrant(
-        cls,
-        query_db: Session,
-        keyword: str,
-        limit: int,
-        config: dict[str, Any],
-    ) -> dict[int, float]:
-        """
-        调用 Qdrant 查询相似工单。
-        :param query_db: 数据库会话
-        :param keyword: 搜索文本
-        :param limit: 返回数量
-        :param config: 相似度配置
-        :return: 工单ID到分数的映射
-        """
-        query_vector = cls.embed_text(keyword, config)
-        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
-        cls._ensure_qdrant_collection(config, expected_dimension=len(query_vector), allow_recreate=False)
-        url = cls._qdrant_url(qdrant_config, f"/collections/{qdrant_config.get('collection')}/points/search")
-        payload = {
-            "vector": query_vector,
-            "limit": limit,
-            "with_payload": True,
-            "score_threshold": config.get("threshold", 0.05),
-        }
-        response = httpx.post(
-            url,
-            headers=cls._qdrant_headers(qdrant_config),
-            json=payload,
-            timeout=cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120),
-        )
-        cls._raise_for_qdrant_status(response, "查询相似工单")
-        rows = response.json().get("result") or []
-        scored: dict[int, float] = {}
-        for row in rows:
-            payload_data = row.get("payload") if isinstance(row.get("payload"), dict) else {}
-            ticket_id = cls._safe_int(payload_data.get("ticketId") or row.get("id"), 0, 0, 9223372036854775807)
-            if ticket_id > 0:
-                scored[ticket_id] = max(scored.get(ticket_id, 0.0), float(row.get("score") or 0.0))
-        return scored
-
-    @classmethod
     def _build_ticket_search_result(
         cls,
         query_db: Session,
         scored: dict[int, float],
         limit: int,
         config: dict[str, Any],
+        data_source: str = "",
     ) -> list[dict]:
         """
         根据分数映射装配工单搜索结果。
@@ -1365,6 +1359,7 @@ class TicketEmbeddingService:
         :param scored: 工单ID到分数的映射
         :param limit: 返回数量
         :param config: 相似度配置
+        :param data_source: 数据来源标注（qdrant 或 local_db），空表示本地 Provider 无需标注
         :return: 搜索结果列表
         """
         threshold = cls._safe_float(config.get("threshold"), 0.05, -1.0, 1.0)
@@ -1381,6 +1376,8 @@ class TicketEmbeddingService:
                 continue
             item = CamelCaseUtil.transform_result(ticket)
             item["score"] = round(scored[ticket_id], 4)
+            if data_source:
+                item["dataSource"] = data_source
             result.append(item)
         return result
 
@@ -1713,6 +1710,131 @@ class TicketEmbeddingService:
         )
 
     @classmethod
+    def _qdrant_fallback_enabled(cls, config: dict[str, Any]) -> bool:
+        """
+        判断读侧 Qdrant 异常时是否允许回退本地向量扫描。
+        :param config: 相似度配置
+        :return: 允许回退返回 True
+        """
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        return bool(qdrant_config.get("fallbackToLocal", True))
+
+    @classmethod
+    def _qdrant_breaker_open(cls) -> bool:
+        """
+        判断 Qdrant 读侧熔断是否处于打开状态；打开期间直接走本地库，不再等待 Qdrant 超时。
+        :return: 熔断打开返回 True
+        """
+        state = cls._qdrant_breaker_state
+        if state.get("consecutive_failures", 0) < cls.QDRANT_FALLBACK_BREAKER_THRESHOLD:
+            return False
+        return time.monotonic() < float(state.get("open_until") or 0.0)
+
+    @classmethod
+    def _record_qdrant_failure(cls, error: Exception) -> None:
+        """
+        记录 Qdrant 读侧失败，连续失败达到阈值后打开熔断。
+        :param error: 本次失败异常
+        :return: 无
+        """
+        state = cls._qdrant_breaker_state
+        state["consecutive_failures"] = int(state.get("consecutive_failures", 0)) + 1
+        if state["consecutive_failures"] >= cls.QDRANT_FALLBACK_BREAKER_THRESHOLD:
+            state["open_until"] = time.monotonic() + cls.QDRANT_FALLBACK_BREAKER_SECONDS
+            logger.warning(
+                f"Qdrant读侧熔断打开: consecutiveFailures={state['consecutive_failures']}, "
+                f"openSeconds={cls.QDRANT_FALLBACK_BREAKER_SECONDS}, lastError={error}"
+            )
+
+    @classmethod
+    def _record_qdrant_success(cls) -> None:
+        """
+        记录 Qdrant 读侧成功，重置熔断计数。
+        :return: 无
+        """
+        cls._qdrant_breaker_state["consecutive_failures"] = 0
+        cls._qdrant_breaker_state["open_until"] = 0.0
+
+    @classmethod
+    def _search_qdrant_with_fallback(
+        cls,
+        query_db: Session,
+        keyword: str,
+        limit: int,
+        config: dict[str, Any],
+    ) -> tuple[dict[int, float], str]:
+        """
+        按 Qdrant 检索并在异常时回退本地向量扫描（同步读链路统一入口）。
+
+        回退范围：Qdrant 连接失败、超时、HTTP 错误、collection 维度不一致等读侧异常；
+        写侧仍严格报错不回退。查询向量只生成一次，Qdrant 与本地回退共用，
+        回退时不重复调用外部 Embedding；Embedding 接口自身故障不属于 Qdrant
+        回退范围（本地扫描同样依赖该向量），直接抛出。
+        :param query_db: 数据库会话
+        :param keyword: 搜索文本
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :return: (工单ID到分数的映射, 数据来源标注 qdrant 或 local_db)
+        """
+        fallback_enabled = cls._qdrant_fallback_enabled(config)
+        if cls._qdrant_breaker_open():
+            logger.warning(f"Qdrant熔断期内直接走本地库检索: keywordChars={len(keyword or '')}")
+            return cls._search_embedding(query_db, keyword, limit, config), cls.DATA_SOURCE_LOCAL_DB
+        query_vector = cls.embed_text(keyword, config)
+        try:
+            scored = cls.search_qdrant_by_vector(query_vector, limit, config)
+            cls._record_qdrant_success()
+            return scored, cls.DATA_SOURCE_QDRANT
+        except Exception as exc:
+            if not fallback_enabled:
+                raise
+            cls._record_qdrant_failure(exc)
+            logger.warning(
+                f"Qdrant查询异常，回退本地向量扫描: keywordChars={len(keyword or '')}, error={exc}"
+            )
+            scored = cls.search_embedding_records_by_vector(
+                query_db, query_vector, limit, config, cls.PROVIDER_EMBEDDING
+            )
+            return scored, cls.DATA_SOURCE_LOCAL_DB
+
+    @classmethod
+    async def _search_qdrant_with_fallback_async(
+        cls,
+        query_db: AsyncSession,
+        keyword: str,
+        limit: int,
+        config: dict[str, Any],
+    ) -> tuple[dict[int, float], str]:
+        """
+        按 Qdrant 检索并在异常时回退本地向量扫描（异步读链路统一入口，语义与同步版一致）。
+        :param query_db: 数据库会话
+        :param keyword: 搜索文本
+        :param limit: 返回数量
+        :param config: 相似度配置
+        :return: (工单ID到分数的映射, 数据来源标注 qdrant 或 local_db)
+        """
+        fallback_enabled = cls._qdrant_fallback_enabled(config)
+        if cls._qdrant_breaker_open():
+            logger.warning(f"Qdrant熔断期内直接走本地库检索: keywordChars={len(keyword or '')}")
+            return await cls._search_embedding_async(query_db, keyword, limit, config), cls.DATA_SOURCE_LOCAL_DB
+        query_vector = await cls.embed_text_async(keyword, config)
+        try:
+            scored = await cls.search_qdrant_by_vector_async(query_vector, limit, config)
+            cls._record_qdrant_success()
+            return scored, cls.DATA_SOURCE_QDRANT
+        except Exception as exc:
+            if not fallback_enabled:
+                raise
+            cls._record_qdrant_failure(exc)
+            logger.warning(
+                f"Qdrant查询异常，回退本地向量扫描: keywordChars={len(keyword or '')}, error={exc}"
+            )
+            scored = await cls.search_embedding_records_by_vector_async(
+                query_db, query_vector, limit, config, cls.PROVIDER_EMBEDDING
+            )
+            return scored, cls.DATA_SOURCE_LOCAL_DB
+
+    @classmethod
     def _embed_text_openai_compatible(
         cls, text: str, embedding_config: dict[str, Any], token_usage_out: dict[str, Any] | None = None
     ) -> list[float]:
@@ -1954,6 +2076,7 @@ class TicketEmbeddingService:
         qdrant_config["recreateCollectionOnDimensionMismatch"] = bool(
             qdrant_config.get("recreateCollectionOnDimensionMismatch", False)
         )
+        qdrant_config["fallbackToLocal"] = bool(qdrant_config.get("fallbackToLocal", True))
         normalized["qdrant"] = qdrant_config
         source_scene_triggers = source.get("sceneTriggers") if isinstance(source.get("sceneTriggers"), dict) else {}
         scene_triggers = normalized.get("sceneTriggers") if isinstance(normalized.get("sceneTriggers"), dict) else {}
@@ -2073,11 +2196,13 @@ class TicketEmbeddingService:
         """
         safe_limit = min(max(limit or 20, 1), 100)
         # 阶段一：独立短会话内完成配置读取与外部向量检索，结束后立即归还连接。
-        # config 需要带出给装配阶段做阈值过滤，与评分使用同一份，保证一致性。
+        # config 需要带出给装配阶段做阈值过滤，与评分使用同一份，保证一致性；
+        # _dataSource 由评分阶段写入，用于结果标注实际数据来源（Qdrant 或回退后的本地库）。
         async with AsyncSessionLocal() as search_db:
             scored, config = await cls._search_scored_ids_async(search_db, keyword, safe_limit)
+        data_source = str(config.pop("_dataSource", "") or "")
         # 阶段二：外部 IO 已结束，用调用方会话装配结果（纯查库，不触碰外部服务）。
-        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config)
+        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config, data_source)
 
     @classmethod
     async def _search_scored_ids_async(
@@ -2097,56 +2222,15 @@ class TicketEmbeddingService:
             return {}, config
         provider = cls._normalize_provider(config.get("provider"))
         logger.info(f"工单相似度检索开始: provider={provider}, keywordChars={len(keyword or '')}, limit={safe_limit}")
+        data_source = cls.DATA_SOURCE_LOCAL_DB
         if provider == cls.PROVIDER_QDRANT:
-            scored = await cls._search_qdrant_async(search_db, keyword, safe_limit, config)
+            scored, data_source = await cls._search_qdrant_with_fallback_async(search_db, keyword, safe_limit, config)
         elif provider == cls.PROVIDER_EMBEDDING:
             scored = await cls._search_embedding_async(search_db, keyword, safe_limit, config)
         else:
             scored = await cls._search_local_hash_async(search_db, keyword, safe_limit, config)
+        config["_dataSource"] = data_source
         return scored, config
-
-
-    @classmethod
-    async def _search_qdrant_async(
-        cls,
-        query_db: AsyncSession,
-        keyword: str,
-        limit: int,
-        config: dict[str, Any],
-    ) -> dict[int, float]:
-        """
-        调用 Qdrant 查询相似工单。
-        :param query_db: 数据库会话
-        :param keyword: 搜索文本
-        :param limit: 返回数量
-        :param config: 相似度配置
-        :return: 工单ID到分数的映射
-        """
-        query_vector = await cls.embed_text_async(keyword, config)
-        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
-        await cls._ensure_qdrant_collection_async(config, expected_dimension=len(query_vector), allow_recreate=False)
-        url = cls._qdrant_url(qdrant_config, f"/collections/{qdrant_config.get('collection')}/points/search")
-        payload = {
-            "vector": query_vector,
-            "limit": limit,
-            "with_payload": True,
-            "score_threshold": config.get("threshold", 0.05),
-        }
-        async with httpx.AsyncClient(timeout=cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)) as client:
-            response = await client.post(
-                url,
-                headers=cls._qdrant_headers(qdrant_config),
-                json=payload,
-            )
-            cls._raise_for_qdrant_status(response, "查询相似工单")
-        rows = response.json().get("result") or []
-        scored: dict[int, float] = {}
-        for row in rows:
-            payload_data = row.get("payload") if isinstance(row.get("payload"), dict) else {}
-            ticket_id = cls._safe_int(payload_data.get("ticketId") or row.get("id"), 0, 0, 9223372036854775807)
-            if ticket_id > 0:
-                scored[ticket_id] = max(scored.get(ticket_id, 0.0), float(row.get("score") or 0.0))
-        return scored
 
 
     @classmethod
@@ -2321,13 +2405,15 @@ class TicketEmbeddingService:
         scored: dict[int, float],
         limit: int,
         config: dict[str, Any],
+        data_source: str = "",
     ) -> list[dict]:
         """
-        根据分数映射装配工单搜索结果。
+        根据分数映射装配工单搜索结果（异步主方法，语义与同步版一致）。
         :param query_db: 数据库会话
         :param scored: 工单ID到分数的映射
         :param limit: 返回数量
         :param config: 相似度配置
+        :param data_source: 数据来源标注（qdrant 或 local_db），空表示本地 Provider 无需标注
         :return: 搜索结果列表
         """
         threshold = cls._safe_float(config.get("threshold"), 0.05, -1.0, 1.0)
@@ -2345,6 +2431,8 @@ class TicketEmbeddingService:
                 continue
             item = CamelCaseUtil.transform_result(ticket)
             item["score"] = round(scored[ticket_id], 4)
+            if data_source:
+                item["dataSource"] = data_source
             result.append(item)
         return result
 
@@ -2445,15 +2533,35 @@ class TicketEmbeddingService:
         """
         provider = cls._normalize_provider(config.get("provider"))
         safe_limit = min(max(limit or 5, 1), 100)
+        data_source = cls.DATA_SOURCE_LOCAL_DB
         if provider == cls.PROVIDER_QDRANT:
-            scored = await cls.search_qdrant_by_vector_async(query_vector, safe_limit + 1, config)
+            if cls._qdrant_fallback_enabled(config) and cls._qdrant_breaker_open():
+                logger.warning("Qdrant熔断期内，缓存向量检索直接走本地库")
+                scored = await cls.search_embedding_records_by_vector_async(
+                    query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                )
+                data_source = cls.DATA_SOURCE_LOCAL_DB
+            else:
+                try:
+                    scored = await cls.search_qdrant_by_vector_async(query_vector, safe_limit + 1, config)
+                    cls._record_qdrant_success()
+                    data_source = cls.DATA_SOURCE_QDRANT
+                except Exception as exc:
+                    if not cls._qdrant_fallback_enabled(config):
+                        raise
+                    cls._record_qdrant_failure(exc)
+                    logger.warning(f"Qdrant缓存向量查询异常，回退本地向量扫描: error={exc}")
+                    scored = await cls.search_embedding_records_by_vector_async(
+                        query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                    )
+                    data_source = cls.DATA_SOURCE_LOCAL_DB
         else:
             scored = await cls.search_embedding_records_by_vector_async(
                 query_db, query_vector, safe_limit + 1, config, provider
             )
         if exclude_ticket_id:
             scored.pop(int(exclude_ticket_id), None)
-        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config)
+        return await cls._build_ticket_search_result_async(query_db, scored, safe_limit, config, data_source)
 
 
     @classmethod

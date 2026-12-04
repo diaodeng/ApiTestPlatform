@@ -8,6 +8,15 @@ updated: 2026-12-04
 
 # 操作日志
 
+## [2026-12-04] FEAT | 相似工单 Qdrant 读侧异常回退本地库 + 熔断 + dataSource 标注
+
+- 背景：provider=qdrant 时读侧严格模式（Qdrant 异常直接抛错不降级），用户提出"双写+Qdrant 优先+异常回退本地"诉求。分析确认写侧本就双写（vectorize_ticket 始终先落 embedding_record，provider=qdrant 时额外同步 Qdrant），只差读侧回退。
+- 改法（ticket_embedding_service.py）：①配置新增 `qdrant.fallbackToLocal`（默认 true，读取/保存规范化 + DEFAULT_CONFIG 三处同步）；②新增 `_search_qdrant_with_fallback(_async)` 统一读入口：查询向量只生成一次，Qdrant 异常时回退 `search_embedding_records_by_vector(_async)` 本地扫描，返回 (scored, dataSource)；③连续失败 3 次熔断 5 分钟（进程级 `_qdrant_breaker_state`，time.monotonic 计时），熔断期直接走本地不再等 Qdrant 超时；任一成功重置；④四个读链路接入：search_tickets / search_tickets_by_vector / _search_scored_ids_async（经 config["_dataSource"] 短会话带出）/ search_tickets_by_vector_async；⑤结果装配 `_build_ticket_search_result(_async)` 加 data_source 参数，provider=qdrant 时每条结果带 `dataSource=qdrant|local_db`；⑥删除失去调用方的文本版 `_search_qdrant`/`_search_qdrant_async`（向量版 search_qdrant_by_vector(_async) 保留，被回退包装与 hybrid 复用）。
+- 设计取舍：①写侧不回退——Qdrant 写入失败仍报错，防双写一致性被静默破坏；②Embedding 生成向量失败不属于回退范围（本地扫描同样依赖该向量），原样抛出；③hybrid 服务 Qdrant 分支透传 search_tickets_by_vector(_async)，回退与标注自动生效无需改动；④`dataSource` 仅在 provider=qdrant 时写入，本地 Provider 结果不带该字段（前端契约不变）。
+- 验证：新增 TicketQdrantFallbackTests 8 用例（回退标注/正常标注/关闭开关原样抛/熔断打开/成功重置/缓存向量链路/异步链路/存量配置默认开）+ 全文件 42 passed + ruff 清零；前端 build:prod 通过（vue-tsc 报错为 CredentialDialog.vue 存量问题，非本次引入）。
+- 坑：①熔断测试直穿 search_tickets 会踩 _search_embedding 内信号预筛真查库（FakeDb 无 query），改用 _score_embedding_pages patch 隔离或直接调包装方法；②搜索链路测试必须 patch get_similarity_config（search_tickets 内部读配置，object() 会话会炸 config_dao）。
+- 部署欠账：服务端重启 + Web 重建 dist；存量配置无 fallbackToLocal 键时读取端默认 true、保存时规范化补齐，无 SQL 动作。
+
 ## [2026-12-04] FEAT | 工单建议回复（已验证案例 → AI 草稿 → 人工审核插入回复编辑器）
 
 - 背景：工单处理演进分析（ticket-process-evolution-analysis.md 方向 A2）定案——相似检索与案例生命周期均已上线，唯一缺口是"基于已验证案例生成建议回复"。用户拍板先做本功能；入口选相似面板方案（案例数据在面板内，上下文自然），全程无自动发送（自动应答是远期 A3，需引用准确率数据）。

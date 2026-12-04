@@ -753,5 +753,229 @@ class TicketEmbeddingPagedScanTests(unittest.TestCase):
         self.assertEqual(TicketSimilarityProfileService.extract_signal_values("普通业务描述"), {})
 
 
+class TicketQdrantFallbackTests(unittest.TestCase):
+    """Qdrant 读侧异常回退本地向量扫描与熔断的回归测试。"""
+
+    def setUp(self):
+        """每个用例前重置熔断状态，避免用例间串扰。"""
+        TicketEmbeddingService._qdrant_breaker_state = {"consecutive_failures": 0, "open_until": 0.0}
+
+    def tearDown(self):
+        """用例结束后重置熔断状态。"""
+        TicketEmbeddingService._qdrant_breaker_state = {"consecutive_failures": 0, "open_until": 0.0}
+
+    @staticmethod
+    def _qdrant_config(fallback: bool = True) -> dict:
+        """构造 provider=qdrant 的规范化配置，可切换回退开关。"""
+        config = TicketEmbeddingService._normalize_config_for_save(
+            {
+                "provider": "qdrant",
+                "threshold": 0,
+                "embedding": {
+                    "provider": "openai_compatible",
+                    "endpoint": "http://embedding.local/v1/embeddings",
+                    "model": "mock-embedding",
+                    "version": "v1",
+                    "dimension": 3,
+                },
+                "qdrant": {"url": "http://qdrant.local", "collection": "ticket_similarity"},
+            }
+        )
+        config["qdrant"]["fallbackToLocal"] = fallback
+        return config
+
+    def test_config_normalizes_fallback_to_local_default_true(self):
+        """存量配置无 fallbackToLocal 键时规范化后默认开启。"""
+        config = TicketEmbeddingService._normalize_config_for_save(
+            {"provider": "qdrant", "qdrant": {"url": "http://qdrant.local"}}
+        )
+        self.assertTrue(config["qdrant"]["fallbackToLocal"])
+
+    def test_search_falls_back_to_local_when_qdrant_raises(self):
+        """Qdrant 查询异常时应回退本地向量扫描并标注 dataSource=local_db。"""
+        config = self._qdrant_config()
+        with (
+            patch.object(
+                TicketEmbeddingService,
+                "get_similarity_config",
+                return_value=config,
+            ),
+            patch.object(
+                TicketEmbeddingService,
+                "embed_text",
+                return_value=[1.0, 0.0, 0.0],
+            ) as embed_mock,
+            patch.object(
+                TicketEmbeddingService,
+                "search_qdrant_by_vector",
+                side_effect=httpx.ConnectError("connection refused"),
+            ) as qdrant_mock,
+            patch.object(
+                TicketEmbeddingService,
+                "search_embedding_records_by_vector",
+                return_value={2: 0.92},
+            ) as local_mock,
+            patch.object(
+                TicketEmbeddingService,
+                "_build_ticket_search_result",
+                return_value=[{"ticketId": 2, "score": 0.92}],
+            ) as build_mock,
+        ):
+            result = TicketEmbeddingService.search_tickets(object(), "支付失败", 5)
+
+        embed_mock.assert_called_once()
+        qdrant_mock.assert_called_once()
+        local_mock.assert_called_once()
+        self.assertEqual(local_mock.call_args.args[4], "embedding")
+        self.assertEqual(result, [{"ticketId": 2, "score": 0.92}])
+        self.assertEqual(build_mock.call_args.kwargs.get("data_source"), "local_db")
+
+    def test_search_returns_qdrant_source_when_qdrant_ok(self):
+        """Qdrant 正常时应标注 dataSource=qdrant 且不调用本地扫描。"""
+        config = self._qdrant_config()
+        with (
+            patch.object(TicketEmbeddingService, "get_similarity_config", return_value=config),
+            patch.object(TicketEmbeddingService, "embed_text", return_value=[1.0, 0.0, 0.0]),
+            patch.object(
+                TicketEmbeddingService,
+                "search_qdrant_by_vector",
+                return_value={2: 0.92},
+            ) as qdrant_mock,
+            patch.object(
+                TicketEmbeddingService,
+                "search_embedding_records_by_vector",
+            ) as local_mock,
+            patch.object(
+                TicketEmbeddingService,
+                "_build_ticket_search_result",
+                return_value=[],
+            ) as build_mock,
+        ):
+            TicketEmbeddingService.search_tickets(object(), "支付失败", 5)
+
+        qdrant_mock.assert_called_once()
+        local_mock.assert_not_called()
+        self.assertEqual(build_mock.call_args.kwargs.get("data_source"), "qdrant")
+
+    def test_search_raises_when_fallback_disabled(self):
+        """fallbackToLocal 关闭时 Qdrant 异常应原样抛出，不回退。"""
+        config = self._qdrant_config()
+        config["qdrant"]["fallbackToLocal"] = False
+        with (
+            patch.object(TicketEmbeddingService, "get_similarity_config", return_value=config),
+            patch.object(TicketEmbeddingService, "embed_text", return_value=[1.0, 0.0, 0.0]),
+            patch.object(
+                TicketEmbeddingService,
+                "search_qdrant_by_vector",
+                side_effect=httpx.ConnectError("connection refused"),
+            ),
+            patch.object(
+                TicketEmbeddingService,
+                "search_embedding_records_by_vector",
+            ) as local_mock,
+        ):
+            with self.assertRaises(httpx.ConnectError):
+                TicketEmbeddingService.search_tickets(object(), "支付失败", 5)
+
+        local_mock.assert_not_called()
+
+    def test_breaker_opens_after_consecutive_failures(self):
+        """连续失败达到阈值后熔断打开，直接走本地库不再请求 Qdrant。"""
+        config = self._qdrant_config()
+        with (
+            patch.object(TicketEmbeddingService, "embed_text", return_value=[1.0, 0.0, 0.0]),
+            patch.object(
+                TicketEmbeddingService,
+                "search_qdrant_by_vector",
+                side_effect=httpx.ConnectError("connection refused"),
+            ) as qdrant_mock,
+            patch.object(
+                TicketEmbeddingService,
+                "search_embedding_records_by_vector",
+                return_value={},
+            ),
+            # 熔断分支走 _search_embedding -> _score_embedding_pages，隔离 DAO 真查询
+            patch.object(
+                TicketEmbeddingService,
+                "_score_embedding_pages",
+                return_value={},
+            ),
+        ):
+            for _ in range(TicketEmbeddingService.QDRANT_FALLBACK_BREAKER_THRESHOLD):
+                TicketEmbeddingService._search_qdrant_with_fallback(object(), "支付失败", 5, config)
+            self.assertEqual(qdrant_mock.call_count, TicketEmbeddingService.QDRANT_FALLBACK_BREAKER_THRESHOLD)
+            # 熔断已打开：下一次检索不再请求 Qdrant
+            scored, data_source = TicketEmbeddingService._search_qdrant_with_fallback(
+                object(), "支付失败", 5, config
+            )
+        self.assertEqual(qdrant_mock.call_count, TicketEmbeddingService.QDRANT_FALLBACK_BREAKER_THRESHOLD)
+        self.assertEqual(data_source, "local_db")
+
+    def test_breaker_resets_on_success(self):
+        """Qdrant 恢复成功后熔断计数应重置。"""
+        config = self._qdrant_config()
+        TicketEmbeddingService._record_qdrant_failure(httpx.ConnectError("down"))
+        TicketEmbeddingService._record_qdrant_failure(httpx.ConnectError("down"))
+        with (
+            patch.object(TicketEmbeddingService, "get_similarity_config", return_value=config),
+            patch.object(TicketEmbeddingService, "embed_text", return_value=[1.0, 0.0, 0.0]),
+            patch.object(TicketEmbeddingService, "search_qdrant_by_vector", return_value={}),
+            patch.object(TicketEmbeddingService, "_build_ticket_search_result", return_value=[]),
+        ):
+            TicketEmbeddingService.search_tickets(object(), "支付失败", 5)
+        self.assertEqual(TicketEmbeddingService._qdrant_breaker_state["consecutive_failures"], 0)
+
+    def test_cache_vector_search_falls_back_and_annotates_source(self):
+        """缓存向量链路（search_tickets_by_vector）Qdrant 异常时同样回退并标注来源。"""
+        config = self._qdrant_config()
+        with (
+            patch.object(
+                TicketEmbeddingService,
+                "search_qdrant_by_vector",
+                side_effect=httpx.ConnectError("connection refused"),
+            ) as qdrant_mock,
+            patch.object(
+                TicketEmbeddingService,
+                "search_embedding_records_by_vector",
+                return_value={2: 0.92},
+            ) as local_mock,
+            patch.object(TicketEmbeddingService, "_build_ticket_search_result", return_value=[]) as build_mock,
+        ):
+            TicketEmbeddingService.search_tickets_by_vector(object(), [1.0, 0.0, 0.0], 5, config)
+
+        qdrant_mock.assert_called_once()
+        local_mock.assert_called_once()
+        self.assertEqual(build_mock.call_args.kwargs.get("data_source"), "local_db")
+
+    def test_async_search_falls_back_to_local(self):
+        """异步链路 Qdrant 异常时应回退本地扫描并写入 _dataSource 标注。"""
+        config = self._qdrant_config()
+
+        async def scenario():
+            with (
+                patch.object(TicketEmbeddingService, "embed_text_async", return_value=[1.0, 0.0, 0.0]),
+                patch.object(
+                    TicketEmbeddingService,
+                    "search_qdrant_by_vector_async",
+                    side_effect=httpx.ConnectError("connection refused"),
+                ) as qdrant_mock,
+                patch.object(
+                    TicketEmbeddingService,
+                    "search_embedding_records_by_vector_async",
+                    return_value={2: 0.92},
+                ) as local_mock,
+            ):
+                scored, data_source = await TicketEmbeddingService._search_qdrant_with_fallback_async(
+                    object(), "支付失败", 5, config
+                )
+                return scored, data_source, qdrant_mock, local_mock
+
+        scored, data_source, qdrant_mock, local_mock = asyncio.run(scenario())
+        qdrant_mock.assert_called_once()
+        local_mock.assert_called_once()
+        self.assertEqual(scored, {2: 0.92})
+        self.assertEqual(data_source, "local_db")
+
+
 if __name__ == "__main__":
     unittest.main()

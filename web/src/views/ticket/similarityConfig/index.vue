@@ -248,6 +248,16 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="6">
+            <el-form-item label="异常回退本地库">
+              <el-switch
+                v-model="form.qdrant.fallbackToLocal"
+                inline-prompt
+                active-text="开"
+                inactive-text="关"
+              />
+            </el-form-item>
+          </el-col>
+          <el-col :xs="24" :md="6">
             <el-form-item label="超时秒数">
               <el-input-number
                 v-model="form.qdrant.timeoutSeconds"
@@ -272,6 +282,14 @@
         show-icon
         :closable="false"
         :title="`当前配置维度 ${form.embedding.dimension || '-'} 与 Collection ${form.qdrant.collection} 维度 ${selectedCollection.dimension || '未知'} 不一致，保存前请调整维度或更换 Collection。`"
+      />
+      <el-alert
+        v-if="form.qdrant.fallbackToLocal"
+        class="mt16"
+        type="info"
+        show-icon
+        :closable="false"
+        title="开启后，Qdrant 查询异常（连接失败、超时等）会自动回退本地向量库扫描并继续返回结果（结果带 dataSource=local_db 标注）；连续失败 3 次后熔断 5 分钟，期间直接走本地库。向量写入始终先落本地库，因此回退结果完整。"
       />
       <el-alert
         v-if="form.qdrant.recreateCollectionOnDimensionMismatch"
@@ -513,6 +531,7 @@
         timeoutSeconds: 15,
         createCollection: true,
         recreateCollectionOnDimensionMismatch: false,
+        fallbackToLocal: true,
       },
       sceneTriggers: {
         externalSync: true,
@@ -612,6 +631,7 @@
         recreateCollectionOnDimensionMismatch: Boolean(
           form.qdrant.recreateCollectionOnDimensionMismatch
         ),
+        fallbackToLocal: Boolean(form.qdrant.fallbackToLocal),
       },
       sceneTriggers: { ...form.sceneTriggers },
     };
