@@ -4582,7 +4582,16 @@ updated: 2026-12-04
 - 坑：①PyInstaller 打包后源码不以 .py 落盘，运行包内无法抽查源码文本，验证靠构建产物时间戳+运行日志；②远程部署脚本 Copy-Item 复制目录时把内容直接放进目标（不嵌套同名子目录），备份 storage 恢复时路径层级要想清楚；③PowerShell ConvertFrom-Json 遇 GBK 乱码中文值直接报错，读远端 JSON 用 findstr/裸输出更稳。
 - 部署：目标机 10.12.211.179 已完成热更新（备份 storage→替换目录→恢复 storage→schtasks 重启），agent 已连 test 环境状态[connected] 能力上报 version=1.2.2.0。
 
-## 2026-12-04 飞书统计指令智能填充三件套（snippet 模板化 + 工单上下文注入 + 值级安全防线）
+## 2026-12-04 关联已有问题搜索 moduleId 过滤误杀修复
+
+- 现象：INC00002357902 工单详情"关联已有问题"弹窗搜"截断"搜不到 ISS202608262043357173623808（标题/摘要均含"截断"）。
+- 排查（prod 只读探查，脚本用完即删）：前端 `searchIssuesForBind` 固定携带工单 `projectId`+`moduleId`（TicketDetailWithList.vue），后端 `get_issue_list` 对两者等值过滤；该问题实例 `module_id=NULL`、工单 `module_id=2039163121716224` → 等值比较排除 NULL，带 module 过滤 0 命中、仅 project 过滤 1 命中。项目归属一致非缺口，唯一差异字段就是模块。
+- 修复：前端去掉 moduleId 参数，只按项目收敛（问题实例模块经常为空，AI/手工创建都未必填，模块级等值过滤在关联场景过严）。后端语义不动——问题列表页同接口按模块筛选是显式查询意图，保留。
+- 文档：ticket-issue.md 常见问题补"关联搜索范围"口径 + updates/history.md 一句话摘要。
+- 验证：npm run build:prod 通过；其余调用点核对（工单列表页问题弹窗、问题实例页）均不带 moduleId 或为显式筛选，不受影响。
+- 部署欠账：Web 重建 dist（提交 f35f4f51 + fcad500b）。
+
+
 
 - 背景：INC00002359181（HKVMS GV 差异日报）话题内统计指令"不智能"——12-04 三次意图均正确命中 snippet 但取消未执行。排查定案三缺口：①snippet 全硬编码无 `${变量}` 占位符，LLM 识别出日期/券号也无槽可填（7 条 pending variables_json 全 `{}`）；②意图提示词看不到工单内容，无法从工单描述提取 voucherNumber（提示词规则只允许"从用户原话"提取）；③阿里云诊断配置两表 0 条，表结构/字段注释知识为空。
 - snippet 模板化（纯配置，阿里云已执行并验证）：snippet 15/18 硬编码 vender_no/日期改 `${venderNo}/${startDate}/${endDate}`，snippet 23 单值改 `voucher_number IN (${voucherNumbers})`（单值放 IN 兼容老用法）；sys_config 新增 `unidata.statsCommand` = `{"defaultSource": "prod"}`（数据源五级解析第③级兜底，该键无 UI 入口只能维护库）。备份 `~/snippet_syconfig_backup_20261204.sql.gz`。
