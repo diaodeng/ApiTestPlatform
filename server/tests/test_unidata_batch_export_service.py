@@ -205,6 +205,7 @@ async def test_list_my_tasks_returns_custom_name_and_download_filename(monkeypat
     create_time = datetime(2026, 11, 17, 18, 0, 0)
     row = SimpleNamespace(
         task_id=99,
+        create_by="zhangsan",
         status="COMPLETED",
         task_name="月度报表",
         source_code="uat",
@@ -224,7 +225,7 @@ async def test_list_my_tasks_returns_custom_name_and_download_filename(monkeypat
     async def fake_list_tasks(cls, db, owner):
         return [row]
 
-    monkeypatch.setattr(UnidataExportTaskDao, "list_tasks_by_owner", classmethod(fake_list_tasks))
+    monkeypatch.setattr(UnidataExportTaskDao, "list_visible_tasks", classmethod(fake_list_tasks))
     tasks = await UnidataBatchExportService.list_my_tasks(_FakeDb(), "zhangsan")
 
     assert tasks[0].task_name == "月度报表"
@@ -232,6 +233,62 @@ async def test_list_my_tasks_returns_custom_name_and_download_filename(monkeypat
     payload = tasks[0].model_dump(by_alias=True)
     assert payload["taskName"] == "月度报表"
     assert payload["downloadFilename"] == "月度报表_99_20261117_180000.zip"
+    # 页面发起任务：origin=web、owner 原样透出
+    assert payload["origin"] == "web"
+    assert payload["owner"] == "zhangsan"
+
+
+@pytest.mark.asyncio
+async def test_list_my_tasks_includes_feishu_tasks_with_readonly_origin(monkeypatch):
+    """可见性扩展：feishu: 前缀任务进入列表且 origin=feishu（前端据此只读）。"""
+    web_row = SimpleNamespace(
+        task_id=100,
+        create_by="zhangsan",
+        status="COMPLETED",
+        task_name="页面导出",
+        source_code="uat",
+        sql_text="SELECT 1",
+        target_rows=100000,
+        total_rows=1,
+        exported_rows=1,
+        batch_no=1,
+        total_batches=1,
+        file_rows=1,
+        error_message="",
+        create_time=None,
+        finish_time=None,
+        file_path="",
+    )
+    feishu_row = SimpleNamespace(
+        task_id=101,
+        create_by="feishu:ou_abc123",
+        status="COMPLETED",
+        task_name="飞书统计_统计北亚商家voucher（礼券）使用记录",
+        source_code="prod",
+        sql_text="SELECT 2",
+        target_rows=10000000,
+        total_rows=7,
+        exported_rows=7,
+        batch_no=1,
+        total_batches=1,
+        file_rows=7,
+        error_message="",
+        create_time=None,
+        finish_time=None,
+        file_path="",
+    )
+
+    async def fake_list_visible(cls, db, owner, limit=100):
+        return [feishu_row, web_row]
+
+    monkeypatch.setattr(UnidataExportTaskDao, "list_visible_tasks", classmethod(fake_list_visible))
+    tasks = await UnidataBatchExportService.list_my_tasks(_FakeDb(), "zhangsan")
+
+    by_id = {task.task_id: task for task in tasks}
+    assert by_id["101"].origin == "feishu"
+    assert by_id["101"].owner == "feishu:ou_abc123"
+    assert by_id["100"].origin == "web"
+    assert by_id["100"].owner == "zhangsan"
 
 
 @pytest.mark.asyncio

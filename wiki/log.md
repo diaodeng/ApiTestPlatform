@@ -4594,6 +4594,16 @@ updated: 2026-12-04
 - 部署欠账：阿里云服务端重启（代码三处改动）+ 本地未提交；snippet/defaultSource/诊断配置三项纯配置即时生效无需重启。
 - 边界澄清：诊断配置字段字典对"场景 1（按工单券号统计）"非必需（券号提取靠工单描述、WHERE 字段模板已写死），价值在防幻觉与未来"按状态/类型过滤"类语义扩展；AI 仍不做白名单外目标选择与 SQL 结构改写（"= 改 IN"靠模板预置 IN 结构实现，AI 只填值）。
 
+## 2026-12-04 飞书导数任务后台可查（任务可见性扩展：本人 + feishu 前缀）
+
+- 现象：INC00002359181 飞书统计指令执行成功（pending #8 executed、导数任务 #4 COMPLETED），但后台「我的导出任务」查不到记录。
+- 根因：飞书链路建任务时 owner 记 `feishu:{open_id}`（ticket_feishu_stats_execute_service._create_task_async），与平台登录名不同源；`/export-tasks/mine` → `list_tasks_by_owner` 按 `create_by == owner` 精确匹配 → 飞书任务永远不在任何登录用户的列表里。取消/下载的 `_get_owned_task` 同口径，飞书任务在后台也不可操作。
+- 方案（可见性与操作权分离）：DAO 新增 `list_visible_tasks`（本人任务 OR `create_by LIKE 'feishu:%'`，上限 50→100 条）；`UnidataExportTaskModel` 增 `origin`（web/feishu）与 `owner` 字段；service `list_my_tasks` 换用可见性查询并打来源标。**操作权不动**——取消/下载仍走严格 owner 校验，feishu 任务后台只读（产物 ZIP 已自动发回话题，后台无权下载避免越权）。
+- 前端：任务列表任务名前加「飞书」warning 标签；feishu 任务隐藏下载/取消/复制任务/回填按钮（保留查看/复制 SQL 供核对）；列表底部加口径说明行。
+- 坑：存量测试桩 SimpleNamespace 缺 `create_by` 属性——service 新读该字段后 AttributeError，打桩实体字段要随消费面同步补。
+- 验证：17 导出服务测试全绿（新增 1：feishu 任务进列表且 origin/owner 正确）+ ruff 全净 + SFC 编译通过。
+- 部署欠账：服务端重启 + Web 重建 dist（与本日其他提交合并部署）。
+
 ## 2026-12-04 统计指令默认数据源 Web 可配置化（作用域拍板=仅会话统计指令链路）
 
 - 背景：`unidata.statsCommand.defaultSource` 此前只能维护库（无 UI）；用户问"是否可以 Web 配置、是否该控制所有 AI 分析"。两问都实证后拍板：可配置，但作用域**只控制会话消息执行链路**（飞书统计指令数据源五级解析第③级兜底）。

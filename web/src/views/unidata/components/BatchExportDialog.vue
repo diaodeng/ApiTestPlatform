@@ -78,7 +78,10 @@
         <el-table v-loading="tasksLoading" :data="tasks" size="small" border max-height="56vh">
           <el-table-column prop="taskId" label="任务" width="70" />
           <el-table-column label="任务名称" min-width="150" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.taskName || '大数据导出' }}</template>
+            <template #default="{ row }">
+              <el-tag v-if="row.origin === 'feishu'" size="small" type="warning" effect="plain" class="origin-tag">飞书</el-tag>
+              {{ row.taskName || '大数据导出' }}
+            </template>
           </el-table-column>
           <el-table-column label="状态" width="100">
             <template #default="{ row }">
@@ -107,18 +110,23 @@
           <el-table-column prop="createTime" label="创建时间" width="150" />
           <el-table-column label="操作" width="310" fixed="right">
             <template #default="{ row }">
-              <el-button v-if="row.downloadAvailable" link type="primary" size="small" @click="download(row)">下载</el-button>
-              <el-button v-if="isActive(row.status)" link type="danger" size="small" @click="cancel(row)">取消</el-button>
+              <template v-if="row.origin !== 'feishu'">
+                <el-button v-if="row.downloadAvailable" link type="primary" size="small" @click="download(row)">下载</el-button>
+                <el-button v-if="isActive(row.status)" link type="danger" size="small" @click="cancel(row)">取消</el-button>
+              </template>
               <el-button link type="primary" size="small" @click="openDetail(row)">查看</el-button>
               <el-button link type="primary" size="small" title="把本任务实际执行的最终 SQL 复制到剪贴板" @click="copyRowSql(row)">复制 SQL</el-button>
-              <el-button link type="primary" size="small" title="把本任务的 SQL 与目标行数填入「发起导出」页签，改完即可创建新任务" @click="copyToCreate(row)">复制任务</el-button>
-              <el-button link type="primary" size="small" @click="apply(row)">回填 SQL</el-button>
+              <template v-if="row.origin !== 'feishu'">
+                <el-button link type="primary" size="small" title="把本任务的 SQL 与目标行数填入「发起导出」页签，改完即可创建新任务" @click="copyToCreate(row)">复制任务</el-button>
+                <el-button link type="primary" size="small" @click="apply(row)">回填 SQL</el-button>
+              </template>
             </template>
           </el-table-column>
         </el-table>
         <div v-if="activeTasks.length" class="batch-poll-hint">
           {{ activeTasks.length }} 个任务进行中，本窗口打开期间每 5 秒自动刷新进度，完成后可直接下载
         </div>
+        <div class="batch-poll-hint">「飞书」标记为话题 @机器人 统计发起的任务（供核对执行记录），此处只读；下载与取消请在飞书话题内操作或联系发起人。</div>
         <el-empty v-if="!tasksLoading && !tasks.length" description="暂无导出任务" :image-size="70" />
       </el-tab-pane>
     </el-tabs>
@@ -447,6 +455,7 @@ onBeforeUnmount(stopPolling)
 .batch-warning { color: var(--el-color-warning); font-size: 12px; line-height: 1.8; }
 .batch-footer { display: flex; justify-content: flex-end; gap: 8px; }
 .batch-poll-hint { margin-top: 8px; color: var(--el-text-color-placeholder); font-size: 12px; }
+.origin-tag { margin-right: 4px; }
 .batch-detail-sql-head { display: flex; align-items: center; justify-content: space-between; margin: 12px 0 6px; color: var(--el-text-color-secondary); font-size: 12px; }
 .batch-detail-sql {
   margin: 0;

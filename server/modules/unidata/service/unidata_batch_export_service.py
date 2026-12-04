@@ -12,7 +12,7 @@ from pathlib import Path
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
+from modules.unidata.dao.unidata_export_task_dao import FEISHU_OWNER_PREFIX, UnidataExportTaskDao
 from modules.unidata.entity.vo.unidata_vo import (
     UnidataBatchExportCreateModel,
     UnidataExportTaskModel,
@@ -92,13 +92,21 @@ class UnidataBatchExportService:
 
     @classmethod
     async def list_my_tasks(cls, db: AsyncSession, owner: str) -> list[UnidataExportTaskModel]:
-        """我的导出任务列表（最近 50 条），附带自定义名称、下载名与产物状态。"""
+        """可见任务列表（最近 100 条），附带自定义名称、下载名、产物状态与来源标注。
+
+        可见性口径（2026-12-04 扩展）：本人任务 + 飞书统计指令链路任务（owner
+        为 feishu:{open_id}，与平台登录名不同源，此前精确匹配后台永远查不到）。
+        feishu 任务仅"可见"——取消/下载仍走 _get_owned_task 严格归属校验，
+        前端按 origin=feishu 隐藏操作按钮。
+        """
         if not owner:
             raise ValueError("无法识别当前登录用户，请重新登录后再试")
-        rows = await UnidataExportTaskDao.list_tasks_by_owner(db, owner)
+        rows = await UnidataExportTaskDao.list_visible_tasks(db, owner)
         task_models = []
         for row in rows:
             task_name = getattr(row, "task_name", "") or _DOWNLOAD_NAME_PREFIX
+            owner_value = str(row.create_by or "")
+            is_feishu = owner_value.startswith(FEISHU_OWNER_PREFIX)
             task_models.append(
                 UnidataExportTaskModel(
                     taskId=str(row.task_id),
@@ -118,6 +126,8 @@ class UnidataBatchExportService:
                     downloadAvailable=bool(row.file_path) and Path(row.file_path).exists(),
                     downloadFilename=build_batch_export_download_filename(task_name, int(row.task_id), row.create_time),
                     agentPersist=getattr(row, "agent_persist", None) or None,
+                    origin="feishu" if is_feishu else "web",
+                    owner=owner_value,
                 )
             )
         return task_models

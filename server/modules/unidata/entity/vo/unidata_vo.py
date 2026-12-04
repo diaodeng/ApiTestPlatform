@@ -208,6 +208,9 @@ class UnidataExportTaskModel(UnidataBaseModel):
         default=None,
         description="执行节点留档状态（仅执行节点代理类型）：status=DONE/SKIPPED/FAILED、agentCode、resourceId 等",
     )
+    # 任务来源（2026-12-04 任务可见性扩展）：web=页面发起 / feishu=飞书统计指令链路
+    origin: str = Field(default="web", description="任务来源：web/feishu（feishu 任务只读可查，不能取消/下载）")
+    owner: str = Field(default="", description="任务创建人（user_name 或 feishu:{open_id}）")
 
 
 class UnidataSqlSnippetSaveModel(UnidataBaseModel):
