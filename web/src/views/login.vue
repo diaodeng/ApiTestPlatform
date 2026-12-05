@@ -5,7 +5,33 @@
         <img :src="loginLogoUrl" alt="" style="width: 210px; margin-bottom: 10px">
         <h3 class="title">{{ brand.brandLoginTitle }}</h3>
       </div>
-      <el-form-item prop="username">
+      <!--  登录方式选择视图：默认展示，选择账密后切换到表单视图  -->
+      <template v-if="loginMethodView">
+        <div class="method-list">
+          <button class="method-btn" type="button" @click="loginMethodView = false">
+            <svg-icon icon-class="el-icon-user" class="method-icon"/>
+            <span class="method-label">账密登录</span>
+            <svg-icon icon-class="el-icon-arrow-right" class="method-arrow"/>
+          </button>
+          <button
+              v-for="item in oauthProviders"
+              :key="item.provider"
+              class="method-btn"
+              type="button"
+              :disabled="oauthLoading"
+              @click="handleOauthLogin(item)"
+          >
+            <svg-icon v-if="item.provider === 'wecom'" icon-class="wechat" class="method-icon"/>
+            <svg-icon v-else-if="item.provider === 'feishu'" icon-class="feishu" class="method-icon"/>
+            <span v-else class="method-icon method-icon-text">{{ item.name.slice(0, 1) }}</span>
+            <span class="method-label">{{ item.name }}登录</span>
+            <svg-icon icon-class="el-icon-arrow-right" class="method-arrow"/>
+          </button>
+        </div>
+      </template>
+      <!--  账密登录表单视图：从登录方式选择进入，可返回选择页  -->
+      <template v-else>
+        <el-form-item prop="username">
         <el-input
             v-model="loginForm.username"
             type="text"
@@ -68,19 +94,11 @@
           <span v-else>登 录 中...</span>
         </el-button>
       </el-form-item>
-      <!--  三方登录入口：仅展示后端启用的渠道，点击跳转对应扫码授权页  -->
-      <div v-if="oauthProviders.length > 0" class="oauth-section">
-        <div class="oauth-divider"><span>其他登录方式</span></div>
-        <div class="oauth-buttons">
-          <el-tooltip v-for="item in oauthProviders" :key="item.provider" :content="item.name" placement="top">
-            <button class="oauth-btn" type="button" :disabled="oauthLoading" @click="handleOauthLogin(item)">
-            <svg-icon v-if="item.provider === 'wecom'" icon-class="wechat" class="oauth-icon"/>
-            <svg-icon v-else-if="item.provider === 'feishu'" icon-class="feishu" class="oauth-icon"/>
-            <span v-else>{{ item.name }}</span>
-            </button>
-          </el-tooltip>
-        </div>
+      <div class="back-to-methods" @click="loginMethodView = true">
+        <svg-icon icon-class="el-icon-arrow-left" class="back-icon"/>
+        <span>其他登录方式</span>
       </div>
+      </template>
     </el-form>
     <!--  底部：版权文案与 ICP 备案号（配置为空时不渲染对应内容；备案号按合规要求链接至工信部备案网站）  -->
     <div class="el-login-footer">
@@ -138,6 +156,8 @@ const redirect = ref(undefined);
 // 三方登录渠道列表（来自 /oauth/providers，仅展示后端启用的渠道；登录方式跳转不受 redirect 影响）
 const oauthProviders = ref([]);
 const oauthLoading = ref(false);
+// 登录页视图状态：true=登录方式选择（默认，账密+三方渠道一并列出）；false=账密登录表单
+const loginMethodView = ref(true);
 
 // 登录页 logo 最终地址：配置为站内相对路径时补 BASE_API 前缀，内置默认资源原样返回
 const loginLogoUrl = computed(() => resolveBrandUrl(brand.value.brandLoginLogo, defaultBrand.brandLoginLogo));
@@ -297,54 +317,30 @@ tryLarkAutoLogin();
     font-size: 13px;
   }
 
-  // 三方登录入口区：分隔线 + 渠道按钮
-  .oauth-section {
-    margin: 4px 0 10px 0;
+  // 登录方式选择视图：账密 + 三方渠道统一列表（后端启用渠道动态展示）
+  .method-list {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
   }
 
-  .oauth-divider {
+  .method-btn {
     display: flex;
     align-items: center;
-    margin-bottom: 12px;
-
-    &::before,
-    &::after {
-      content: '';
-      flex: 1;
-      height: 1px;
-      background: rgba(255, 255, 255, 0.2);
-    }
-
-    span {
-      padding: 0 12px;
-      font-size: 12px;
-      color: rgba(255, 255, 255, 0.7);
-      white-space: nowrap;
-    }
-  }
-
-  .oauth-buttons {
-    display: flex;
-    justify-content: center;
-    gap: 12px;
-    padding-bottom: 8px;
-  }
-
-  .oauth-btn {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 44px;
-    height: 44px;
-    border-radius: 50%;
-    border: 1px solid rgba(255, 255, 255, 0.3);
+    width: 100%;
+    height: 47px;
+    padding: 0 16px;
+    border: 1px solid rgba(255, 255, 255, 0.1);
+    border-radius: 5px;
     background: transparent;
     color: #fff;
     cursor: pointer;
-    font-size: 12px;
+    font-size: 15px;
+    transition: border-color 0.2s, background-color 0.2s;
 
     &:hover:not(:disabled) {
-      border-color: #fff;
+      border-color: rgba(255, 255, 255, 0.5);
+      background: rgba(255, 255, 255, 0.06);
     }
 
     &:disabled {
@@ -352,9 +348,53 @@ tryLarkAutoLogin();
       cursor: not-allowed;
     }
 
-    .oauth-icon {
+    .method-icon {
       width: 22px;
       height: 22px;
+      margin-right: 12px;
+      font-size: 20px;
+      flex-shrink: 0;
+
+      // 未知渠道的文字占位（渠道名首字）
+      &-text {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        font-size: 15px;
+      }
+    }
+
+    .method-label {
+      flex: 1;
+      text-align: left;
+    }
+
+    .method-arrow {
+      width: 14px;
+      height: 14px;
+      opacity: 0.6;
+    }
+  }
+
+  // 账密表单视图底部：返回登录方式选择
+  .back-to-methods {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    margin: 4px 0 10px 0;
+    font-size: 13px;
+    color: rgba(255, 255, 255, 0.7);
+    cursor: pointer;
+    user-select: none;
+
+    &:hover {
+      color: #fff;
+    }
+
+    .back-icon {
+      width: 13px;
+      height: 13px;
     }
   }
   :deep(input:-webkit-autofill) {
