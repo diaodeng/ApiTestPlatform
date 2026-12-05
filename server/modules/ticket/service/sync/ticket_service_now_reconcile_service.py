@@ -31,6 +31,7 @@ from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
+from modules.ticket.service.sync.ticket_sync_status_guard_service import TicketSyncStatusGuardService
 from modules.ticket.util.sync_util import SyncUtil
 
 
@@ -436,7 +437,10 @@ class TicketServiceNowReconcileService:
                 }
             )
             return
-        cls._apply_direct_status_update(db, candidate=candidate, new_status=missing_status, reason=reason)
+        # missing 置态不走状态守卫（SN 侧查不到工单本身即状态信号）；沉淀空 state 保持口径连续
+        cls._apply_direct_status_update(
+            db, candidate=candidate, new_status=missing_status, reason=reason, sn_state_text=""
+        )
         summary["missingSetCount"] += 1
         summary["samples"].append(
             {
@@ -483,6 +487,27 @@ class TicketServiceNowReconcileService:
             prior = int(summary["skipReasons"].get("legacy_status_same") or 0)
             summary["skipReasons"]["legacy_status_same"] = prior + 1
             return
+        # SN 状态文本变更守卫：上次对账已回刷过相同 state（snowReconcile.lastSnState 沉淀）且
+        # 内部状态被人工改过时，不再用 SN 旧终态复写内部状态；SN state 真的变化才回刷。
+        # 守卫判定需要存量实体的 extra_data（candidate dict 只有 status 字段），此处回查一次；
+        # db 会话不可用（单测桩场景）时保守放行，不影响演练记录动作的既有语义。
+        guard_keep = False
+        if db is not None:
+            guard_ticket = TicketDao.get_ticket_by_id_sync(db, candidate["ticketId"])
+            guard_keep, _guard_reason, _guard_previous_state = (
+                TicketSyncStatusGuardService.evaluate_reconcile_flow(
+                    ticket=guard_ticket,
+                    sn_state_text=state_text,
+                )
+            )
+        if guard_keep:
+            prior = int(summary["skipReasons"].get("legacy_guard_keep_internal") or 0)
+            summary["skipReasons"]["legacy_guard_keep_internal"] = prior + 1
+            logger.info(
+                f"SN对账状态守卫拦截 legacy 终态复写: ticket_no={candidate['ticketNo']}, "
+                f"SN state 未变化({state_text!r}), 保留内部状态({current_status!r})"
+            )
+            return
         reason = f"SN对账: SN侧状态为 {state_text or '空'}（legacy终态回刷），自动置为 {resolved_status}"
         if dry_run:
             summary["legacyClosedCount"] += 1
@@ -497,7 +522,13 @@ class TicketServiceNowReconcileService:
                 }
             )
             return
-        cls._apply_direct_status_update(db, candidate=candidate, new_status=resolved_status, reason=reason)
+        cls._apply_direct_status_update(
+            db,
+            candidate=candidate,
+            new_status=resolved_status,
+            reason=reason,
+            sn_state_text=state_text,
+        )
         summary["legacyClosedCount"] += 1
         summary["samples"].append(
             {
@@ -518,10 +549,16 @@ class TicketServiceNowReconcileService:
         candidate: dict[str, Any],
         new_status: str,
         reason: str,
+        sn_state_text: str = "",
+        status_guard_kept: bool = False,
     ) -> None:
         """
         对账直改状态（不走入库管线）：更新 status + 审计 extra_data.snowReconcile +
         关闭旧状态历史并写入新状态段（与工单服务状态流转同口径）。
+
+        :param sn_state_text: 本次对账读到的 SN state 文本，沉淀进 snowReconcile.lastSnState
+            供下次守卫比较（SN 状态文本变更守卫的判定依据）。
+        :param status_guard_kept: 本次守卫是否拦截（missing 置态场景恒为 False）。
         """
         ticket = TicketDao.get_ticket_by_id_sync(db, candidate["ticketId"])
         if ticket is None:
@@ -538,6 +575,12 @@ class TicketServiceNowReconcileService:
             "reason": reason,
             "probedAt": SyncUtil.now_iso(),
         }
+        # 守卫口径连续性：无论本次是否回刷，都沉淀本次 SN state 文本，保证下次比较用的是最近一次探查值
+        reconcile_audit = TicketSyncStatusGuardService.build_reconcile_audit_patch(
+            base_audit=reconcile_audit,
+            sn_state_text=sn_state_text,
+            kept_internal=status_guard_kept,
+        )
         extra_data["snowReconcile"] = reconcile_audit
         TicketDao.update_ticket_sync(db, ticket.ticket_id, {"status": new_status, "extra_data": extra_data})
         # 状态历史：先关闭当前未结束段（结算停留时长），再写入对账置态新段（operator=system）

@@ -4,7 +4,7 @@ type: feature
 source_type: design
 status: phase1-phase2-implemented
 created: 2026-11-25
-updated: 2026-11-26
+updated: 2026-12-05
 ---
 
 # ServiceNow 工单拉取（snowPull）完整设计
@@ -75,6 +75,15 @@ sequenceDiagram
 - 哈希输入 = **映射后的入库载荷白名单字段**（ticketNo/title/description/state 文本/priority/assignee/group/subcategory/创建时间等），按稳定序列化（JSON sort_keys）计算；
 - **不纳入** SN 内部无意义抖动字段（sys_updated_by、sys_mod_count、activity_due、approval_history 等），避免无意义 revision；
 - 评论字段（comments/work_notes）一期不纳入也不同步（见第 10 节边界）。
+
+### 4.2.1 状态复写保护（SN 状态文本变更守卫，2026-12-05 实施）
+
+快照哈希放行的同步（任一白名单字段变化）会把映射后的状态无条件覆写到工单上——内部人工改过状态后，一次无关字段同步即造成"复写"。守卫规则（`ticket_sync_status_guard_service.py` 独立子服务）：
+
+- **判定**：本次 SN 状态原始文本（`sync_object.extra_data.external_field_mapping.ticketStatus`）与上次沉淀文本（存量工单 `extra_data.external_field_mapping.ticketStatus`）**均非空且相等 → 拦截状态写入**（其他字段照常更新）；任一侧为空（首次/老数据）保守放行；不等（SN 状态真变，如 Closed/Canceled）放行覆盖。判定必须在 `build_upsert_payload` 的 incoming extra_data 合并**之前**做（合并后只能读到本次值）。
+- **接线**：① 主链路在 `build_upsert_payload` 入口判定，拦截时 merge_detected 剔除 status + `payload["status"]` 回填库内值（回填后 from==to，apply_status_time_fields 不推进时间字段），审计写 `external_sync.statusGuard`；② 对账 legacy 终态回刷同口径（`snowReconcile.lastSnState` 沉淀比较，拦截计数 `legacy_guard_keep_internal`）；③ 仅 `sync_scene=snow_pull` 生效，其他场景不受影响。
+- **补偿**：详情接口透出 `externalStatusText`/`externalStatusGuard`，前端详情状态旁展示"SN: 文本"小标签，漂移可见。
+- **二期候选**（未实施）：内部→SN 状态回写闭环，仅可逆映射状态开启 + 防环。
 
 ### 4.3 全量补数
 

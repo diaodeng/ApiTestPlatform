@@ -22,6 +22,7 @@ from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
     ModuleMappingResult,
     TicketSyncFieldMappingService,
 )
+from modules.ticket.service.sync.ticket_sync_status_guard_service import TicketSyncStatusGuardService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
 from modules.ticket.util.ticket_common_util import user_id as _user_id
@@ -263,6 +264,15 @@ class TicketSyncPayloadService:
         :return: (payload, meta, revision)。
         """
         now = datetime.now()
+        # SN 状态文本变更守卫：必须在下方 incoming extra_data 合并覆盖之前、
+        # 基于存量实体读取上次 SN 状态文本并完成判定（合并后再读只能读到本次值，守卫失效）。
+        # 拦截时只拦"状态"这一个字段，其他字段照常更新；审计块在 payload 组装尾部写入。
+        status_guard_decision = TicketSyncStatusGuardService.evaluate_main_flow(
+            ticket=ticket,
+            sync_object=sync_object,
+            incoming_mapped_status=str((detected or {}).get("status") or "").strip(),
+            sync_scene=sync_scene,
+        )
         source_extra = dict(ticket.extra_data or {}) if ticket and isinstance(ticket.extra_data, dict) else {}
         extra_data = dict(source_extra)
         if isinstance(sync_object.extra_data, dict):
@@ -525,7 +535,16 @@ class TicketSyncPayloadService:
                 meta_source["moduleName"] = module_name_fallback
                 meta["source"] = meta_source
 
-        payload = cls.merge_external_text_fields(payload, detected or {}, sync_object)
+        # 守卫拦截时剔除本次检测出的状态：merge 不再覆写库内状态，其他字段照常合并。
+        # detected 用本地副本，避免污染调用方传入的原始字典（事件审计仍能看到原始 detected）。
+        merge_detected = dict(detected or {})
+        if status_guard_decision.keep_internal:
+            merge_detected.pop("status", None)
+        payload = cls.merge_external_text_fields(payload, merge_detected, sync_object)
+        if status_guard_decision.keep_internal and ticket is not None:
+            # 拦截后回填：payload 初值与 merge 兜底都取了本次入参状态（sync_object.status 顶层别名），
+            # 必须显式回填为库内现值；回填后 from==to，apply_status_time_fields 不会推进任何时间字段。
+            payload["status"] = str(ticket.status or "").strip()
         if is_remote_pull and resolved_assignee_name and not resolved_assignee_id:
             payload["current_assignee_id"] = None
         # 串人防线：解析失败（本轮有人员名称但 ID 未命中）时强制置空本轮写入的 ID，
@@ -591,6 +610,9 @@ class TicketSyncPayloadService:
         )
         if bitable_email_sync:
             meta["bitableEmailSync"] = bitable_email_sync
+        # SN 状态守卫审计写入 external_sync.statusGuard：记录判定依据（本次/上次 SN 状态文本、
+        # 本次映射结果、库内状态）供详情页透出与排查还原；非 snow_pull 场景 audit.scope 为场景名。
+        meta["statusGuard"] = status_guard_decision.audit
         extra_data = cls.attach_meta(extra_data, meta)
         payload["extra_data"] = extra_data
         if not ticket:

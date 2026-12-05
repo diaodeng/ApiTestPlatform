@@ -168,6 +168,28 @@ class TestApplyLegacyFinalStatus:
         assert summary["samples"][0]["from"] == "wait_user"
         assert summary["samples"][0]["to"] == "closed"
 
+    def test_guard_keeps_internal_when_state_unchanged(self):
+        """上次对账已回刷过相同 state 且内部状态被人工改过时，守卫应拦截复写。"""
+        summary = self._summary()
+        guard_ticket = MagicMock()
+        guard_ticket.extra_data = {"snowReconcile": {"lastSnState": "Closed"}}
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_reconcile_service.TicketDao.get_ticket_by_id_sync",
+            return_value=guard_ticket,
+        ):
+            TicketServiceNowReconcileService._apply_legacy_final_status(
+                MagicMock(),
+                candidate={"ticketId": 1, "ticketNo": "INC1", "status": "wait_verify", "source": "legacy"},
+                record={"state": "Closed"},
+                reconcile_config={"legacyFinalStatuses": ["closed"]},
+                status_mappings=[{"keywords": ["closed"], "status": "closed"}],
+                dry_run=True,
+                summary=summary,
+            )
+        # 守卫拦截：不记录回刷动作，skipReasons 计数 +1
+        assert summary["legacyClosedCount"] == 0
+        assert summary["skipReasons"].get("legacy_guard_keep_internal") == 1
+
     def test_non_final_status_skipped(self):
         """SN Resolved 映射结果不在终态名单时应跳过（保留细粒度状态不被打粗）。"""
         summary = self._summary()

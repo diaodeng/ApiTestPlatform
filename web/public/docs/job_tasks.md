@@ -132,7 +132,7 @@
 {"enabled": true, "windowMinutes": 30, "pageSize": 200, "forceSync": false}
 ```
 
-- **注意**：增量查询按 `sys_updated_on` 时间窗进行，不要在 queryOverride 里用 state 排除条件做日常增量（否则工单关闭事件会漏拉）；全量补数时临时放宽某表 queryOverride 并开启 forceSync，跑完恢复。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。commentSync 启用时按 SN journal 底表（sys_journal_field）幂等同步工单备注（独立评论通道，不动工单版本；work_notes 默认不同步）。详见[工单同步配置](ticket-sync-automation.md)。
+- **注意**：增量查询按 `sys_updated_on` 时间窗进行，不要在 queryOverride 里用 state 排除条件做日常增量（否则工单关闭事件会漏拉）；全量补数时临时放宽某表 queryOverride 并开启 forceSync，跑完恢复。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。commentSync 启用时按 SN journal 底表（sys_journal_field）幂等同步工单备注（独立评论通道，不动工单版本；work_notes 默认不同步）。内部人工改过状态的工单，SN 状态文本未变化时同步会保留内部状态不复写（状态复写保护，详见[工单同步配置](ticket-sync-automation.md)）；SN 状态文本变化（如关闭/取消）仍会按映射正常覆盖。详见[工单同步配置](ticket-sync-automation.md)。
 
 ### ServiceNow 工单对账
 
@@ -157,7 +157,7 @@
 {"enabled": true, "dryRun": true, "candidateStatuses": ["processing", "wait_dev"], "missingStatus": "wait_user"}
 ```
 
-- **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
+- **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。legacy 终态回刷带状态复写保护：SN state 文本与上次对账沉淀值相同（内部状态可能被人工改过）时跳过回刷，任务日志 skipReasons 计 `legacy_guard_keep_internal`。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
 
 ### 多维表格记录评论拉取
 

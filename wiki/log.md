@@ -3,10 +3,21 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-04
+updated: 2026-12-05
 ---
 
 # 操作日志
+
+## [2026-12-05] FEATURE | SN 工单状态复写保护（状态文本变更守卫）+ SN 侧状态展示补偿
+
+- 背景：SN 拉取的快照去重基于 17 字段白名单（SNAPSHOT_HASH_FIELDS，标题/描述/人员/模块/时间等），任一字段变化都会重新入库且状态被无条件覆写（merge_external_text_fields 中 detected.status 有值即覆盖）——内部人工改过状态后，一次无关字段同步就把状态打回 SN 映射值（复写）。而 SN 状态映射只覆盖内部状态的一部分，SN 侧状态文本没变时内部状态不应被打回。
+- 方案（一期守卫）：只有 SN 侧状态文本相对上次同步变化时才覆写内部状态。判定数据全部现库已有、零新表新列：本次文本=sync_object.extra_data.external_field_mapping.ticketStatus（SN 拉取构建 sync_object 时原样写入），上次文本=ticket.extra_data.external_field_mapping.ticketStatus（上次同步沉淀）。两侧均非空且相等→拦截；任一侧为空（首次/老数据/配置移除 state 映射）→保守放行；不等→SN 状态真变（关闭/取消）→放行覆盖。
+- 实现（新子服务 + 三处接线）：新建 `ticket_sync_status_guard_service.py`（独立子服务，evaluate_main_flow/evaluate_reconcile_flow/build_reconcile_audit_patch + StatusGuardDecision dataclass，符合作用域归类规范）。① 主链路：build_upsert_payload 入口（incoming extra_data 合并**之前**——合并后读只能读到本次值，守卫失效，这是实现唯一易翻车点）判定；拦截时 merge_detected 剔除 status 键 + payload["status"] 显式回填库内值（payload 初值取了 sync_object.status 顶层别名，必须回填；回填后 from==to，apply_status_time_fields 不推进时间字段）；审计写 external_sync.statusGuard（判定依据/拦截原因/两侧文本）。② 对账链路：_apply_legacy_final_status 在终态名单命中后加守卫（lastSnState 沉淀比较，legacy 单上次文本来自 bitable 与 SN 不可比所以单独沉淀）；_apply_direct_status_update 增加 sn_state_text 参数沉淀 lastSnState（拦截场景也要沉淀保证口径连续，由调用方在 dryRun/skip 前算好传入）。③ 场景门控：守卫只作用于 sync_scene=snow_pull，external_sync/bitable_pull/remote_pull 完全不受影响（对齐"哪条链路的问题哪条链路修"）。
+- 一期补偿（展示位）：详情接口 _decorate_ticket_item 透出 externalStatusText（external_field_mapping.ticketStatus）与 externalStatusGuard（kept/reason/incomingStatusText）；列表详情弹窗状态标签旁加"SN: 文本"小标签+tooltip（拦截过时说明已保留内部状态），独立详情页顶部 meta 同款小标签。让"内部改过但 SN 还没变"的漂移可见。
+- 测试：新建 test_ticket_sync_status_guard.py 15 用例（主链路 6 + 对账 4 + 审计补丁 2 + payload 级回归 3：状态保留且其他字段照常更新/文本变化正常覆盖/非 snow 场景不受影响）；test_ticket_service_now_reconcile.py 补守卫拦截回归（mock DAO 回查）。注意 dry-run 单测传 db=None，守卫判定处做了 db 可用性防御（生产恒有 db）。全部 64 passed + 拉取/对账/映射边界回归 118 passed；改动文件 ruff 干净。
+- 部署欠账：服务端重启 + Web 重建 dist（无 SQL、无配置变更、无 Agent 改动）。
+- 剩余风险：① 守卫保留期间 SN 非终态真实流转（如 In Progress→On Hold）不体现在内部状态（设计内取舍，SN 侧状态小标签补偿可见性）；② 上次文本为空的老数据首轮同步仍会覆盖一次（之后沉淀完成即受保护）；③ 对账守卫回查 candidate 每单多一次 get_ticket_by_id_sync 查询（单量=候选状态白名单内 legacy 单，量级可控）。
+- 二期候选（未实施）：内部→SN 状态回写闭环（复用 bitableWriteback 先例），仅可逆映射状态开启+防环；本期不做。
 
 ## [2026-12-05] FEATURE | 工单详情页手机模式（飞书内打开）+ 三方登录回跳原页 + 平台详情链接下发
 

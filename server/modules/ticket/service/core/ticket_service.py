@@ -542,6 +542,27 @@ class TicketService:
         summary_meta = (extra_data or {}).get("status_summary_meta")
         item["statusSummary"] = str((extra_data or {}).get("status_summary") or "")
         item["statusSummaryMeta"] = summary_meta if isinstance(summary_meta, dict) else None
+        # SN 侧原始状态展示（一期补偿）：SN 状态映射只覆盖内部状态的一部分，且内部改状态后
+        # SN 未变化时守卫会保留内部状态，两侧可能不一致；透出 SN 原始文本与守卫拦截信息，
+        # 让"内部改过但 SN 还没变"的漂移可见。数据来自 external_field_mapping.ticketStatus
+        # （SN 拉取原样沉淀）与 external_sync.statusGuard（守卫判定审计）。
+        external_mapping = (
+            (extra_data or {}).get("external_field_mapping")
+            if isinstance((extra_data or {}).get("external_field_mapping"), dict)
+            else {}
+        )
+        external_sync_meta = (extra_data or {}).get("external_sync")
+        if not isinstance(external_sync_meta, dict):
+            external_sync_meta = {}
+        status_guard_audit = (
+            external_sync_meta.get("statusGuard") if isinstance(external_sync_meta.get("statusGuard"), dict) else {}
+        )
+        item["externalStatusText"] = str(external_mapping.get("ticketStatus") or "").strip()
+        item["externalStatusGuard"] = {
+            "kept": bool(status_guard_audit.get("kept")),
+            "reason": str(status_guard_audit.get("reason") or "").strip(),
+            "incomingStatusText": str(status_guard_audit.get("incomingStatusText") or "").strip(),
+        }
         return item
 
     @classmethod

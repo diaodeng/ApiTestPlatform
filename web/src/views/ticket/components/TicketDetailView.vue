@@ -7,6 +7,16 @@
           <span>{{ detail.projectName || detail.merchantName || '未填写项目' }}</span>
           <span>{{ detail.moduleName || '未填写模块' }}</span>
           <el-tag :type="getStatusTagType(detail.status)">{{ formatTicketStatus(detail.status) }}</el-tag>
+          <!-- SN 侧状态补偿展示：内部改状态后 SN 未变化时守卫保留内部状态，两侧可能不一致 -->
+          <el-tag
+            v-if="detail.externalStatusText"
+            :title="`ServiceNow 侧当前状态文本：${detail.externalStatusText}`"
+            size="small"
+            type="info"
+            effect="plain"
+          >
+            SN: {{ detail.externalStatusText }}
+          </el-tag>
         </div>
       </div>
       <div class="detail-actions">

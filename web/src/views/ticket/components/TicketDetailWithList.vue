@@ -321,6 +321,15 @@
     return raw;
   });
 
+  // SN 侧状态提示文案：守卫拦截过时提示内部状态已被保留，未拦截时仅展示 SN 原始状态
+  const externalStatusTooltip = computed(() => {
+    const guard = detail.value.externalStatusGuard || {};
+    if (guard.kept) {
+      return `SN 侧状态仍为「${detail.value.externalStatusText || guard.incomingStatusText || '-'}」，最近一次同步时已保留内部状态（内部修改不会被 SN 未变化的同步复写）`;
+    }
+    return `ServiceNow 侧当前状态文本：${detail.value.externalStatusText}`;
+  });
+
   /**
    * 解析详情页默认版本号。
    * 优先使用工单自身版本号，其次使用当前项目版本选项中的第一个版本。
@@ -1654,6 +1663,16 @@
             <el-tag :type="getStatusTagType(detail.status)">
               {{ getOptionLabel(ticketStatusOptions, detail.status) }}
             </el-tag>
+            <!-- SN 侧状态补偿展示：内部改状态后 SN 未变化时守卫保留内部状态，两侧可能不一致 -->
+            <el-tooltip
+              v-if="detail.externalStatusText"
+              :content="externalStatusTooltip"
+              placement="top"
+            >
+              <el-tag class="external-status-tag" size="small" type="info" effect="plain">
+                SN: {{ detail.externalStatusText }}
+              </el-tag>
+            </el-tooltip>
           </el-descriptions-item>
           <el-descriptions-item label="外部链接">
             <el-link
@@ -2751,6 +2770,11 @@
 </template>
 
 <style scoped lang="scss">
+  /* SN 侧状态小标签：紧挨内部状态标签展示，间距与左侧标签隔开 */
+  .external-status-tag {
+    margin-left: 8px;
+  }
+
   :deep(.ticket-detail-dialog .el-dialog) {
     display: flex;
     flex-direction: column;

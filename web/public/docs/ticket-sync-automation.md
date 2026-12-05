@@ -457,6 +457,7 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 - **字段映射**：留空使用内置默认映射（`number→ticketNo`、`short_description→title`、`description→description`、`sys_created_on→createTime`、`caller_id→reporterName`、`caller_id.email→reporterEmail`、`requested_for→reporterName`、`requested_for.email→reporterEmail`、`request_item.requested_for→reporterName`（sc_task 申请人在父单 RITM 上，dot-walk 获取）、`request_item.requested_for.email→reporterEmail`、`assigned_to→currentAssigneeName`、`assigned_to.email→currentAssigneeEmail`、`assignment_group→internalOwner`、`u_dfi_subcategory→ticketModle`、`state→ticketStatus`；incident 无 requested_for、sc_task 无 caller_id，空值自动跳过，申请人/报障人统一落报告人）；拉取白名单含 `u_site`/`location`/`requested_for`，统一加 `sysparm_display_value=true` 返回显示文本。优先级按 SN 数字编码映射为内部 P 码（1→P0、2→P1、3→P2、4→P3、5→P3，可通过 `snowPull.priorityMappings` 覆盖）。**门店接入（零代码）**：在字段映射加 `u_site→ticketStore`（门店名+编码，如 `1434 Island Lodge (SEHK-1434F)`）；**商家接入（零代码）**：加 `location→ticketVender`（大区+品牌，如 `Hong Kong - 7-Eleven`）再在项目映射配关键词。
 - **不重复建单保证**：先按工单号查存量，命中即更新；查不到时按 sys_id 兜底，若 sys_id 命中但单号变化（SN 侧改号，极端场景）会更新原工单号并记强告警，绝不另建新单。`task_effective_number` 与 number 不一致时仅告警不切键。
 - **变化感知**：拉取后按映射后业务字段（标题/描述/状态/优先级/人员/模块等白名单）计算快照哈希，未变化跳过（revision 不变），变化才重新入库 revision+1；SN 内部字段（sys_updated_by 等）抖动不触发无意义更新。
+- **状态复写保护（SN 状态文本变更守卫，2026-12-05 起）**：内部人工修改过状态的工单，如果 SN 侧状态文本没有变化（只是标题/描述/人员等其他字段变动触发了重新入库），同步会**保留内部状态**、不复写为 SN 映射值；只有 SN 侧状态文本真的变了（如用户关闭 Closed、取消 Canceled）才按状态映射覆盖内部状态。判定依据是工单扩展字段里沉淀的上次 SN 原始状态文本（`external_field_mapping.ticketStatus`）与本次拉取值对比，无需配置。该守卫只作用于 ServiceNow 拉取链路，外部推送/多维表格拉取/远端拉取不受影响；同口径作用于 SN 工单对账的 legacy 终态回刷（防对账任务绕过防线）。守卫拦截时其他字段照常更新，并在工单扩展字段 `external_sync.statusGuard` 留审计（判定依据/拦截原因）。**注意**：被守卫保留期间，SN 非终态间的真实流转（如 In Progress→On Hold）不会体现在内部状态上，可在工单详情页的"SN 侧状态"标签查看 SN 侧当前原始状态文本。
 - **场景开关**：入库流程页签"场景 × 步骤 开关总表"的「ServiceNow拉取」列控制该场景的 AI 提取/翻译/AI 分类/自动识别/自动拉日志/自动 AI 分析/群推送。
 - **凭证准备**：先在「统一凭证管理」创建 basic_auth 类型凭证（用户名/密码）并新建绑定（业务类型 `ticket_servicenow_pull`、投影 `basic_auth`），再在本卡片选择绑定；建议该服务账号在 SN 侧只授只读角色。
 
@@ -495,7 +496,8 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 
 - **双轨口径**：有 SN 拉取标记的单（`extra_data.service_now_pull`）走完整入库管线（状态映射/人员规则/快照去重/后处理全复用）；legacy 历史单只做终态回刷（仅改 status 一个字段）——SN 标准状态只有 New/In Progress/On Hold/Resolved/Closed/Canceled 六档，无法表达多维表格侧的业务细粒度状态，只认终态可防"客户验收 Pending"（wait_verify）被 SN 的 Resolved 打粗。
 - **状态映射**：对账与拉取共用「状态映射」（statusMappings）配置；SN 标准状态文本（如 `Closed`→closed、`Resolved`→待用户反馈）直接加映射条目即可，与多维表格侧的中文状态关键词（如"10. 返回 DFI 工單"）互不冲突（等值匹配）。
-- **审计留痕**：对账直改状态会写工单状态历史（操作人 system，备注 SN对账原因）并在 `extra_data.snowReconcile` 留档（前后状态/原因/时间）；任务日志输出 probedCount/syncedCount/legacyClosedCount/missingSetCount。
+- **审计留痕**：对账直改状态会写工单状态历史（操作人 system，备注 SN对账原因）并在 `extra_data.snowReconcile` 留档（前后状态/原因/时间/本次 SN state 文本）；任务日志输出 probedCount/syncedCount/legacyClosedCount/missingSetCount。
+- **状态复写保护（与拉取链路同口径，2026-12-05 起）**：legacy 终态回刷前会比较本次 SN state 与上次对账沉淀值（`snowReconcile.lastSnState`），文本未变化时跳过回刷（任务日志 skipReasons 计 `legacy_guard_keep_internal`），防止内部人工改过的状态被 SN 旧终态复写；SN state 真的变化（如 Closed→Canceled）才回刷。
 - **调度建议**：独立定时任务「ServiceNow 工单对账」（任务注册键 `module_task.scheduler_maintenance.reconcile_service_now_ticket_sync`，「定时任务」页下拉可搜"ServiceNow 工单对账"），建议每天 1 次或数小时 1 次；上线先保持演练模式跑几天确认差集。
 - **注意**：候选状态里建议包含"待用户反馈"（返给用户后还能追到已关闭）；已关闭/已驳回等终态单不参与对账（无需重复回刷）。
 
