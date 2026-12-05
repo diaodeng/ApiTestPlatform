@@ -2,7 +2,10 @@
   <div class="top-right-btn" :style="style">
     <el-row>
       <el-tooltip class="item" effect="dark" :content="showSearch ? '隐藏搜索' : '显示搜索'" placement="top" v-if="search">
-        <el-button circle icon="Search" @click="toggleSearch()" />
+        <!-- badge：可选，搜索开关上的过滤条件数徽标（>0 时显示）；不传则与原有行为完全一致 -->
+        <el-badge :value="badge" :hidden="!badge" type="warning">
+          <el-button circle icon="Search" @click="toggleSearch()" />
+        </el-badge>
       </el-tooltip>
       <el-tooltip class="item" effect="dark" content="刷新" placement="top">
         <el-button circle icon="Refresh" @click="refresh()" />
@@ -59,6 +62,11 @@ const props = defineProps({
   gutter: {
     type: Number,
     default: 10,
+  },
+  /* 搜索图标上的徽标数字（可选）：传入生效过滤条件数，>0 显示；不传/0 隐藏徽标，其余页面不受影响 */
+  badge: {
+    type: Number,
+    default: 0,
   },
 })
 

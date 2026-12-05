@@ -21,24 +21,39 @@
       </div>
       <div class="detail-actions">
         <el-button icon="Refresh" @click="refreshDetailData">刷新</el-button>
-        <el-button v-if="isMobile" icon="ArrowDown" @click="mobileInfoExpanded = !mobileInfoExpanded">
-          {{ mobileInfoExpanded ? '收起信息' : '展开信息' }}
-        </el-button>
+        <!-- 手机模式：完整信息收进弹窗（类似 App 详情页效果），点"详细信息"弹出全部字段 -->
+        <el-button v-if="isMobile" icon="InfoFilled" @click="mobileInfoDialogOpen = true">详细信息</el-button>
       </div>
     </div>
 
-    <!-- 手机模式默认收起信息区，避免 3 列 descriptions 在窄屏挤压错乱；点按钮展开为单列 -->
-    <el-descriptions v-if="!isMobile || mobileInfoExpanded" :column="isMobile ? 1 : 3" border>
-      <el-descriptions-item label="工单类型">{{ formatIssueType(detail) }}</el-descriptions-item>
-      <el-descriptions-item label="问题性质">{{ formatProblemFlag(detail.isProblem) }}</el-descriptions-item>
-      <el-descriptions-item label="当前处理人">{{ detail.currentAssigneeName || '-' }}</el-descriptions-item>
-      <el-descriptions-item label="一线人员">{{ detail.firstLineAssigneeName || '-' }}</el-descriptions-item>
-      <el-descriptions-item label="内部负责人">{{ detail.internalOwnerName || '-' }}</el-descriptions-item>
-      <el-descriptions-item label="提交时间">{{ formatDateTime(detail.submitTime) }}</el-descriptions-item>
-      <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
-      <el-descriptions-item label="解决方式">{{ formatStatOption(solutionTypeOptions, detail.solutionType) }}</el-descriptions-item>
-      <el-descriptions-item label="关闭结果">{{ detail.resolutionName || detail.resolutionCode || '-' }}</el-descriptions-item>
-    </el-descriptions>
+    <!-- 手机模式信息弹窗：展示全部基础信息字段（单列 descriptions），替代页内展开方式 -->
+    <el-dialog
+      v-model="mobileInfoDialogOpen"
+      title="工单详细信息"
+      :fullscreen="true"
+      append-to-body
+      class="mobile-info-dialog"
+    >
+      <el-descriptions :column="1" border>
+        <el-descriptions-item label="工单编号">{{ detail.ticketNo || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="标题">
+          <span class="pre-line">{{ detail.title || '-' }}</span>
+        </el-descriptions-item>
+        <el-descriptions-item label="工单类型">{{ formatIssueType(detail) }}</el-descriptions-item>
+        <el-descriptions-item label="问题性质">{{ formatProblemFlag(detail.isProblem) }}</el-descriptions-item>
+        <el-descriptions-item label="当前处理人">{{ detail.currentAssigneeName || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="一线人员">{{ detail.firstLineAssigneeName || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="内部负责人">{{ detail.internalOwnerName || '-' }}</el-descriptions-item>
+        <el-descriptions-item label="提交时间">{{ formatDateTime(detail.submitTime) }}</el-descriptions-item>
+        <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
+        <el-descriptions-item label="解决方式">{{ formatStatOption(solutionTypeOptions, detail.solutionType) }}</el-descriptions-item>
+        <el-descriptions-item label="关闭结果">{{ detail.resolutionName || detail.resolutionCode || '-' }}</el-descriptions-item>
+      </el-descriptions>
+      <template #footer>
+        <el-button @click="mobileInfoDialogOpen = false">关闭</el-button>
+        <el-button type="primary" icon="Refresh" @click="refreshDetailData">刷新</el-button>
+      </template>
+    </el-dialog>
 
     <section class="detail-section">
       <TicketDescriptionBlock
@@ -142,8 +157,8 @@
 
   // 手机模式判定：独立详情页不在 Layout 内，需自判窗口宽度（见 useIsMobile 说明）
   const { isMobile } = useIsMobile();
-  // 手机模式信息区展开状态：默认收起 descriptions，点按钮展开为单列
-  const mobileInfoExpanded = ref(false);
+  // 手机模式信息弹窗可见性：点"详细信息"弹出全部字段（弹窗内含刷新按钮）
+  const mobileInfoDialogOpen = ref(false);
 
   // 工单状态选项：合并自定义工作流状态节点，用于把状态 code 转成状态名称展示
   const currentTicketStatus = ref('');
@@ -415,7 +430,10 @@
     font-size: 20px;
     font-weight: 600;
     line-height: 1.4;
-    word-break: break-word;
+    /* 标题单行省略：超长标题不换行不撑高头部；完整标题在手机信息弹窗中查看 */
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
 
   .detail-meta {

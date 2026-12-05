@@ -16,7 +16,9 @@ import * as ticketColumnsState from './useTicketColumnsState'
 export function useTicketList(proxy, standaloneDetailMode, router) {
   // === 列表状态 ===
   const loading = ref(false)
-  const showSearch = ref(true)
+  // 搜索区默认收起（2026-12-05 起）：列表首屏只保留操作按钮行，点搜索图标展开；
+  // 收起时由搜索图标上的徽标数字提示当前生效的过滤条件总数（见 index.vue activeFilterCount）
+  const showSearch = ref(false)
   const showMoreSearchFilters = ref(false)
   const ticketList = ref([])
   const total = ref(0)

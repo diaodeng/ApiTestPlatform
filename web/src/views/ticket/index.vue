@@ -444,7 +444,8 @@
             </template>
           </el-dropdown>
         </el-col>
-        <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
+        <!-- badge=activeFilterCount：搜索区收起时徽标提示当前生效的过滤条件总数（0 个时隐藏） -->
+        <right-toolbar v-model:showSearch="showSearch" :badge="activeFilterCount" @queryTable="getList" />
       </el-row>
 
       <div class="list-page__table">
@@ -851,9 +852,47 @@
           <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
         </el-table-column>
         </template>
-        <el-table-column label="操作" align="center" width="240" fixed="right">
+        <!-- 操作列：PC 平铺 4 个圆按钮 + 更多下拉（240px）；手机模式全部收进单个三点按钮（窄屏 240px 挤不下） -->
+        <el-table-column label="操作" :align="isMobile ? 'center' : 'center'" :width="isMobile ? 60 : 240" fixed="right">
           <template #default="scope">
-            <div class="ticket-row-actions">
+            <!-- 手机模式：详情+编辑+指派+流转+原有更多项全部收进一个三点下拉 -->
+            <el-dropdown v-if="isMobile" trigger="click" placement="bottom-end">
+              <el-button circle size="small" type="info" plain :icon="MoreFilled" title="操作" aria-label="操作" />
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item v-hasPermi="['ticket:ticket:query']" @click="openDetail(scope.row)">
+                    <el-icon><View /></el-icon>
+                    <span>详情</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item v-hasPermi="['ticket:ticket:edit']" @click="handleUpdate(scope.row)">
+                    <el-icon><Edit /></el-icon>
+                    <span>编辑</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item v-hasPermi="['ticket:ticket:assign']" @click="openAssign(scope.row)">
+                    <el-icon><User /></el-icon>
+                    <span>指派</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item v-hasPermi="['ticket:ticket:status']" @click="openStatus(scope.row)">
+                    <el-icon><SwitchButton /></el-icon>
+                    <span>流转</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="openTicketLogViewer" @click="openTicketLogViewer(scope.row)">
+                    <el-icon><Search /></el-icon>
+                    <span>日志</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="resolveTicketDetailUrl(scope.row)" @click="openTicketLink(scope.row)">
+                    <el-icon><Link /></el-icon>
+                    <span>跳转</span>
+                  </el-dropdown-item>
+                  <el-dropdown-item v-if="canDeleteTicket" @click="handleDelete(scope.row)">
+                    <el-icon><Delete /></el-icon>
+                    <span>删除</span>
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+            <!-- PC 模式：详情/编辑/指派/流转平铺，低频项收进更多下拉 -->
+            <div v-else class="ticket-row-actions">
               <el-button
                 circle
                 size="small"
@@ -1840,10 +1879,14 @@
   import { useOptions } from './hooks/useOptions';
   import { useLogViewer } from './hooks/useLogViewer';
   import { useTicketList } from './hooks/useTicketList';
+  import { useIsMobile } from './hooks/useIsMobile';
 
   const { proxy } = getCurrentInstance();
   const route = useRoute();
   const router = useRouter();
+
+  // 手机模式判定（列表页在 Layout 内也可用，hooks 自判窗口宽度与全局 device 状态口径一致）
+  const { isMobile } = useIsMobile();
 
   // standaloneDetailMode 必须在 useTicketList 之前定义
   const standaloneDetailMode = computed(() => route.name === 'TicketDetail');
@@ -2045,6 +2088,12 @@
       }
       return isFilterValueActive(item.value());
     }).length
+  );
+
+  // 全部生效过滤条件总数（搜索开关徽标）：含外显与折叠的所有条件，
+  // 搜索区收起时用户靠这个数字感知当前列表带了几个过滤项。
+  const activeFilterCount = computed(() =>
+    MORE_FILTER_META.filter((item) => isFilterValueActive(item.value())).length
   );
 
   /**

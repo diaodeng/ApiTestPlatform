@@ -8,6 +8,14 @@ updated: 2026-12-05
 
 # 操作日志
 
+## [2026-12-05] FEATURE | 列表页搜索区默认收起+过滤徽标、移动端操作列三点化、详情页信息弹窗化
+
+- 背景：用户反馈三处——①详情页标题占位太多（要求单行不换行）；②手机上"展开信息"按钮页内展开体验差，希望改成 App 式弹窗看全部信息；③列表页搜索项希望默认收起、顶部按过滤数提示、移动端操作列收纳为三点。
+- 改法（纯前端 5 文件）：① TicketDetailView 标题加 white-space:nowrap + text-overflow:ellipsis 单行省略；② 手机模式"展开信息"按钮废弃，改「详细信息」全屏 el-dialog（column=1 descriptions 含工单编号/标题全字段，弹窗 footer 带刷新），页面主体直接从描述区开始；③ useTicketList.showSearch 默认 false（整个搜索区收起，点 RightToolbar 搜索图标展开）+ index.vue 新增 activeFilterCount（MORE_FILTER_META 全量 isFilterValueActive 计数，与 moreFilterActiveCount 的"仅折叠隐藏"口径区分）+ RightToolbar 加可选 badge prop（el-badge 包搜索按钮，不传零影响其他 17 处调用方）；④ ticket/index.vue 操作列 isMobile 分支：width 60、单个 MoreFilled dropdown 收纳详情/编辑/指派/流转+原更多三项（dropdown-item v-hasPermi 有既有先例），PC 分支原样保留；isMobile 用 useIsMobile 统一 hook。
+- 坑与细节：① RightToolbar 是公共组件，badge 必须做成可选 prop 默认 0，避免影响其他页面；② 徽标两个口径并存——搜索图标=全部生效条件数（新），展开更多筛选按钮=仅被折叠隐藏且有值数（旧），文档已明确区分；③ showSearch 默认 false 对 standaloneDetailMode 无影响（该模式整个列表 template 不渲染）。
+- 验证：npm run build:prod 通过（43.88s 无错）；手机真机视觉未实测（同前次风险）。
+- 部署欠账：Web 重建 dist。
+
 ## [2026-12-05] FEATURE | SN 工单状态复写保护（状态文本变更守卫）+ SN 侧状态展示补偿
 
 - 背景：SN 拉取的快照去重基于 17 字段白名单（SNAPSHOT_HASH_FIELDS，标题/描述/人员/模块/时间等），任一字段变化都会重新入库且状态被无条件覆写（merge_external_text_fields 中 detected.status 有值即覆盖）——内部人工改过状态后，一次无关字段同步就把状态打回 SN 映射值（复写）。而 SN 状态映射只覆盖内部状态的一部分，SN 侧状态文本没变时内部状态不应被打回。
