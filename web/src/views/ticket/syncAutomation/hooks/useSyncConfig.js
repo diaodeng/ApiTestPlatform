@@ -402,6 +402,7 @@ export function useSyncConfig(proxy) {
         storageMode: 'local', rangeBeforeMinutes: 10, rangeAfterMinutes: 10,
         autoAiEnabled: false, aiAgentCode: '', aiProviderCode: '',
         aiMcpEnabled: false,
+        mcpPosPullMaxPerTask: 20,
         autoAiAnalysisCondition: { analysisMode: 'always', statusFilterEnabled: false, statusCodes: [] },
         autoLogPullStopCondition: { enabled: false, statusCodes: [], cancelActiveRecords: true },
       },
@@ -579,6 +580,7 @@ export function useSyncConfig(proxy) {
       rangeAfterMinutes: Number(logPullDefaults.rangeAfterMinutes || 10),
       autoAiEnabled: Boolean(logPullDefaults.autoAiEnabled),
       aiMcpEnabled: Boolean(logPullDefaults.aiMcpEnabled),
+      mcpPosPullMaxPerTask: Number(logPullDefaults.mcpPosPullMaxPerTask || 20),
       aiAgentCode: logPullDefaults.aiAgentCode || '',
       aiProviderCode: logPullDefaults.aiProviderCode || '',
       autoAiAnalysisCondition: {
@@ -1832,6 +1834,9 @@ export function useSyncConfig(proxy) {
         autoAiEnabled: Boolean(payload.logPullDefaults?.autoAiEnabled),
         aiAgentCode: String(payload.logPullDefaults?.aiAgentCode || '').trim(),
         aiProviderCode: String(payload.logPullDefaults?.aiProviderCode || '').trim(),
+        aiMcpEnabled: Boolean(payload.logPullDefaults?.aiMcpEnabled),
+        // MCP POS 拉取预算与后端归一化同口径：1~100，非法回退 20
+        mcpPosPullMaxPerTask: Math.min(Math.max(Number(payload.logPullDefaults?.mcpPosPullMaxPerTask) || 20, 1), 100),
         autoAiAnalysisCondition: {
           analysisMode: ['always', 'not_successful'].includes(
             String(payload.logPullDefaults?.autoAiAnalysisCondition?.analysisMode || '').trim()

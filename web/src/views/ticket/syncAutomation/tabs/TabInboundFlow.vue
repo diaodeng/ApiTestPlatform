@@ -2865,6 +2865,19 @@
                     </div>
                   </el-form-item>
                 </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="评论图片入站即识别">
+                    <el-switch
+                      v-model="form.imageRecognizeConfig.recognizeOnIngest"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      群消息图片入库后异步后台识别（不阻塞消息入库），结果进缓存供后续AI分析直接使用；失败缺口由分析时识别兜底
+                    </div>
+                  </el-form-item>
+                </el-col>
               </el-row>
               <template v-if="form.imageRecognizeConfig.enabled">
                 <el-row :gutter="16">

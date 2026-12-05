@@ -1532,9 +1532,10 @@ class TicketAiAnalysisService:
     # 保持同量级，超长部分就地丢弃；完整内容以 Agent 本地 stdout_path 文件为准。
     RESPONSE_RAW_OUTPUT_MAX_CHARS = 8000
 
-    # MCP 自助取证默认 POS 拉取预算（与 MCP 回调 controller 的 POS_PULL_MAX_PER_TASK 同源）；
-    # 下发给 Agent 端写入 MCP 工具说明，实际预算以服务端 controller 校验为准。
-    MCP_POS_PULL_MAX_PER_TASK = 5
+    # MCP 自助取证兜底 POS 拉取预算（实际以配置 logPullDefaults.mcpPosPullMaxPerTask
+    # 为准，与 MCP 回调 controller 同口径）；下发给 Agent 端写入 MCP 工具说明，
+    # 实际预算以服务端 controller 校验为准。
+    MCP_POS_PULL_MAX_PER_TASK = 20
 
     @classmethod
     def _truncate_response_raw_output(cls, response_object: Any) -> None:
@@ -2341,10 +2342,116 @@ class TicketAiAnalysisService:
             }
         return cls._json_safe_value(snapshot)
 
+    @classmethod
+    def _build_vendor_log_hint_text(cls, db: Session, project_id: int | None) -> str:
+        """按工单所属项目组装商家日志提示段文本（同步链路）。
+
+        实现过程：项目→商家映射取 vender_no 与展示名 → 参数示例配置
+        （ticket.logPull.parameterExamples）全量注入（示例与页面拉取同一来源，
+        当前不按示例名过滤商家，保持配置侧单点维护）。任何一步无数据返回空串，
+        prompt 不产生该段、指纹不变。
+        :param db: 数据库会话
+        :param project_id: 工单所属项目ID
+        :return: 注入文本；无可用配置返回空串
+        """
+        try:
+            from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
+            from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
+
+            if not project_id:
+                return ""
+            vendor_map = TicketLogPullService.get_project_vendor_map_by_project_services(db, project_id)
+            if not vendor_map or not str(vendor_map.vender_no or "").strip():
+                return ""
+            # 商家展示名（无匹配保持空串，用 vender_no 兜底展示）
+            vendor_name = ""
+            vendor_row = TicketLogPullDao.get_vendor_config_row(db)
+            for item in TicketLogPullService._normalize_vendor_options(
+                TicketLogPullService._json_loads(getattr(vendor_row, "config_value", None), [])
+            ):
+                if str(item.vender_no or "").strip() == str(vendor_map.vender_no).strip():
+                    vendor_name = str(item.vendor_name or "").strip()
+                    break
+            # 参数示例（与页面拉取弹窗同源同清洗口径）
+            example_row = TicketLogPullDao.get_param_example_config_row(db)
+            examples = TicketLogPullService._normalize_parameter_examples(
+                TicketLogPullService._json_loads(getattr(example_row, "config_value", None), [])
+            )
+            if not examples:
+                return ""
+            lines = [f"商家: {vendor_name or vendor_map.vender_no}（venderNo={vendor_map.vender_no}）"]
+            lines.extend(f"- {item['name']}: {item['value']}" for item in examples)
+            return "\n".join(lines)
+        except Exception as exc:
+            logger.warning(f"商家日志提示段组装失败(不影响主链路): project_id={project_id}, reason={exc}")
+            return ""
+
+    @classmethod
+    async def _build_vendor_log_hint_text_async(cls, db: AsyncSession, project_id: int | None) -> str:
+        """异步链路变体：语义与 _build_vendor_log_hint_text 一致。"""
+        try:
+            from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
+            from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
+
+            if not project_id:
+                return ""
+            vendor_map = await TicketLogPullService.get_project_vendor_map_by_project_services_async(db, project_id)
+            if not vendor_map or not str(vendor_map.vender_no or "").strip():
+                return ""
+            vendor_name = ""
+            vendor_row = await TicketLogPullDao.get_vendor_config_row_async(db)
+            for item in TicketLogPullService._normalize_vendor_options(
+                TicketLogPullService._json_loads(getattr(vendor_row, "config_value", None), [])
+            ):
+                if str(item.vender_no or "").strip() == str(vendor_map.vender_no).strip():
+                    vendor_name = str(item.vendor_name or "").strip()
+                    break
+            example_row = await TicketLogPullDao.get_param_example_config_row_async(db)
+            examples = TicketLogPullService._normalize_parameter_examples(
+                TicketLogPullService._json_loads(getattr(example_row, "config_value", None), [])
+            )
+            if not examples:
+                return ""
+            lines = [f"商家: {vendor_name or vendor_map.vender_no}（venderNo={vendor_map.vender_no}）"]
+            lines.extend(f"- {item['name']}: {item['value']}" for item in examples)
+            return "\n".join(lines)
+        except Exception as exc:
+            logger.warning(f"商家日志提示段组装失败(不影响主链路): project_id={project_id}, reason={exc}")
+            return ""
+
+    @classmethod
+    def _resolve_inherit_mcp_enabled(cls, db: Session, ticket_id: int, request) -> bool:
+        """解析本次任务的 MCP 自助取证开关：显式传值优先，未传沿用上轮任务快照。
+
+        背景：手动发起/追问链路此前 mcpEnabled 每次按 request 默认值取 False，
+        forceRefresh 追问时开关丢失（第二轮 context.mcpEnabled=None 实锤）。
+        :param db: 数据库会话
+        :param ticket_id: 工单ID
+        :param request: 分析请求模型（mcp_enabled 为 None 表示未显式传值）
+        :return: 本任务 MCP 开关最终取值
+        """
+        request_mcp = getattr(request, "mcp_enabled", None)
+        if request_mcp is not None:
+            return bool(request_mcp)
+        latest_task = TicketAiDao.get_latest_task_by_ticket_id_sync(db, ticket_id)
+        if latest_task and isinstance(latest_task.analysis_context, dict):
+            return bool(latest_task.analysis_context.get("mcpEnabled"))
+        return False
+
+    @classmethod
+    async def _resolve_inherit_mcp_enabled_async(cls, db: AsyncSession, ticket_id: int, request) -> bool:
+        """异步链路变体：语义与 _resolve_inherit_mcp_enabled 一致（显式传值优先，未传沿用上轮快照）。"""
+        request_mcp = getattr(request, "mcp_enabled", None)
+        if request_mcp is not None:
+            return bool(request_mcp)
+        latest_task = await TicketAiDao.get_latest_task_by_ticket_id(db, ticket_id)
+        if latest_task and isinstance(latest_task.analysis_context, dict):
+            return bool(latest_task.analysis_context.get("mcpEnabled"))
+        return False
+
     @staticmethod
     def _read_json_file(path: Path) -> dict[str, Any] | None:
-        """
-        读取 JSON 文件为字典。
+        """读取 JSON 文件为字典。
         :param path: JSON 文件路径
         :return: 解析后的字典，失败返回 None
         """
@@ -2600,6 +2707,7 @@ class TicketAiAnalysisService:
         mcp_enabled: bool = False,
         image_info_text: str = "",
         comment_timeline_text: str = "",
+        vendor_log_hint_text: str = "",
         result_schema: dict[str, Any] | None = None,
     ) -> str:
         """
@@ -2617,6 +2725,9 @@ class TicketAiAnalysisService:
         :param mcp_enabled: 是否启用 MCP 自助取证；未启用时剔除注入段落中的
             MCP 工具引用尾注，避免 AI 尝试调用不存在的工具。
         :param image_info_text: 工单附件识别文本（空=无识别结果，prompt 结构与历史版本一致）。
+        :param vendor_log_hint_text: 商家日志提示段（该商家日志拉取参数示例/路径约定），
+            任务创建时按工单所属项目的商家映射从 ticket.logPull.parameterExamples 组装；
+            空串时不产生该段（prompt 结构与无配置版本一致）。
         :param result_schema: 本次任务的输出 JSON Schema，用于生成对象元素数组的
             结构约定文本（三条链路统一携带，防模型把对象数组写成字符串数组）。
         :return: 提示词文本
@@ -2683,6 +2794,19 @@ class TicketAiAnalysisService:
                     comment_timeline_text.strip(),
                 ],
             )
+        # 商家日志提示段：该商家日志拉取参数示例/路径约定（modifyTime/path 写法、
+        # 离线日志路径），任务创建时按商家映射组装；空串时不产生该段（指纹不变）。
+        vendor_log_hint_block = ""
+        if str(vendor_log_hint_text or "").strip():
+            vendor_log_hint_block = TicketPromptService._build_prompt_block(
+                "商家日志拉取参数示例（本工单所属商家）",
+                [
+                    "以下为该商家日志拉取的参数示例与路径约定（页面拉取同一配置来源），"
+                    "通过 MCP pull_pos_logs 自助拉取日志时按此构造 modifyTime/path 参数；"
+                    "示例未覆盖的场景按工单额外说明与日志内线索推断：",
+                    vendor_log_hint_text.strip(),
+                ],
+            )
         # 结果结构约定文本：从本次任务 schema 动态生成"元素为对象的数组字段"契约，
         # 拼进第 9 条末尾。三条链路（主弹窗/协同追问/自动分析）统一携带，不再依赖
         # 是否选择了提示词模板（INC00002334448：追问链路漏模板+模型漂移双重叠加）。
@@ -2716,6 +2840,8 @@ class TicketAiAnalysisService:
 {image_info_block}
 
 {comment_timeline_block}
+
+{vendor_log_hint_block}
 
 工单要求:
 1. 只做分析，不修改代码、不提交代码。
@@ -3727,7 +3853,9 @@ class TicketAiAnalysisService:
         prompt_layers = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
         # MCP 开关先落 context，再构建诊断注入：注入段落按本次 MCP 状态定稿
         # （MCP 关闭时注入知识正文摘要与关键字段摘录），重试沿用快照口径不漂移。
-        context_payload["mcpEnabled"] = bool(request.mcp_enabled)
+        # MCP 开关解析：显式传值优先；未传（追问/forceRefresh）沿用该工单最近
+        # 一轮任务快照口径，避免手动追问链路丢失 MCP 能力。
+        context_payload["mcpEnabled"] = cls._resolve_inherit_mcp_enabled(db, ticket.ticket_id, request)
         context_payload["forceRefresh"] = bool(request.force_refresh)
         # 诊断配置注入：按工单项目+模块解析分层配置（解析失败不阻断分析主链路）
         # 与异步路径一致：返回值即注入段落 dict（无配置/失败时为 None），非元组
@@ -3849,14 +3977,25 @@ class TicketAiAnalysisService:
         )
         if ticket_image_info_text:
             context_payload["imageInfoText"] = ticket_image_info_text
-        # 评论时间线（二期）：同步桥接独立执行；injectIntoAnalysis 关闭时图片只占位
+        # 评论时间线（二期）：同步桥接独立执行；评论图片是否识别只由识别主开关
+        # 与注入开关决定（修复：此前 include_image_text 耦合在"附件识别文本非空"上，
+        # 导致 SN 等无 bitable 图片段的工单评论图片识别被整体跳过）。
+        image_recognition_config = TicketImageRecognitionService.load_config(db)
+        comment_include_image_text = TicketImageRecognitionService.is_enabled(
+            image_recognition_config
+        ) and bool(image_recognition_config.get("injectIntoAnalysis"))
         ticket_comment_timeline_text = TicketImageRecognitionService.resolve_comment_timeline_sync(
             ticket_id=ticket.ticket_id,
             ticket_extra_data=ticket.extra_data,
-            include_image_text=bool(ticket_image_info_text),
+            include_image_text=comment_include_image_text,
         )
         if ticket_comment_timeline_text:
             context_payload["commentTimelineText"] = ticket_comment_timeline_text
+        # 商家日志提示段：按工单所属项目组装该商家的拉取参数示例（页面拉取同源），
+        # 空串时 prompt 不产生该段、指纹不变。
+        vendor_log_hint_text = cls._build_vendor_log_hint_text(db, ticket.project_id)
+        if vendor_log_hint_text:
+            context_payload["vendorLogHintText"] = vendor_log_hint_text
 
         prompt_template = cls._build_prompt(
             "{workspace_path}",
@@ -3872,6 +4011,7 @@ class TicketAiAnalysisService:
             mcp_enabled=bool(context_payload.get("mcpEnabled")),
             image_info_text=ticket_image_info_text,
             comment_timeline_text=ticket_comment_timeline_text,
+            vendor_log_hint_text=vendor_log_hint_text,
             result_schema=schema_payload,
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。
@@ -5460,13 +5600,29 @@ class TicketAiAnalysisService:
         # 签发/注入失败只跳过 MCP 能力，不阻断分析主链路。
         if bool((context_payload or {}).get("mcpEnabled")):
             try:
+                # 拉取预算从配置读取（logPullDefaults.mcpPosPullMaxPerTask），
+                # 缺失/非法退回类兜底常量；与 MCP 回调 controller 同口径。
+                # 函数内导入避免与 sync 域循环依赖（与 6125 行同风格）。
+                from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+                mcp_pos_pull_budget = cls.MCP_POS_PULL_MAX_PER_TASK
+                try:
+                    budget_raw = (
+                        (TicketSyncConfigService.load_sync_config_sync(db).get("logPullDefaults") or {}).get(
+                            "mcpPosPullMaxPerTask"
+                        )
+                    )
+                    if budget_raw:
+                        mcp_pos_pull_budget = int(budget_raw)
+                except Exception as budget_exc:
+                    logger.warning(f"AI分析任务[{task_id}] MCP拉取预算读配置失败，退回默认值: {budget_exc}")
                 context_payload["diagMcp"] = {
                     # token 与 taskId 绑定（2 小时有效），Agent 端 MCP 工具回调时携带
                     "taskToken": TicketDiagTaskTokenUtil.create_task_token(task_id),
                     # callbackBase 留空：Agent 端按 WS 连接地址推导 HTTP 基址（服务端
                     # 不感知自身外部地址，app_host=0.0.0.0 无法反推）
                     "callbackBase": "",
-                    "maxPosPulls": cls.MCP_POS_PULL_MAX_PER_TASK,
+                    "maxPosPulls": mcp_pos_pull_budget,
                 }
                 logger.info(f"AI分析任务[{task_id}] 已启用MCP自助取证，任务token已签发随context下发")
             except Exception as mcp_exc:
@@ -7072,7 +7228,10 @@ class TicketAiAnalysisService:
         prompt_layers = await TicketPromptService.resolve_prompt_layers(db, ticket)
         # MCP 开关先落 context，再构建诊断注入：注入段落按本次 MCP 状态定稿
         # （MCP 关闭时注入知识正文摘要与关键字段摘录），重试沿用快照口径不漂移。
-        context_payload["mcpEnabled"] = bool(request.mcp_enabled)
+        # MCP 开关解析与同步链路同口径：显式传值优先，未传沿用上轮任务快照。
+        context_payload["mcpEnabled"] = await cls._resolve_inherit_mcp_enabled_async(
+            db, ticket.ticket_id, request
+        )
         context_payload["forceRefresh"] = bool(request.force_refresh)
         # 诊断配置注入：异步路径同样解析（失败不阻断主链路）
         diag_injection_model = await cls._build_diag_injection_safe_async(db, ticket, context_payload)
@@ -7182,6 +7341,10 @@ class TicketAiAnalysisService:
             context_payload["imageInfoText"] = ticket_image_info_text
         if ticket_comment_timeline_text:
             context_payload["commentTimelineText"] = ticket_comment_timeline_text
+        # 商家日志提示段：与同步链路同口径（按项目商家映射组装参数示例）。
+        vendor_log_hint_text = await cls._build_vendor_log_hint_text_async(db, ticket.project_id)
+        if vendor_log_hint_text:
+            context_payload["vendorLogHintText"] = vendor_log_hint_text
 
         prompt_template = cls._build_prompt(
             "{workspace_path}",
@@ -7197,6 +7360,7 @@ class TicketAiAnalysisService:
             mcp_enabled=bool(context_payload.get("mcpEnabled")),
             image_info_text=ticket_image_info_text,
             comment_timeline_text=ticket_comment_timeline_text,
+            vendor_log_hint_text=vendor_log_hint_text,
             result_schema=schema_payload,
         )
         # 最终提示词包含系统约束和用户选择，必须以最终文本参与指纹计算。

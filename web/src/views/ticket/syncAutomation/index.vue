@@ -256,6 +256,21 @@
                 </div>
               </el-form-item>
             </el-col>
+            <el-col v-if="form.logPullDefaults.autoAiEnabled && form.logPullDefaults.aiMcpEnabled" :xs="24" :md="12">
+              <el-form-item label="MCP 拉取预算">
+                <el-input-number
+                  v-model="form.logPullDefaults.mcpPosPullMaxPerTask"
+                  :min="1"
+                  :max="100"
+                  :step="5"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+                <div class="form-help-text">
+                  单次 AI 分析内 AI 自助拉取 POS 日志的次数上限（1~100，默认20）；多机台×多类离线日志场景建议不低于 20
+                </div>
+              </el-form-item>
+            </el-col>
             <el-col v-if="form.logPullDefaults.autoAiEnabled" :xs="24" :md="12">
               <el-form-item label="历史分析条件">
                 <el-radio-group v-model="form.logPullDefaults.autoAiAnalysisCondition.analysisMode">

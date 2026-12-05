@@ -21,8 +21,9 @@ ticketAiMcpController = APIRouter(
     dependencies=[],
 )
 
-# 每诊断任务的 POS 拉取次数上限：超限返回明确错误，AI 转向其他证据
-POS_PULL_MAX_PER_TASK = 5
+# 每诊断任务的 POS 拉取次数上限兜底默认值：实际以配置 logPullDefaults.mcpPosPullMaxPerTask
+# 为准（超限返回明确错误，AI 转向其他证据）；配置缺失或非法时退回该兜底值
+POS_PULL_MAX_PER_TASK = 20
 
 # MCP 后端日志探查动作白名单：locate（参与图谱）/ fetch（拉取正文），
 # list-apps/list-files 属页面运维动作，AI 自助取证用不到，不放行
@@ -206,6 +207,24 @@ class McpBackendLogProbeRequestModel(BaseModel):
         return data
 
 
+async def _resolve_pos_pull_budget_async(db: AsyncSession) -> int:
+    """
+    解析本次 MCP POS 拉取预算：读工单同步配置 logPullDefaults.mcpPosPullMaxPerTask。
+    配置缺失、非法或解析异常时退回模块兜底常量 POS_PULL_MAX_PER_TASK。
+    :param db: 异步数据库会话
+    :return: 本任务允许的最大 AI 自助拉取次数
+    """
+    try:
+        from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+        sync_config = await TicketSyncConfigService.load_sync_config(db)
+        budget_raw = (sync_config.get("logPullDefaults") or {}).get("mcpPosPullMaxPerTask")
+        return int(budget_raw) if budget_raw else POS_PULL_MAX_PER_TASK
+    except Exception as exc:
+        logger.warning(f"MCP POS拉取预算读取配置失败，退回默认值: reason={exc}")
+        return POS_PULL_MAX_PER_TASK
+
+
 @ticketAiMcpController.post(
     "/ticket/{ticket_id}/pos-log/pull",
 )
@@ -238,14 +257,16 @@ async def mcp_pull_pos_log(
             if not ticket:
                 audit.rejected("工单不存在")
                 return ResponseUtil.error(msg="工单不存在")
-            # 每任务拉取次数预算：防止 AI 循环拉取失控（当前按工单维度统计）
+            # 每任务拉取次数预算：防止 AI 循环拉取失控（当前按工单维度统计）；
+            # 预算取配置 logPullDefaults.mcpPosPullMaxPerTask，缺失/非法退回模块兜底值
             pull_count = await TicketLogPullService.count_ai_self_pulls_async(
                 query_db, task_id=None, ticket_id=ticket_id
             )
-            if pull_count >= POS_PULL_MAX_PER_TASK:
-                audit.rejected(f"POS拉取次数已达上限（{POS_PULL_MAX_PER_TASK}次）")
+            pull_budget = await _resolve_pos_pull_budget_async(query_db)
+            if pull_count >= pull_budget:
+                audit.rejected(f"POS拉取次数已达上限（{pull_budget}次）")
                 return ResponseUtil.error(
-                    msg=f"本次诊断的POS拉取次数已达上限（{POS_PULL_MAX_PER_TASK}次），请基于已有证据继续分析"
+                    msg=f"本次诊断的POS拉取次数已达上限（{pull_budget}次），请基于已有证据继续分析"
                 )
             # 按工单所属项目解析商户映射（vendor_id），与自动化链路同口径
             vendor_map = await TicketLogPullService.get_project_vendor_map_by_project_services_async(

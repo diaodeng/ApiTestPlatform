@@ -3,12 +3,21 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-05
+updated: 2026-12-06
 ---
 
 # 操作日志
 
-## [2026-12-05] FEATURE | 列表页搜索区默认收起+过滤徽标、移动端操作列三点化、详情页信息弹窗化
+## [2026-12-06] FIX+FEATURE | AI分析链路五件套：评论图片识别解耦+入站旁路识别+MCP开关继承+预算配置化+商家参数示例注入
+
+- 背景：INC00002369255（SCO单价12%off）两轮 AI 分析暴露五个问题——①群里 9 张研发贴的促销回包截图全部 `[图片（未识别）]`（评论图片识别被整体跳过）；②手动 forceRefresh 追问时 `mcpEnabled=None` 丢开关，AI 想自助取证调不了 MCP；③POS 拉取预算硬编码 5 次，多机台×多类日志正常取证就撞限；④小票号解析规则/离线判定/路径策略全靠用户手写进额外说明；⑤`parameterExamples` 只服务前端弹窗不进 AI 上下文。
+- 根因（C1）：`ticket_ai_analysis_service.py` 同步创建链路把评论时间线的 `include_image_text` 耦合在"工单附件识别文本非空"上（`bool(ticket_image_info_text)`）——SN 渠道工单本体无 bitable 图片段 → 附件文本恒空 → 评论识别编排整体跳过。异步链路（`_resolve_image_info_for_analysis_async`）本来就用开关判定，无此 bug（同步有异步无的通病又一次实例）。
+- 改法（后端 6 文件+前端 4 文件）：① `include_image_text` 改由 `enabled and injectIntoAnalysis` 决定，与附件文本解耦；② 识别服务新增 `recognize_comment_image_on_ingest_async`（NullPool 桥接会话+`Semaphore(2)` 并发闸门+开关短路秒回），消息同步 `handle_feishu_message_event_async` 在 commit 后对 created/updated 且带图评论 fire-and-forget 投递（`asyncio.create_task` 跑在派发循环专属 loop 上，异常只告警绝不影响入库）；`recognizeOnIngest` 从死键变真开关（前端 TabInboundFlow 设置弹窗补开关控件）；③ 请求模型 `mcp_enabled` 改 `bool|None`（None=未传），新增 `_resolve_inherit_mcp_enabled[_async]`（显式传值优先，未传读 `TicketAiDao.get_latest_task_by_ticket_id` 快照），同步/异步两条创建链路接线；前端弹窗默认值取 `buildTicketAiPreferenceDefaults` 新增的 `aiMcpEnabled`（来源自动化配置）；④ 预算收进 `logPullDefaults.mcpPosPullMaxPerTask`（归一化 1~100 默认 20），controller 校验与分析服务下发 Agent 工具描述两处消费点同口径读配置（缺失退回类常量兜底），前端 index.vue 补输入框（仅 autoAiEnabled+aiMcpEnabled 开启时显示）；⑤ 新增 `_build_vendor_log_hint_text[_async]`（项目→vendor_map→商家名+parameterExamples 全量），`_build_prompt` 新增 `vendor_log_hint_text` 参数与「商家日志拉取参数示例」区块（空串不产生该段、指纹不变），同步/异步创建链路接线并落 context 快照（`vendorLogHintText`）。
+- 设计取舍：①入站识别选 fire-and-forget 而非内联——消息派发消费协程是单消费者串行（MAX_QUEUE_SIZE=1000），内联 120s/张的视觉调用会把整群消息拖住；②双层识别（入站+分析懒识别）靠 content_key+prompt_hash 缓存天然防重，无需额外去重协调；③parameterExamples 全量注入不按商家过滤——示例配置本就单点维护且量小（prod 21 条），先保正确性，按商家分组留作后续；④mcp_enabled 用 None 哨兵而非默认 True——保持"显式传值优先"语义兼容自动化链路（自动化仍由 aiMcpEnabled 决定）。
+- 坑：①controller 里 `cls._resolve_pos_pull_budget_async` 写成了模块函数却用 cls 调用（NameError 级），改直接调模块函数；②新增 logger import 与既有 import 重复（F811），删新加行；③两处 PERF401（for-append）改 extend；④冒烟脚本用模块级访问类常量报 AttributeError——常量在 `TicketAiAnalysisService` 类上。
+- 验证：ruff 全过（改动文件）；pytest 全量 ticket 相关 1177 passed（唯一失败 test_ticket_feishu_event_dispatch_engine 是连内网 dev 库超时的环境性失败，与改动无关）；`npm run build:prod` 通过；冒烟确认四个新方法/配置键存在且归一化钳制（invalid→20、150→100）正确。
+- 部署欠账：服务端重启 + Web 重建 dist；阿里云环境同步部署；诊断配置的 playbook/identifier 条目（小票号规则+离线排查 SOP）由用户在页面维护（内容已在会话中给出，不入代码库）。
+- 遗留：②入站识别的飞书图片下载走 resources 接口（comment_message 链路现成）未单独实测新图；③商家示例注入后 prompt token 增量（约数百字符）对指纹与注意力的影响待观察一轮真实分析；④预算计数口径仍按工单总次数（未改组合去重），多机台大场景若再撞限再议。
 
 - 背景：用户反馈三处——①详情页标题占位太多（要求单行不换行）；②手机上"展开信息"按钮页内展开体验差，希望改成 App 式弹窗看全部信息；③列表页搜索项希望默认收起、顶部按过滤数提示、移动端操作列收纳为三点。
 - 改法（纯前端 5 文件）：① TicketDetailView 标题加 white-space:nowrap + text-overflow:ellipsis 单行省略；② 手机模式"展开信息"按钮废弃，改「详细信息」全屏 el-dialog（column=1 descriptions 含工单编号/标题全字段，弹窗 footer 带刷新），页面主体直接从描述区开始；③ useTicketList.showSearch 默认 false（整个搜索区收起，点 RightToolbar 搜索图标展开）+ index.vue 新增 activeFilterCount（MORE_FILTER_META 全量 isFilterValueActive 计数，与 moreFilterActiveCount 的"仅折叠隐藏"口径区分）+ RightToolbar 加可选 badge prop（el-badge 包搜索按钮，不传零影响其他 17 处调用方）；④ ticket/index.vue 操作列 isMobile 分支：width 60、单个 MoreFilled dropdown 收纳详情/编辑/指派/流转+原更多三项（dropdown-item v-hasPermi 有既有先例），PC 分支原样保留；isMobile 用 useIsMobile 统一 hook。

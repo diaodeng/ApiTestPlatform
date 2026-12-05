@@ -217,6 +217,11 @@ class TicketSyncConfigService:
                 # 自动AI分析是否启用MCP自助取证（aiMcpEnabled）：开启后自动触发的AI分析任务
                 # 会签发任务token并让Agent注册ticket_diag MCP Server，AI可按需拉取POS/后端日志等
                 "aiMcpEnabled": False,
+                # MCP 自助取证单任务 POS 拉取次数预算（mcpPosPullMaxPerTask）：
+                # AI 在一次分析任务内可通过 pull_pos_logs 发起的拉取次数上限，
+                # 超限返回明确错误提示 AI 转向已有证据；多机台×多日志类型场景
+                # （pos/promotion/cart）建议不低于 20
+                "mcpPosPullMaxPerTask": 20,
                 "aiAgentCode": "",
                 "aiProviderCode": "",
                 "autoAiAnalysisCondition": {
@@ -2300,6 +2305,12 @@ class TicketSyncConfigService:
         }
         # 自动AI MCP自助取证开关归一化：只接受布尔值，存量配置缺键时取默认 False（旁路能力不动现状）。
         merged["logPullDefaults"]["aiMcpEnabled"] = bool(merged["logPullDefaults"].get("aiMcpEnabled"))
+        # MCP POS 拉取预算归一化：正整数、下限 1 上限 100，存量缺键取默认 20。
+        try:
+            budget_value = int(merged["logPullDefaults"].get("mcpPosPullMaxPerTask") or 20)
+        except (TypeError, ValueError):
+            budget_value = 20
+        merged["logPullDefaults"]["mcpPosPullMaxPerTask"] = max(1, min(100, budget_value))
         merged["logPullDefaults"]["autoLogPullStopCondition"] = cls.normalize_auto_log_pull_stop_condition(
             merged["logPullDefaults"].get("autoLogPullStopCondition")
         )

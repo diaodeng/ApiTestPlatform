@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import json
 import re
@@ -1996,6 +1997,7 @@ class TicketMessageSyncService:
 
         comment_action = "skipped"
         comment_id = None
+        comment = None
         external_created_at = cls._parse_datetime_value(
             message.get("create_time")
             or message.get("createTime")
@@ -2060,6 +2062,26 @@ class TicketMessageSyncService:
             )
 
         await db.commit()
+        # 评论图片入站旁路识别（recognizeOnIngest，二期）：入库成功且带图时
+        # fire-and-forget 起识别协程，跑在当前派发循环上，绝不阻塞/影响本链路；
+        # 开关与主开关在识别方法内部判断，未开时方法秒回 None（零开销）。
+        if comment_action in {"created", "updated"} and comment_id:
+            try:
+                from modules.ticket.service.ai.ticket_image_recognition_service import (
+                    TicketImageRecognitionService,
+                )
+
+                comment_attachments_snapshot = comment.attachments if comment is not None else None
+                asyncio.create_task(
+                    TicketImageRecognitionService.recognize_comment_image_on_ingest_async(
+                        ticket_id=ticket.ticket_id,
+                        attachments=comment_attachments_snapshot,
+                    )
+                )
+            except Exception as ingest_exc:
+                logger.warning(
+                    f"评论图片入站旁路识别投递失败(不影响入库): ticket_id={ticket.ticket_id}, reason={ingest_exc}"
+                )
         return {
             "skipped": False,
             "ticketId": ticket.ticket_id,

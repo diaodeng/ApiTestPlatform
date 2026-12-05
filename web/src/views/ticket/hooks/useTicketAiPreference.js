@@ -111,7 +111,10 @@ export function buildTicketAiPreferenceDefaults(detail, fallbackPromptTemplateCo
     hasManualAgentCode,
     hasManualProviderCode,
     hasManualExecutor,
-    hasManualPromptTemplateCodes
+    hasManualPromptTemplateCodes,
+    // MCP 自助取证默认值：取自动化配置 aiMcpEnabled（与自动分析链路同口径），
+    // 手动弹窗默认继承配置，不再每次重置为关
+    aiMcpEnabled: !!(config.aiMcpEnabled ?? config.ai_mcp_enabled ?? false)
   }
 }
 

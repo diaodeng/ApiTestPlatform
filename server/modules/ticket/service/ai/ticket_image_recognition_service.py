@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
@@ -49,6 +50,84 @@ class TicketImageRecognitionService:
     RECOGNIZE_MAX_TOKENS = 2000
     # JSON 解析容错：提取模型回复中的首个 JSON 对象
     _JSON_BLOCK_RE = re.compile(r"\{.*\}", re.DOTALL)
+    # 入站旁路识别并发上限：评论入库后的 fire-and-forget 识别在同一事件循环
+    # 内最多同时跑 N 个视觉调用，避免高峰期把派发循环的专属引擎连接占满
+    INGEST_BYPASS_CONCURRENCY = 2
+
+    # ---------------- 入站旁路识别（recognizeOnIngest 二期） ----------------
+
+    @classmethod
+    async def recognize_comment_image_on_ingest_async(
+        cls, *, ticket_id: int, attachments: dict[str, Any] | str | None
+    ) -> dict[str, Any] | None:
+        """
+        评论图片入站旁路识别：评论入库成功后由派发循环 fire-and-forget 调用。
+
+        实现过程：
+        1. recognizeOnIngest 开关或主开关关闭 → 返回 None（零开销短路）；
+        2. 从单条评论 attachments 提取图片引用（复用收集 util 的评论链路），
+           无图片引用 → 返回 None；
+        3. 全部图片已有成功缓存 → 返回摘要不重复识别（缓存防重是唯一去重口径）；
+        4. 未命中的图片走识别编排（下载→视觉调用→落缓存），单张失败照常落
+           failed 记录不重试——缺口由分析时懒识别（C1 修复后）兜底；
+        5. 任何异常只记日志返回 None，绝不向调用方抛出（旁路不得影响入库链路）。
+
+        :param ticket_id: 工单ID
+        :param attachments: 该条评论的 attachments（dict 或 JSON 字符串）
+        :return: 识别摘要 {"recognized": n, "cacheHit": n, "failed": n}；无可识别内容返回 None
+        """
+        try:
+            from config.database import BridgeAsyncSessionLocal
+
+            async with BridgeAsyncSessionLocal() as session:
+                config = await cls.load_config_async(session)
+                if not cls.is_enabled(config) or not bool(config.get("recognizeOnIngest")):
+                    return None
+                # 单条评论 attachments 可能是 JSON 字符串（upsert 后读回形态）
+                if isinstance(attachments, str):
+                    try:
+                        attachments = json.loads(attachments)
+                    except ValueError:
+                        attachments = {}
+                allowed_mimes = list(config.get("allowedMimeTypes") or [])
+                refs = [
+                    ref
+                    for ref in TicketImageKeyCollectUtil.collect_comment_image_refs([attachments])
+                    if TicketImageKeyCollectUtil.is_image_mime(ref.mime_type, "", allowed_mimes)
+                ]
+                if not refs:
+                    return None
+                # 并发闸门：识别的视觉调用在同一派发循环上排队，防止占满专属引擎
+                semaphore = asyncio.Semaphore(cls.INGEST_BYPASS_CONCURRENCY)
+                summary = {"recognized": 0, "cacheHit": 0, "failed": 0, "skipped": 0}
+                for ref in refs:
+                    try:
+                        async with semaphore:
+                            outcome, _record = await cls._recognize_single_async(
+                                session, ticket_id=ticket_id, ref=ref, config=config
+                            )
+                    except Exception as exc:
+                        logger.error(
+                            f"评论图片入站旁路识别单张异常: ticket_id={ticket_id}, "
+                            f"key={ref.content_key[:16]}***, reason={exc}"
+                        )
+                        summary["failed"] += 1
+                        continue
+                    # 缓存命中与首次识别同记 recognized（缓存防重已在 _recognize_single_async 内保证）
+                    if outcome == "success":
+                        summary["recognized"] += 1
+                    elif outcome == "failed":
+                        summary["failed"] += 1
+                    else:
+                        summary["skipped"] += 1
+                logger.info(
+                    f"评论图片入站旁路识别完成: ticket_id={ticket_id}, "
+                    f"成功={summary['recognized']}, 失败={summary['failed']}, 跳过={summary['skipped']}"
+                )
+                return summary
+        except Exception as exc:
+            logger.warning(f"评论图片入站旁路识别失败(不影响入库链路): ticket_id={ticket_id}, reason={exc}")
+            return None
 
     # ---------------- 配置解析 ----------------
 

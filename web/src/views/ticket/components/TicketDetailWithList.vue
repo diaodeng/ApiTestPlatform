@@ -1244,8 +1244,9 @@
     }
     aiAnalysisTaskForm.value.forceRefresh = false;
     aiAnalysisTaskForm.value.aiResultFollowUp = 'follow';
-    // MCP 自助取证开关每次打开弹窗重置为关闭，避免上一次选择残留
-    aiAnalysisTaskForm.value.mcpEnabled = false;
+    // MCP 自助取证开关默认继承自动化配置 aiMcpEnabled（与自动分析同口径），
+    // 不再每次重置为关；用户弹窗内仍可手动改
+    aiAnalysisTaskForm.value.mcpEnabled = Boolean(aiDefaults.aiMcpEnabled);
     aiAnalysisTaskForm.value.logAnalysisMode =
       logPullConfig.logAnalysisMode || logPullConfig.log_analysis_mode || 'hybrid';
     aiAnalysisTaskForm.value.logTimeMode = 'none';
