@@ -28,6 +28,22 @@
 import { bindOauth, loginByOauth } from '@/api/oauth'
 import { getToken, setToken } from '@/utils/auth'
 
+// 三方登录回跳暂存键：与登录页 login.vue 保持一致。
+// 三方授权前登录页会把原目标页存入 sessionStorage，扫码登录成功后在这里消费续接。
+const OAUTH_REDIRECT_STORAGE_KEY = 'oauth_pending_redirect'
+
+// 读取并清除暂存的回跳目标；存储不可用或未暂存时返回空串
+function consumeStashedRedirect() {
+  try {
+    const stashed = String(sessionStorage.getItem(OAUTH_REDIRECT_STORAGE_KEY) || '')
+    sessionStorage.removeItem(OAUTH_REDIRECT_STORAGE_KEY)
+    // 仅放行站内路径，防止暂存值被注入后跳到外部站点
+    return stashed.startsWith('/') && !stashed.startsWith('//') ? stashed : ''
+  } catch (e) {
+    return ''
+  }
+}
+
 const route = useRoute()
 const router = useRouter()
 
@@ -46,7 +62,13 @@ function goNext() {
   if (state.successIsBind) {
     router.replace('/user/profile')
   } else {
-    // 登录成功后走首页；redirect 逻辑由首页/守卫兜底
+    // 登录成功回跳：优先消费授权前暂存的 redirect（如手机上打开的工单详情页），否则进首页
+    const stashed = consumeStashedRedirect()
+    if (stashed) {
+      router.replace(stashed)
+      return
+    }
+    // 无暂存时走首页；redirect 逻辑由首页/守卫兜底
     router.replace('/')
   }
 }

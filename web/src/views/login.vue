@@ -175,6 +175,30 @@ watch(route, (newRoute) => {
   redirect.value = newRoute.query && newRoute.query.redirect;
 }, {immediate: true});
 
+// 三方登录回跳暂存：三方授权会整页跳转到固定 redirect_uri，原页面的 redirect 参数
+// 无法通过 URL 带回（回调 URL 由后端配置固定）。这里在跳授权前把 redirect 存入
+// sessionStorage（会话级、跨整页跳转存活），登录成功后优先消费；未消费时登录前清理，
+// 避免残留影响下一次普通登录。
+const OAUTH_REDIRECT_STORAGE_KEY = 'oauth_pending_redirect';
+
+function stashRedirectForOauth() {
+  const target = String(redirect.value || '');
+  if (target && target !== '/') {
+    try {
+      sessionStorage.setItem(OAUTH_REDIRECT_STORAGE_KEY, target);
+    } catch (e) { /* 存储不可用时忽略，回跳退化为进首页 */ }
+  }
+}
+
+function consumeStashedRedirect() {
+  let stashed = '';
+  try {
+    stashed = String(sessionStorage.getItem(OAUTH_REDIRECT_STORAGE_KEY) || '');
+    sessionStorage.removeItem(OAUTH_REDIRECT_STORAGE_KEY);
+  } catch (e) { /* 存储不可用时返回空 */ }
+  return stashed;
+}
+
 function handleLogin() {
   proxy.$refs.loginRef.validate(valid => {
     if (valid) {
@@ -204,7 +228,9 @@ function handleLogin() {
           router.push({path: "/verify2fa", query: {...otherQueryParams, redirect: redirect.value || "/"}});
           return;
         }
-        router.push({path: redirect.value || "/", query: otherQueryParams});
+        // 回跳优先级：URL redirect 参数 > 三方授权前暂存的 redirect > 首页
+        const stashedRedirect = consumeStashedRedirect();
+        router.push({path: redirect.value || stashedRedirect || "/", query: otherQueryParams});
       }).catch(() => {
         loading.value = false;
         // 重新获取验证码
@@ -256,12 +282,16 @@ function getOauthProviderList() {
 // 三方登录：向服务端取授权跳转地址（后端生成一次性state）后整页跳转扫码页
 function handleOauthLogin(item) {
   oauthLoading.value = true;
+  // 跳授权前暂存 redirect：三方回调固定落地 redirect_uri，URL 带不回原目标，靠 sessionStorage 续接
+  stashRedirectForOauth();
   getOauthAuthUrl(item.provider).then(res => {
     if (res.authUrl) {
       window.location.href = res.authUrl;
     }
   }).catch(() => {
     oauthLoading.value = false;
+    // 授权跳转未发生，清理暂存避免残留
+    consumeStashedRedirect();
   });
 }
 
@@ -278,10 +308,13 @@ function tryLarkAutoLogin() {
   loginByLark({provider: 'feishu', code: authCode}).then(res => {
     if (res.token) {
       setToken(res.token);
-      router.replace(redirect.value || '/');
+      // 回跳优先级：URL redirect 参数 > 三方授权前暂存的 redirect > 首页
+      const stashedRedirect = consumeStashedRedirect();
+      router.replace(redirect.value || stashedRedirect || '/');
     }
   }).catch(() => {
     // 免登失败（code过期/未开通/账号未匹配等）：静默降级为账号登录，文案不打扰用户
+    // 失败时不清暂存：用户改走账密或扫码登录成功后仍可续接回跳
   });
 }
 

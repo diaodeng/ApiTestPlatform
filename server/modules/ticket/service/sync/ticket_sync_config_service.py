@@ -778,6 +778,10 @@ class TicketSyncConfigService:
                 # 卡片模式展示字段白名单（取值见 TicketAiResultReplyCardService.CARD_FIELD_KEYS）；
                 # 留空默认全量展示，配置后只渲染对应区块。
                 "cardFields": [],
+                # 卡片内链接来源，独立配置、不做自动兜底：external=外部工单链接（默认，
+                # 行为与历史版本一致）；platform=平台详情页链接（需环境配置 WEB_BASE_URL，
+                # 未配置时卡片内无链接可用，工单号/按钮退化为纯文本）。
+                "cardLinkSource": "external",
             },
         }
 
@@ -799,6 +803,11 @@ class TicketSyncConfigService:
         message_style = str(config.get("messageStyle") or "card").strip().lower()
         if message_style not in {"card", "text"}:
             message_style = "card"
+        # 卡片内链接来源：external=外部工单链接（默认）/ platform=平台详情页链接；
+        # 两者独立配置不做自动兜底，非法取值回退 external。
+        card_link_source = str(config.get("cardLinkSource") or "external").strip().lower()
+        if card_link_source not in {"external", "platform"}:
+            card_link_source = "external"
         return {
             "enabled": bool(config.get("enabled")),
             "sendOn": send_on,
@@ -809,6 +818,8 @@ class TicketSyncConfigService:
             "messageStyle": message_style,
             # 卡片展示字段白名单；无效字段剔除，留空表示默认全量展示。
             "cardFields": TicketAiResultReplyCardService.normalize_card_fields(config.get("cardFields")),
+            # 卡片内链接来源（独立配置，external/platform）。
+            "cardLinkSource": card_link_source,
         }
 
     # --- migrated from TicketSyncService._default_message_sync_config ---

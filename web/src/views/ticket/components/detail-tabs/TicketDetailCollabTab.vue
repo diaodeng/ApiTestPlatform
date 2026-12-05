@@ -20,6 +20,7 @@
   import { useOptions } from '../../hooks/useOptions';
   import AgentSelect from '@/components/common/AgentSelect.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
+  import { useIsMobile } from '../../hooks/useIsMobile';
 
   const props = defineProps({
     ticketId: {
@@ -47,6 +48,12 @@
 
   const emit = defineEmits(['changed', 'open-ai-history']);
   const { proxy } = getCurrentInstance();
+
+  // 手机模式判定与弹窗属性切换：手机全屏 / PC 固定 720px（独立详情页不在 Layout 内，自判宽度）
+  const { isMobile } = useIsMobile();
+  const detailDialogAttrs = computed(() =>
+    isMobile.value ? { fullscreen: true } : { width: '720px' }
+  );
 
   const {
     providerOptions,
@@ -1000,7 +1007,13 @@
       </div>
     </section>
 
-    <el-dialog v-model="detailDialogVisible" :title="detailDialogTitle" width="720px" append-to-body>
+    <!-- 详情弹窗：手机模式全屏（<768px WebView 内 720px 固定宽必超屏），PC 保持 720px -->
+    <el-dialog
+      v-model="detailDialogVisible"
+      :title="detailDialogTitle"
+      v-bind="detailDialogAttrs"
+      append-to-body
+    >
       <pre class="json-block">{{ detailDialogContent }}</pre>
       <template #footer>
         <el-button @click="detailDialogVisible = false">关闭</el-button>

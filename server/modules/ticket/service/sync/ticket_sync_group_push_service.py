@@ -1209,6 +1209,8 @@ class TicketSyncGroupPushService:
                     ai_error_message=ai_error_message,
                     card_fields=config.get("cardFields") if isinstance(config.get("cardFields"), list) else None,
                     enable_card_actions=enable_card_actions,
+                    # 卡片内链接来源（external=外部链接 / platform=平台详情页），独立配置无兜底
+                    card_link_source=str(config.get("cardLinkSource") or "external"),
                 )
             logger.info(
                 f"AI结果话题回帖消息形态: ticket_no={ticket.ticket_no}, task_id={ai_task_id or '-'}, "

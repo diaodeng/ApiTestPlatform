@@ -2,7 +2,7 @@
   <el-dialog
     v-model="visible"
     title="建议回复草稿"
-    width="640px"
+    v-bind="dialogAttrs"
     :close-on-click-modal="false"
     append-to-body
     @closed="handleClosed"
@@ -55,6 +55,11 @@
 
 <script setup>
   import { computed } from 'vue';
+  import { useIsMobile } from '../../hooks/useIsMobile';
+
+  // 手机模式弹窗属性：手机全屏 / PC 固定 640px（该弹窗会从独立详情页链路打开，需自判宽度）
+  const { isMobile } = useIsMobile();
+  const dialogAttrs = computed(() => (isMobile.value ? { fullscreen: true } : { width: '640px' }));
 
   const props = defineProps({
     // 弹窗显示状态（v-model）

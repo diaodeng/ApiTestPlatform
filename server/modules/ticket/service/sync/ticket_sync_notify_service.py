@@ -24,6 +24,7 @@ from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate
 from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 from utils.log_util import logger
 from utils.message_util import MessageHandler
+from utils.ticket_web_link_util import TicketWebLinkUtil
 
 
 class TicketSyncNotifyService:
@@ -881,7 +882,16 @@ class TicketSyncNotifyService:
         variables = {
             "ticket_no": str(getattr(ticket, "ticket_no", "") or "-"),
             "ticket_title": str(getattr(ticket, "title", "") or "-"),
+            # 外部链接保持原语义（ticket_url 不做平台链接替换）；平台详情页为独立变量
+            # platformTicketUrl（WEB_BASE_URL 未配置时为空串），两个变量各自独立引用。
             "ticket_url": str(getattr(ticket, "ticket_url", "") or "-"),
+            "ticketUrl": str(getattr(ticket, "ticket_url", "") or "-"),
+            "platform_ticket_url": TicketWebLinkUtil.build_ticket_detail_url(
+                getattr(ticket, "ticket_id", None)
+            ),
+            "platformTicketUrl": TicketWebLinkUtil.build_ticket_detail_url(
+                getattr(ticket, "ticket_id", None)
+            ),
             "module_name": str(getattr(ticket, "module_name", "") or "-"),
             "merchant_name": str(getattr(ticket, "merchant_name", "") or "-"),
             "ai_status_label": "失败" if is_failed else "成功",
@@ -3260,7 +3270,12 @@ class TicketSyncNotifyService:
                 {
                     "recordId": str(getattr(row, "ticket_no", "") or getattr(row, "ticket_id", "") or "").strip(),
                     "ticketNo": str(getattr(row, "ticket_no", "") or "").strip(),
+                    # 外部链接保持原语义；平台详情页为独立键 platformDetailUrl
+                    # （WEB_BASE_URL 未配置时为空串），两个键各自独立引用，不做兜底替换。
                     "detailUrl": str(getattr(row, "ticket_url", "") or "").strip(),
+                    "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
+                        getattr(row, "ticket_id", None)
+                    ),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,
@@ -3380,7 +3395,12 @@ class TicketSyncNotifyService:
                 {
                     "ticket": row,
                     "ticketNo": str(getattr(row, "ticket_no", "") or "").strip(),
+                    # 外部链接保持原语义；平台详情页为独立键 platformDetailUrl
+                    # （WEB_BASE_URL 未配置时为空串），两个键各自独立引用，不做兜底替换。
                     "detailUrl": str(getattr(row, "ticket_url", "") or "").strip(),
+                    "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
+                        getattr(row, "ticket_id", None)
+                    ),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,
@@ -3723,7 +3743,12 @@ class TicketSyncNotifyService:
             "store_id": store_id or "-",
             "store_name": store_name or "-",
             "description": description or "-",
+            # 外部链接保持原语义（ticket_url 不做平台链接替换）；平台详情页为独立变量
+            # platformTicketUrl（WEB_BASE_URL 未配置时为空串），两个变量各自独立引用。
             "ticket_url": ticket_url or "-",
+            "ticketUrl": ticket_url or "-",
+            "platform_ticket_url": TicketWebLinkUtil.build_ticket_detail_url(ticket.ticket_id),
+            "platformTicketUrl": TicketWebLinkUtil.build_ticket_detail_url(ticket.ticket_id),
             "sync_revision": sync_data.get("revision") or "-",
             "sync_source_system": sync_data.get("sourceSystem") or "-",
             "sync_source_record_url": sync_data.get("sourceRecordUrl") or "-",
@@ -5581,7 +5606,12 @@ class TicketSyncNotifyService:
                 {
                     "recordId": str(getattr(row, "ticket_no", "") or getattr(row, "ticket_id", "") or "").strip(),
                     "ticketNo": str(getattr(row, "ticket_no", "") or "").strip(),
+                    # 外部链接保持原语义；平台详情页为独立键 platformDetailUrl
+                    # （WEB_BASE_URL 未配置时为空串），两个键各自独立引用，不做兜底替换。
                     "detailUrl": str(getattr(row, "ticket_url", "") or "").strip(),
+                    "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
+                        getattr(row, "ticket_id", None)
+                    ),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,
@@ -5699,7 +5729,12 @@ class TicketSyncNotifyService:
                 {
                     "ticket": row,
                     "ticketNo": str(getattr(row, "ticket_no", "") or "").strip(),
+                    # 外部链接保持原语义；平台详情页为独立键 platformDetailUrl
+                    # （WEB_BASE_URL 未配置时为空串），两个键各自独立引用，不做兜底替换。
                     "detailUrl": str(getattr(row, "ticket_url", "") or "").strip(),
+                    "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
+                        getattr(row, "ticket_id", None)
+                    ),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,

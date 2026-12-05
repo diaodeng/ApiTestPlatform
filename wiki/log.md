@@ -8,6 +8,16 @@ updated: 2026-12-04
 
 # 操作日志
 
+## [2026-12-05] FEATURE | 工单详情页手机模式（飞书内打开）+ 三方登录回跳原页 + 平台详情链接下发
+
+- 背景：飞书三方登录二期上线后，工单详情页会在飞书手机 WebView 内打开（宽约 375~430px），原 PC 布局错乱不可用。方案已与用户确认：独立详情路由页（/ticket/detail/:id）作为手机入口做适配，列表页全屏弹窗版（3188 行、约 20 个弹窗）不做手机适配；同时打通登录回跳与链接下发。
+- 前端适配（4 文件）：① 新增 `views/ticket/hooks/useIsMobile.js`——独立详情页不在 Layout 内，全局 appStore.device 恒为 desktop 不可依赖，用 @vueuse useWindowSize 自判，断点 768 对齐项目内 @media 惯例（注意与 Layout 的 992 断点是两套口径，前者管业务页手机适配、后者管侧边栏抽屉化）；② TicketDetailView：descriptions 列数 isMobile?1:3 + 手机默认收起点按钮展开、标题 meta 加 word-break、768 断点收窄留白/字号、tab nav 允许横滑；③ CollabTab 详情弹窗与 SuggestedReplyDialog 改 v-bind attrs 模式（手机 fullscreen / PC 原宽，沿用 syncAutomation configDialogAttrs 先例）；④ 概览 tab 原本已是 :xs=24 :lg=12 无需改。
+- 登录回跳（纯前端，sessionStorage 方案）：三方授权整页跳转走后端固定 redirect_uri，URL 带不回原目标。登录页跳授权前把 redirect 存 sessionStorage（键 oauth_pending_redirect），回调页/免登/账密登录成功时按「URL redirect 参数 > 暂存值 > 首页」优先级消费；回调页消费时仅放行站内相对路径（拒 // 开头）防注入；授权跳转失败与免登失败均清理/保留暂存的取舍已在注释说明。守卫原本就带 ?redirect=，无需改。
+- 链接下发（服务端）：AppSettings 新增 web_base_url（env 键 WEB_BASE_URL，默认空=不启用零行为变化）；新建 `utils/ticket_web_link_util.py` 纯工具（无 DB/网络副作用）生成 /#/ticket/detail/{id}，ticket_id 仅接受纯数字防路径注入。**链接来源为独立配置、不做自动优先级/兜底**（用户拍板口径）：群推送/催办/自动化通知模板 ${ticket_url} 恢复外部链接原语义，新增独立变量 ${platformTicketUrl}（催办行为键 platformDetailUrl），模板引用哪个发哪个、可两个都放；AI 结果卡片新增 aiResultFollowUp.cardLinkSource 配置（external=外部链接默认 / platform=平台详情页，选 platform 但 WEB_BASE_URL 未配置时卡片无链接、工单号与按钮退化为纯文本，不回退外部链接），调用链经 group_push_service 透传。
+- 验证：build:prod 通过（43s 无错）；ruff 对改动文件 0 新增告警（env.py 6 个 B019 为 HEAD 存量，暂存改动后复跑确认）；TicketWebLinkUtil 三态单测通过（配置生成含末尾斜杠归一/非法 ID 拒绝/未配置返回空）；两个大服务文件 import 冒烟 OK。手机真机视觉验证未做（本地无法模拟飞书 WebView），剩余风险见下。
+- 部署欠账：Web 重建 dist + 服务端重启；如需平台详情链接下发，须在环境 env 配 WEB_BASE_URL=https://平台域名（不带末尾斜杠也可，工具会归一）。
+- 剩余风险：① 飞书 WebView 内 Cookie 持久性未实测（若飞书清 WebView 存储，每次打开都要重新登录，届时再评估 homeUrl 免登跳转方案）；② 独立页"相似工单"表格多列在手机上横滚较长（按 wiki 响应式文档既有口径接受）；③ 链接来源完全由配置/模板决定，选了 platform 而未配 WEB_BASE_URL 时链接会静默消失（卡片按钮不渲染、模板变量为空串），配置文档已标注口径，部署时须检查配置与 env 是否配套。
+
 ## [2026-12-04] REFACTOR | 工单同步配置页卡片全面收敛为摘要卡+设置弹窗、提示统一问号化
 
 - 背景：12-01 一期只收敛了含规则表/字段表的 6 张卡（①/①.5/①.6/②/⑧/统计枚举），其余 22 张参数卡仍整卡平铺，页面长、首屏渲染重；本次按用户要求把全部页签剩余卡片统一收敛，并把该模式沉淀为 AGENTS.md 硬性规则。

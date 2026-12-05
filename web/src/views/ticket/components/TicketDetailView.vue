@@ -1,7 +1,7 @@
 <template>
   <div class="ticket-detail-view" v-loading="loading">
     <div class="detail-header">
-      <div>
+      <div class="detail-header-main">
         <div class="detail-title">{{ detail.ticketNo || '-' }} {{ detail.title || '' }}</div>
         <div class="detail-meta">
           <span>{{ detail.projectName || detail.merchantName || '未填写项目' }}</span>
@@ -11,10 +11,14 @@
       </div>
       <div class="detail-actions">
         <el-button icon="Refresh" @click="refreshDetailData">刷新</el-button>
+        <el-button v-if="isMobile" icon="ArrowDown" @click="mobileInfoExpanded = !mobileInfoExpanded">
+          {{ mobileInfoExpanded ? '收起信息' : '展开信息' }}
+        </el-button>
       </div>
     </div>
 
-    <el-descriptions :column="3" border>
+    <!-- 手机模式默认收起信息区，避免 3 列 descriptions 在窄屏挤压错乱；点按钮展开为单列 -->
+    <el-descriptions v-if="!isMobile || mobileInfoExpanded" :column="isMobile ? 1 : 3" border>
       <el-descriptions-item label="工单类型">{{ formatIssueType(detail) }}</el-descriptions-item>
       <el-descriptions-item label="问题性质">{{ formatProblemFlag(detail.isProblem) }}</el-descriptions-item>
       <el-descriptions-item label="当前处理人">{{ detail.currentAssigneeName || '-' }}</el-descriptions-item>
@@ -117,6 +121,7 @@
   import TicketDescriptionBlock from './detail-shared/TicketDescriptionBlock.vue';
   import { useWorkflow } from '../hooks/useWorkflow';
   import { useOptions } from '../hooks/useOptions';
+  import { useIsMobile } from '../hooks/useIsMobile';
 
   const props = defineProps({
     ticketId: {
@@ -124,6 +129,11 @@
       required: true,
     },
   });
+
+  // 手机模式判定：独立详情页不在 Layout 内，需自判窗口宽度（见 useIsMobile 说明）
+  const { isMobile } = useIsMobile();
+  // 手机模式信息区展开状态：默认收起 descriptions，点按钮展开为单列
+  const mobileInfoExpanded = ref(false);
 
   // 工单状态选项：合并自定义工作流状态节点，用于把状态 code 转成状态名称展示
   const currentTicketStatus = ref('');
@@ -378,6 +388,11 @@
     margin-bottom: 16px;
   }
 
+  .detail-header-main {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
   .detail-actions {
     display: flex;
     flex: 0 0 auto;
@@ -390,6 +405,7 @@
     font-size: 20px;
     font-weight: 600;
     line-height: 1.4;
+    word-break: break-word;
   }
 
   .detail-meta {
@@ -399,6 +415,7 @@
     margin-top: 6px;
     color: #606266;
     font-size: 13px;
+    word-break: break-word;
   }
 
   .detail-section {
@@ -429,5 +446,33 @@
   .muted {
     color: #909399;
     font-size: 12px;
+  }
+
+  /* 手机模式（飞书 WebView 等 <768px 容器）：收窄留白、标题字号降级、tab 不横向溢出 */
+  @media (max-width: 768px) {
+    .ticket-detail-view {
+      padding: 10px;
+    }
+
+    .detail-header {
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .detail-title {
+      font-size: 16px;
+    }
+
+    .detail-actions :deep(.el-button + .el-button) {
+      margin-left: 8px;
+    }
+
+    .detail-tabs :deep(.el-tabs__nav-wrap) {
+      overflow-x: auto;
+    }
+
+    .detail-tabs :deep(.el-tabs__item) {
+      padding: 0 10px;
+    }
   }
 </style>

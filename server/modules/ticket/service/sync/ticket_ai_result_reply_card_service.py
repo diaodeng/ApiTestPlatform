@@ -28,6 +28,7 @@ from typing import Any
 
 from modules.ticket.entity.do.ticket_do import Ticket
 from utils.log_util import logger
+from utils.ticket_web_link_util import TicketWebLinkUtil
 
 # 卡片单区块文本最大长度：超出截断，防止个别超长 AI 结果撑爆飞书卡片（卡片整体上限 30k 字符）
 _SECTION_MAX_CHARS = 3000
@@ -86,6 +87,7 @@ class TicketAiResultReplyCardService:
         ai_error_message: str = "",
         card_fields: list[str] | None = None,
         enable_card_actions: bool = False,
+        card_link_source: str = "external",
     ) -> dict[str, Any]:
         """
         构造 AI 分析结果回帖卡片（飞书 schema 2.0 交互卡片结构）。
@@ -105,6 +107,9 @@ class TicketAiResultReplyCardService:
         :param ai_error_message: AI 失败原因（失败时）。
         :param card_fields: 卡片展示字段白名单（取值见 CARD_FIELD_KEYS），空表示全部展示。
         :param enable_card_actions: 是否渲染工单快捷操作按钮（默认 False，上线零行为变化）。
+        :param card_link_source: 卡片内链接来源（aiResultFollowUp.cardLinkSource，默认 external）：
+            external=外部工单链接（ticket_url）；platform=平台详情页链接（需配置 WEB_BASE_URL，
+            未配置时该来源无链接可用，卡片按钮/工单号链接退化为纯文本，不自动回退外部链接）。
         :return: 可直接经 im/v1 messages reply（msg_type=interactive）发送的卡片字典。
         """
         payload = ai_result_payload if isinstance(ai_result_payload, dict) else {}
@@ -112,6 +117,15 @@ class TicketAiResultReplyCardService:
         ticket_no = str(getattr(ticket, "ticket_no", "") or "-")
         ticket_title = str(getattr(ticket, "title", "") or "-")
         ticket_url = str(getattr(ticket, "ticket_url", "") or "").strip()
+        # 平台详情页链接独立生成，不与外部链接做自动优先级/兜底；用哪个由
+        # cardLinkSource 配置决定（external=外部链接 / platform=平台详情页）。
+        platform_detail_url = TicketWebLinkUtil.build_ticket_detail_url(
+            getattr(ticket, "ticket_id", None)
+        )
+        if str(card_link_source or "").strip().lower() == "platform":
+            # 平台链接模式：不自动回退外部链接；WEB_BASE_URL 未配置时为空串，
+            # 工单号链接与"查看工单"按钮退化为纯文本。
+            ticket_url = platform_detail_url
         module_name = str(getattr(ticket, "module_name", "") or "").strip()
         merchant_name = str(getattr(ticket, "merchant_name", "") or "").strip()
 
