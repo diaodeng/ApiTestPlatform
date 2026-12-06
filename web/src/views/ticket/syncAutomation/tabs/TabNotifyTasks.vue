@@ -685,7 +685,7 @@
                       v-model="form.personReminder.rowsMarkdownTemplate"
                       type="textarea"
                       :rows="5"
-                      placeholder="可用变量：${index} ${created_at} ${ticket_no} ${detail_url} ${detail_link}"
+                      placeholder="可用变量：${index} ${created_at} ${ticket_no} ${detail_url} ${detail_link} ${platformDetailUrl} ${platformDetailLink}（platformDetail* 需服务端配置 WEB_BASE_URL，local 数据源生效）"
                     />
                   </el-form-item>
                 </el-col>

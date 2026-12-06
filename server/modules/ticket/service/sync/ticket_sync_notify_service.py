@@ -2443,6 +2443,10 @@ class TicketSyncNotifyService:
             ticket_no = row.get("ticketNo", "-")
             detail_url = str(row.get("detailUrl") or "").strip()
             detail_link = f" [{ticket_no}]({detail_url})" if detail_url else ""
+            # 平台详情页链接独立透出（row 数据源已带 platformDetailUrl 键，
+            # WEB_BASE_URL 未配置时为空串），与外部链接各自独立不做兜底替换。
+            platform_detail_url = str(row.get("platformDetailUrl") or "").strip()
+            platform_detail_link = f" [{ticket_no}]({platform_detail_url})" if platform_detail_url else ""
             variables = {
                 "index": index,
                 "row_index": index,
@@ -2454,6 +2458,10 @@ class TicketSyncNotifyService:
                 "detailUrl": detail_url,
                 "detail_link": detail_link,
                 "detailLink": detail_link,
+                "platform_detail_url": platform_detail_url,
+                "platformDetailUrl": platform_detail_url,
+                "platform_detail_link": platform_detail_link,
+                "platformDetailLink": platform_detail_link,
             }
             try:
                 line_data = str(parse_string(row_template, variables, {}, False))

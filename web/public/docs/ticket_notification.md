@@ -42,6 +42,24 @@
 | `groupPush.template` | 文本 | 群消息模板（自动推送） |
 | `groupPush.manualTemplate` | 文本 | 群消息模板（手动推送） |
 
+**群消息模板变量**（`${变量名}` 引用，留空使用系统默认模板）：
+
+| 变量 | 说明 |
+|------|------|
+| `${ticket_no}` | 工单号 |
+| `${ticket_title}` | 工单标题 |
+| `${ticket_url}` | 工单详情链接（外部系统链接） |
+| `${platformTicketUrl}` | 平台工单详情页链接（需服务端配置 `WEB_BASE_URL`，未配置时为空串） |
+| `${module_name}` | 模块名称 |
+| `${merchant_name}` | 商家/项目名称 |
+| `${ticket_status}` | 工单状态编码 |
+| `${reporter_name}` / `${reporterName}` | 报告人 |
+| `${assignee_name}` / `${currentAssigneeName}` | 当前处理人 |
+| `${store_info}` / `${store_name}` / `${store_id}` | 门店信息/名称/编号 |
+| `${description}` | 工单描述（超 200 字截断） |
+| `${mention_at}` | 圈人 @ 提及（按圈人规则或四角色解析） |
+| `${report_at}` / `${first_line_at}` / `${assignee_at}` | 单角色 @ 提及（报告人/一线/处理人） |
+
 ### 1.3 条件表达式
 
 `autoPushCondition` 支持 Python 表达式，可用的工单字段包括：
@@ -115,7 +133,7 @@ statusName == "处理中" and priorityName in ("高", "紧急")
 | `${now_time}` | 统计时间 |
 | `${rows_markdown}` | 工单行列表（Markdown 格式） |
 
-行模板变量：`${index}`（序号）、`${created_at}`、`${detail_link}`
+行模板变量：`${index}`（序号）、`${created_at}`、`${ticket_no}`、`${detail_url}`（外部链接）、`${detail_link}`（`[工单号](外部链接)` Markdown 形式）、`${platformDetailUrl}`（平台详情页链接，需服务端配置 `WEB_BASE_URL` 且数据源为 `local` 时有值，未配置时为空串）、`${platformDetailLink}`（`[工单号](平台链接)` Markdown 形式，条件同前）
 
 ### 2.4 手动执行
 

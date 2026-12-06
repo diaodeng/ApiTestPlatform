@@ -5,6 +5,7 @@
 
 ## 2026-12-07
 
+- 飞书群消息/催办模板新增平台工单详情页链接变量：群推送模板可用 `${platformTicketUrl}`、催办明细行模板可用 `${platformDetailUrl}`/`${platformDetailLink}`（Markdown 链接形式），指向平台工单详情页（`/#/ticket/detail/{id}`）；需服务端 env 配置 `WEB_BASE_URL`（阿里云已配置 https://ticket.tinkerlab.top），未配置时变量渲染为空串、不影响其他变量。（部署：服务端重启 + Web 重建 dist）（说明：[工单通知](../ticket_notification.md)）
 - 工单列表页搜索筛选区恢复默认展开：撤销此前"默认收起"的交互（搜索图标仍可手动收起/展开，过滤条件总数徽标保留）。（部署：Web 重建 dist）（说明：[列表筛选](ticket/ticket-list-filters.md)）
 
 ## 2026-12-06

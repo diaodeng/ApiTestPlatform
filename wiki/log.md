@@ -3,10 +3,23 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-06
+updated: 2026-12-07
 ---
 
 # 操作日志
+
+## [2026-12-07] FEAT | 飞书群消息/催办模板新增平台工单详情页链接变量
+
+- 背景：用户要求给阿里云环境飞书群消息模板增加内部（平台）工单详情链接。排查发现链路绝大部分早已就绪：`TicketWebLinkUtil`（utils/ticket_web_link_util.py）+ 群推送变量 `platformTicketUrl`（`_build_group_ticket_variables` 同步/异步两版共用）+ AI 结果回帖卡片 `cardLinkSource=platform` + 催办 local 收集器行键 `platformDetailUrl`（同步/异步共 4 处）；真正缺口是 ①阿里云 env 没有 `WEB_BASE_URL`（变量渲染恒空串）②催办行模板构建方法（`_build_rows_markdown_with_template`）变量表没透出平台键 ③前端/文档无变量说明。
+- 改法：
+  - `ticket_sync_notify_service.py` `_build_rows_markdown_with_template` 变量表补 `platform_detail_url`/`platformDetailUrl`/`platform_detail_link`/`platformDetailLink`（空串时 link 渲染为空串，不兜底外部链接，与既有"两键独立"口径一致）；
+  - 前端 `TabInboundFlow.vue` ⑧同步通知变量说明表补 `${platformTicketUrl}`、`TabNotifyTasks.vue` 催办明细行 placeholder 补平台变量提示；
+  - 用户文档 `ticket_notification.md` 补群推送完整变量表 + 催办行模板变量说明；
+  - 阿里云 `/home/xj/qtr/api/.env.dev` 追加 `WEB_BASE_URL='https://ticket.tinkerlab.top'`（备份 /tmp/env_dev_backup_20261207）。
+- 语义口径（重要）：`${ticket_url}` 外部链接语义不变（SN/外部系统链接）；平台链接一律独立变量（snake/camel 双写），`WEB_BASE_URL` 未配置时为空串而非回退外部链接——回退语义只存在于催办 `detailUrl`（本地工单 URL 缺失回退飞书记录 URL），平台键不做兜底。
+- 验证：本地 ruff 过 + 三组冒烟（行模板新变量渲染/空串场景、群推送变量构建、`WEB_BASE_URL` 配置后链接生成 `https://ticket.tinkerlab.top/#/ticket/detail/{id}`）；阿里云 scp 代码 + env + 重启 fastapi/celery-worker（重启前确认仅 1 条 pending_recovery 非执行中任务，用户拍板重启）+ dist 部署（config.js 保留核对一致）；阿里云端到端变量构建实测 `platformTicketUrl=https://ticket.tinkerlab.top/#/ticket/detail/2079195247770624` ✓，服务三进程全绿。
+- 坑：服务器手动 python 导入 service 链会因 logs 目录 root 属主 PermissionError（应用以 root 跑、日志文件 root 属主），验证脚本改 `os.chdir('/tmp')` + 重指 `BASE_DIR` 规避；fastapi.err.log 的 ImportError 是 12-04 旧日志非本次产生（err 文件 mtime 12-04）。
+- 待办：阿里云群推送模板由用户在 ⑧工单群消息推送 设置弹窗自行加 `${platformTicketUrl}` 行（模板是用户数据不改配置库）；催办 bitable 数据源行无 ticket_id 不提供平台链接（设计内）。
 
 ## [2026-12-07] FIX | 工单列表搜索区恢复默认展开（撤销默认收起口径）
 

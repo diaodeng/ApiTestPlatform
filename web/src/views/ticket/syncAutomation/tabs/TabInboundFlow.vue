@@ -1775,6 +1775,9 @@
                 <el-descriptions-item label="${reason}">失败原因或结果说明</el-descriptions-item>
                 <el-descriptions-item label="${detail}">任务、日志或异常详情</el-descriptions-item>
                 <el-descriptions-item label="${ticket_url}">工单详情链接</el-descriptions-item>
+                <el-descriptions-item label="${platformTicketUrl}"
+                  >平台工单详情页链接（需服务端配置 WEB_BASE_URL，未配置时为空）</el-descriptions-item
+                >
               </el-descriptions>
             </el-form>
             <template #footer>
