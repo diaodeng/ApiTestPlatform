@@ -2432,6 +2432,11 @@
                                 <td>优先本地 URL，缺失回退同步来源记录链接</td>
                               </tr>
                               <tr>
+                                <td><code>${platformTicketUrl}</code></td>
+                                <td>平台工单详情页链接</td>
+                                <td>需环境配置 WEB_BASE_URL，未配置时为空串；与 ${ticket_url} 相互独立、不做自动替换</td>
+                              </tr>
+                              <tr>
                                 <td><code>${description}</code></td>
                                 <td>工单描述</td>
                                 <td>超 200 字自动截断</td>
@@ -2474,7 +2479,7 @@
                       v-model="form.groupPush.template"
                       type="textarea"
                       :rows="5"
-                      placeholder="可用变量：${ticket_no} ${ticket_title} ${project_name} ${module_name} ${ticket_status} ${assignee_name} ${ticket_url} ${sync_source_record_url} ${description} ${report_at} ${reporter_at} ${assignee_at} ${mention_at} ${mention_rule_name} ${mention_names}"
+                      placeholder="可用变量：${ticket_no} ${ticket_title} ${project_name} ${module_name} ${ticket_status} ${assignee_name} ${ticket_url} ${platformTicketUrl} ${sync_source_record_url} ${description} ${report_at} ${reporter_at} ${assignee_at} ${mention_at} ${mention_rule_name} ${mention_names}"
                     />
                   </el-form-item>
                 </el-col>
@@ -2624,7 +2629,7 @@
                       type="textarea"
                       :rows="5"
                       :disabled="form.groupPush.sendMode === 'push_config'"
-                      placeholder="留空使用默认模板。可用变量：${ticket_no} ${ticket_title} ${ticket_url} ${ai_status_label} ${analysis_summary} ${root_cause} ${fix_suggestion} ${confidence} ${related_files} ${evidence} ${risk_items} ${next_steps} ${ai_error_message}"
+                      placeholder="留空使用默认模板。可用变量：${ticket_no} ${ticket_title} ${ticket_url} ${platformTicketUrl} ${ai_status_label} ${analysis_summary} ${root_cause} ${fix_suggestion} ${confidence} ${related_files} ${evidence} ${risk_items} ${next_steps} ${ai_error_message}"
                     />
                   </el-form-item>
                 </el-col>
