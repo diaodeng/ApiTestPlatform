@@ -8,6 +8,14 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FEATURE | 工单列表移动端精简：筛选栏仅关键词外显+齿轮隐藏、工具栏收进更多下拉
+
+- 背景：用户拍板口径——昨日实施的"搜索区整区默认收起"在手机端展开后仍太宽；改为手机端筛选栏固定精简（仅关键词外显），工具栏也精简（新增+更多）；外显设置是 PC 口径，齿轮在手机端隐藏（用户拍板，不加说明文案）。
+- 改法（纯前端 index.vue 单文件）：① isMoreFilterVisible 加 isMobile 分支——手机端仅 keyword 外显、忽略 pinnedFilters（配置值原样保留不清空，切回 PC 恢复，符合"隐藏字段不得主动清空"规则）；② 齿轮 tooltip/button 加 v-if=!isMobile；③ 工具栏模板拆 isMobile 两分支：手机只渲染 新增+更多下拉（导入/导出/问题实例管理/列设置新增 openImport/openExport/openIssueManagement/openColumnConfig 四个 command 收进下拉，v-hasPermi 原样保留），PC 分支原样平铺；handleToolbarMoreCommand 的 handlers 表补齐 4 个新 command。
+- 坑与细节：① 手机下拉的批量操作项复用 PC 的 needSelection 前置校验（未勾选点批量项弹提示）；② openColumnConfig 无权限指令（PC 端列设置按钮同样无），口径一致；③ activeFilterCount 徽标口径不变（统计全部生效条件含手机端隐藏的）。
+- 验证：npm run build:prod 通过（46s 无错）；手机真机视觉未实测。
+- 部署欠账：Web 重建 dist（本次已构建未发布）。
+
 ## [2026-12-06] FIX+FEATURE | MCP开关默认值数据源修复+追问MCP三态开关
 
 - 背景：用户截图阿里云（已部署五件套）"发起AI分析"弹窗 MCP 自助取证仍为关。排查发现 ③ 接线接错数据源：前端 `buildTicketAiPreferenceDefaults` 读 `detail.extraData.ticket_automation.log_pull_config.aiMcpEnabled`，但后端写入 extraData 的 `ticket_automation.log_pull_config` 只装拉取提示参数（vendorId/storeId/posNo 等，`ticket_remote_sync_service.py:197`），全局开关真身在 sys_config `logPullDefaults.aiMcpEnabled`，从不进工单 extraData → 前端恒读 undefined → 默认恒为关。阿里云实核截图工单 INC00002369895：`ticketAutomation` 键只有 `notifyConfig`。实测没暴露的原因：E2E 脚本显式传 `mcp_enabled=True` 绕过了前端默认值链路（教训：前端默认值链路要用真实详情接口数据验证，直调服务只验后端语义）。

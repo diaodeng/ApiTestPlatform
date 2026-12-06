@@ -334,7 +334,8 @@
               {{ showMoreSearchFilters ? '收起更多筛选' : '展开更多筛选' }}
             </el-button>
           </el-badge>
-          <el-tooltip content="设置默认外显的筛选条件与首次进入展开行为" placement="top">
+          <!-- 外显设置针对 PC 口径（手机端筛选栏固定精简显示），手机端隐藏齿轮入口 -->
+          <el-tooltip v-if="!isMobile" content="设置默认外显的筛选条件与首次进入展开行为" placement="top">
             <el-button icon="Setting" link @click="openFilterSettings" />
           </el-tooltip>
         </el-form-item>
@@ -352,43 +353,8 @@
             新增
           </el-button>
         </el-col>
-        <el-col :span="1.5">
-          <el-button
-            type="success"
-            plain
-            icon="Upload"
-            @click="importOpen = true"
-            v-hasPermi="['ticket:ticket:import']"
-          >
-            导入
-          </el-button>
-        </el-col>
-        <el-col :span="1.5">
-          <el-button
-            type="warning"
-            plain
-            icon="Download"
-            @click="openTicketExportDialog"
-            v-hasPermi="['ticket:ticket:export']"
-          >
-            导出
-          </el-button>
-        </el-col>
-        <el-col :span="1.5">
-          <el-button
-            plain
-            icon="Tickets"
-            @click="openIssueManagement"
-            v-hasPermi="['ticket:issue:list']"
-          >
-            问题实例管理
-          </el-button>
-        </el-col>
-        <el-col :span="1.5">
-          <el-button plain icon="Setting" @click="columnConfigOpen = true">列设置</el-button>
-        </el-col>
-        <!-- 低频与批量操作收纳进「更多」下拉，避免工具栏超出宽度 -->
-        <el-col :span="1.5">
+        <!-- 手机模式工具栏精简：仅保留新增+更多（导入/导出/问题实例管理/列设置收进下拉），窄屏不放平铺按钮 -->
+        <el-col v-if="isMobile" :span="1.5">
           <el-dropdown class="toolbar-more-dropdown" @command="handleToolbarMoreCommand">
             <el-button plain icon="MoreFilled">
               更多
@@ -396,6 +362,10 @@
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
+                <el-dropdown-item command="openImport" v-hasPermi="['ticket:ticket:import']">导入</el-dropdown-item>
+                <el-dropdown-item command="openExport" v-hasPermi="['ticket:ticket:export']">导出</el-dropdown-item>
+                <el-dropdown-item command="openIssueManagement" v-hasPermi="['ticket:issue:list']">问题实例管理</el-dropdown-item>
+                <el-dropdown-item command="openColumnConfig" divided>列设置</el-dropdown-item>
                 <el-dropdown-item command="downloadTemplate" v-hasPermi="['ticket:ticket:import']">
                   下载模板
                 </el-dropdown-item>
@@ -444,6 +414,100 @@
             </template>
           </el-dropdown>
         </el-col>
+        <template v-else>
+          <el-col :span="1.5">
+            <el-button
+              type="success"
+              plain
+              icon="Upload"
+              @click="importOpen = true"
+              v-hasPermi="['ticket:ticket:import']"
+            >
+              导入
+            </el-button>
+          </el-col>
+          <el-col :span="1.5">
+            <el-button
+              type="warning"
+              plain
+              icon="Download"
+              @click="openTicketExportDialog"
+              v-hasPermi="['ticket:ticket:export']"
+            >
+              导出
+            </el-button>
+          </el-col>
+          <el-col :span="1.5">
+            <el-button
+              plain
+              icon="Tickets"
+              @click="openIssueManagement"
+              v-hasPermi="['ticket:issue:list']"
+            >
+              问题实例管理
+            </el-button>
+          </el-col>
+          <el-col :span="1.5">
+            <el-button plain icon="Setting" @click="columnConfigOpen = true">列设置</el-button>
+          </el-col>
+          <!-- 低频与批量操作收纳进「更多」下拉，避免工具栏超出宽度 -->
+          <el-col :span="1.5">
+            <el-dropdown class="toolbar-more-dropdown" @command="handleToolbarMoreCommand">
+              <el-button plain icon="MoreFilled">
+                更多
+                <el-icon class="el-icon--right"><arrow-down /></el-icon>
+              </el-button>
+              <template #dropdown>
+                <el-dropdown-menu>
+                  <el-dropdown-item command="downloadTemplate" v-hasPermi="['ticket:ticket:import']">
+                    下载模板
+                  </el-dropdown-item>
+                  <el-dropdown-item command="saveDefaultFilters" divided>存为默认筛选</el-dropdown-item>
+                  <el-dropdown-item
+                    command="batchBindIssue"
+                    divided
+                    :disabled="selectedTicketRows.length === 0"
+                    v-hasPermi="['ticket:issue:bind']"
+                  >
+                    批量关联问题
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    command="batchStatisticsExclude"
+                    :disabled="selectedTicketRows.length === 0"
+                    v-hasPermi="['ticket:statistics:exclude']"
+                  >
+                    统计排除
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    command="batchStatisticsInclude"
+                    :disabled="selectedTicketRows.length === 0"
+                    v-hasPermi="['ticket:statistics:exclude']"
+                  >
+                    恢复统计
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    command="batchRelease"
+                    :disabled="selectedTicketRows.length === 0"
+                    v-hasPermi="['ticket:ticket:edit']"
+                  >
+                    版本批量维护
+                  </el-dropdown-item>
+                  <el-dropdown-item
+                    command="batchStatusSummary"
+                    divided
+                    :disabled="statusSummaryBatchLoading"
+                    v-hasPermi="['ticket:statussummary:generate']"
+                  >
+                    批量生成总结
+                  </el-dropdown-item>
+                  <el-dropdown-item command="versionStatistics" v-hasPermi="['ticket:statistics:list']">
+                    版本统计
+                  </el-dropdown-item>
+                </el-dropdown-menu>
+              </template>
+            </el-dropdown>
+          </el-col>
+        </template>
         <!-- badge=activeFilterCount：搜索区收起时徽标提示当前生效的过滤条件总数（0 个时隐藏） -->
         <right-toolbar v-model:showSearch="showSearch" :badge="activeFilterCount" @queryTable="getList" />
       </el-row>
@@ -2051,12 +2115,18 @@
 
   /**
    * 判断某个筛选条件当前是否可见：
-   * 更多筛选区展开时全部可见；收起时仅"常驻外显"（pinnedFilters 勾选的）条件可见。
+   * 手机模式固定精简口径——仅"关键字"外显（其余条件全部归入更多筛选折叠区，
+   * 展开更多后仍可操作，值不丢），且忽略 pinnedFilters（PC 外显配置在窄屏会爆宽度，
+   * 配置值原样保留不清空，切回 PC 恢复生效）；
+   * PC 模式：更多筛选区展开时全部可见；收起时仅"常驻外显"（pinnedFilters 勾选的）条件可见。
    * pinnedFilters 为空（用户未设置过外显）时回退默认三项（关键字/状态/外部工单号）。
    * @param {string} key 条件键（MORE_FILTER_META.key）
    * @returns {boolean} 是否可见
    */
   function isMoreFilterVisible(key) {
+    if (isMobile.value) {
+      return key === 'keyword';
+    }
     const pinned = pinnedFilters.value.length ? pinnedFilters.value : DEFAULT_PINNED_FILTERS;
     return showMoreSearchFilters.value || pinned.includes(key);
   }
@@ -2375,6 +2445,11 @@
       return;
     }
     const handlers = {
+      // 手机模式工具栏下拉：导入/导出/问题实例管理/列设置（与 PC 平铺按钮同目标）
+      openImport: () => { importOpen.value = true; },
+      openExport: () => openTicketExportDialog(),
+      openIssueManagement: () => openIssueManagement(),
+      openColumnConfig: () => { columnConfigOpen.value = true; },
       downloadTemplate: () => downloadTemplate(),
       saveDefaultFilters: () => handleSaveDefaultFilters(),
       batchBindIssue: () => openIssueBatchBindDialog(),
