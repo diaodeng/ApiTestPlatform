@@ -11,8 +11,9 @@
     />
 
     <template v-if="hasResult">
-      <!-- 状态与元信息行：终态 tag + 置信度 + 版本/分支，一行收纳 -->
-      <div class="ov-meta">
+      <!-- 状态与元信息行：终态 tag + 置信度 + 版本/分支，一行收纳；
+           宿主已自行展示状态/版本时可通过 show-meta=false 隐藏避免重复 -->
+      <div v-if="showMeta" class="ov-meta">
         <el-tag size="small" :type="statusMeta.tagType" effect="light">
           {{ statusMeta.label }}
         </el-tag>
@@ -62,6 +63,12 @@
     attachments: {
       type: Object,
       default: null,
+    },
+    // 是否展示组件内状态元信息行（终态tag+置信度+版本/分支）；
+    // 宿主界面已自行展示这些信息时（如任务原文弹窗顶部 descriptions）传 false 避免重复
+    showMeta: {
+      type: Boolean,
+      default: true,
     },
   });
 

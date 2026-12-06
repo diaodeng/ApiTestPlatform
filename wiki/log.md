@@ -15,7 +15,7 @@ updated: 2026-12-06
 - 设计取舍：①默认平铺只放 3 个核心结论字段——移动端弹窗高度有限，阅读优先级分层；②空字段整块隐藏而非显示"-"——桌面 descriptions 的占位形态在移动端浪费版面；③原始JSON页签保留而非删除——排障习惯不回退，且失败/历史消息无 result 时需要原始数据；④不动后端——result 载荷字段已齐全，纯前端改渲染层，部署仅 dist。
 - 验证：`npm run build:prod` 通过（44s），新组件文案确认进产物（TicketDetailCollabTab.chunk）；项目无 eslint 配置（v9 无 flat config 跳过 lint）。
 - 部署欠账：Web 重建 dist（本次已构建未发布）。
-- 遗留（二期候选）：桌面任务原文弹窗的"分析结果"页签（TicketDetailWithList.vue）仍是逐字段白名单旧实现，可切换到本组件消除重复逻辑，暂不动。
+- 二期（已实施）：桌面任务原文弹窗「分析结果」页签（TicketDetailWithList.vue）切换到同一概览组件——旧 `analysisResultDisplayFields` 白名单 computed+英文字段名标题+旧样式类删除；组件补 `showMeta` prop（任务弹窗顶部 descriptions/el-alert 已展示状态与失败原因，传 `:show-meta="false"` 且不传 errorMessage 避免重复展示）；attachments 形态包装 `{ taskStatus: 任务status兜底success, result: analysisResult }`。
 
 ## [2026-12-06] FEATURE | 仓库映射缺失自动派生（方案A，默认关）
 
