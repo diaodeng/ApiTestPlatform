@@ -939,6 +939,229 @@ class TicketAiAnalysisService:
             return TicketAiDao.get_repo_mapping_by_project_and_version_id(db, ticket.project_id, version_id)
         return None
 
+    # --- 仓库映射自动派生（autoCreateRepoMapping）---
+
+    # 自动派生映射的 remark 来源标记前缀：页面据此识别非人工记录
+    AUTO_MAPPING_REMARK_PREFIX = "auto:"
+    # 同项目自动派生记录的软上限兜底（配置缺失时的类级默认，与配置默认值一致）
+    AUTO_MAPPING_MAX_PER_PROJECT_DEFAULT = 3
+
+    @classmethod
+    def _build_auto_mapping_candidate(
+        cls,
+        source_mapping: TicketAiRepoMapping,
+        ticket: Ticket,
+        version_id: int,
+        version_key: str,
+    ) -> TicketAiRepoMapping:
+        """
+        按同项目既有映射构造自动派生映射实体（不落库）。
+
+        字段口径：repo_url 抄源映射（保存链路的协议归一在这里手动套用，HTTP 形式
+        对凭据管理器/克隆兜底最稳）；branch_name 留空——智能匹配按 versionKey 解析
+        分支并在任务回传时沉淀；local/workspace/command 全空走 Agent 默认推导；
+        remark 带 auto: 前缀与源映射 ID，页面可见可人工接管。
+        :param source_mapping: 同项目既有映射（仓库地址来源）
+        :param ticket: 工单对象（取项目信息）
+        :param version_id: 版本中心ID
+        :param version_key: 版本号文本（写入 remark 便于人工识别）
+        :return: 未落库的映射实体
+        """
+        # 协议归一复用保存链路同一方法（scp/ssh → http），HTTP 形式对凭据管理器与克隆兜底最稳
+        normalized_repo_url, _ = cls._normalize_mapping_repo_url(str(source_mapping.repo_url or ""))
+        return TicketAiRepoMapping(
+            project_id=ticket.project_id,
+            project_name=str(getattr(ticket, "project_name", "") or ""),
+            version_id=version_id,
+            repo_url=normalized_repo_url,
+            branch_name="",
+            local_repo_path="",
+            workspace_root="",
+            worker_command="",
+            is_default=False,
+            enabled=True,
+            remark=(
+                f"{cls.AUTO_MAPPING_REMARK_PREFIX} 发起AI分析自动派生 | version={version_key or version_id} "
+                f"| source_mapping_id={source_mapping.mapping_id}"
+            ),
+            create_by="system(auto)",
+            update_by="system(auto)",
+        )
+
+    @classmethod
+    def _try_auto_create_mapping(
+        cls,
+        db: Session,
+        ticket: Ticket,
+        version_id: int,
+        version_key: str,
+    ) -> tuple[TicketAiRepoMapping | None, str]:
+        """
+        尝试为缺失映射的版本自动派生仓库映射（同步链路）。
+
+        前置条件（任一不满足返回 None+原因，调用方回退显式报错）：
+        - 配置开关 logPullDefaults.autoCreateRepoMapping 开启（默认关）；
+        - 同项目存在 enabled 映射（repo_url 抄最新一条）；
+        - 同项目自动派生记录数未超上限（autoCreateRepoMappingMaxPerProject）。
+        并发防护：创建前按唯一键预检，IntegrityError 撞键视为并发已建，回查返回。
+        :param db: 数据库会话
+        :param ticket: 工单对象
+        :param version_id: 版本中心ID
+        :param version_key: 版本号文本
+        :return: (新建/已存在的映射, 说明文本)；未满足条件返回 (None, 原因)
+        """
+        try:
+            from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+            log_pull_defaults = (
+                TicketSyncConfigService.load_sync_config_sync(db).get("logPullDefaults") or {}
+            )
+            auto_enabled = bool(log_pull_defaults.get("autoCreateRepoMapping"))
+            max_per_project = int(
+                log_pull_defaults.get("autoCreateRepoMappingMaxPerProject")
+                or cls.AUTO_MAPPING_MAX_PER_PROJECT_DEFAULT
+            )
+        except Exception as config_exc:
+            logger.warning(f"仓库映射自动派生读配置失败（跳过自动创建）: {config_exc}")
+            return None, "auto_mapping_config_error"
+
+        if not auto_enabled:
+            return None, "auto_mapping_disabled"
+
+        if not ticket.project_id:
+            return None, "no_project"
+
+        # 仓库地址来源：同项目 enabled 映射取最近更新的一条
+        source_mapping = (
+            db.query(TicketAiRepoMapping)
+            .filter(TicketAiRepoMapping.project_id == ticket.project_id, TicketAiRepoMapping.enabled.is_(True))
+            .order_by(TicketAiRepoMapping.is_default.desc(), TicketAiRepoMapping.update_time.desc())
+            .first()
+        )
+        if not source_mapping or not str(source_mapping.repo_url or "").strip():
+            return None, "no_source_mapping"
+
+        # 同项目自动派生数量上限：按 remark 前缀识别来源（防版本混乱项目批量灌水）
+        auto_count = (
+            db.query(TicketAiRepoMapping)
+            .filter(
+                TicketAiRepoMapping.project_id == ticket.project_id,
+                TicketAiRepoMapping.remark.like(f"{cls.AUTO_MAPPING_REMARK_PREFIX}%"),
+            )
+            .count()
+        )
+        if auto_count >= max_per_project:
+            logger.warning(
+                f"仓库映射自动派生已达单项目上限: project_id={ticket.project_id}, "
+                f"auto_count={auto_count}, max={max_per_project}"
+            )
+            return None, "auto_mapping_limit_reached"
+
+        # 唯一键预检（并发窗口内可能已被其他请求建好）
+        existing = TicketAiDao.get_repo_mapping_by_project_and_version_id(db, ticket.project_id, version_id)
+        if existing:
+            return existing, "already_exists"
+
+        candidate = cls._build_auto_mapping_candidate(source_mapping, ticket, version_id, version_key)
+        try:
+            created = TicketAiDao.add_repo_mapping(db, candidate)
+            db.flush()
+            logger.info(
+                f"仓库映射自动派生成功: mapping_id={created.mapping_id}, project_id={ticket.project_id}, "
+                f"version_id={version_id}, repo_url={created.repo_url}, source_mapping_id={source_mapping.mapping_id}"
+            )
+            return created, "created"
+        except IntegrityError:
+            # 并发撞唯一键：回滚本条插入后回查已存在映射（幂等语义）
+            db.rollback()
+            existing = TicketAiDao.get_repo_mapping_by_project_and_version_id(db, ticket.project_id, version_id)
+            if existing:
+                return existing, "created_by_concurrent"
+            return None, "integrity_error_unknown"
+
+    @classmethod
+    async def _try_auto_create_mapping_async(
+        cls,
+        db: AsyncSession,
+        ticket: Ticket,
+        version_id: int,
+        version_key: str,
+    ) -> tuple[TicketAiRepoMapping | None, str]:
+        """异步链路变体：语义与 _try_auto_create_mapping 一致。"""
+        try:
+            from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+            log_pull_defaults = (
+                (await TicketSyncConfigService.load_sync_config(db)).get("logPullDefaults") or {}
+            )
+            auto_enabled = bool(log_pull_defaults.get("autoCreateRepoMapping"))
+            max_per_project = int(
+                log_pull_defaults.get("autoCreateRepoMappingMaxPerProject")
+                or cls.AUTO_MAPPING_MAX_PER_PROJECT_DEFAULT
+            )
+        except Exception as config_exc:
+            logger.warning(f"仓库映射自动派生读配置失败（跳过自动创建）: {config_exc}")
+            return None, "auto_mapping_config_error"
+
+        if not auto_enabled:
+            return None, "auto_mapping_disabled"
+
+        if not ticket.project_id:
+            return None, "no_project"
+
+        source_mapping = (
+            (await db.execute(
+                select(TicketAiRepoMapping)
+                .where(
+                    TicketAiRepoMapping.project_id == ticket.project_id,
+                    TicketAiRepoMapping.enabled.is_(True),
+                )
+                .order_by(TicketAiRepoMapping.is_default.desc(), TicketAiRepoMapping.update_time.desc())
+                .limit(1)
+            )).scalars().first()
+        )
+        if not source_mapping or not str(source_mapping.repo_url or "").strip():
+            return None, "no_source_mapping"
+
+        auto_count = len((
+            await db.execute(
+                select(TicketAiRepoMapping.mapping_id).where(
+                    TicketAiRepoMapping.project_id == ticket.project_id,
+                    TicketAiRepoMapping.remark.like(f"{cls.AUTO_MAPPING_REMARK_PREFIX}%"),
+                )
+            )
+        ).all())
+        if auto_count >= max_per_project:
+            logger.warning(
+                f"仓库映射自动派生已达单项目上限: project_id={ticket.project_id}, "
+                f"auto_count={auto_count}, max={max_per_project}"
+            )
+            return None, "auto_mapping_limit_reached"
+
+        existing = await TicketAiDao.get_repo_mapping_by_project_and_version_id_async(
+            db, ticket.project_id, version_id
+        )
+        if existing:
+            return existing, "already_exists"
+
+        candidate = cls._build_auto_mapping_candidate(source_mapping, ticket, version_id, version_key)
+        try:
+            created = await TicketAiDao.add_repo_mapping_async(db, candidate)
+            await db.flush()
+            logger.info(
+                f"仓库映射自动派生成功: mapping_id={created.mapping_id}, project_id={ticket.project_id}, "
+                f"version_id={version_id}, repo_url={created.repo_url}, source_mapping_id={source_mapping.mapping_id}"
+            )
+            return created, "created"
+        except IntegrityError:
+            await db.rollback()
+            existing = await TicketAiDao.get_repo_mapping_by_project_and_version_id_async(
+                db, ticket.project_id, version_id
+            )
+            if existing:
+                return existing, "created_by_concurrent"
+            return None, "integrity_error_unknown"
+
     @classmethod
     def _resolve_log_pull_record(
         cls, db: Session, ticket_id: int, record_id: int | None = None
@@ -3846,8 +4069,19 @@ class TicketAiAnalysisService:
                 message="未获取到版本中心记录，请先选择版本或确认日志中包含版本号",
             )
         mapping = cls._resolve_mapping(db, ticket, request)
+        auto_mapping_note = ""
         if not mapping:
-            return CrudResponseModel(is_success=False, message="未找到可用的项目版本仓库映射，请先维护映射配置")
+            # 映射缺失自动派生（开关默认关）：按同项目既有映射补一条分支留空的映射，
+            # 分支由 Agent 智能匹配按 versionKey 回填；未开启/前置不满足时回退显式报错。
+            version_key_for_auto = cls._get_version_key(db, version_id)
+            mapping, auto_reason = cls._try_auto_create_mapping(db, ticket, version_id, version_key_for_auto)
+            if not mapping:
+                return CrudResponseModel(is_success=False, message="未找到可用的项目版本仓库映射，请先维护映射配置")
+            if auto_reason == "created":
+                auto_mapping_note = (
+                    f"已按同项目既有映射自动创建版本 {version_key_for_auto or version_id} 的仓库映射"
+                    "（分支留空，将由智能匹配自动解析）"
+                )
         version_key = cls._get_version_key(db, version_id)
         context_payload = cls._build_context_payload(db, ticket, mapping, log_record, request)
         prompt_layers = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
@@ -4179,7 +4413,13 @@ class TicketAiAnalysisService:
             db.commit()
             cls.queue_task(task.task_id)
             result = CamelCaseUtil.transform_result(task)
-            return CrudResponseModel(is_success=True, message="AI分析任务已提交", result=result, outcome="created")
+            # 自动派生映射时在提交消息中透出（用户可感知映射是自动建的，发现不对可去映射页改）
+            success_message = (
+                "AI分析任务已提交；" + auto_mapping_note
+                if auto_mapping_note
+                else "AI分析任务已提交"
+            )
+            return CrudResponseModel(is_success=True, message=success_message, result=result, outcome="created")
         except IntegrityError:
             # 并发提交同一指纹：活跃锁唯一索引冲突。回滚后按幂等语义返回原活跃任务。
             db.rollback()
@@ -5440,6 +5680,22 @@ class TicketAiAnalysisService:
         mapping = TicketAiDao.get_repo_mapping_by_id(db, getattr(task, "mapping_id", None) or 0)
         if not mapping:
             mapping = cls._resolve_mapping(db, ticket)
+        if not mapping:
+            # 重试链路同样支持映射缺失自动派生（开关默认关）：任务记录的 version_id
+            # 已固定，派生后继续执行；未开启/前置不满足时保持原失败口径。
+            auto_mapping, auto_reason = cls._try_auto_create_mapping(
+                db, ticket, task.version_id, cls._get_version_key(db, task.version_id)
+            )
+            if auto_mapping:
+                mapping = auto_mapping
+                cls._log_task_step(
+                    task_id,
+                    "RESOLVE",
+                    "仓库映射缺失已自动派生（分支留空，由智能匹配回填）",
+                    mapping_id=mapping.mapping_id,
+                    auto_reason=auto_reason,
+                )
+                db.commit()
         if not mapping:
             cls._log_task_step(
                 task_id,
@@ -7221,8 +7477,20 @@ class TicketAiAnalysisService:
                 message="未获取到版本中心记录，请先选择版本或确认日志中包含版本号",
             )
         mapping = await cls._resolve_mapping_async(db, ticket, request)
+        auto_mapping_note = ""
         if not mapping:
-            return CrudResponseModel(is_success=False, message="未找到可用的项目版本仓库映射，请先维护映射配置")
+            # 映射缺失自动派生（开关默认关）：与同步链路同口径，分支留空走智能匹配。
+            version_key_for_auto = await cls._get_version_key_async(db, version_id)
+            mapping, auto_reason = await cls._try_auto_create_mapping_async(
+                db, ticket, version_id, version_key_for_auto
+            )
+            if not mapping:
+                return CrudResponseModel(is_success=False, message="未找到可用的项目版本仓库映射，请先维护映射配置")
+            if auto_reason == "created":
+                auto_mapping_note = (
+                    f"已按同项目既有映射自动创建版本 {version_key_for_auto or version_id} 的仓库映射"
+                    "（分支留空，将由智能匹配自动解析）"
+                )
         version_key = await cls._get_version_key_async(db, version_id)
         context_payload = await cls._build_context_payload_async(db, ticket, mapping, log_record, request)
         prompt_layers = await TicketPromptService.resolve_prompt_layers(db, ticket)
@@ -7530,7 +7798,13 @@ class TicketAiAnalysisService:
             await db.commit()
             cls.queue_task(task.task_id)
             result = CamelCaseUtil.transform_result(task)
-            return CrudResponseModel(is_success=True, message="AI分析任务已提交", result=result, outcome="created")
+            # 自动派生映射时在提交消息中透出（与同步链路同口径）
+            success_message = (
+                "AI分析任务已提交；" + auto_mapping_note
+                if auto_mapping_note
+                else "AI分析任务已提交"
+            )
+            return CrudResponseModel(is_success=True, message=success_message, result=result, outcome="created")
         except IntegrityError:
             # 并发提交同一指纹：活跃锁唯一索引冲突。回滚后按幂等语义返回原活跃任务。
             await db.rollback()

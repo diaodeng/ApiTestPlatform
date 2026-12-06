@@ -8,6 +8,16 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FEATURE | 仓库映射缺失自动派生（方案A，默认关）
+
+- 背景：INC00002369255 在阿里云发起 AI 分析报"未找到可用的项目版本仓库映射"——阿里云映射表缺 1.4.1.6（prod 有 mapping 2078195575274496→wemn_vender_master_1.4.1.4，阿里云只有 7 条其他版本）。用户问"不是有自动获取分支吗"——厘清两层机制职责：智能匹配（方案A）是"映射已存在且分支留空"时按 versionKey 解析分支；映射记录本身（项目×版本→仓库）是人工配置事实，无自动创建。用户拍板方案A：发起分析时映射缺失→按同项目既有映射自动派生+智能匹配回填分支，带护栏默认关。
+- 改法（后端 2 文件+前端 2 文件）：① 配置键 `logPullDefaults.autoCreateRepoMapping`（默认 False）+`autoCreateRepoMappingMaxPerProject`（1~50 默认 3），default_sync_config+normalize_sync_config 两处；② 核心方法 `_try_auto_create_mapping[_async]`（同步/异步双变体）：前置条件链（开关→有项目→同项目 enabled 映射取最新 repo_url→单项目 auto: 计数上限→唯一键预检）→`_build_auto_mapping_candidate`（repo_url 抄源映射并复用 `_normalize_mapping_repo_url` 协议归一、branch 留空、local/workspace/command 全空走 Agent 默认、remark=`auto: 发起AI分析自动派生 | version=xx | source_mapping_id=xx`、create_by=system(auto)）→IntegrityError 撞唯一键回滚回查幂等；③ 三条链路接线：同步 create（4071）、异步 create（7463）、同步 retry `_process_task`（5683）——resolve 失败后尝试派生，成功继续执行；create 链提交消息附注"已按同项目既有映射自动创建版本 x 的仓库映射（分支留空，将由智能匹配自动解析）"；④ 前端同步自动化页 logPullDefaults 卡新增开关+上限输入框（useSyncConfig defaults/normalize/payload 三处同步）。
+- 设计取舍：①分支留空而非猜分支——智能匹配是现成能力且失败显式失败（resolved 回传留痕），猜错分支会静默分析错代码；②只按需派生不做批量预建——需求来自"发起被拦"，避免灌水；③上限按 remark like 'auto:%' 计数——软约束防版本混乱项目；④enabled=1 直接可用与手工同权——用户在列表可改可停，回滚=关开关或停用记录。
+- 坑：①`_normalize_mapping_repo_url` 是类内既有方法（7263 行），不用新建 util（最初误写 function 内 import 不存在的模块，ruff 前自查发现）；②重试链路 `_process_task` 的 version_key 查询在 `_process_recovered_success`（5506 行）——**跨函数**，F821 被 ruff 拦住，改在调用处现查 `cls._get_version_key(db, task.version_id)`（教训：行号邻近≠同函数，跨函数引用 ruff 必拦）；③ticket_sync_config_service 13 个 E501 全存量（stash 对照实锤，我零新增）。
+- 验证：ruff 改动文件零新增错误；pytest ticket 全量 1175 passed（排除 dev 库超时环境性失败）；`npm run build:prod` 通过（45.62s）。
+- 部署欠账：服务端重启 + dist；**需在页面开启开关才生效**（默认关保持存量拦截口径）；阿里云开开关后 INC00002369255（1.4.1.6）即可直接发起分析。
+- 遗留：智能匹配对"1.3.9.7→分支1.3.9.5""1.4.0.x 通配分支"类特例可能命中失败（显式失败可人工补），文档已注明。
+
 ## [2026-12-06] FEATURE | 工单列表移动端精简：筛选栏仅关键词外显+齿轮隐藏、工具栏收进更多下拉
 
 - 背景：用户拍板口径——昨日实施的"搜索区整区默认收起"在手机端展开后仍太宽；改为手机端筛选栏固定精简（仅关键词外显），工具栏也精简（新增+更多）；外显设置是 PC 口径，齿轮在手机端隐藏（用户拍板，不加说明文案）。

@@ -271,6 +271,34 @@
                 </div>
               </el-form-item>
             </el-col>
+            <el-col :xs="24" :md="12">
+              <el-form-item label="映射缺失自动派生">
+                <el-switch
+                  v-model="form.logPullDefaults.autoCreateRepoMapping"
+                  inline-prompt
+                  active-text="开"
+                  inactive-text="关"
+                />
+                <div class="form-help-text">
+                  发起 AI 分析时项目+版本无仓库映射，按同项目既有映射的仓库地址自动建映射（分支留空由智能匹配解析）；关闭时直接提示先维护映射
+                </div>
+              </el-form-item>
+            </el-col>
+            <el-col v-if="form.logPullDefaults.autoCreateRepoMapping" :xs="24" :md="12">
+              <el-form-item label="单项目派生上限">
+                <el-input-number
+                  v-model="form.logPullDefaults.autoCreateRepoMappingMaxPerProject"
+                  :min="1"
+                  :max="50"
+                  :step="1"
+                  controls-position="right"
+                  style="width: 100%"
+                />
+                <div class="form-help-text">
+                  同一项目自动派生映射的数量上限（1~50，默认3），超出后回退为提示维护映射，防版本号混乱被批量灌水
+                </div>
+              </el-form-item>
+            </el-col>
             <el-col v-if="form.logPullDefaults.autoAiEnabled" :xs="24" :md="12">
               <el-form-item label="历史分析条件">
                 <el-radio-group v-model="form.logPullDefaults.autoAiAnalysisCondition.analysisMode">

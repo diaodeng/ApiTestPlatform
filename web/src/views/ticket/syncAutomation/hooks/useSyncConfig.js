@@ -403,6 +403,8 @@ export function useSyncConfig(proxy) {
         autoAiEnabled: false, aiAgentCode: '', aiProviderCode: '',
         aiMcpEnabled: false,
         mcpPosPullMaxPerTask: 20,
+        autoCreateRepoMapping: false,
+        autoCreateRepoMappingMaxPerProject: 3,
         autoAiAnalysisCondition: { analysisMode: 'always', statusFilterEnabled: false, statusCodes: [] },
         autoLogPullStopCondition: { enabled: false, statusCodes: [], cancelActiveRecords: true },
       },
@@ -581,6 +583,8 @@ export function useSyncConfig(proxy) {
       autoAiEnabled: Boolean(logPullDefaults.autoAiEnabled),
       aiMcpEnabled: Boolean(logPullDefaults.aiMcpEnabled),
       mcpPosPullMaxPerTask: Number(logPullDefaults.mcpPosPullMaxPerTask || 20),
+      autoCreateRepoMapping: Boolean(logPullDefaults.autoCreateRepoMapping),
+      autoCreateRepoMappingMaxPerProject: Number(logPullDefaults.autoCreateRepoMappingMaxPerProject || 3),
       aiAgentCode: logPullDefaults.aiAgentCode || '',
       aiProviderCode: logPullDefaults.aiProviderCode || '',
       autoAiAnalysisCondition: {
@@ -1837,6 +1841,11 @@ export function useSyncConfig(proxy) {
         aiMcpEnabled: Boolean(payload.logPullDefaults?.aiMcpEnabled),
         // MCP POS 拉取预算与后端归一化同口径：1~100，非法回退 20
         mcpPosPullMaxPerTask: Math.min(Math.max(Number(payload.logPullDefaults?.mcpPosPullMaxPerTask) || 20, 1), 100),
+        // 映射缺失自动派生：布尔开关 + 单项目上限 1~50（与后端归一化同口径）
+        autoCreateRepoMapping: Boolean(payload.logPullDefaults?.autoCreateRepoMapping),
+        autoCreateRepoMappingMaxPerProject: Math.min(
+          Math.max(Number(payload.logPullDefaults?.autoCreateRepoMappingMaxPerProject) || 3, 1), 50
+        ),
         autoAiAnalysisCondition: {
           analysisMode: ['always', 'not_successful'].includes(
             String(payload.logPullDefaults?.autoAiAnalysisCondition?.analysisMode || '').trim()

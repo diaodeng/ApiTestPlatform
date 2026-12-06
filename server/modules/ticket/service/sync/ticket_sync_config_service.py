@@ -222,6 +222,13 @@ class TicketSyncConfigService:
                 # 超限返回明确错误提示 AI 转向已有证据；多机台×多日志类型场景
                 # （pos/promotion/cart）建议不低于 20
                 "mcpPosPullMaxPerTask": 20,
+                # 发起 AI 分析时仓库映射缺失自动派生开关（autoCreateRepoMapping）：
+                # 开启后按同项目既有映射的仓库地址为缺失版本自动建映射（分支留空走
+                # 智能匹配回填），避免"未找到映射"直接拦截；默认关保持显式拦截口径
+                "autoCreateRepoMapping": False,
+                # 自动派生单项目数量上限（autoCreateRepoMappingMaxPerProject）：
+                # 防版本号混乱项目被批量灌水；超出后回退显式报错
+                "autoCreateRepoMappingMaxPerProject": 3,
                 "aiAgentCode": "",
                 "aiProviderCode": "",
                 "autoAiAnalysisCondition": {
@@ -2311,6 +2318,15 @@ class TicketSyncConfigService:
         except (TypeError, ValueError):
             budget_value = 20
         merged["logPullDefaults"]["mcpPosPullMaxPerTask"] = max(1, min(100, budget_value))
+        # 仓库映射自动派生开关归一化：布尔开关 + 单项目上限（1~50，缺省 3）。
+        merged["logPullDefaults"]["autoCreateRepoMapping"] = bool(
+            merged["logPullDefaults"].get("autoCreateRepoMapping")
+        )
+        try:
+            auto_mapping_limit = int(merged["logPullDefaults"].get("autoCreateRepoMappingMaxPerProject") or 3)
+        except (TypeError, ValueError):
+            auto_mapping_limit = 3
+        merged["logPullDefaults"]["autoCreateRepoMappingMaxPerProject"] = max(1, min(50, auto_mapping_limit))
         merged["logPullDefaults"]["autoLogPullStopCondition"] = cls.normalize_auto_log_pull_stop_condition(
             merged["logPullDefaults"].get("autoLogPullStopCondition")
         )
