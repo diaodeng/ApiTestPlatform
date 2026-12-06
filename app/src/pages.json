@@ -133,6 +133,12 @@
       }
     },
     {
+      "path": "pages/login/oauth-webview",
+      "style": {
+        "navigationBarTitleText": "三方登录"
+      }
+    },
+    {
       "path": "pages/login/verify-2fa",
       "style": {
         "navigationBarTitleText": "二次身份验证",

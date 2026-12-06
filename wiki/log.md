@@ -8,6 +8,15 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FEATURE | uni-app 端飞书三方登录（webview 拦截回调）
+
+- 背景：uni-app 移动端只有账密登录，token 过期需反复手输；后端三方登录链路（/oauth/authUrl、/oauth/login）现成，缺 App 端壳。
+- 改法（app/ 4 文件）：①api/oauth.js 新建：getOauthAuthUrl/loginByOauth 用 uni.request 直连（与 auth.js login 同口径：sslVerify:false+90s 超时+token/msg 顶层取用）；②auth.js 的 buildServerUrl 加 export（oauth.js 复用同一地址口径，原本是文件内私有函数）；③新页 pages/login/oauth-webview.vue：App 端 $getAppWebview().children()[0].overrideUrlLoading({mode:'reject',match:'.*'}) 拦截一切导航，URL 命中 /oauth/callback/* 且带 code 时提取 code/state 调 /oauth/login，非回调 URL 用 childWebview.loadUrl(targetUrl) 显式放行；④login.vue 加「飞书登录」描边按钮：地址校验→setServerUrl→取 authUrl→navigateTo 事件通道传 authUrl/provider。
+- 登录成功落库与账密完全一致：removePendingToken/setToken→getUserInfo（permissions 并入快照）→saveServerEntry→reLaunch 首页；失败 toast 后端文案回登录页（state 5min 一次性，中途返回无副作用）。H5 端退化轮询 iframe（跨域多半取不到，用户兜底账密登录）。
+- 关键点：①overrideUrlLoading reject 模式默认全拦，授权页自身跳转（二维码页/确认页）也进拦截器，必须对非回调 URL 显式 loadUrl 放行，否则卡在第一屏；②callbackConsumed 防重入（一次授权只许换一次 token）；③不复用 intranet/webview-container（那边承载标题栏/UA切换/代登录注入重能力，这边只要导航拦截，职责不同独立页面更简单）；④App 包 UA 无 lark，免登码 /oauth/larkLogin 不适用，走标准授权码流程；⑤pages.json 注册新页（默认导航栏即可，标题"三方登录"）。
+- 验证：npm run build:app 通过；真机待验（飞书开放平台应用重定向 URL 二期已配过平台回调地址）。
+- 部署欠账：App 重新打包（用户自行云打包/本地打包安装）；无服务端改动。
+
 ## [2026-12-06] FEATURE | 移动端App（uni-app）AI任务详情分析结果概览化
 
 - 背景：此前"AI分析记录详情概览化"一期二期只覆盖了 web 端（CollabTab 弹窗+任务原文弹窗），用户反馈手机 APP 里仍是原始 JSON——根因是排查时漏查了仓库根目录的 `app/`（uni-app 工程，AGENTS.md 项目结构清单未列），真 APP=uni-app 打包的安卓端，工单详情页 `app/src/pages/ticket/detail.vue`（3600+行单文件）的「AI 任务详情」弹层用的是任务列表接口行数据（promptText/rawOutput/analysisResult 大列直下发），分析结果段=JSON.stringify dump 纯文本。教训：**项目结构以实际 ls 根目录为准，配置清单不是全量事实**。

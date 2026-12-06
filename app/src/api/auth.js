@@ -65,8 +65,10 @@ export function login({ username, password, code = '', uuid = '' }) {
 
 /**
  * 读取本地保存的服务器地址（登录场景下直接读 storage，避免依赖请求封装的 toast 流程）。
+ * 导出供三方登录等模块复用同一地址口径（尾部斜杠归一）。
  * @returns {string} 服务器地址（无尾部斜杠）
- */function buildServerUrl() {
+ */
+export function buildServerUrl() {
   const url = uni.getStorageSync('app_server_url')
   return typeof url === 'string' ? url.replace(/\/+$/, '') : ''
 }

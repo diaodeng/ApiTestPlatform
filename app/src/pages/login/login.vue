@@ -72,6 +72,11 @@
       <button class="login-btn" :loading="loading" :disabled="loading" @click="handleLogin">
         {{ loading ? '登录中…' : '登 录' }}
       </button>
+
+      <!-- 三方登录：飞书授权（地址校验通过后可点，走 webview 授权页换 token） -->
+      <button class="oauth-btn" :disabled="oauthLoading || loading" @click="handleFeishuLogin">
+        {{ oauthLoading ? '正在跳转授权…' : '飞书登录' }}
+      </button>
     </view>
 
     <view class="login-footer">
@@ -96,6 +101,7 @@
 import { ref } from 'vue'
 import { onShow } from '@dcloudio/uni-app'
 import { getCaptcha, login, getUserInfo } from '../../api/auth'
+import { getOauthAuthUrl } from '../../api/oauth'
 import {
   getServerUrl,
   setServerUrl,
@@ -117,6 +123,8 @@ const captchaEnabled = ref(false)
 const captchaImg = ref('')
 const captchaUuid = ref('')
 const loading = ref(false)
+/** 三方授权跳转中标记（防连点；不影响账密按钮） */
+const oauthLoading = ref(false)
 
 /** 页面栈是否有上一页（设置页进入 = true，启动分发/401 兜底 = false） */
 const canBack = ref(false)
@@ -184,9 +192,49 @@ async function loadCaptcha() {
   }
 }
 
-/** 校验输入并执行登录 */
-async function handleLogin() {
+/**
+ * 飞书三方登录：校验服务器地址 → 取授权地址 → 跳授权 webview 页。
+ * 落库在 oauth-webview 页完成（拦截回调后与账密登录同链路），本函数只负责发起。
+ */
+async function handleFeishuLogin() {
   const url = serverUrl.value.trim()
+  if (!url) {
+    uni.showToast({ title: '请先填写服务器地址', icon: 'none' })
+    return
+  }
+  if (!/^https?:\/\//.test(url)) {
+    uni.showToast({ title: '地址需以 http:// 或 https:// 开头', icon: 'none' })
+    return
+  }
+  oauthLoading.value = true
+  try {
+    // 先持久化服务器地址：授权回调与后续请求都从 storage 取地址
+    setServerUrl(url)
+    const result = await getOauthAuthUrl('feishu')
+    if (!result.authUrl) {
+      uni.showToast({ title: '获取授权地址失败', icon: 'none' })
+      return
+    }
+    // 跳授权页：事件通道传 authUrl/provider，webview 加载授权地址并拦截回调换 token
+    uni.navigateTo({
+      url: '/pages/login/oauth-webview',
+      success: (page) => {
+        page.eventChannel.emit('oauthOpen', { authUrl: result.authUrl, provider: 'feishu' })
+      },
+      fail: () => {
+        uni.showToast({ title: '打开授权页失败', icon: 'none' })
+      }
+    })
+  } catch (e) {
+    // 渠道未启用/配置不完整等：原样透出后端文案
+    uni.showToast({ title: e.message || '飞书登录不可用', icon: 'none', duration: 3000 })
+  } finally {
+    oauthLoading.value = false
+  }
+}
+
+/** 校验输入并执行登录 */
+async function handleLogin() {  const url = serverUrl.value.trim()
   if (!url) {
     uni.showToast({ title: '请输入服务器地址', icon: 'none' })
     return
@@ -350,6 +398,17 @@ async function handleLogin() {
   background-color: #409eff;
   color: #ffffff;
   font-size: 32rpx;
+}
+/* 三方登录按钮：次级样式（描边），与账密主按钮区分 */
+.oauth-btn {
+  margin-top: 24rpx;
+  height: 88rpx;
+  line-height: 88rpx;
+  border-radius: 12rpx;
+  background-color: #ffffff;
+  color: #303133;
+  font-size: 32rpx;
+  border: 1rpx solid #dcdfe6;
 }
 .login-footer {
   margin-top: 60rpx;
