@@ -30,6 +30,7 @@ from modules.ticket.service.ai.ticket_similar_result_cache_service import Ticket
 from modules.ticket.service.ai.ticket_similarity_query_service import TicketSimilarityQueryService
 from modules.ticket.service.core.ticket_version_service import TicketVersionService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from utils.common_util import CamelCaseUtil
 from utils.log_util import logger
 
@@ -132,6 +133,18 @@ class TicketReadService:
         }
 
     @classmethod
+    def _build_automation_defaults(cls, log_pull_defaults: dict | None) -> dict[str, Any]:
+        """
+        构建发起AI分析弹窗默认值注入块（不落库，仅随概览/详情响应透出）。
+
+        全局 logPullDefaults.aiMcpEnabled 是手动弹窗 MCP 开关的唯一事实源；
+        summary/详情两条链路共用本方法，避免口径漂移。
+        :param log_pull_defaults: 全局同步配置的 logPullDefaults 段
+        :return: ticketAutomationDefaults 字典
+        """
+        return {"aiMcpEnabled": bool((log_pull_defaults or {}).get("aiMcpEnabled"))}
+
+    @classmethod
     def get_summary(cls, db: Session, ticket_id: int) -> TicketSummaryModel | None:
         """查询轻量工单概览，并返回当前三层 AI 提示词摘要。"""
         ticket = TicketDao.get_ticket_by_id_sync(db, ticket_id)
@@ -150,6 +163,15 @@ class TicketReadService:
         data["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary_sync(db, ticket_id)
         data["aiTokenSummary"] = TicketAiDao.get_ticket_token_summary(db, ticket_id)
         data["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers_sync(db, ticket)
+        # 发起AI分析弹窗默认值注入：与全量详情同口径（弹窗实际读 summary 接口）
+        try:
+            sync_config = TicketSyncConfigService.load_sync_config_sync(db)
+            data["ticketAutomationDefaults"] = cls._build_automation_defaults(
+                sync_config.get("logPullDefaults")
+            )
+        except Exception as automation_exc:
+            logger.warning(f"工单概览注入自动化默认值失败（跳过）: {automation_exc}")
+            data["ticketAutomationDefaults"] = {"aiMcpEnabled": False}
         for key in (
             "ticketId",
             "projectId",
@@ -392,6 +414,15 @@ class TicketReadService:
         data["latestAiAnalysis"] = await TicketAiAnalysisService.get_latest_summary(db, ticket_id)
         data["aiTokenSummary"] = await TicketAiDao.get_ticket_token_summary_async(db, ticket_id)
         data["aiPromptLayers"] = await TicketPromptService.resolve_prompt_layers(db, ticket)
+        # 发起AI分析弹窗默认值注入：与全量详情同口径（弹窗实际读 summary 接口）
+        try:
+            sync_config = await TicketSyncConfigService.load_sync_config(db)
+            data["ticketAutomationDefaults"] = cls._build_automation_defaults(
+                sync_config.get("logPullDefaults")
+            )
+        except Exception as automation_exc:
+            logger.warning(f"工单概览注入自动化默认值失败（跳过）: {automation_exc}")
+            data["ticketAutomationDefaults"] = {"aiMcpEnabled": False}
         for key in (
             "ticketId",
             "projectId",

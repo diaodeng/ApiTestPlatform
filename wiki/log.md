@@ -8,6 +8,14 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FIX | 发起AI分析弹窗MCP默认值在详情弹窗场景恒为关（summary 接口漏注入）
+
+- 背景：ac361e9e 修复"弹窗 MCP 默认值数据源错误"后用户实测仍默认关。逐层考证：前端 hook 逻辑正确（`ticketAutomationDefaults.aiMcpEnabled ?? config…`）、部署 dist 非旧构建（TicketDetailWithList chunk import 的 qt=Wt 已含新逻辑）、全局配置 `ticket.sync.automation` 的 logPullDefaults.aiMcpEnabled=true、全量详情接口 `/ticket/{id}` 实测注入 True——最后定位**弹窗实际读取的是轻量概览接口 `/ticket/{id}/summary`（getTicketSummary→TicketReadService.get_summary_async），该链路从未注入 ticketAutomationDefaults**，前端 hook 首选键落空后回退的旧数据源键也不存在→恒 false。教训：一个默认值注到"详情接口"不等于注到"弹窗用的接口"，前端消费面要按接口核对而非按页面推断。
+- 改法（3 文件）：①ticket_read_service.py 新增 `_build_automation_defaults` 公共 helper（单一口径构造 `{"aiMcpEnabled": bool(...)}`），get_summary（同步 135 行区）与 get_summary_async（异步 373 行区）各补 try 注入（异常降级 False + warning，与 ticket_service 详情接口同模式）；②ticket_read_vo.py `TicketSummaryModel` 增 `ticket_automation_defaults: dict|None`（驼峰序列化已验证）；③ticket_service.py 详情接口两处改为复用同一 helper（消重复口径）。
+- 依赖方向：read_service → sync_config_service 单向 import，已核实 sync_config_service 不反向依赖 read_service，无循环导入。
+- 验证：ruff 全过；uv run 冒烟（helper True/False 口径、model_validate 接受新字段、by_alias 序列化键名 camelCase 正确）；阿里云实测定案用（登录 panda→curl /summary 返回 ticketAutomationDefaults=None 复现根因）。
+- 部署：仅服务端重启（无前端/Agent 改动）；web/public/docs/ticket_ai_analysis.md 已补"默认值数据源"说明 + history.md 一句话条目。
+
 ## [2026-12-06] FEATURE | uni-app 端飞书三方登录（webview 拦截回调）
 
 - 背景：uni-app 移动端只有账密登录，token 过期需反复手输；后端三方登录链路（/oauth/authUrl、/oauth/login）现成，缺 App 端壳。

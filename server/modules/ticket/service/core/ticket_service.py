@@ -63,6 +63,7 @@ from modules.ticket.service.collaboration.ticket_comment_image_service import Ti
 from modules.ticket.service.collaboration.ticket_comment_segment_service import TicketCommentSegmentService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
+from modules.ticket.service.core.ticket_read_service import TicketReadService
 from modules.ticket.service.core.ticket_version_service import TicketVersionService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.sync.ticket_manual_create_post_process_service import (
@@ -1371,10 +1372,9 @@ class TicketService:
         # 是全局环境值（可能指向特定环境的 Agent），不随详情注入避免误导默认选择。
         try:
             sync_config = await TicketSyncConfigService.load_sync_config(query_db)
-            log_pull_defaults = sync_config.get("logPullDefaults") or {}
-            result["ticketAutomationDefaults"] = {
-                "aiMcpEnabled": bool(log_pull_defaults.get("aiMcpEnabled")),
-            }
+            result["ticketAutomationDefaults"] = TicketReadService._build_automation_defaults(
+                sync_config.get("logPullDefaults")
+            )
         except Exception as automation_exc:
             logger.warning(f"工单详情注入自动化默认值失败（跳过）: {automation_exc}")
             result["ticketAutomationDefaults"] = {"aiMcpEnabled": False}
@@ -1398,17 +1398,16 @@ class TicketService:
         cls._decorate_ticket_item(result)
         TicketVersionService.attach_ticket_version_labels_sync(query_db, [result])
         cls._attach_issue_summary_sync(query_db, [result])
-        cls._attach_relation_codes_sync(query_db, result)
+        cls._attach_relation_codes(query_db, result)
         result["latestLogPull"] = TicketLogPullService.get_latest_summary_sync(query_db, ticket_id)
         result["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary_sync(query_db, ticket_id)
         result["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers_sync(query_db, ticket)
         # 同步变体：与异步主方法同口径注入自动化默认值（仅 aiMcpEnabled，不落库）
         try:
             sync_config = TicketSyncConfigService.load_sync_config_sync(query_db)
-            log_pull_defaults = sync_config.get("logPullDefaults") or {}
-            result["ticketAutomationDefaults"] = {
-                "aiMcpEnabled": bool(log_pull_defaults.get("aiMcpEnabled")),
-            }
+            result["ticketAutomationDefaults"] = TicketReadService._build_automation_defaults(
+                sync_config.get("logPullDefaults")
+            )
         except Exception as automation_exc:
             logger.warning(f"工单详情注入自动化默认值失败（跳过）: {automation_exc}")
             result["ticketAutomationDefaults"] = {"aiMcpEnabled": False}

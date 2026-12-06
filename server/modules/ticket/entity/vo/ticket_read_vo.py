@@ -382,6 +382,9 @@ class TicketSummaryModel(BaseModel):
     latest_ai_analysis: dict[str, Any] | None = None
     ai_token_summary: TicketAiTokenSummaryModel | None = None
     ai_prompt_layers: dict[str, Any] | None = None
+    # 发起AI分析弹窗默认值注入（2026-12-06 起，不落库）：全局 logPullDefaults 摘要，
+    # 前端弹窗 MCP 开关默认值的事实源；与全量详情 ticket_service 注入口径一致
+    ticket_automation_defaults: dict[str, Any] | None = None
     # 当前工单自身的相似处理案例摘要；未形成案例时 case_status 为 none，前端据此展示确认入口
     similarity_case: "TicketSimilarityCaseSummaryModel | None" = None
 
