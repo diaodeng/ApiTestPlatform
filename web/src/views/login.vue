@@ -114,6 +114,7 @@
 <script setup>
 import {getCodeImg} from "@/api/login";
 import {getOauthAuthUrl, getOauthProviders, loginByLark} from "@/api/oauth";
+import {clearAutoRedirectMark} from "@/utils/oauthAutoLogin";
 import {setToken} from '@/utils/auth';
 import Cookies from "js-cookie";
 import {encrypt, decrypt} from "@/utils/jsencrypt";
@@ -230,6 +231,8 @@ function handleLogin() {
         }
         // 回跳优先级：URL redirect 参数 > 三方授权前暂存的 redirect > 首页
         const stashedRedirect = consumeStashedRedirect();
+        // 登录成功清除自动发起标记：后续会话 token 过期时守卫可再次自动发起授权
+        clearAutoRedirectMark();
         router.push({path: redirect.value || stashedRedirect || "/", query: otherQueryParams});
       }).catch(() => {
         loading.value = false;
@@ -279,12 +282,12 @@ function getOauthProviderList() {
   });
 }
 
-// 三方登录：向服务端取授权跳转地址（后端生成一次性state）后整页跳转扫码页
+// 三方登录：向服务端取授权跳转地址（后端生成一次性state，并把原目标页随state暂存）后整页跳转扫码页
 function handleOauthLogin(item) {
   oauthLoading.value = true;
-  // 跳授权前暂存 redirect：三方回调固定落地 redirect_uri，URL 带不回原目标，靠 sessionStorage 续接
+  // 跳授权前暂存 redirect：state 为主通道（后端存 Redis），sessionStorage 仅作兜底
   stashRedirectForOauth();
-  getOauthAuthUrl(item.provider).then(res => {
+  getOauthAuthUrl(item.provider, redirect.value).then(res => {
     if (res.authUrl) {
       window.location.href = res.authUrl;
     }
@@ -308,6 +311,8 @@ function tryLarkAutoLogin() {
   loginByLark({provider: 'feishu', code: authCode}).then(res => {
     if (res.token) {
       setToken(res.token);
+      // 免登成功同样清除自动发起标记（与账密/扫码登录成功同口径）
+      clearAutoRedirectMark();
       // 回跳优先级：URL redirect 参数 > 三方授权前暂存的 redirect > 首页
       const stashedRedirect = consumeStashedRedirect();
       router.replace(redirect.value || stashedRedirect || '/');

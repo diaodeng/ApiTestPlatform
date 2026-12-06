@@ -8,7 +8,7 @@
       <template v-else-if="state.status === 'success'">
         <el-icon class="status-icon success" :size="36"><CircleCheckFilled /></el-icon>
         <div class="status-text">{{ state.statusText }}</div>
-        <el-button type="primary" class="action-btn" @click="goNext">{{ state.successIsBind ? '返回账号绑定' : '进入系统' }}</el-button>
+        <el-button v-if="!state.autoRedirecting" type="primary" class="action-btn" @click="goNext">{{ state.successIsBind ? '返回账号绑定' : '进入系统' }}</el-button>
       </template>
       <template v-else>
         <el-icon class="status-icon error" :size="36"><CircleCloseFilled /></el-icon>
@@ -20,16 +20,19 @@
 </template>
 
 <script setup name="OauthCallback">
-// 三方扫码登录回调页：企业微信授权后带 code/state 回跳到这里。
+// 三方扫码登录回调页：企业微信/飞书授权后带 code/state 回跳到这里。
 // 分支：
-// 1. 未登录（无 token）：调 POST /oauth/login 完成登录，成功写 token 后进入系统；
-// 2. 已登录（有 token）：调 POST /account/oauth/bind 完成账号绑定，成功后返回个人中心。
+// 1. 未登录（无 token）：调 POST /oauth/login 完成登录，成功写 token 后自动跳转回跳目标
+//    （后端从 state 解析的 redirect 优先 → sessionStorage 暂存兜底 → 首页；自动发起场景无需手动点击）；
+// 2. 已登录（有 token）：调 POST /account/oauth/bind 完成账号绑定，成功后返回个人中心（保持手动确认）。
 // 注意：本页不显示品牌壳层，仅展示处理状态；错误码 OAUTH_EMAIL_EXISTS 等以后端 msg 为准。
 import { bindOauth, loginByOauth } from '@/api/oauth'
 import { getToken, setToken } from '@/utils/auth'
+import { clearAutoRedirectMark } from '@/utils/oauthAutoLogin'
 
 // 三方登录回跳暂存键：与登录页 login.vue 保持一致。
-// 三方授权前登录页会把原目标页存入 sessionStorage，扫码登录成功后在这里消费续接。
+// 三方授权前登录页会把原目标页存入 sessionStorage，扫码登录成功后在这里消费续接
+// （飞书 webview 跨授权域往返可能丢失 sessionStorage，此处仅作兜底，主通道是 state 内 redirect）。
 const OAUTH_REDIRECT_STORAGE_KEY = 'oauth_pending_redirect'
 
 // 读取并清除暂存的回跳目标；存储不可用或未暂存时返回空串
@@ -44,13 +47,27 @@ function consumeStashedRedirect() {
   }
 }
 
+// 清洗回跳目标：仅放行站内路径；自动发起场景 redirect 参数里可能裹着授权页回跳时
+// 追加的 ?code=xxx 等三方参数，一并剥离，避免带着脏参数进业务页
+function sanitizeRedirectTarget(target) {
+  const raw = String(target || '')
+  if (!raw.startsWith('/') || raw.startsWith('//')) {
+    return ''
+  }
+  // 剥离 hash 路由内嵌的 query 中混入的 OAuth 回传参数（code/state）
+  let cleaned = raw.replace(/[?&](code|state)=[^&]*/g, '').replace(/\?&/, '?').replace(/\?$/, '')
+  return cleaned
+}
+
 const route = useRoute()
 const router = useRouter()
 
 const state = reactive({
   status: 'processing', // processing | success | error
   statusText: '正在处理登录信息...',
-  successIsBind: false
+  successIsBind: false,
+  // 登录成功且解析到回跳目标时为 true：按钮隐藏、自动跳转
+  autoRedirecting: false
 })
 
 // 读取路由参数：/oauth/callback/wecom?code=xxx&state=yyy
@@ -93,13 +110,24 @@ async function handleCallback() {
       state.statusText = '绑定成功'
       return
     }
-    // 未登录：执行三方登录
+    // 未登录：执行三方登录；fromUrl 传原始完整地址供服务端兜底解析回跳目标
     state.statusText = '正在登录...'
-    const res = await loginByOauth({provider, code, state: stateParam})
+    const res = await loginByOauth({provider, code, state: stateParam, fromUrl: window.location.href})
     setToken(res.token)
+    // 登录成功清除自动发起标记：本会话后续 token 过期时守卫可再次自动发起授权
+    clearAutoRedirectMark()
     state.status = 'success'
     state.successIsBind = false
     state.statusText = '登录成功'
+    // 回跳目标解析：state 内 redirect（后端响应透出）优先，sessionStorage 暂存兜底
+    const redirectTarget = sanitizeRedirectTarget(res.redirect) || consumeStashedRedirect()
+    if (redirectTarget) {
+      // 有明确回跳目标（如点卡片链接进来）：自动跳转，无需手动点击
+      state.autoRedirecting = true
+      router.replace(redirectTarget)
+      return
+    }
+    // 无回跳目标（登录页直接发起）：保留"进入系统"按钮由用户确认，保持原有交互
   } catch (error) {
     state.status = 'error'
     // 请求封装对 601 会 reject new Error(msg)，后端业务文案在 error.message

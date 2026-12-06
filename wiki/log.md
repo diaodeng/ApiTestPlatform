@@ -8,6 +8,16 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FEATURE | 飞书内点卡片链接自动登录+回跳目标随 state 暂存
+
+- 背景：飞书 webview 只对应用主页地址注入免登码，卡片/聊天里的普通链接（/article/detail/xxx）落地无 code 免登失效；且真机实测（阿里云日志交叉验证）飞书授权域往返后 sessionStorage 暂存丢失，OAuth 登录成功后固定回首页（账密登录路径正常续接，唯 OAuth 路径断）。
+- 方案定案（A+B 合并）：①回跳目标改由 OAuth state 承载（Redis 5min TTL，跨整页跳转必存活）替代 sessionStorage 主通道；②守卫检测飞书 UA 未登录时自动发起授权（已授权过则飞书静默放行带 code 直回）；③回调页登录成功自动跳转（有明确回跳目标时隐藏"进入系统"按钮）。
+- 后端改法（3 文件）：①state 值从纯 provider 字符串改 JSON（provider+redirect），consume_auth_state 返回 (bool, redirect) 元组并兼容旧版纯渠道值（历史 5min TTL 内的存量 state 不断链）；②新增 sanitize_redirect_target/extract_redirect_from_url（仅放行站内路径防开放跳转；from_url 兜底解析最后一个 redirect 参数并 unquote）；③login_by_oauth 返回 (token, redirect)，authUrl 接口新增 redirect query 参数，/oauth/login 响应顶层透出 redirect（OAuthLoginModel 新增 from_url 可选字段）。
+- 前端改法（4 文件）：①新增 utils/oauthAutoLogin.js（isLarkWebview/防死循环标记三件套/shouldAutoOauthLogin）；②permission.js 守卫未登录分支插入 tryAutoOauthRedirect：标记先行+state 与 sessionStorage 双写回跳目标+authUrl 失败回落登录页（标记已打不会死循环）；③oauthCallback 登录成功分支 res.redirect 优先→stash 兜底→自动 replace（绑定分支保持手动确认），sanitizeRedirectTarget 剥离自动发起场景混入的 code/state 参数；④login.vue handleOauthLogin 传 redirect 参数+三条成功路径清自动发起标记。
+- 坑：consume_auth_state 改元组后 bind_oauth 的 `if not await consume(...)` 布尔判断对 (False,'') 恒 False→绑定 state 校验形同虚设（测试抓住，DID NOT RAISE）；返回值语义变化的所有调用方必须同步改判定式，契约测试只覆盖同步版的坑再次印证。
+- 验证：test_oauth_login_service.py 39 passed（新增 state 带 redirect/外部地址清洗/旧版兼容/from_url 解析 5 用例）+ ruff 清零 + vite build 通过。
+- 部署欠账：服务端重启 + Web 重建 dist；真机终验待做（飞书内点卡片链接应直达详情页）。
+
 ## [2026-12-06] FEATURE | AI分析记录详情弹窗"分析概览"友好视图（纯前端）
 
 - 背景：用户反馈工单详情页「AI分析」tab 的记录「查看详情」弹窗只有 attachments 原始 JSON dump（`<pre>{{ JSON.stringify(attachments, null, 2) }}</pre>`），人工不可读；web 桌面概览 tab 已有结构化字段渲染先例，本次把记录详情弹窗对齐为阅读友好形态。

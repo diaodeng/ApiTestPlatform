@@ -37,17 +37,24 @@ async def get_oauth_providers(request: Request):
 
 
 @oauthLoginController.get('/authUrl')
-async def get_oauth_auth_url(request: Request, provider: str):
+async def get_oauth_auth_url(request: Request, provider: str, redirect: str = ''):
     """
-    获取渠道授权跳转地址（免鉴权；后端生成一次性state并拼接授权URL）
+    获取渠道授权跳转地址（免鉴权；后端生成一次性state并将站内回跳目标一并存入state）
     :param request: Request对象
     :param provider: 渠道类型（query参数）
+    :param redirect: 登录成功后的站内回跳目标（如 /ticket/detail/123；服务端仅放行站内路径）
     :return: 授权地址模型
     """
     try:
-        auth_url = await OAuthLoginService.build_auth_url(request.app.state.redis, provider.strip().lower())
-        # authUrl/state 平铺到响应顶层（前端按 res.authUrl 取用；data= 会嵌进 data 键取不到）
-        return ResponseUtil.success(dict_content={'authUrl': auth_url.auth_url, 'state': auth_url.state})
+        auth_url = await OAuthLoginService.build_auth_url(
+            request.app.state.redis, provider.strip().lower(), redirect
+        )
+        # authUrl/state/redirect 平铺到响应顶层（前端按 res.authUrl 取用；data= 会嵌进 data 键取不到）
+        return ResponseUtil.success(dict_content={
+            'authUrl': auth_url.auth_url,
+            'state': auth_url.state,
+            'redirect': auth_url.redirect,
+        })
     except OAuthLoginError as e:
         logger.warning(f'获取三方授权地址失败，provider={provider}，原因：{e.message}')
         return ResponseUtil.failure(msg=e.message, dict_content={'errorCode': e.code})
@@ -68,14 +75,16 @@ async def oauth_login(
     :param request: Request对象
     :param login_data: 渠道、授权码与状态码
     :param query_db: 异步orm对象
-    :return: 正式token或按错误码返回失败信息
+    :return: 正式token与站内回跳目标或按错误码返回失败信息
     """
     try:
-        token = await OAuthLoginService.login_by_oauth(
-            request, query_db, login_data.provider, login_data.code, login_data.state
+        token, redirect = await OAuthLoginService.login_by_oauth(
+            request, query_db, login_data.provider, login_data.code, login_data.state,
+            from_url=login_data.from_url,
         )
         logger.info('三方扫码登录成功')
-        return ResponseUtil.success(msg='登录成功', dict_content={'token': token})
+        # token/redirect 平铺到响应顶层（前端按 res.token 取用；data= 会嵌进 data 键取不到）
+        return ResponseUtil.success(msg='登录成功', dict_content={'token': token, 'redirect': redirect})
     except OAuthLoginError as e:
         logger.warning(f'三方扫码登录失败，provider={login_data.provider}，code={e.code}，原因：{e.message}')
         # 错误码随响应下发：前端据此区分"邮箱已存在需登录绑定"与普通失败
@@ -100,12 +109,12 @@ async def oauth_lark_login(
     :return: 正式token或按错误码返回失败信息
     """
     try:
-        token = await OAuthLoginService.login_by_oauth(
+        token, redirect = await OAuthLoginService.login_by_oauth(
             request, query_db, login_data.provider, login_data.code, '',
             skip_state_check=True,
         )
         logger.info('飞书客户端免登成功')
-        return ResponseUtil.success(msg='登录成功', dict_content={'token': token})
+        return ResponseUtil.success(msg='登录成功', dict_content={'token': token, 'redirect': redirect})
     except OAuthLoginError as e:
         logger.warning(f'飞书客户端免登失败，code={e.code}，原因：{e.message}')
         return ResponseUtil.failure(msg=e.message, dict_content={'errorCode': e.code})

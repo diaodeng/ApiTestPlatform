@@ -1,4 +1,5 @@
 import json
+import re
 import uuid
 from datetime import datetime, timedelta
 
@@ -135,35 +136,85 @@ class OAuthLoginService:
         return f'{OAUTH_STATE_KEY_PREFIX}:{state}'
 
     @classmethod
-    async def create_auth_state(cls, redis, provider: str) -> str:
+    def sanitize_redirect_target(cls, target) -> str:
+        """
+        清洗回跳目标：仅放行站内路径（/ 开头且非 // 开头），防止开放跳转到外部站点
+        :param target: 原始回跳目标（可能为 None/空/外部URL）
+        :return: 合法站内路径或空串
+        """
+        normalized = str(target or '').strip()
+        if normalized.startswith('/') and not normalized.startswith('//'):
+            return normalized
+        return ''
+
+    @classmethod
+    def extract_redirect_from_url(cls, from_url: str) -> str:
+        """
+        从回调页发来的原始完整地址中解析站内回跳目标（兜底：state 内无 redirect 时使用）
+        :param from_url: 原始完整地址（如 https://host/#/login?redirect=/ticket/detail/1）
+        :return: 站内路径（如 /ticket/detail/1）或空串
+        """
+        raw = str(from_url or '').strip()
+        if not raw:
+            return ''
+        # 站内地址可能是 hash 形式（#/login?redirect=xxx）或 query 直传形式（?redirect=xxx），取最后一个 redirect 参数
+        match = re.findall(r'[?&]redirect=([^&]+)', raw)
+        if not match:
+            return ''
+        from urllib.parse import unquote
+
+        return cls.sanitize_redirect_target(unquote(match[-1]))
+
+    @classmethod
+    async def create_auth_state(cls, redis, provider: str, redirect: str = '') -> str:
         """
         生成一次性 state 并写入 Redis（5分钟有效）
+        值为 JSON：{"provider": 渠道, "redirect": 站内回跳目标}；
+        redirect 非法（外部地址）时存空串，登录后自然退化为进首页。
         :param redis: redis对象
         :param provider: 渠道类型
+        :param redirect: 登录成功后的站内回跳目标（如 /ticket/detail/123）
         :return: state字符串
         """
         state = uuid.uuid4().hex
-        await redis.set(cls._state_key(state), provider, ex=OAUTH_STATE_TTL_SECONDS)
+        payload = json.dumps({
+            'provider': provider,
+            'redirect': cls.sanitize_redirect_target(redirect),
+        })
+        await redis.set(cls._state_key(state), payload, ex=OAUTH_STATE_TTL_SECONDS)
         return state
 
     @classmethod
-    async def consume_auth_state(cls, redis, state: str, provider: str) -> bool:
+    async def consume_auth_state(cls, redis, state: str, provider: str) -> tuple[bool, str]:
         """
         消费一次性 state：存在且渠道匹配才有效，读后即删（防重放/CSRF）
+        兼容两代 state 值格式：旧版为纯渠道字符串，新版为 JSON（provider+redirect）。
         :param redis: redis对象
         :param state: 状态码
         :param provider: 渠道类型
-        :return: 校验通过返回True
+        :return: (校验是否通过, 站内回跳目标)；校验不通过时 redirect 恒为空串
         """
         key = cls._state_key(state)
-        cached_provider = await redis.get(key)
-        if cached_provider is None:
-            return False
-        if isinstance(cached_provider, bytes):
-            cached_provider = cached_provider.decode('utf-8')
+        cached = await redis.get(key)
+        if cached is None:
+            return False, ''
+        if isinstance(cached, bytes):
+            cached = cached.decode('utf-8')
         # 先删后比：无论渠道是否匹配均一次性作废
         await redis.delete(key)
-        return cached_provider == provider
+        cached_provider = cached
+        redirect = ''
+        # 新版 JSON 格式：解析出渠道与回跳目标；解析失败按旧版纯渠道字符串处理
+        try:
+            payload = json.loads(cached)
+            if isinstance(payload, dict):
+                cached_provider = str(payload.get('provider') or '')
+                redirect = cls.sanitize_redirect_target(payload.get('redirect'))
+        except (TypeError, ValueError):
+            pass
+        if cached_provider != provider:
+            return False, ''
+        return True, redirect
 
     # ==================== 渠道展示与授权链接 ====================
 
@@ -222,12 +273,13 @@ class OAuthLoginService:
         )
 
     @classmethod
-    async def build_auth_url(cls, redis, provider: str) -> OAuthAuthUrlModel:
+    async def build_auth_url(cls, redis, provider: str, redirect: str = '') -> OAuthAuthUrlModel:
         """
-        构造渠道授权跳转地址（生成一次性 state）
+        构造渠道授权跳转地址（生成一次性 state，state 内携带站内回跳目标）
         :param redis: redis对象
         :param provider: 渠道类型
-        :return: 授权地址模型
+        :param redirect: 登录成功后的站内回跳目标（前端 /login?redirect= 透传，非法值清洗为空串）
+        :return: 授权地址模型（含 authUrl/state/redirect）
         :raise OAuthLoginError: 渠道未启用或配置不完整
         """
         config = await cls.get_oauth_config(redis)
@@ -238,7 +290,7 @@ class OAuthLoginService:
                 raise OAuthLoginError(OAUTH_ERROR_PROVIDER_DISABLED, '该三方登录渠道未启用')
             if not cls._is_wecom_config_complete(wecom):
                 raise OAuthLoginError(OAUTH_ERROR_PROVIDER_DISABLED, '企业微信登录配置不完整，请联系管理员')
-            state = await cls.create_auth_state(redis, provider)
+            state = await cls.create_auth_state(redis, provider, redirect)
             return OAuthWecomService.build_auth_url(config, state)
         if provider == OAUTH_PROVIDER_FEISHU:
             feishu = config.feishu or OAuthFeishuConfigModel()
@@ -246,7 +298,7 @@ class OAuthLoginService:
                 raise OAuthLoginError(OAUTH_ERROR_PROVIDER_DISABLED, '该三方登录渠道未启用')
             if not cls._is_feishu_config_complete(feishu):
                 raise OAuthLoginError(OAUTH_ERROR_PROVIDER_DISABLED, '飞书登录配置不完整，请联系管理员')
-            state = await cls.create_auth_state(redis, provider)
+            state = await cls.create_auth_state(redis, provider, redirect)
             return OAuthFeishuService.build_auth_url(config, state)
         raise OAuthLoginError(OAUTH_ERROR_PROVIDER_DISABLED, '该三方登录渠道未启用')
 
@@ -322,8 +374,8 @@ class OAuthLoginService:
     @classmethod
     async def login_by_oauth(
         cls, request, query_db: AsyncSession, provider: str, code: str, state: str,
-        skip_state_check: bool = False,
-    ) -> str:
+        skip_state_check: bool = False, from_url: str = '',
+    ) -> tuple[str, str]:
         """
         三方扫码登录编排：
         校验state（免登链路跳过）→ 授权码换身份 → 绑定命中直接签发token；
@@ -335,14 +387,20 @@ class OAuthLoginService:
         :param code: 授权码
         :param state: 状态码（免登链路可空）
         :param skip_state_check: 是否跳过state校验（仅飞书客户端内免登链路为True）
-        :return: 正式JWT字符串
+        :param from_url: 回调页发来的原始完整地址（含query），state无redirect时兜底解析回跳目标
+        :return: (正式JWT字符串, 站内回跳目标)；回跳目标取 state 内值优先、from_url 解析兜底，均无则空串
         :raise OAuthLoginError: 各类业务失败（state无效/渠道关闭/邮箱已存在/未开启自动注册等）
         """
         redis = request.app.state.redis
+        stashed_redirect = ''
         if not skip_state_check:
-            if not await cls.consume_auth_state(redis, state, provider):
+            state_valid, stashed_redirect = await cls.consume_auth_state(redis, state, provider)
+            if not state_valid:
                 logger.warning(f'三方登录state校验失败，provider={provider}')
                 raise OAuthLoginError(OAUTH_ERROR_STATE_INVALID, '登录状态码无效或已过期，请重新扫码')
+        # state 内无回跳目标时（旧版state/自动发起链路），从回调页原始地址兜底解析
+        if not stashed_redirect:
+            stashed_redirect = cls.extract_redirect_from_url(from_url)
         config = await cls.get_oauth_config(redis)
         cls._check_provider_enabled(config, provider)
         try:
@@ -355,7 +413,7 @@ class OAuthLoginService:
         # 绑定命中：直接签发正式token
         binding = await UserAuthDao.get_auth_by_openid(query_db, provider, open_id)
         if binding:
-            return await cls._issue_token_for_user(request, query_db, binding.user_id)
+            return await cls._issue_token_for_user(request, query_db, binding.user_id), stashed_redirect
 
         # 未绑定：email 匹配分支
         email = str(identity.email or '').strip()
@@ -391,7 +449,7 @@ class OAuthLoginService:
                 remark='首次扫码登录自动注册并绑定',
             ),
         )
-        return await cls._issue_token_for_user(request, query_db, user_id)
+        return await cls._issue_token_for_user(request, query_db, user_id), stashed_redirect
 
     @classmethod
     async def _auto_register_user(
@@ -503,7 +561,8 @@ class OAuthLoginService:
         :raise OAuthLoginError: state无效/渠道关闭/已绑定他人/重复绑定
         """
         provider = bind_data.provider
-        if not await cls.consume_auth_state(redis, bind_data.state, provider):
+        state_valid, _ = await cls.consume_auth_state(redis, bind_data.state, provider)
+        if not state_valid:
             raise OAuthLoginError(OAUTH_ERROR_STATE_INVALID, '绑定状态码无效或已过期，请重新发起绑定')
         config = await cls.get_oauth_config(redis)
         cls._check_provider_enabled(config, provider)

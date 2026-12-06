@@ -15,14 +15,15 @@ export function getOauthProviders() {
 }
 
 // 获取渠道授权跳转地址（免鉴权，后端生成一次性 state 并拼接授权 URL）
-export function getOauthAuthUrl(provider) {
+// redirect：登录成功后的站内回跳目标（如 /ticket/detail/123），后端随 state 一起暂存
+export function getOauthAuthUrl(provider, redirect) {
   return request({
     url: '/oauth/authUrl',
     headers: {
       isToken: false
     },
     method: 'get',
-    params: {provider}
+    params: {provider, redirect: redirect || undefined}
   })
 }
 

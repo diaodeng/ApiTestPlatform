@@ -168,16 +168,60 @@ class TestOAuthState:
     async def test_state_single_use(self):
         redis = FakeRedis()
         state = await OAuthLoginService.create_auth_state(redis, 'wecom')
-        assert await OAuthLoginService.consume_auth_state(redis, state, 'wecom') is True
+        valid, redirect = await OAuthLoginService.consume_auth_state(redis, state, 'wecom')
+        assert valid is True
+        assert redirect == ''
         # 二次消费必须失败（读后即删）
-        assert await OAuthLoginService.consume_auth_state(redis, state, 'wecom') is False
+        assert await OAuthLoginService.consume_auth_state(redis, state, 'wecom') == (False, '')
 
     async def test_state_provider_mismatch(self):
         redis = FakeRedis()
         state = await OAuthLoginService.create_auth_state(redis, 'wecom')
         # 渠道不匹配同样作废 state
-        assert await OAuthLoginService.consume_auth_state(redis, state, 'wechat') is False
-        assert await OAuthLoginService.consume_auth_state(redis, state, 'wecom') is False
+        assert await OAuthLoginService.consume_auth_state(redis, state, 'wechat') == (False, '')
+        assert await OAuthLoginService.consume_auth_state(redis, state, 'wecom') == (False, '')
+
+    async def test_state_carries_redirect(self):
+        redis = FakeRedis()
+        # 合法站内路径：state 存入并在消费时原样返回
+        state = await OAuthLoginService.create_auth_state(redis, 'feishu', '/ticket/detail/123')
+        valid, redirect = await OAuthLoginService.consume_auth_state(redis, state, 'feishu')
+        assert valid is True
+        assert redirect == '/ticket/detail/123'
+
+    async def test_state_rejects_external_redirect(self):
+        redis = FakeRedis()
+        # 外部地址被清洗为空串，防开放跳转
+        state = await OAuthLoginService.create_auth_state(redis, 'feishu', 'https://evil.com/path')
+        valid, redirect = await OAuthLoginService.consume_auth_state(redis, state, 'feishu')
+        assert valid is True
+        assert redirect == ''
+
+    async def test_state_legacy_plain_provider_value(self):
+        redis = FakeRedis()
+        # 旧版 state 值为纯渠道字符串（历史遗留 session），消费需兼容
+        redis.store['oauth_state:legacy-1'] = 'wecom'
+        valid, redirect = await OAuthLoginService.consume_auth_state(redis, 'legacy-1', 'wecom')
+        assert valid is True
+        assert redirect == ''
+
+    async def test_extract_redirect_from_url(self):
+        # hash 形式完整地址：取 redirect 参数并解码
+        assert OAuthLoginService.extract_redirect_from_url(
+            'https://host/#/login?redirect=%2Fticket%2Fdetail%2F123'
+        ) == '/ticket/detail/123'
+        # query 直传形式
+        assert OAuthLoginService.extract_redirect_from_url(
+            'https://host/oauth/callback/feishu?redirect=/ticket/detail/9'
+        ) == '/ticket/detail/9'
+        # 多个 redirect 取最后一个
+        assert OAuthLoginService.extract_redirect_from_url(
+            'https://host/?redirect=/a&x=1&redirect=/ticket/detail/2'
+        ) == '/ticket/detail/2'
+        # 外部地址/无参数返回空串
+        assert OAuthLoginService.extract_redirect_from_url('https://host/?redirect=//evil.com') == ''
+        assert OAuthLoginService.extract_redirect_from_url('https://host/?code=abc') == ''
+        assert OAuthLoginService.extract_redirect_from_url('') == ''
 
 
 class TestOAuthConfig:
@@ -281,7 +325,7 @@ class TestLoginFlow:
         _mock_identity(monkeypatch)
         captured = _mock_issue_token(monkeypatch)
         state = await OAuthLoginService.create_auth_state(redis, 'wecom')
-        token = await OAuthLoginService.login_by_oauth(request, db_session, 'wecom', 'code-1', state)
+        token, redirect = await OAuthLoginService.login_by_oauth(request, db_session, 'wecom', 'code-1', state)
         assert token == 'fake-token'
         assert captured['user_id'] == 7
 
@@ -317,7 +361,7 @@ class TestLoginFlow:
         _mock_identity(monkeypatch, email='newuser@b.com', name='新用户')
         captured = _mock_issue_token(monkeypatch)
         state = await OAuthLoginService.create_auth_state(redis, 'wecom')
-        token = await OAuthLoginService.login_by_oauth(request, db_session, 'wecom', 'code-1', state)
+        token, redirect = await OAuthLoginService.login_by_oauth(request, db_session, 'wecom', 'code-1', state)
         assert token == 'fake-token'
         # 自动注册创建了系统账号并落了绑定
         created = (await db_session.execute(select(SysUser).where(SysUser.email == 'newuser@b.com'))).scalars().first()
@@ -559,7 +603,7 @@ class TestOAuthFeishu:
         assert 'app_id=cli-feishu-1' in auth_url.auth_url
         assert f"state={auth_url.state}" in auth_url.auth_url
         # state 落了 Redis 且渠道为 feishu
-        assert await OAuthLoginService.consume_auth_state(redis, auth_url.state, 'feishu') is True
+        assert await OAuthLoginService.consume_auth_state(redis, auth_url.state, 'feishu') == (True, '')
 
     async def test_feishu_build_auth_url_disabled(self):
         """飞书关闭时 authUrl 接口直接拒绝。"""
@@ -579,7 +623,7 @@ class TestOAuthFeishu:
         _mock_feishu_identity(monkeypatch, email='a@b.com')
         captured = _mock_issue_token(monkeypatch)
         state = await OAuthLoginService.create_auth_state(redis, 'feishu')
-        token = await OAuthLoginService.login_by_oauth(request, db_session, 'feishu', 'code-1', state)
+        token, redirect = await OAuthLoginService.login_by_oauth(request, db_session, 'feishu', 'code-1', state)
         assert token == 'fake-token'
         assert captured['user_id'] == 9
 
@@ -591,7 +635,7 @@ class TestOAuthFeishu:
         _mock_feishu_identity(monkeypatch, email='feishu-new@b.com', name='飞书新用户')
         captured = _mock_issue_token(monkeypatch)
         state = await OAuthLoginService.create_auth_state(redis, 'feishu')
-        token = await OAuthLoginService.login_by_oauth(request, db_session, 'feishu', 'code-1', state)
+        token, redirect = await OAuthLoginService.login_by_oauth(request, db_session, 'feishu', 'code-1', state)
         assert token == 'fake-token'
         created = (
             await db_session.execute(select(SysUser).where(SysUser.email == 'feishu-new@b.com'))
@@ -628,7 +672,7 @@ class TestOAuthFeishu:
         _mock_feishu_identity(monkeypatch, email='a@b.com')
         captured = _mock_issue_token(monkeypatch)
         # 传空 state 也不触发 STATE_INVALID
-        token = await OAuthLoginService.login_by_oauth(
+        token, redirect = await OAuthLoginService.login_by_oauth(
             request, db_session, 'feishu', 'lark-code-1', '', skip_state_check=True
         )
         assert token == 'fake-token'

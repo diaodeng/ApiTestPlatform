@@ -99,6 +99,8 @@ class OAuthAuthUrlModel(BaseModel):
 
     auth_url: Optional[str] = None
     state: Optional[str] = None
+    # 随 state 一起存入 Redis 的站内回跳目标（如 /ticket/detail/123），登录成功后回调页据此跳转
+    redirect: Optional[str] = ''
 
 
 class OAuthLoginModel(BaseModel):
@@ -111,6 +113,8 @@ class OAuthLoginModel(BaseModel):
     provider: str
     code: str
     state: str
+    # 回调页发来的原始完整地址（含 query），用于服务端兜底解析回跳目标；仅放行站内路径
+    from_url: Optional[str] = ''
 
     @field_validator('provider')
     @classmethod
