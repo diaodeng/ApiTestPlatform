@@ -8,6 +8,15 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FEATURE | AI分析记录详情弹窗"分析概览"友好视图（纯前端）
+
+- 背景：用户反馈工单详情页「AI分析」tab 的记录「查看详情」弹窗只有 attachments 原始 JSON dump（`<pre>{{ JSON.stringify(attachments, null, 2) }}</pre>`），人工不可读；web 桌面概览 tab 已有结构化字段渲染先例，本次把记录详情弹窗对齐为阅读友好形态。
+- 改法（前端 2 文件）：① 新增公共组件 `web/src/components/common/AiAnalysisResultOverview.vue`：消费消息 `attachments = { taskStatus, taskId, errorMessage?, result? }`，渲染 状态行（终态tag+置信度+版本/分支）→ 失败原因 el-alert → 主结论三字段（analysis_summary/root_cause/fix_suggestion，中文标题+左侧色条，平铺）→ 7 组折叠分组（风险/预防后续/症状排查/证据/相似案例/补充建议/相关文件函数，el-collapse 默认全收、空组隐藏），全部经 MarkdownView 渲染；数组字段拼 `- item` 列表（与桌面任务原文弹窗白名单 `analysisResultDisplayFields` 同口径）；字段标题 snake_case→中文映射表 FIELD_LABELS。② `TicketDetailCollabTab.vue` 详情弹窗改双页签：overview（默认，新组件）+ raw（原 JSON dump 原样保留兜底）；新增 detailDialogTab/detailDialogItem 状态，openMessageDetail 每次打开回 overview；无 attachments 的消息兜底显示正文。
+- 设计取舍：①默认平铺只放 3 个核心结论字段——移动端弹窗高度有限，阅读优先级分层；②空字段整块隐藏而非显示"-"——桌面 descriptions 的占位形态在移动端浪费版面；③原始JSON页签保留而非删除——排障习惯不回退，且失败/历史消息无 result 时需要原始数据；④不动后端——result 载荷字段已齐全，纯前端改渲染层，部署仅 dist。
+- 验证：`npm run build:prod` 通过（44s），新组件文案确认进产物（TicketDetailCollabTab.chunk）；项目无 eslint 配置（v9 无 flat config 跳过 lint）。
+- 部署欠账：Web 重建 dist（本次已构建未发布）。
+- 遗留（二期候选）：桌面任务原文弹窗的"分析结果"页签（TicketDetailWithList.vue）仍是逐字段白名单旧实现，可切换到本组件消除重复逻辑，暂不动。
+
 ## [2026-12-06] FEATURE | 仓库映射缺失自动派生（方案A，默认关）
 
 - 背景：INC00002369255 在阿里云发起 AI 分析报"未找到可用的项目版本仓库映射"——阿里云映射表缺 1.4.1.6（prod 有 mapping 2078195575274496→wemn_vender_master_1.4.1.4，阿里云只有 7 条其他版本）。用户问"不是有自动获取分支吗"——厘清两层机制职责：智能匹配（方案A）是"映射已存在且分支留空"时按 versionKey 解析分支；映射记录本身（项目×版本→仓库）是人工配置事实，无自动创建。用户拍板方案A：发起分析时映射缺失→按同项目既有映射自动派生+智能匹配回填分支，带护栏默认关。

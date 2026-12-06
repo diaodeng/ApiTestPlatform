@@ -19,6 +19,7 @@
   import { useAiProviderModelOptions } from '../../hooks/useAiProviderModelOptions';
   import { useOptions } from '../../hooks/useOptions';
   import AgentSelect from '@/components/common/AgentSelect.vue';
+  import AiAnalysisResultOverview from '@/components/common/AiAnalysisResultOverview.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
   import { useIsMobile } from '../../hooks/useIsMobile';
 
@@ -75,6 +76,11 @@
   // AI 结果详情弹窗状态。
   const detailDialogVisible = ref(false);
   const detailDialogTitle = ref('');
+  // 详情弹窗当前页签：overview=分析概览（结构化友好视图，默认）/ raw=原始JSON（排障保底）
+  const detailDialogTab = ref('overview');
+  // 当前查看详情的消息对象：概览页签消费其 attachments；无结构化结果时兜底展示正文
+  const detailDialogItem = ref(null);
+  // 原始JSON文本：attachments 序列化，或无附件时的正文兜底
   const detailDialogContent = ref('');
   const messageSubmitting = ref(false);
   const snapshotSaving = ref(false);
@@ -542,13 +548,16 @@
   }
 
   /**
-   * 打开消息详情弹窗，展示消息附件中的 JSON 原始数据。
+   * 打开消息详情弹窗：默认展示结构化"分析概览"页签，原始JSON保留为第二页签兜底。
    * @param {object} item 消息对象。
    * @returns {void}
    */
   function openMessageDetail(item) {
     detailDialogTitle.value = `消息详情 · ${item.roleLabel} · ${item.typeLabel}`;
+    detailDialogItem.value = item;
     detailDialogContent.value = item.attachments ? formatJson(item.attachments) : item.content || '-';
+    // 每次打开都回到概览页签，保持入口行为一致
+    detailDialogTab.value = 'overview';
     detailDialogVisible.value = true;
   }
 
@@ -1029,14 +1038,27 @@
       </div>
     </section>
 
-    <!-- 详情弹窗：手机模式全屏（<768px WebView 内 720px 固定宽必超屏），PC 保持 720px -->
+    <!-- 详情弹窗：手机模式全屏（<768px WebView 内 720px 固定宽必超屏），PC 保持 720px；
+         双页签：分析概览=结构化友好视图（默认），原始JSON=排障保底视图 -->
     <el-dialog
       v-model="detailDialogVisible"
       :title="detailDialogTitle"
       v-bind="detailDialogAttrs"
       append-to-body
     >
-      <pre class="json-block">{{ detailDialogContent }}</pre>
+      <el-tabs v-model="detailDialogTab">
+        <el-tab-pane label="分析概览" name="overview">
+          <!-- 结构化概览：状态 + 摘要/根因/方案平铺 + 长尾字段折叠；无结构化结果时组件内提示 -->
+          <div v-if="detailDialogItem?.attachments" class="dialog-overview-wrap">
+            <AiAnalysisResultOverview :attachments="detailDialogItem.attachments" />
+          </div>
+          <!-- 无附件的消息（老数据兜底）：直接展示消息正文 -->
+          <div v-else class="dialog-content-plain">{{ detailDialogContent }}</div>
+        </el-tab-pane>
+        <el-tab-pane label="原始JSON" name="raw">
+          <pre class="json-block">{{ detailDialogContent }}</pre>
+        </el-tab-pane>
+      </el-tabs>
       <template #footer>
         <el-button @click="detailDialogVisible = false">关闭</el-button>
       </template>
@@ -1336,6 +1358,20 @@
     max-height: 60vh;
     background: #f6f8fa;
     border-radius: 4px;
+  }
+
+  /* 详情弹窗概览页签：限制最大高度内部滚动，避免长结论把弹窗撑出全屏 */
+  .dialog-overview-wrap {
+    max-height: 60vh;
+    overflow-y: auto;
+  }
+
+  /* 无附件消息的正文兜底展示：保持与消息流一致的 pre-wrap 阅读形态 */
+  .dialog-content-plain {
+    color: #303133;
+    line-height: 1.65;
+    white-space: pre-wrap;
+    word-break: break-word;
   }
 
   @media (max-width: 900px) {
