@@ -19,6 +19,7 @@ updated: 2026-12-07
 - 语义口径（重要）：`${ticket_url}` 外部链接语义不变（SN/外部系统链接）；平台链接一律独立变量（snake/camel 双写），`WEB_BASE_URL` 未配置时为空串而非回退外部链接——回退语义只存在于催办 `detailUrl`（本地工单 URL 缺失回退飞书记录 URL），平台键不做兜底。
 - 验证：本地 ruff 过 + 三组冒烟（行模板新变量渲染/空串场景、群推送变量构建、`WEB_BASE_URL` 配置后链接生成 `https://ticket.tinkerlab.top/#/ticket/detail/{id}`）；阿里云 scp 代码 + env + 重启 fastapi/celery-worker（重启前确认仅 1 条 pending_recovery 非执行中任务，用户拍板重启）+ dist 部署（config.js 保留核对一致）；阿里云端到端变量构建实测 `platformTicketUrl=https://ticket.tinkerlab.top/#/ticket/detail/2079195247770624` ✓，服务三进程全绿。
 - 坑：服务器手动 python 导入 service 链会因 logs 目录 root 属主 PermissionError（应用以 root 跑、日志文件 root 属主），验证脚本改 `os.chdir('/tmp')` + 重指 `BASE_DIR` 规避；fastapi.err.log 的 ImportError 是 12-04 旧日志非本次产生（err 文件 mtime 12-04）。
+- 追补（239da230）：用户反馈 ⑧群推送设置弹窗里找不到变量说明——首改只补了 ①同步通知卡片变量表，⑧弹窗内的 PromptButton 变量表/自动模板 placeholder/AI 回帖模板 placeholder 三处漏补；教训=同一配置页可能有多处模板输入口，变量说明要按"弹窗内帮助表+placeholder"逐处核对，文档更新≠页面内说明同步。已补齐并重部署 dist。
 - 待办：阿里云群推送模板由用户在 ⑧工单群消息推送 设置弹窗自行加 `${platformTicketUrl}` 行（模板是用户数据不改配置库）；催办 bitable 数据源行无 ticket_id 不提供平台链接（设计内）。
 
 ## [2026-12-07] FIX | 工单列表搜索区恢复默认展开（撤销默认收起口径）
