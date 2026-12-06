@@ -759,7 +759,46 @@
               <text class="ai-detail-sec-title">分析结果</text>
               <text class="ai-detail-copy-btn" @click="copyText(formatAiJson(aiDetailTask.analysisResult))">复制</text>
             </view>
-            <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ formatAiJson(aiDetailTask.analysisResult) }}</text></scroll-view>
+            <!-- 结构化概览：核心结论平铺 + 长尾字段折叠分组，与 web 端分析概览同一字段口径；
+                 无结构化结果（对象为空或解析失败）时回退原始 JSON 文本 -->
+            <template v-if="aiResultOverview && aiResultOverview.hasContent">
+              <view
+                v-for="field in aiResultOverview.mainFields"
+                :key="field.key"
+                class="ai-ov-block"
+              >
+                <view class="ai-ov-block-title"><text>{{ field.label }}</text></view>
+                <text class="ai-ov-text" selectable>{{ field.value }}</text>
+              </view>
+              <view
+                v-for="section in aiResultOverview.extraSections"
+                :key="section.title"
+                class="ai-ov-section"
+              >
+                <view class="ai-ov-section-head" @click="toggleAiOvSection(section.title)">
+                  <text class="ai-ov-section-title">{{ section.title }}</text>
+                  <text class="ai-ov-section-arrow">{{ aiOvOpenSections.includes(section.title) ? '▲' : '▼' }}</text>
+                </view>
+                <view v-if="aiOvOpenSections.includes(section.title)" class="ai-ov-section-body">
+                  <view v-for="item in section.items" :key="item.key" class="ai-ov-item">
+                    <text v-if="section.items.length > 1" class="ai-ov-item-label">{{ item.label }}</text>
+                    <text class="ai-ov-text" selectable>{{ item.value }}</text>
+                  </view>
+                </view>
+              </view>
+              <view class="ai-ov-section">
+                <view class="ai-ov-section-head" @click="toggleAiOvSection('__raw__')">
+                  <text class="ai-ov-section-title">原始JSON</text>
+                  <text class="ai-ov-section-arrow">{{ aiOvOpenSections.includes('__raw__') ? '▲' : '▼' }}</text>
+                </view>
+                <view v-if="aiOvOpenSections.includes('__raw__')" class="ai-ov-section-body">
+                  <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ formatAiJson(aiDetailTask.analysisResult) }}</text></scroll-view>
+                </view>
+              </view>
+            </template>
+            <template v-else>
+              <scroll-view class="ai-detail-scroll" scroll-y><text class="ai-detail-pre" selectable>{{ formatAiJson(aiDetailTask.analysisResult) }}</text></scroll-view>
+            </template>
           </view>
         </template>
         <view class="popup-actions">
@@ -2767,6 +2806,8 @@ async function submitAiAnalysis() {
 function openAiTaskDetail(task) {
   if (!task) return
   aiDetailTask.value = task
+  // 每次打开重置折叠状态：分组默认全部收起
+  aiOvOpenSections.value = []
   aiDetailVisible.value = true
 }
 
@@ -2778,6 +2819,110 @@ function formatAiJson(value) {
     return JSON.stringify(value, null, 2)
   } catch (e) {
     return String(value)
+  }
+}
+
+// === AI 分析结果概览化 ===
+// 字段中文标题映射（snake_case → 人工阅读友好标题），与 web 端 AiAnalysisResultOverview 组件同一套口径
+const AI_OV_FIELD_LABELS = {
+  analysis_summary: '摘要',
+  root_cause: '根因分析',
+  fix_suggestion: '解决方案',
+  symptom: '问题症状',
+  investigation_steps: '排查过程',
+  evidence: '证据',
+  risk_items: '风险说明',
+  next_steps: '后续步骤',
+  prevention_actions: '预防措施',
+  similar_cases: '相似案例',
+  sop_suggestion: 'SOP建议',
+  owner_suggestion: '负责人建议',
+  monitoring_suggestion: '监控建议',
+  related_files: '相关文件',
+  related_functions: '相关函数',
+}
+// 核心结论字段：阅读优先级最高，默认平铺展开
+const AI_OV_MAIN_KEYS = ['analysis_summary', 'root_cause', 'fix_suggestion']
+// 长尾字段分组：折叠收纳，每组一个标题，组内可含多个字段
+const AI_OV_EXTRA_SECTION_DEFS = [
+  { title: '风险说明', keys: ['risk_items'] },
+  { title: '预防与后续', keys: ['prevention_actions', 'next_steps'] },
+  { title: '症状与排查过程', keys: ['symptom', 'investigation_steps'] },
+  { title: '证据', keys: ['evidence'] },
+  { title: '相似案例', keys: ['similar_cases'] },
+  { title: '补充建议', keys: ['sop_suggestion', 'owner_suggestion', 'monitoring_suggestion'] },
+  { title: '相关文件与函数', keys: ['related_files', 'related_functions'] },
+]
+
+/**
+ * 把结果字段值归一化为纯文本；数组逐条换行展示（每条加 - 前缀）。
+ * @param {unknown} value 字段原始值。
+ * @returns {string} 可读文本；空值返回空串。
+ */
+function formatAiOvValue(value) {
+  if (value === null || value === undefined) return ''
+  if (Array.isArray(value)) {
+    return value.map((item) => `- ${typeof item === 'string' ? item : JSON.stringify(item)}`).join('\n')
+  }
+  if (typeof value === 'string') return value
+  if (typeof value === 'object') return JSON.stringify(value, null, 2)
+  return String(value)
+}
+
+/**
+ * 构造当前任务的结构化概览数据（主结论字段 + 折叠分组），空字段不进列表。
+ * 兼容驼峰/下划线两种键拼写（服务端任务大列可能转驼峰）。
+ * @returns {{hasContent: boolean, mainFields: Array, extraSections: Array}|null} 概览数据；结果非对象时返回 null。
+ */
+const aiResultOverview = computed(() => {
+  const task = aiDetailTask.value
+  if (!task) return null
+  const raw = task.analysisResult
+  let result = raw
+  if (typeof raw === 'string' && raw.trim()) {
+    // 字符串形态尝试解析为对象；解析失败按纯文本回退（不进概览）
+    try {
+      result = JSON.parse(raw)
+    } catch (e) {
+      return null
+    }
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null
+  const pick = (key) => {
+    if (result[key] !== undefined && result[key] !== null) return result[key]
+    // 下划线键缺失时回退驼峰键
+    const camel = key.replace(/_([a-z])/g, (m, c) => c.toUpperCase())
+    return result[camel]
+  }
+  const toField = (key) => {
+    const value = formatAiOvValue(pick(key))
+    return { key, label: AI_OV_FIELD_LABELS[key] || key, value: String(value).trim() }
+  }
+  const mainFields = AI_OV_MAIN_KEYS.map(toField).filter((field) => field.value)
+  const extraSections = []
+  for (const def of AI_OV_EXTRA_SECTION_DEFS) {
+    const items = def.keys.map(toField).filter((item) => item.value)
+    if (items.length) {
+      extraSections.push({ title: def.title, items })
+    }
+  }
+  return { hasContent: mainFields.length > 0 || extraSections.length > 0, mainFields, extraSections }
+})
+
+// 当前展开的折叠分组标题集合（空=全部收起；'__raw__' 代表原始JSON段）
+const aiOvOpenSections = ref([])
+
+/**
+ * 切换折叠分组的展开/收起状态。
+ * @param {string} title 分组标题（'__raw__' 为原始JSON段）。
+ * @returns {void}
+ */
+function toggleAiOvSection(title) {
+  const index = aiOvOpenSections.value.indexOf(title)
+  if (index >= 0) {
+    aiOvOpenSections.value.splice(index, 1)
+  } else {
+    aiOvOpenSections.value.push(title)
   }
 }
 </script>
@@ -3288,6 +3433,60 @@ function formatAiJson(value) {
   color: #606266;
   white-space: pre-wrap;
   word-break: break-all;
+}
+/* AI 分析结果概览：主结论平铺块（标题左色条）+ 折叠分组（与 web 端分析概览同形态） */
+.ai-ov-block {
+  margin-bottom: 16rpx;
+}
+.ai-ov-block-title {
+  margin-bottom: 6rpx;
+  padding-left: 12rpx;
+  border-left: 6rpx solid #409eff;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #303133;
+  line-height: 1.4;
+}
+.ai-ov-text {
+  display: block;
+  font-size: 24rpx;
+  color: #606266;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+.ai-ov-section {
+  border-top: 1rpx solid #f0f2f5;
+}
+.ai-ov-section-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 14rpx 4rpx;
+}
+.ai-ov-section-title {
+  font-size: 26rpx;
+  font-weight: 500;
+  color: #303133;
+}
+.ai-ov-section-arrow {
+  font-size: 20rpx;
+  color: #909399;
+}
+.ai-ov-section-body {
+  padding: 0 4rpx 16rpx;
+}
+.ai-ov-item {
+  margin-bottom: 12rpx;
+}
+.ai-ov-item:last-child {
+  margin-bottom: 0;
+}
+.ai-ov-item-label {
+  display: block;
+  margin-bottom: 4rpx;
+  font-size: 22rpx;
+  color: #909399;
 }
 /* 可点击记录行（AI 任务列表） */
 .record-item.clickable {

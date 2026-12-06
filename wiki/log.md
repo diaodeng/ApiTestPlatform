@@ -8,6 +8,15 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FEATURE | 移动端App（uni-app）AI任务详情分析结果概览化
+
+- 背景：此前"AI分析记录详情概览化"一期二期只覆盖了 web 端（CollabTab 弹窗+任务原文弹窗），用户反馈手机 APP 里仍是原始 JSON——根因是排查时漏查了仓库根目录的 `app/`（uni-app 工程，AGENTS.md 项目结构清单未列），真 APP=uni-app 打包的安卓端，工单详情页 `app/src/pages/ticket/detail.vue`（3600+行单文件）的「AI 任务详情」弹层用的是任务列表接口行数据（promptText/rawOutput/analysisResult 大列直下发），分析结果段=JSON.stringify dump 纯文本。教训：**项目结构以实际 ls 根目录为准，配置清单不是全量事实**。
+- 改法（单文件 3 处）：①模板「分析结果」段改结构化概览：主结论三字段（摘要/根因/解决方案）平铺（左色条中文标题）+ 7 组折叠分组（v-if+点击切换，无内容组不渲染）+ 段尾「原始JSON」折叠项兜底；②script 补 AI_OV_FIELD_LABELS/AI_OV_MAIN_KEYS/AI_OV_EXTRA_SECTION_DEFS 常量（与 web AiAnalysisResultOverview 组件同一套字段口径）、aiResultOverview computed（字符串形态 JSON.parse 兜底、驼峰键回退兼容、空字段过滤）、toggleAiOvSection 切换函数（aiOvOpenSections ref 收集展开组，'__raw__' 代表原始JSON段，openAiTaskDetail 打开时重置）；③样式补 ai-ov-* 系列（rpx 单位，色条/折叠头/条目标签）。
+- 与 web 端差异：uni-app 无 Markdown 渲染组件，AI 输出按纯文本展示（##/- 等符号原样，selectable 长按可复制），不引入 md 解析依赖（H5 包体积敏感）；复制按钮仍复制完整 JSON 排障不回退。
+- 验证：`npm run build:h5` 通过，概览文案确认进产物 `dist/build/h5/assets/pages-ticket-detail.*.js`。
+- 部署欠账：App 重新打包（用户自行执行）；web/dist 与服务端无需动。
+- 遗留：uni-app 端无 Markdown 渲染，长 Markdown 表格只能纯文本看，后续可评估轻量 md→纯文本预处理（表格转对齐文本）。
+
 ## [2026-12-06] FEATURE | 飞书内点卡片链接自动登录+回跳目标随 state 暂存
 
 - 背景：飞书 webview 只对应用主页地址注入免登码，卡片/聊天里的普通链接（/article/detail/xxx）落地无 code 免登失效；且真机实测（阿里云日志交叉验证）飞书授权域往返后 sessionStorage 暂存丢失，OAuth 登录成功后固定回首页（账密登录路径正常续接，唯 OAuth 路径断）。
