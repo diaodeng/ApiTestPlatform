@@ -346,6 +346,14 @@ class TicketMessageCreateModel(BaseModel):
             "follow 跟随群推送 aiResultFollowUp 配置（默认）、on 本次回帖、off 本次不回帖"
         ),
     )
+    mcp_enabled: bool | None = Field(
+        default=None,
+        description=(
+            "发起 AI 追问时的 MCP 自助取证开关（三态）："
+            "不传（None）=沿用上轮任务快照，无上轮时按全局 aiMcpEnabled；"
+            "true/false=用户显式选择，按显式值执行"
+        ),
+    )
 
 
 class TicketMessageModel(BaseModel):

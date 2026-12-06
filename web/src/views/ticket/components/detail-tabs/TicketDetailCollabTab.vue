@@ -330,6 +330,9 @@
       // 与发起AI分析弹窗的三态下拉不同，此处只有"回帖/不回帖"两态，且默认不回帖，
       // 便于在同一话题内反复追问时不频繁向工单群发消息。
       syncResultToGroup: false,
+      // MCP 自助取证开关：默认 undefined=沿用上轮快照（后端继承口径），用户显式
+      // 开/关后按三态提交（true/false/undefined），满足"默认继承但用户可修改"。
+      mcpEnabled: undefined,
     };
   }
 
@@ -351,6 +354,8 @@
       promptTemplateCodes: Array.isArray(aiDefaults.promptTemplateCodes)
         ? aiDefaults.promptTemplateCodes
         : [],
+      // MCP 开关重置回"沿用上轮"（undefined）：继承由后端按上轮任务快照解析
+      mcpEnabled: undefined,
     };
     loadMessageModelOptions(messageForm.value.aiProviderCode);
     if (!aiDefaults.hasManualAgentCode) {
@@ -581,8 +586,14 @@
     if (attachments === null) return;
     saveTicketAiPreferencePatch({ aiModelName: messageForm.value.aiModelName || '' });
     messageSubmitting.value = true;
+    // MCP 开关三态透传：undefined=沿用上轮（不传字段，后端按上轮快照继承）；
+    // true/false=用户显式选择，后端按显式值执行
+    const mcpEnabledPayload = messageForm.value.mcpEnabled === undefined
+      ? {}
+      : { mcpEnabled: messageForm.value.mcpEnabled };
     addTicketMessage(resolvedTicketId.value, {
       ...messageForm.value,
+      ...mcpEnabledPayload,
       role: 'user',
       messageType: 'question',
       runAi: true,
@@ -890,6 +901,17 @@
                 :label="`${item.templateName || item.templateCode} [${item.templateCode}]`"
                 :value="item.templateCode"
               />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="MCP 自助取证">
+            <el-select
+              v-model="messageForm.mcpEnabled"
+              size="small"
+              class="ai-config-select"
+            >
+              <el-option label="沿用上轮（无上轮时按全局配置）" :value="undefined" />
+              <el-option label="开启" :value="true" />
+              <el-option label="关闭" :value="false" />
             </el-select>
           </el-form-item>
         </el-form>

@@ -8,6 +8,14 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-06] FIX+FEATURE | MCP开关默认值数据源修复+追问MCP三态开关
+
+- 背景：用户截图阿里云（已部署五件套）"发起AI分析"弹窗 MCP 自助取证仍为关。排查发现 ③ 接线接错数据源：前端 `buildTicketAiPreferenceDefaults` 读 `detail.extraData.ticket_automation.log_pull_config.aiMcpEnabled`，但后端写入 extraData 的 `ticket_automation.log_pull_config` 只装拉取提示参数（vendorId/storeId/posNo 等，`ticket_remote_sync_service.py:197`），全局开关真身在 sys_config `logPullDefaults.aiMcpEnabled`，从不进工单 extraData → 前端恒读 undefined → 默认恒为关。阿里云实核截图工单 INC00002369895：`ticketAutomation` 键只有 `notifyConfig`。实测没暴露的原因：E2E 脚本显式传 `mcp_enabled=True` 绕过了前端默认值链路（教训：前端默认值链路要用真实详情接口数据验证，直调服务只验后端语义）。
+- 改法（后端 2 文件+前端 2 文件）：① 详情接口注入 `ticketAutomationDefaults.aiMcpEnabled`（读全局 `logPullDefaults`，仅此键不注 Agent/Provider——全局 aiAgentCode 在阿里云指向僵尸行，注入会误导默认选择；异步 `get_ticket_detail_services`/同步 `get_ticket_detail_services_sync` 两处，异常只告警不阻断详情）；② hook 数据源改 `detail.ticketAutomationDefaults.aiMcpEnabled ?? 旧键兜底`；③ 追问弹窗补 MCP 三态下拉（沿用上轮/开启/关闭）：`TicketMessageCreateModel.mcp_enabled: bool|None`（None=不传沿用后端继承），`ticket_service.py` 同步/异步两处 AI 请求构造透传 `mcpEnabled=message_object.mcp_enabled`（后端 `_resolve_inherit_mcp_enabled` 本就支持 None 继承，本轮只补 UI+透传）；前端表单 `mcpEnabled: undefined` 三态，提交时 undefined 不传字段（显式 true/false 才传）。
+- 验证：ruff 改动文件全过；pytest ticket 全量 1175 passed（排除连 dev 库超时的环境性失败）；`npm run build:prod` 通过。
+- 部署欠账：服务端重启 + Web 重建 dist（阿里云+prod）。
+- 遗留：追问开关的端到端真机验证（发起一次追问看快照落库 mcpEnabled）待部署后补。
+
 ## [2026-12-06] FIX+FEATURE | AI分析链路五件套：评论图片识别解耦+入站旁路识别+MCP开关继承+预算配置化+商家参数示例注入
 
 - 背景：INC00002369255（SCO单价12%off）两轮 AI 分析暴露五个问题——①群里 9 张研发贴的促销回包截图全部 `[图片（未识别）]`（评论图片识别被整体跳过）；②手动 forceRefresh 追问时 `mcpEnabled=None` 丢开关，AI 想自助取证调不了 MCP；③POS 拉取预算硬编码 5 次，多机台×多类日志正常取证就撞限；④小票号解析规则/离线判定/路径策略全靠用户手写进额外说明；⑤`parameterExamples` 只服务前端弹窗不进 AI 上下文。

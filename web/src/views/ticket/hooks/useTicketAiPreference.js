@@ -112,9 +112,16 @@ export function buildTicketAiPreferenceDefaults(detail, fallbackPromptTemplateCo
     hasManualProviderCode,
     hasManualExecutor,
     hasManualPromptTemplateCodes,
-    // MCP 自助取证默认值：取自动化配置 aiMcpEnabled（与自动分析链路同口径），
-    // 手动弹窗默认继承配置，不再每次重置为关
-    aiMcpEnabled: !!(config.aiMcpEnabled ?? config.ai_mcp_enabled ?? false)
+    // MCP 自助取证默认值：优先取工单详情注入的 ticketAutomationDefaults.aiMcpEnabled
+    // （后端详情接口从全局 logPullDefaults 读取，是唯一事实源）；
+    // 兼容旧数据源 extraData.ticketAutomation.logPullConfig.aiMcpEnabled（同步快照场景）。
+    // 手动弹窗默认继承全局配置，不再每次重置为关
+    aiMcpEnabled: !!(
+      detail?.ticketAutomationDefaults?.aiMcpEnabled ??
+      config.aiMcpEnabled ??
+      config.ai_mcp_enabled ??
+      false
+    )
   }
 }
 

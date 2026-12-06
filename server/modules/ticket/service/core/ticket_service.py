@@ -1365,6 +1365,19 @@ class TicketService:
         result["latestLogPull"] = await TicketLogPullService.get_latest_summary(query_db, ticket_id)
         result["latestAiAnalysis"] = await TicketAiAnalysisService.get_latest_summary(query_db, ticket_id)
         result["aiPromptLayers"] = await TicketPromptService.resolve_prompt_layers(query_db, ticket)
+        # 发起AI分析弹窗默认值注入（不落库，仅详情响应）：全局 logPullDefaults.aiMcpEnabled
+        # 是手动弹窗 MCP 开关的唯一事实源——工单 extraData.ticket_automation 只存拉取提示
+        # 参数不含该键，前端读不到会导致默认恒为关。只注 MCP 开关：aiAgentCode/aiProviderCode
+        # 是全局环境值（可能指向特定环境的 Agent），不随详情注入避免误导默认选择。
+        try:
+            sync_config = await TicketSyncConfigService.load_sync_config(query_db)
+            log_pull_defaults = sync_config.get("logPullDefaults") or {}
+            result["ticketAutomationDefaults"] = {
+                "aiMcpEnabled": bool(log_pull_defaults.get("aiMcpEnabled")),
+            }
+        except Exception as automation_exc:
+            logger.warning(f"工单详情注入自动化默认值失败（跳过）: {automation_exc}")
+            result["ticketAutomationDefaults"] = {"aiMcpEnabled": False}
         return result
 
     @classmethod
@@ -1389,6 +1402,16 @@ class TicketService:
         result["latestLogPull"] = TicketLogPullService.get_latest_summary_sync(query_db, ticket_id)
         result["latestAiAnalysis"] = TicketAiAnalysisService.get_latest_summary_sync(query_db, ticket_id)
         result["aiPromptLayers"] = TicketPromptService.resolve_prompt_layers_sync(query_db, ticket)
+        # 同步变体：与异步主方法同口径注入自动化默认值（仅 aiMcpEnabled，不落库）
+        try:
+            sync_config = TicketSyncConfigService.load_sync_config_sync(query_db)
+            log_pull_defaults = sync_config.get("logPullDefaults") or {}
+            result["ticketAutomationDefaults"] = {
+                "aiMcpEnabled": bool(log_pull_defaults.get("aiMcpEnabled")),
+            }
+        except Exception as automation_exc:
+            logger.warning(f"工单详情注入自动化默认值失败（跳过）: {automation_exc}")
+            result["ticketAutomationDefaults"] = {"aiMcpEnabled": False}
         return result
 
     @classmethod
@@ -2414,6 +2437,8 @@ class TicketService:
                             skipQuestionMessage=True,
                             # 消息链路透传"分析完成后是否回帖工单群"三态（follow/on/off）
                             aiResultFollowUp=message_object.ai_result_follow_up,
+                            # MCP 自助取证三态透传：None=沿用上轮快照（后端继承），true/false=显式值
+                            mcpEnabled=message_object.mcp_enabled,
                         )
                         ai_result = TicketAiAnalysisService.create_analysis_task_services(
                             query_db,
@@ -2653,6 +2678,8 @@ class TicketService:
                             skipQuestionMessage=True,
                             # 消息链路透传"分析完成后是否回帖工单群"三态（follow/on/off）
                             aiResultFollowUp=message_object.ai_result_follow_up,
+                            # MCP 自助取证三态透传：None=沿用上轮快照（后端继承），true/false=显式值
+                            mcpEnabled=message_object.mcp_enabled,
                         )
                         ai_result = await TicketAiAnalysisService.create_analysis_task_services_async(
                             query_db,
