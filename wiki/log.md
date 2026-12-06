@@ -8,6 +8,14 @@ updated: 2026-12-06
 
 # 操作日志
 
+## [2026-12-07] FIX | 工单列表搜索区恢复默认展开（撤销默认收起口径）
+
+- 背景：12-05 把 showSearch 默认改 false（搜索区整区收起靠徽标感知），用户实际使用后要求恢复默认显示——"不要默认隐藏"。
+- 改法：useTicketList.js showSearch 默认值 false→true 单行回退；搜索图标手动收起/展开能力与 activeFilterCount 过滤总数徽标保留不动（徽标在展开态也可确认过滤项数量）；12-06 手机端筛选栏精简（仅关键词外显）不受影响。
+- 验证：npm run build:prod 通过（46.43s 无错）。
+- 教训：整区隐藏类交互改动先真机体验再定稿；徽标感知机制（12-05 建）在本轮回退后继续保留，两套口径（搜索图标=全部生效条件、更多筛选按钮=仅折叠隐藏有值）文档已区分。
+- 部署欠账：Web 重建 dist（已构建未发布）。
+
 ## [2026-12-06] FIX | 发起AI分析弹窗MCP默认值在详情弹窗场景恒为关（summary 接口漏注入）
 
 - 背景：ac361e9e 修复"弹窗 MCP 默认值数据源错误"后用户实测仍默认关。逐层考证：前端 hook 逻辑正确（`ticketAutomationDefaults.aiMcpEnabled ?? config…`）、部署 dist 非旧构建（TicketDetailWithList chunk import 的 qt=Wt 已含新逻辑）、全局配置 `ticket.sync.automation` 的 logPullDefaults.aiMcpEnabled=true、全量详情接口 `/ticket/{id}` 实测注入 True——最后定位**弹窗实际读取的是轻量概览接口 `/ticket/{id}/summary`（getTicketSummary→TicketReadService.get_summary_async），该链路从未注入 ticketAutomationDefaults**，前端 hook 首选键落空后回退的旧数据源键也不存在→恒 false。教训：一个默认值注到"详情接口"不等于注到"弹窗用的接口"，前端消费面要按接口核对而非按页面推断。
