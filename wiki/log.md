@@ -19,6 +19,14 @@ updated: 2026-12-07
 - 验证：新增回归测试 9 例（三态探测 4 + 扫描决策 4 + 置败消息 1），恢复链路存量 3 文件 23 例全过；ruff 过；改动行无新增违规（client_new 文件 33 处存量违规与本次无关，基线对照确认）。
 - 教训：①"缓存存在"≠"结果可用"，存在性检查用于决策前必须区分内容语义；②旁路通道（进度事件）异常绝不能进入主链路异常边界——外层 except 包装契约时要想清楚它兜住的是什么；③循环体中提前 return 的分支必须自查是否绕过了兜底终止条件（本次期限检查被排队分支短路）。
 
+## [2026-12-07] FIX | Agent 响应补发失败保留重试（撤销一次性丢弃口径）
+
+- 背景：断连待补交清单中"已发送过（sentAt）"的记录，补发（覆盖"send 成功但服务端半关闭未处理"竞态的兜底）失败一次就立即清除记录——连接刚建立不等于链路稳定，网络抖动一次就把兜底记录丢掉，此时结果只剩 Agent 本地工作区文件，平台上永远看不到。同日事故中该行为与恢复期限置败叠加，会彻底封死迟到结果回传窗口。
+- 改法（client_new/server/agent_server.py `_flush_pending_responses`）：补发失败不再立即清除，保留记录并累计 retryCount 随后续重连继续补发；新增滞留上限 `PENDING_DELIVERY_STALE_HOURS=24`（辅助函数 `_record_stale_hours` 以 queuedAt 为起点），超过上限的记录无论成败路径统一按过期清除，防永久滞留（结果本体仍由 Agent 工作区 result.json 承载）。补发成功清除记录的原行为不变。
+- 验证：test_agent_pending_response_delivery.py 8 例全过（新增补发失败保留、滞留清除 2 例，既有 4 处硬编码 queuedAt 固件改 now() 避免跨夜后误触滞留清理）；ruff 过（3 处存量违规非本次引入）。
+- 坑：测试用例里 `_install_send_mock` 是"单次失败注入"（失败一次自动复位），两条记录场景第二条会发送成功——断言"全部保留"的用例必须用恒失败 mock；既有测试固件硬编码日期会随时间推移悄悄改变用例语义（24h 滞留口径下 2026-12-02 的 queuedAt 在 12-07 已是"超期"）。
+- 部署：需 Agent 重打包（含此前 0051bee2 事件兜底），服务端无改动。
+
 ## [2026-12-07] FEAT | 飞书群消息/催办模板新增平台工单详情页链接变量
 
 - 背景：用户要求给阿里云环境飞书群消息模板增加内部（平台）工单详情链接。排查发现链路绝大部分早已就绪：`TicketWebLinkUtil`（utils/ticket_web_link_util.py）+ 群推送变量 `platformTicketUrl`（`_build_group_ticket_variables` 同步/异步两版共用）+ AI 结果回帖卡片 `cardLinkSource=platform` + 催办 local 收集器行键 `platformDetailUrl`（同步/异步共 4 处）；真正缺口是 ①阿里云 env 没有 `WEB_BASE_URL`（变量渲染恒空串）②催办行模板构建方法（`_build_rows_markdown_with_template`）变量表没透出平台键 ③前端/文档无变量说明。
