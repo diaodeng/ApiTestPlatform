@@ -66,6 +66,27 @@ PENDING_RESPONSE_FILE = get_client_root_dir() / "storage" / "data" / "pending_re
 PENDING_DELIVERY_BATCH_SIZE = 10
 # 清单文件最大条数，超出时丢弃最旧的记录（理论上极少达到）。
 PENDING_DELIVERY_MAX_ENTRIES = 200
+# 待补交记录滞留上限（小时）：补交/补发失败后记录保留并随重连继续重试，
+# 超过该时长才按过期清除（防永久滞留；结果本体仍由 Agent 工作区 result.json 承载）。
+PENDING_DELIVERY_STALE_HOURS = 24
+
+
+def _record_stale_hours(record: dict[str, Any]) -> float:
+    """
+    计算待补交记录的滞留时长（小时），以入队时间为起点。
+
+    入队时间缺失或非法时返回 0（视为不滞留，交由后续轮次继续补交）。
+    :param record: 待补交记录字典
+    :return: 滞留小时数
+    """
+    queued_at_text = str(record.get("queuedAt") or "")
+    if not queued_at_text:
+        return 0.0
+    try:
+        queued_at = datetime.fromisoformat(queued_at_text)
+    except Exception:
+        return 0.0
+    return max((datetime.now() - queued_at).total_seconds() / 3600, 0.0)
 
 
 def _is_websocket_open(websocket) -> bool:
@@ -740,10 +761,12 @@ class WebSocketClient:
 
         处理规则：
         - 未发送记录（无 sentAt）：补交成功后清除，失败保留计数重试；
-        - 已发送记录（有 sentAt）：补发一次后无论成败都清除——补发是针对
-          "send 成功但服务端半关闭未处理"竞态的最后兜底，本次连接已建立
-          （能走到这里说明握手完成），再失败说明服务端真不可达，保留意义
-          不大且避免记录永久滞留；服务端对重复分片幂等，补发无副作用。
+        - 已发送记录（有 sentAt）：补发是针对"send 成功但服务端半关闭未处理"
+          竞态的最后兜底，服务端对重复分片幂等，补发无副作用。补发失败**不再
+          立即清除记录**（2026-12-07 改）：连接刚建立不等于链路稳定，网络抖动
+          一次就把兜底记录丢掉太激进（此时结果只剩 Agent 本地文件，平台上
+          永远看不到）；改为保留并计 retryCount，随后续重连继续补发，
+          超过滞留上限（PENDING_DELIVERY_STALE_HOURS）才按防滞留清除。
         :return: 无
         """
         entries = self._load_pending_responses()
@@ -759,8 +782,6 @@ class WebSocketClient:
         ordered_items = sorted(entries.items(), key=_sort_key)
         delivered_ids: list[str] = []
         failed_ids: list[str] = []
-        # resend 失败也需要清除的记录（无论成败都清除，防永久滞留）
-        resend_failed_ids: list[str] = []
         for request_id, record in ordered_items[:PENDING_DELIVERY_BATCH_SIZE]:
             payload = str(record.get("payload") or "")
             is_resend = bool(record.get("sentAt"))
@@ -780,22 +801,29 @@ class WebSocketClient:
                     logger.info(f"补交断连期间的响应成功: request_id={request_id}")
             except Exception as exc:
                 failed_ids.append(request_id)
-                if not is_resend:
-                    record["retryCount"] = int(record.get("retryCount") or 0) + 1
-                    logger.warning(f"补交断连期间的响应失败: request_id={request_id}, error={exc}")
-                else:
-                    # 已发送过的补发失败：同样清除记录。本次连接已建立仍失败说明服务端
-                    # 真不可达，结果已由服务端孤儿机制或本次失败日志留痕，避免永久滞留。
-                    resend_failed_ids.append(request_id)
+                record["retryCount"] = int(record.get("retryCount") or 0) + 1
+                if is_resend:
                     logger.warning(
-                        f"已发送响应补发失败，清除记录（服务端不可达）: request_id={request_id}, error={exc}"
+                        f"已发送响应补发失败，保留记录随下次重连继续补发: "
+                        f"request_id={request_id}, retryCount={record['retryCount']}, error={exc}"
                     )
-        if delivered_ids or resend_failed_ids:
-            for request_id in delivered_ids + resend_failed_ids:
+                else:
+                    logger.warning(f"补交断连期间的响应失败: request_id={request_id}, error={exc}")
+        # 防滞留清理：无论成败路径，入队时间超过滞留上限的记录按过期丢弃
+        # （结果已由 Agent 工作区 result.json 承载，清单只保留有限窗口内的兜底）。
+        stale_ids = [
+            request_id
+            for request_id, record in entries.items()
+            if _record_stale_hours(record) >= PENDING_DELIVERY_STALE_HOURS
+        ]
+        if delivered_ids or failed_ids or stale_ids:
+            for request_id in delivered_ids + stale_ids:
                 entries.pop(request_id, None)
             self._save_pending_responses(entries)
-        elif failed_ids:
-            self._save_pending_responses(entries)
+            if stale_ids:
+                logger.warning(
+                    f"待补交记录滞留超过 {PENDING_DELIVERY_STALE_HOURS} 小时，按过期清除: {stale_ids}"
+                )
         remaining = len(entries)
         if remaining:
             logger.info(f"待补交清单剩余 {remaining} 条，将在下次连接或重连后继续补交")

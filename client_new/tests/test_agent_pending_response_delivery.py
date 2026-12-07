@@ -5,8 +5,9 @@ Agent 响应可靠投递（先落盘后发送 + 补交窗口）测试。
 - 发送前先落盘：发送失败时记录已在清单中（断连不丢结果）；
 - 发送成功打 sentAt 标记且记录保留（覆盖半关闭竞态的补发窗口）；
 - _flush_pending_responses 排序规则：未发送记录优先、已发送记录最后；
-- 已发送记录补发成功后清除、补发失败也清除（防永久滞留）；
+- 已发送记录补发成功后清除、补发失败保留并累计 retryCount（随重连继续补发）；
 - 未发送记录补发成功后清除、失败保留并累计 retryCount；
+- 滞留超过上限（PENDING_DELIVERY_STALE_HOURS）的记录按过期清除（防永久滞留）；
 - 重复发送同一 request_id 不覆盖已有记录（保留最早一次）。
 """
 
@@ -14,6 +15,7 @@ import asyncio
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
@@ -85,7 +87,13 @@ class PendingResponseDeliveryTests(unittest.TestCase):
     def test_duplicate_send_does_not_overwrite(self):
         """同一 request_id 重复入队不覆盖最早记录。"""
         WebSocketClient._save_pending_responses(
-            {"req-3": {"payload": "original", "queuedAt": "2026-12-02T10:00:00", "retryCount": 1}}
+            {
+                "req-3": {
+                    "payload": "original",
+                    "queuedAt": datetime.now().isoformat(timespec="seconds"),
+                    "retryCount": 1,
+                }
+            }
         )
 
         async def run():
@@ -101,11 +109,15 @@ class PendingResponseDeliveryTests(unittest.TestCase):
             {
                 "sent-first": {
                     "payload": "p1",
-                    "queuedAt": "2026-12-02T10:00:00",
+                    "queuedAt": datetime.now().isoformat(timespec="seconds"),
                     "retryCount": 0,
-                    "sentAt": "2026-12-02T10:01:00",
+                    "sentAt": datetime.now().isoformat(timespec="seconds"),
                 },
-                "unsent-later": {"payload": "p2", "queuedAt": "2026-12-02T10:02:00", "retryCount": 0},
+                "unsent-later": {
+                    "payload": "p2",
+                    "queuedAt": datetime.now().isoformat(timespec="seconds"),
+                    "retryCount": 0,
+                },
             }
         )
         self._install_send_mock()
@@ -118,17 +130,21 @@ class PendingResponseDeliveryTests(unittest.TestCase):
         self.assertEqual(self._sent[0], "unsent-later")
         self.assertEqual(self._sent[1], "sent-first")
 
-    def test_flush_resend_cleared_even_on_failure(self):
-        """已发送记录补发失败也清除（防永久滞留），未发送记录失败保留。"""
+    def test_flush_resend_success_clears_sent_record(self):
+        """已发送记录补发成功清除，未发送记录失败保留并累计 retryCount。"""
         WebSocketClient._save_pending_responses(
             {
                 "sent-keep": {
                     "payload": "p1",
-                    "queuedAt": "2026-12-02T10:00:00",
+                    "queuedAt": datetime.now().isoformat(timespec="seconds"),
                     "retryCount": 0,
-                    "sentAt": "2026-12-02T10:01:00",
+                    "sentAt": datetime.now().isoformat(timespec="seconds"),
                 },
-                "unsent-keep": {"payload": "p2", "queuedAt": "2026-12-02T10:02:00", "retryCount": 0},
+                "unsent-keep": {
+                    "payload": "p2",
+                    "queuedAt": datetime.now().isoformat(timespec="seconds"),
+                    "retryCount": 0,
+                },
             }
         )
         self._install_send_mock()
@@ -145,20 +161,20 @@ class PendingResponseDeliveryTests(unittest.TestCase):
         # 已发送记录补发成功（第二批未注入失败）：清除
         self.assertNotIn("sent-keep", entries)
 
-    def test_flush_resend_failure_clears_record(self):
-        """已发送记录补发失败时清除记录（本次连接已建立仍失败=服务端不可达）。"""
+    def test_flush_resend_failure_keeps_record(self):
+        """已发送记录补发失败：保留记录并累计 retryCount（2026-12-07 改，
+        连接刚建立不等于链路稳定，一次抖动不应丢弃兜底记录）。"""
         WebSocketClient._save_pending_responses(
             {
-                "sent-only": {
+                "sent-keep": {
                     "payload": "p1",
-                    "queuedAt": "2026-12-02T10:00:00",
+                    "queuedAt": datetime.now().isoformat(timespec="seconds"),
                     "retryCount": 0,
-                    "sentAt": "2026-12-02T10:01:00",
+                    "sentAt": datetime.now().isoformat(timespec="seconds"),
                 }
             }
         )
         self._install_send_mock()
-        # 两条失败注入：第一条（已发送）失败被清除，本用例只有一条记录
         self._fail_next_send = True
 
         async def run():
@@ -166,13 +182,43 @@ class PendingResponseDeliveryTests(unittest.TestCase):
 
         asyncio.run(run())
         entries = WebSocketClient._load_pending_responses()
-        self.assertNotIn("sent-only", entries)
-        self.assertNotIn("sent-only", self._sent)
+        # 补发失败：记录保留（滞留上限兜底防永久滞留），retryCount 累计
+        self.assertIn("sent-keep", entries)
+        self.assertEqual(entries["sent-keep"]["retryCount"], 1)
+
+    def test_flush_stale_record_cleared_after_limit(self):
+        """滞留超过上限的记录按过期清除（防永久滞留），未超限的保留继续重试。"""
+        stale_time = (datetime.now() - timedelta(hours=agent_server_module.PENDING_DELIVERY_STALE_HOURS + 1)).isoformat(
+            timespec="seconds"
+        )
+        fresh_time = datetime.now().isoformat(timespec="seconds")
+        WebSocketClient._save_pending_responses(
+            {
+                "req-stale": {"payload": "p1", "queuedAt": stale_time, "retryCount": 3},
+                "req-fresh": {"payload": "p2", "queuedAt": fresh_time, "retryCount": 3},
+            }
+        )
+        # 恒失败 mock（区别于 _install_send_mock 的单次失败）：fresh 记录走失败保留
+        # 路径；stale 记录滞留超限被清除。
+        client = self._client
+
+        async def always_fail(payload, *, chunk_type, extra):
+            raise RuntimeError("always fail")
+
+        client._send_chunked_message = always_fail
+
+        async def run():
+            await self._client._flush_pending_responses()
+
+        asyncio.run(run())
+        entries = WebSocketClient._load_pending_responses()
+        self.assertNotIn("req-stale", entries, "滞留超限的记录必须清除（防永久滞留）")
+        self.assertIn("req-fresh", entries, "未超限的记录必须保留继续重试")
 
     def test_flush_success_clears_unsent(self):
         """未发送记录补交成功后清除。"""
         WebSocketClient._save_pending_responses(
-            {"req-4": {"payload": "p4", "queuedAt": "2026-12-02T10:00:00", "retryCount": 2}}
+            {"req-4": {"payload": "p4", "queuedAt": datetime.now().isoformat(timespec="seconds"), "retryCount": 2}}
         )
         self._install_send_mock()
 
