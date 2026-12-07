@@ -8,6 +8,17 @@ updated: 2026-12-07
 
 # 操作日志
 
+## [2026-12-07] FIX | AI分析连接中断恢复链路：失败信封死循环收口
+
+- 背景：一次服务重启后，pending_recovery 任务在恢复期限过期后仍每 3 分钟被恢复扫描"检测到补交结果，重新排队"空转（数十次），任务永不收敛。完整根因链：Agent Worker 实际执行成功（result.json 已落盘），但补交回传前的事件发送（进度旁路）抛"WebSocket 未连接"异常，客户端外层 except 把**整个响应包装成失败契约**写进 Redis 结果缓存；服务端恢复扫描用"缓存 key 是否存在"判定补交就位（失败信封也算存在）→ 反复重新排队，而执行入口只接受成功信封 → 任务仍处 pending_recovery 被"继续等待"拦下 → 排队分支在期限检查之前 return，期限检查永远走不到 → 死循环到缓存 TTL 结束。
+- 改法（三处）：
+  - 客户端（client_new/services/ticket_ai_analysis_service.py `_emit_event`）：事件发送加 try/except 兜底——事件是尽力而为的展示旁路，发送失败只留痕告警，不向上抛，杜绝同请求内的通信异常污染业务结果回传（业务结果真实性由独立的结果通道+先落盘后发送机制保证）；
+  - 服务端恢复读取（ticket_ai_analysis_service.py 新增 `_inspect_agent_result_cache` 三态探测）：区分"成功信封（可写回）"与"存在缓存但非成功（不可写回）"，替代恢复扫描处的纯存在性检查；
+  - 服务端恢复扫描（ticket_ai_recovery_service.py `_process_one_task`）：只有成功信封才重新排队，非成功缓存落入恢复期限检查，到期置败自动收尾；期限到期置败消息明确提示"Agent 侧可能已执行成功，可在 Agent 工作区对应任务目录查看 result.json 取回结果，或重新发起分析"，避免用户误以为从未执行而盲目重试重复消耗 token。
+- 语义口径：`resume_pending_tasks`（服务启动恢复）对 created/running 任务保持原"缓存存在即重新排队"口径不变——该链路失败信封会走正常重派发（非 pending_recovery 等待态），无死循环风险；`_peek_agent_result_cache` 保留仅服务该场景。
+- 验证：新增回归测试 9 例（三态探测 4 + 扫描决策 4 + 置败消息 1），恢复链路存量 3 文件 23 例全过；ruff 过；改动行无新增违规（client_new 文件 33 处存量违规与本次无关，基线对照确认）。
+- 教训：①"缓存存在"≠"结果可用"，存在性检查用于决策前必须区分内容语义；②旁路通道（进度事件）异常绝不能进入主链路异常边界——外层 except 包装契约时要想清楚它兜住的是什么；③循环体中提前 return 的分支必须自查是否绕过了兜底终止条件（本次期限检查被排队分支短路）。
+
 ## [2026-12-07] FEAT | 飞书群消息/催办模板新增平台工单详情页链接变量
 
 - 背景：用户要求给阿里云环境飞书群消息模板增加内部（平台）工单详情链接。排查发现链路绝大部分早已就绪：`TicketWebLinkUtil`（utils/ticket_web_link_util.py）+ 群推送变量 `platformTicketUrl`（`_build_group_ticket_variables` 同步/异步两版共用）+ AI 结果回帖卡片 `cardLinkSource=platform` + 催办 local 收集器行键 `platformDetailUrl`（同步/异步共 4 处）；真正缺口是 ①阿里云 env 没有 `WEB_BASE_URL`（变量渲染恒空串）②催办行模板构建方法（`_build_rows_markdown_with_template`）变量表没透出平台键 ③前端/文档无变量说明。

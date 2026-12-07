@@ -5168,6 +5168,58 @@ class TicketAiAnalysisService:
             return False
 
     @classmethod
+    def _inspect_agent_result_cache(cls, task_id: int, task: TicketAiAnalysisTask) -> tuple[bool, bool]:
+        """
+        检查 Redis 结果缓存迟到结果的三态探测：是否为成功信封、是否存在任何缓存。
+
+        背景（2026-12-07 任务 2079748338658304 恢复死循环）：恢复扫描此前用
+        _peek_agent_result_cache 只判断缓存 key 是否存在——Agent 补交的失败信封
+        （事件发送异常污染整个响应为 AI_AGENT_EXECUTION_ERROR）同样存在缓存，
+        扫描据此反复重新排队，而执行入口 _load_recovered_agent_response 只接受
+        成功信封，任务仍处 pending_recovery 被"继续等待"拦下，恢复扫描在期限
+        检查之前提前 return，导致死循环到缓存 TTL 结束。
+        本方法区分"成功信封（可写回）"与"存在缓存但非成功（不可写回）"，
+        供恢复扫描决策：只有成功信封才重新排队，非成功缓存落入恢复期限检查
+        自然超期置败，消除空转循环。
+
+        :param task_id: 任务ID（日志用）
+        :param task: AI 分析任务
+        :return: (是否存在成功信封, 是否存在任何缓存)
+        """
+        request_id = cls._resolve_task_last_request_id(task)
+        if not request_id:
+            return False, False
+        try:
+            import asyncio
+
+            from config.get_redis import RedisUtil
+
+            async def _load() -> str | None:
+                redis = await RedisUtil.create_redis_pool()
+                try:
+                    return await redis.get(AgentDispatchService._result_key(request_id))
+                finally:
+                    await redis.close()
+
+            cached_raw = asyncio.run(_load())
+            if not cached_raw:
+                return False, False
+            cached_response = HandleResponse.validate_transport_payload(cached_raw)
+            response_object = getattr(cached_response, "response", None)
+            is_success = getattr(cached_response, "status_code", 500) == 200 and bool(
+                getattr(response_object, "success", True)
+            )
+            if not is_success:
+                logger.info(
+                    f"AI分析任务[{task_id}] 迟到结果缓存为非成功信封（Agent 补交的失败契约），"
+                    f"不重新排队，交由恢复期限判定: request_id={request_id}"
+                )
+            return is_success, True
+        except Exception as exc:
+            logger.warning(f"检查迟到结果缓存状态失败，按无缓存处理: task_id={task_id}, error={exc}")
+            return False, False
+
+    @classmethod
     def _acquire_server_concurrency_gate(cls, task_id: int) -> int:
         """
         按配置读取服务端总并发上限并阻塞等待并发槽位。

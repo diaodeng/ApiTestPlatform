@@ -2,8 +2,9 @@
 工单 AI 分析连接中断恢复扫描服务。
 
 职责单一：周期扫描 pending_recovery（连接中断等待补交）状态的 AI 分析任务，
-- Agent 重连补交的结果已写入 Redis 结果缓存时，重新排队任务走迟到结果写回（不重复消耗 token）；
-- 超过恢复期限（任务上下文 pendingRecoveryDeadline）仍无补交结果时置为失败并发送失败通知。
+- Agent 重连补交的结果已写入 Redis 结果缓存且为成功信封时，重新排队任务走迟到结果写回（不重复消耗 token）；
+- 超过恢复期限（任务上下文 pendingRecoveryDeadline）仍无可用补交结果时置为失败并发送失败通知
+  （含"缓存中只有非成功信封"的情况，期限兜底自动收尾，不允许空转循环）。
 
 断连瞬间的 pending_recovery 状态写入由 TicketAiAnalysisService._enter_pending_recovery 完成，
 本服务只负责后续的自动写回与超期兜底，不实现其他业务逻辑。
@@ -60,7 +61,12 @@ class TicketAiRecoveryService:
     @classmethod
     def _process_one_task(cls, db: Session, task: TicketAiAnalysisTask, now: datetime, summary: dict) -> None:
         """
-        处理单个恢复等待中的任务：补交命中则重新排队，超期则置败，否则继续等待。
+        处理单个恢复等待中的任务：成功补交则重新排队，超期则置败，否则继续等待。
+
+        缓存判定用三态探测（_inspect_agent_result_cache）：只有成功信封才重新排队；
+        存在缓存但为非成功信封（如 Agent 补交的失败契约）时落入恢复期限检查，
+        到期置败自动收尾——不能因"缓存 key 存在"就绕过期限检查，否则失败信封
+        会让任务在"排队→继续等待"之间死循环（2026-12-07 任务 2079748338658304 教训）。
 
         :param db: 数据库会话
         :param task: AI 分析任务（全量加载）
@@ -69,12 +75,12 @@ class TicketAiRecoveryService:
         :return: 无
         """
         task_id = task.task_id
-        request_id = TicketAiAnalysisService._resolve_task_last_request_id(task)
-        if request_id and TicketAiAnalysisService._peek_agent_result_cache(request_id):
-            # 补交结果已就位：重新排队，执行入口命中迟到结果缓存直接写回成功
+        has_success_cache, _has_any_cache = TicketAiAnalysisService._inspect_agent_result_cache(task_id, task)
+        if has_success_cache:
+            # 补交结果已就位且业务成功：重新排队，执行入口命中迟到结果缓存直接写回成功
             TicketAiAnalysisService.queue_task(task_id)
             summary["recovered"] += 1
-            logger.info(f"AI分析任务[{task_id}] 检测到补交结果，重新排队恢复写回: request_id={request_id}")
+            logger.info(f"AI分析任务[{task_id}] 检测到补交结果（成功信封），重新排队恢复写回")
             return
 
         deadline = cls._resolve_recovery_deadline(task)
@@ -82,7 +88,7 @@ class TicketAiRecoveryService:
             cls._mark_recovery_expired(db, task)
             summary["expired"] += 1
             return
-        # 尚未超期且无补交结果：继续等待 Agent 重连
+        # 尚未超期且无可写回的成功补交结果：继续等待 Agent 重连补交
         summary["waiting"] += 1
 
     @classmethod
@@ -115,7 +121,15 @@ class TicketAiRecoveryService:
         :return: 无
         """
         task_id = task.task_id
-        failure_message = "Agent 未在恢复期限内补交分析结果，任务已标记失败，请手动重试"
+        # 期限到期的任务里有一类真实场景：Agent Worker 实际执行成功（工作区
+        # result.json 已落盘），但结果回传失败/补交的是失败契约，缓存中没有
+        # 可写回的成功信封。置败消息必须点明该可能并给出取回结果的路径，
+        # 避免用户误以为分析从未执行而盲目重试、重复消耗 token。
+        failure_message = (
+            "Agent 未在恢复期限内补交可用的分析结果，任务已标记失败，请手动重试；"
+            "若 Agent 侧任务实际已执行完成（结果回传失败），可在 Agent 工作区目录"
+            "对应任务文件夹下查看 result.json 取回结果，或重新发起分析"
+        )
         TicketAiAnalysisService._log_task_step(task_id, "FAIL", "恢复等待超时", error=failure_message)
         TicketAiAnalysisService._mark_task_status(
             db,
