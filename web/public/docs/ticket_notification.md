@@ -49,7 +49,7 @@
 | `${ticket_no}` | 工单号 |
 | `${ticket_title}` | 工单标题 |
 | `${ticket_url}` | 工单详情链接（外部系统链接） |
-| `${platformTicketUrl}` | 平台工单详情页链接（需服务端配置 `WEB_BASE_URL`，未配置时为空串） |
+| `${platformTicketUrl}` | 平台工单详情页链接（history 形式 `/ticket/detail/{id}`，需服务端配置 `WEB_BASE_URL`，未配置时为空串；用 history 形式是因飞书对纯文本裸链接会在 `#` 处截断，hash 形式链接在飞书内打开必丢详情路径，前端加载时会自动改写为 hash 形式命中路由） |
 | `${module_name}` | 模块名称 |
 | `${merchant_name}` | 商家/项目名称 |
 | `${ticket_status}` | 工单状态编码 |

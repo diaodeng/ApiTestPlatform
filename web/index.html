@@ -37,16 +37,20 @@
     })();
   </script>
   <script>
-    // 三方登录回调路径改写（必须在应用模块加载前执行）：
-    // 平台是 hash 路由，而三方授权回调落地的是 history 形式路径
-    // （https://host/oauth/callback/feishu?code=xx&state=yy，无 # 段）。
-    // hash 模式的 vue-router 只认 # 后内容，直接进入会解析成默认登录页 → 回调组件永远不执行。
-    // 这里把 history 形式的回调路径改写为 hash 形式（query 并入 # 后），让路由器正确命中
-    // /oauth/callback/:provider 路由；改写后整页替换，code/state 不丢失，授权链路继续。
+    // history 形式路径改写为 hash 形式（必须在应用模块加载前执行）：
+    // 平台是 hash 路由，两类入口落地的是 history 形式路径（无 # 段）：
+    // ① 三方授权回调 /oauth/callback/feishu?code=xx&state=yy（redirect_uri 固定无 #）；
+    // ② 推送到飞书的工单详情链接 /ticket/detail/{id}（服务端生成 history 形式，
+    //    因飞书对纯文本裸链接在 # 处截断，hash 形式链接在飞书内打开必丢详情路径）。
+    // hash 模式的 vue-router 只认 # 后内容，直接进入会解析成默认首页 →
+    // 回调组件永远不执行/详情页变首页。这里把 history 形式改写为 hash 形式
+    // （query 并入 # 后），让路由器正确命中；改写后整页替换，参数不丢失。
     (function () {
       try {
         var path = window.location.pathname || '';
-        if (path.indexOf('/oauth/callback/') === 0 && !window.location.hash) {
+        var isOAuthCallback = path.indexOf('/oauth/callback/') === 0;
+        var isTicketDetail = /^\/ticket\/detail\/\d+$/.test(path);
+        if ((isOAuthCallback || isTicketDetail) && !window.location.hash) {
           var search = window.location.search || '';
           window.location.replace(window.location.origin + '/#' + path + search);
         }

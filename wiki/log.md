@@ -8,6 +8,15 @@ updated: 2026-12-07
 
 # 操作日志
 
+## [2026-12-07] FIX | 飞书详情链接改 history 形式（飞书链接识别 # 截断致自动登录后回首页）
+
+- 现象：飞书内点卡片链接自动登录成功但落首页，日志实锤 authUrl redirect=%2Findex（授权发起时目标已是 /index，守卫/回调/state 链路全部正常）。
+- 根因：服务端推送的是 hash 形式链接（{base}/#/ticket/detail/{id}），飞书对纯文本消息里的裸链接做识别时在 # 处截断——webview 实际打开 https://host/（hash 全丢），SPA 兜到 /index 后才发起自动登录，redirect 自然是 /index。登录后 10:44:18 的请求全是 dashboard 接口、无任何 ticket 详情接口，闭环印证。
+- 修复两件套：①TicketWebLinkUtil 路径模板改 history 形式（{base}/ticket/detail/{id}，无 #），飞书链接识别对普通路径 100% 可靠；②web/index.html 内联改写脚本扩展（与 oauth callback 改写同一先例）：/ticket/detail/{纯数字} 无 hash 时改写为 /#/ticket/detail/{id}，vue-router hash 路由正确命中详情页。
+- 兼容性：卡片按钮 open_url 本就带完整 URL 不经文本识别不受影响；浏览器书签旧 hash 链接原样可用（有 hash 不触发改写）；caddy SPA 兜底已把非静态路径回 index.html，history 形式首次加载正常。
+- 验证：build_ticket_detail_url 冒烟（合法 id 出 history 链接/非法/未配置返空）+ ruff 清零 + npm run build:prod 过 + dist/index.html 含 isTicketDetail 改写逻辑。
+- 部署欠账：服务端重启（链接模板生效，影响后续新推送消息）+ Web 重建 dist（改写脚本，已本地构建好待 scp）；已推送出去的旧 hash 消息无法修复（消息已发出），点旧消息仍会回首页，新消息即正常。
+
 ## [2026-12-07] FIX | AI分析连接中断恢复链路：失败信封死循环收口
 
 - 背景：一次服务重启后，pending_recovery 任务在恢复期限过期后仍每 3 分钟被恢复扫描"检测到补交结果，重新排队"空转（数十次），任务永不收敛。完整根因链：Agent Worker 实际执行成功（result.json 已落盘），但补交回传前的事件发送（进度旁路）抛"WebSocket 未连接"异常，客户端外层 except 把**整个响应包装成失败契约**写进 Redis 结果缓存；服务端恢复扫描用"缓存 key 是否存在"判定补交就位（失败信封也算存在）→ 反复重新排队，而执行入口只接受成功信封 → 任务仍处 pending_recovery 被"继续等待"拦下 → 排队分支在期限检查之前 return，期限检查永远走不到 → 死循环到缓存 TTL 结束。

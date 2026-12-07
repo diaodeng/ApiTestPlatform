@@ -5,6 +5,7 @@
 
 ## 2026-12-07
 
+- 平台工单详情页链接改用 history 形式（`/ticket/detail/{id}`，无 #）：修复飞书对纯文本裸链接在 # 处截断导致飞书内点链接自动登录后回首页的问题；前端加载时自动把 history 形式改写为 hash 形式命中详情页，浏览器旧书签链接不受影响；已发出的旧消息无法追溯修复，新推送消息即恢复正常直达。（部署：服务端重启 + Web 重建 dist）（说明：[工单通知](../ticket_notification.md)）
 - AI 分析连接中断恢复链路加固：Agent 补交的失败结果不再反复排队空转（仅成功结果自动写回），恢复期限到期统一置失败并在提示中说明可在 Agent 工作区查看 result.json；Agent 客户端进度事件发送失败不再污染业务结果回传；断连期间响应的补发失败不再立即丢弃记录，改为保留重试、超过 24 小时滞留上限才清除（需 Agent 重打包生效）。（部署：服务端重启 + Agent 重打包）（说明：[定时任务](job_tasks.md)）
 - 飞书群消息/催办模板新增平台工单详情页链接变量：群推送模板可用 `${platformTicketUrl}`、催办明细行模板可用 `${platformDetailUrl}`/`${platformDetailLink}`（Markdown 链接形式），指向平台工单详情页（`/#/ticket/detail/{id}`）；同步补齐群推送设置弹窗内变量表与回帖模板提示、催办行模板提示、用户文档变量说明；需服务端 env 配置 `WEB_BASE_URL`（阿里云已配置 https://ticket.tinkerlab.top），未配置时变量渲染为空串、不影响其他变量。（部署：服务端重启 + Web 重建 dist）（说明：[工单通知](../ticket_notification.md)）
 - 工单列表页搜索筛选区恢复默认展开：撤销此前"默认收起"的交互（搜索图标仍可手动收起/展开，过滤条件总数徽标保留）。（部署：Web 重建 dist）（说明：[列表筛选](ticket/ticket-list-filters.md)）
