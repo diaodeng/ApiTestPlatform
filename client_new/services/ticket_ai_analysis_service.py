@@ -4257,7 +4257,17 @@ class TicketAiAnalysisService:
     @staticmethod
     async def _emit_event(event_sender: EventSender | None, event_type: str, task_id: int, message: str, **extra: Any) -> None:
         """
-        向服务端发送执行阶段事件。
+        向服务端发送执行阶段事件（尽力而为的旁路通道）。
+
+        实现过程：
+        1. 事件只承载进度/状态展示，不承载业务结果；发送失败（如断连期间
+           "WebSocket 未连接"）只记日志留痕，不向上抛——此前的异常会穿透到
+           handle_request 外层，把已经成功执行的业务响应整体污染成失败契约，
+           导致补交机制投递失败信封、服务端恢复扫描永远拒绝消费
+           （2026-12-07 任务 2079748338658304 重启打断后恢复死循环根因）；
+        2. 业务结果的真实性由 _send_response_with_recovery 的先落盘后补交机制保证，
+           与事件通道完全解耦。
+
         :param event_sender: 事件发送器
         :param event_type: 事件类型
         :param task_id: 任务ID
@@ -4269,7 +4279,14 @@ class TicketAiAnalysisService:
         if not event_sender:
             return
         payload = {"type": event_type, "task_id": task_id, "message": message, **extra}
-        await event_sender(payload)
+        try:
+            await event_sender(payload)
+        except Exception as exc:
+            # 事件发送失败不阻断业务结果回传：进度事件丢失只影响展示，留痕即可。
+            logger.warning(
+                f"AI分析Agent任务[{task_id}] 事件发送失败（不阻断结果回传）: "
+                f"event_type={event_type}, error={exc}"
+            )
 
     @staticmethod
     def _build_prompt(
