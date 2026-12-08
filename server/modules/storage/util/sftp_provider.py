@@ -1,7 +1,10 @@
-"""SFTP Provider 服务：统一 SFTP 文件读写，供资源上传/下载回传使用。
+"""存储 SFTP Provider 服务：统一 SFTP 文件读写，供各业务模块复用。
+
+由 configuration_task 模块下沉为平台通用能力（数据存储配置模块持有）。
 
 设计约束：
-- 凭证只保存 binding_id；运行时通过统一凭证模块解密，不在资源记录或日志中保存明文；
+- SFTP 连接配置来自「数据存储配置」记录或统一凭证 secret，运行时解密构造
+  ``SftpConfig``，不在业务记录或日志中保存明文；
 - 远端定位使用服务端生成的 POSIX object_key，拒绝绝对路径、`..` 路径穿越和反斜杠；
 - 所有网络 IO 方法均为同步实现，异步调用方必须通过 run_in_threadpool 包裹；
 - 失败时清理远端临时对象，不留下孤儿 `.part`；
@@ -24,7 +27,7 @@ SFTP_MAX_OBJECT_KEY_LENGTH = 512
 
 @dataclass
 class SftpConfig:
-    """一次 SFTP 连接的运行时配置，由凭证绑定解析而来。"""
+    """一次 SFTP 连接的运行时配置，由凭证绑定或数据存储配置解析而来。"""
 
     host: str
     port: int = 22
@@ -157,6 +160,10 @@ class SftpProvider:
         finally:
             handle.close()
         return handle.name
+
+    def test_connection(self) -> None:
+        """建立连接后立即返回，供「数据存储配置」页测试连通性；失败抛 SftpProviderError。"""
+        self._ensure_connected()
 
     def close(self) -> None:
         """关闭 SFTP 与 SSH 连接；幂等。"""

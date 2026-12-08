@@ -60,6 +60,7 @@
 - [菜单图标](menu-icon.md)——菜单图标双体系（Element Plus / 本地）与图标选择器使用说明。
 - [大数据查询](unidata_query.md)——Unidata 网关与 MySQL/Oracle/OceanBase/Doris 直连的只读 SQL 查询。
 - [数据查询配置](unidata_datasource.md)——数据源（网关/直连）维护、测试连接与密码安全说明。
+- [大数据导数](unidata_batch_job.md)——SQL 模板 × 商家/时间变量循环导数，产物本地下载或自动投递 SFTP（含数据存储配置）。
 - [定时任务总览](job_tasks.md)——平台全部定时任务的使用说明。
 - [服务端异常监控与告警](exception-alert.md)——接口/任务异常自动采集、去重窗口、告警时段与飞书告警配置。
 

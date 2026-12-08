@@ -1,3 +1,6 @@
+## 2026-12-08
+- 大数据导数（循环导数 × SFTP 投递）上线：新增菜单「大数据 → 大数据导数」——SQL 模板（一类数据一条）× 迭代变量（商家按值遍历 / 时间按日期范围步进，支持数值范围）笛卡尔积展开为执行实例（上限 1000），一次提交后台串行执行（如万宁惠康 6 类 × 2 商家 × 12 月 = 144 实例），单实例失败不中断、可取消与一键重试失败实例（SFTP 同名幂等覆盖）；每实例产出一个 CSV（表头+BOM，空结果也出文件），存放位置可选本地下载（作业末 ZIP，保留 24h）或 SFTP 自动上传。新增「数据存储配置」通用模块（`server/modules/storage`，当前类型 sftp）：地址/账号/密码（加密存储不回显）/基础目录独立维护+测试连接，导数页只做选择；既有 `SftpProvider` 从配置任务模块下沉为该模块共享工具（无 shim，调用方同步迁移）；取数执行器提取为 `unidata_query_executor` 与批量导出共用。⚠️部署：服务端重启（新表 create_all 自动建）+ Web 重建 dist + 角色管理按需分配 `unidata:job:*` 与 `storage:config:*` 权限。详见：[变更记录](2026-12-08-unidata-batch-job-sftp.md)，用户说明：[大数据导数](../unidata_batch_job.md)。
+
 ## 2026-11-19
 - App Jenkins 动态参数恢复下拉选择：App「Jenkins构建」触发参数化构建时，分支等动态参数（Active Choices / Git Parameter，如 QTR 任务 `BRANCH`）由"文本手输"恢复为"下拉选择"——根因是 dev Jenkins 升级 2.555.2 后参数化构建表单结构变化（参数名移到隐藏 input，select 统一 name="value"），服务端表单 HTML 兜底解析的老定位标记失配导致选项解析为空、App 降级文本；另修复新版 Jenkins 对表单页 GET 返回 405（响应体即表单）被状态码校验直接拦截的问题。定位策略改为新旧两代表单兼容 + 选项按 `</select>` 收口防跨参数误吞。⚠️部署：仅服务端重启，App/Web 无需重打包。详见：[变更记录](2026-11-19-jenkins-dynamic-param-dropdown.md)，用户说明：[Jenkins构建（移动端）](../jenkins_mobile.md)。
 

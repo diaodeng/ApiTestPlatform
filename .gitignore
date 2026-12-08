@@ -4,7 +4,12 @@ __pycache__/
 *$py.class
 
 drive/
-storage/
+# 运行时产物存储目录按位置锚定（原未锚定的 storage/ 会误伤源码：server/modules/storage、web/src/**/storage）
+# 覆盖各进程以 cwd 相对路径写 storage/ 的位置：仓库根 / server / client（旧Flet） / client_new
+/storage/
+/server/storage/
+/client/storage/
+/client_new/storage/
 temp/
 build/
 dist/

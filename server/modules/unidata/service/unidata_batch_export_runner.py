@@ -23,7 +23,7 @@ from config.database import AsyncSessionLocal
 from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
-from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
+from modules.unidata.service.unidata_query_executor import AgentQueryExecutor, GatewayQueryExecutor
 from modules.unidata.util.unidata_dialect_util import uses_agent_proxy
 from modules.unidata.util.unidata_export_util import (
     build_count_sql,
@@ -56,48 +56,6 @@ def schedule_task(task_id: int) -> None:
     background_task = asyncio.create_task(_guarded_run(task_id))
     _BACKGROUND_TASKS.add(background_task)
     background_task.add_done_callback(_BACKGROUND_TASKS.discard)
-
-
-class _GatewayQueryExecutor:
-    """网关直连执行器：复用任务级 httpx 客户端，避免每批重复建连与凭证解析。"""
-
-    def __init__(self, client, workbench_code: str):
-        self._client = client
-        self._workbench_code = workbench_code
-
-    async def execute(self, sql: str, max_rows: int, timeout_seconds: int, engine: str | None) -> dict:
-        return await UnidataGatewayService.execute_query(
-            self._client, self._workbench_code, sql, max_rows, timeout_seconds, engine
-        )
-
-
-class _AgentQueryExecutor:
-    """执行节点执行器：每批派发给在线 client_new 代执行，结果经 WebSocket 压缩分片回传。
-
-    每次请求使用独立短会话：凭证投影与审计落表都在 request_gateway 内完成，
-    避免长任务长期持有数据库会话。数据只在客户端内存中透传、不落盘，
-    服务端仍负责写 CSV 分片与打包 ZIP。
-    """
-
-    def __init__(self, source, requester: str, agent_code: str = ""):
-        self._source = source
-        self._requester = requester
-        self._agent_code = agent_code
-
-    async def execute(self, sql: str, max_rows: int, timeout_seconds: int, engine: str | None) -> dict:
-        async with AsyncSessionLocal() as db:
-            data, _ = await UnidataGridAgentService.execute_query(
-                db,
-                self._source,
-                self._requester,
-                sql,
-                max_rows,
-                timeout_seconds,
-                engine,
-                self._agent_code,
-                job_kind="batch_export",
-            )
-            return data
 
 
 def request_cancel(task_id: int) -> None:
@@ -139,10 +97,10 @@ async def run_task(task_id: int) -> None:
             # 执行节点代理类型：每批经在线 client_new 代执行网关请求，结果经 WebSocket 回传；
             # 其余网关类型：服务端直连网关，复用同一 httpx 客户端。
             if uses_agent_proxy(source):
-                executor = _AgentQueryExecutor(source, task.create_by or "", getattr(task, "agent_code", "") or "")
+                executor = AgentQueryExecutor(source, task.create_by or "", getattr(task, "agent_code", "") or "")
             else:
                 client, source = await UnidataGatewayService.build_client_for_source(db, source)
-                executor = _GatewayQueryExecutor(client, source.workbench_code)
+                executor = GatewayQueryExecutor(client, source.workbench_code)
         await _update_task(task_id, {"status": "COUNTING", "update_time": datetime.now()})
 
         # 阶段一：统计总行数（COUNT 也是一次 Spark 作业）
