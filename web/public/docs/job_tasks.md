@@ -159,6 +159,31 @@
 
 - **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。legacy 终态回刷带状态复写保护：SN state 文本与上次对账沉淀值相同（内部状态可能被人工改过）时跳过回刷，任务日志 skipReasons 计 `legacy_guard_keep_internal`。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
 
+### ServiceNow 空模块工单回填
+
+- **调用方法**：`module_task.scheduler_maintenance.backfill_service_now_module_from_bitable`
+- **功能**：从飞书多维表格按工单号反查"系统模块"列，把模块文本解析成内部模块后，回填到系统内模块为空的 SN 直连单（INC/SCTASK 号段）。只补空不覆盖：系统已有模块的单不动；表格模块列留空的行天然不参与；解析不出内部模块的只记日志跳过。与 SN 拉取任务独立调度，建议每 30 分钟 1 轮。
+- **参数**：均可选，留空使用「工单同步配置 → ServiceNow 拉取 → SN 模块回填」配置；支持 `backfill` 嵌套对象或平铺字段（驼峰/下划线均可）。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| enabled | 布尔 | 是否启用本任务链路 |
+| dryRun | 布尔 | 演练模式：只统计匹配结果不写库（默认开） |
+| appToken | 字符串 | 数据源表 appToken 覆盖（留空回退多维表格公共配置） |
+| tableId | 字符串 | 数据源表 tableId 覆盖（留空回退多维表格公共配置） |
+| ticketNoField | 字符串 | 工单号反查列名（默认 (IT)SNow工单号_TICKET_NO） |
+| moduleField | 字符串 | 系统模块列名（默认 系统模块） |
+| maxTicketsPerRun | 数字 | 单次任务最多回填工单数（0=不限制，1-500，默认 100） |
+| replayAssignment | 布尔 | 回填成功后是否重放工单→人员映射规则（只补空处理人，默认开） |
+
+- **参数示例**：
+
+```json
+{"enabled": true, "dryRun": true, "maxTicketsPerRun": 100}
+```
+
+- **注意**：上线先保持 dryRun=true 观察"将回填什么"日志，确认解析准确（日志 unresolved 为 0 或可解释）后再关演练。回填只写模块三个字段并带"模块为空"守卫，人工/AI 补过的模块不会被覆盖，其他字段（门店/商家/状态/人员）一概不动；回填成功且补人开启时会重放人员映射规则并可能触发分派飞书通知（存量首轮回填量大时用 maxTicketsPerRun 限流）。回填结果在 `extra_data.snow_bitable_module_backfill` 留档。详见[工单同步配置](ticket-sync-automation.md)的"SN 空模块工单回填"小节。
+
 ### 多维表格记录评论拉取
 
 - **调用方法**：`module_task.scheduler_maintenance.pull_feishu_bitable_record_comments`

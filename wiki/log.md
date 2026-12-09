@@ -3,10 +3,40 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-07
+updated: 2026-12-09
 ---
 
 # 操作日志
+
+## [2026-12-09] FEAT | 工单人员映射槽位"人员池"负载均衡分配（ticketAssignments 池形态）
+
+- 背景与需求溯源：三槽位（currentAssignee/firstLine/internalOwner）此前只支持静态单人选人（userId/email），无法表达"按模块分给一组人并按在手负载动态选人"。用户拍板口径（五点全锁定）：cap 上限是配置项（达上限退出+兜底人接管）、wait_user 计入负载、池成员限系统人员库、并发无锁可接受、已分配单不洗牌（负载只在派单瞬间算一次）。
+- 实现（四层）：
+  1. 配置结构：槽位双形态——{"mode":"pool",members,strategy,lowThreshold,highThreshold,cap,nonTerminalStatuses,fallback} 池形态或原 {"userId","email"} 静态形态；`_normalize_assignment_person_pool` 成员去重保序/阈值负数归 0/策略枚举兜底（least_pending 唯一策略）；规则保留判定升级 `_slot_has_value`（池形态看成员数，静态看 userId/email，空池规则剔除防无效求值）。
+  2. 池选人服务 `ticket_assignment_pool_service.py`（独立子服务，按工程边界不塞主服务）：统计在手负载（DAO 计数）→ cap 剔除 → 分层随机（low 层→high 层→全剩余，random.choice）→ 剩余空走 fallback（复用静态解析）；未配兜底且剔除光返回 None 跳过；选人日志透出 loads/层内候选/命中层供审计。
+  3. DAO：`TicketDao.count_pending_by_assignees`（group by current_assignee_id 计非终态数；内置六工作态默认清单可被配置覆盖；del_flag 过滤；空成员返回空）。
+  4. 接线：`resolve_ticket_assignment_person` 头部判 `_is_assignment_pool_slot` 委托池服务——**输出结构与静态形态完全一致**，下游入库链路/replay_assignment_after_module_fill/分派通知零改动自动继承；循环导入规避：field_mapping 顶层只 import config_service 判形态，池服务内用 Bridge 延迟导入转发静态解析。
+- 前端：槽位 radio-group 增第三态"人员池"→ 多选 UserSelect（组件已支持 multiple 无需改）+ 低/高阈值与手上限 input-number + 非终态清单文本列（保存层解析回数组去重）+ 兜底人二选一子表单；mode 切换首次进 pool 补默认结构（low=3/high=10/cap=0）；回填/保存 normalizeAssignmentSlot 双形态分流；样式 .assignment-pool-* 追加 sync-automation.css。
+- 坑与设计取舍：①`_pick_by_tiers` 漏传 db 参数 NameError（单测抓住）；②池形态非终态清单默认空数组=选人时用 DAO 内置六态，扩展码（handle_one 等）须显式配置；③随机分层而非严格最少优先：阈值内随机分摊避免同负载者扎堆单人。
+- 验证：新增 `tests/test_ticket_assignment_pool.py` 19 用例（归一化 6/DAO 计数 3/算法 8/接线 2，含真实 ORM 计数口径与 wait_user 计入验证）全过；人员映射+回填+回写+契约回归 86 过；ruff 全过；web build:prod 过。
+- 用户说明：ticket-sync-automation.md 2.5 节"人员槽位双来源"扩为三来源（池算法四条细则）；history.md 已记。
+- 部署欠账：服务端重启 + Web 重建 dist；配置示例（POS 池）：规则条件 contains(module_name,'POS') + currentAssignee 槽位切"人员池"选成员配 3/10/3+兜底人。
+- 设计文档：wiki/features/ticket-assignment-rules.md 后续补池形态小节（本文档为主记录）。
+
+## [2026-12-09] FEAT | SN 空模块工单回填（snowPull.bitableModuleBackfill，多维表格 → 系统）
+
+- 背景与需求溯源：SN 直连单同步时部分单解析不出模块（阿里云 1813 条中 487 条空模块）；人工在飞书多维表格"系统模块"列修正后无法回流——bitablePull 的 skipNumberPrefixes 语义是**整条跳过**（`resolve_bitable_pull_conflict` 命中 INC/SCTASK 前缀直接 continue，防表格覆盖 SN 单），表格改 SN 单字段现有链路永远看不到。用户拍板：定时任务触发（30 分钟一轮）、首轮通知量接受（另配单次上限限流）、只补空不覆盖、解析不出不猜。
+- 实现（四层）：
+  1. 配置段：`snowPull.bitableModuleBackfill`（enabled 默认关/dryRun 默认开/appToken+tableId 留空回退 bitableCommon→feishuAuth/ticketNoField+moduleField 列名/maxTicketsPerRun 单次上限 0-500/replayAssignment 回填后补人）；default+normalize 照 bitableWriteback 先例挂进 snowPull 两处。
+  2. 回填子服务 `ticket_snow_bitable_module_backfill_service.py`：一次性分页扫表（pageSize 500 只取两列建映射，非逐单反查控制 API 用量）→ 查 `module_id IS NULL AND ticket_no IN` 候选（500/批拆分、ticket_id 升序保证截断语义稳定）→ `resolve_module_by_ticket_modle` 解析（resolved 为空只记 warning 跳过绝不猜）→ 定向 UPDATE 只写模块三字段+extra_data 留痕键 `snow_bitable_module_backfill`，**WHERE 附加 module_id IS NULL 乐观守卫**（rowcount≠1 计 conflict 跳过，并发/人工已补不覆盖）→ replayAssignment 开启时调 `replay_assignment_after_module_fill`（12-03 AI 补模块重放先例）只补空处理人；dual-mode 门面（无循环 asyncio.run/有循环借线程）照回写服务手法。
+  3. 定时任务：`backfill_service_now_module_from_bitable` 照 reconcile 模板（参数覆盖构建函数平铺/驼峰别名 + 统一 docstring 契约，契约测试 17 过）。
+  4. 前端三处补键（11-30 保存回弹教训显式键列表实锤核查）：useSyncConfig.js 默认值/回填/保存 payload 三段 + TabSourcePull.vue 配置弹窗新增「SN 模块回填」区段卡片（开关/演练/appToken/tableId/两列名/上限/补人七控件，禁用联动 enabled）。
+- 为什么直接写库不会被 SN 同步冲掉：SN 同步按快照哈希增量，extra_data 未变化整条跳过（12-03 实锤 AI 补模块不会被清），回填不碰快照哈希天然幂等安全。
+- 坑与设计取舍：①测试桩 ticket_id 与内存 SQLite 自增 id 错位 → UPDATE 守卫打不中真实行误报 conflict，改用真实 ORM 全链路用例（顺带覆盖查询→解析→回填整链）；②Ticket.create_time 是 DateTime 列测试传字符串触发 StatementError；③同步读封装方法名是 `query_bitable_records`（无 _sync 后缀，异步版才带 _async 后缀）；④config_service 13 处 E501 为 HEAD 存量（行号逐一核对新段外，12-04 wiki 已记录同数），不顺手修。
+- 验证：新增 `tests/test_ticket_snow_bitable_module_backfill.py` 17 用例（归一化/跳过口径/映射构建/真实 ORM 守卫/dryRun/不猜/上限/全链路留痕）全过；回归 SN 拉取+同步自动化+回写 63 过；job doc 契约 17 过；ruff 新文件全过；web build:prod 过。
+- 用户说明：ticket-sync-automation.md 新增 6.8 节；job_tasks.md 新增「ServiceNow 空模块工单回填」小节；history.md 已记。
+- 部署欠账：服务端重启 + Web 重建 dist + 任务管理登记任务（建议 30min）+ 配置页开启（先 dryRun 观察 unresolved 与解析准确率）。
+- 设计文档：wiki/features/ticket-bitable-module-backfill.md。
 
 ## [2026-12-07] FIX | 飞书详情链接改 history 形式（飞书链接识别 # 截断致自动登录后回首页）
 

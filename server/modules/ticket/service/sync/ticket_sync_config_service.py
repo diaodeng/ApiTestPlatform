@@ -527,6 +527,9 @@ class TicketSyncConfigService:
             "reconcile": cls.default_service_now_reconcile_config(),
             # 回写段：SN 同步变更反向回写飞书多维表格（查到更新/查不到新增），默认关
             "bitableWriteback": cls.default_service_now_bitable_writeback_config(),
+            # 模块回填段：定时任务从多维表格按工单号反查"系统模块"列，
+            # 回填 module_id 为空的 SN 直连单（只补空不覆盖，默认关）
+            "bitableModuleBackfill": cls.default_service_now_bitable_module_backfill_config(),
         }
 
     @classmethod
@@ -690,6 +693,60 @@ class TicketSyncConfigService:
                 "emailField": str(item.get("emailField") or "").strip(),
             })
         merged["fieldMappings"] = normalized_mappings
+        return merged
+
+    @classmethod
+    def default_service_now_bitable_module_backfill_config(cls) -> dict[str, Any]:
+        """
+        构建 ServiceNow 模块回填（snowPull.bitableModuleBackfill）默认配置。
+
+        场景：SN 直连单同步时无法从 SN 侧解析出模块（module_id 为空），人工在
+        飞书多维表格中修正了"系统模块"列；本配置驱动定时任务从表格按工单号反查
+        模块文本，回填到系统内 module_id 为空的工单。
+
+        覆盖口径（用户拍板）：只补空不覆盖——系统里已有模块（含 AI 分类补出的）的
+        工单一律不回填；表格"系统模块"列留空的行天然不参与（不会把系统值清成空）。
+
+        :return: 模块回填配置默认值（总开关默认关，dryRun 默认开，灰度口径与回写段一致）。
+        """
+        return {
+            # 总开关：默认关（上线灰度用）
+            "enabled": False,
+            # 演练模式：true 只统计匹配结果不写库，验证解析准确后再关
+            "dryRun": True,
+            # 数据源表 appToken/tableId；留空回退 bitableCommon（与回写段合并语义一致）
+            "appToken": "",
+            "tableId": "",
+            # 工单号反查列名（多维表格列标题，与 bitablePull.ticketNoField 同源）
+            "ticketNoField": "(IT)SNow工单号_TICKET_NO",
+            # 系统模块列名（多维表格列标题）
+            "moduleField": "系统模块",
+            # 单次任务最多回填工单数（防首轮回填通知量过大，0=不限制）
+            "maxTicketsPerRun": 100,
+            # 回填成功后是否重放工单→人员映射规则（只补空处理人，已有处理人不动）
+            "replayAssignment": True,
+        }
+
+    @classmethod
+    def normalize_service_now_bitable_module_backfill_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化 ServiceNow 模块回填配置（snowPull.bitableModuleBackfill）。
+
+        :param value: 原始配置（可能为空或结构不完整）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        merged = {**cls.default_service_now_bitable_module_backfill_config(), **source}
+        merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
+        merged["dryRun"] = SyncUtil.to_bool(merged.get("dryRun"), True)
+        merged["appToken"] = str(merged.get("appToken") or "").strip()
+        merged["tableId"] = str(merged.get("tableId") or "").strip()
+        merged["ticketNoField"] = str(merged.get("ticketNoField") or "").strip() or "(IT)SNow工单号_TICKET_NO"
+        merged["moduleField"] = str(merged.get("moduleField") or "").strip() or "系统模块"
+        # 单次上限夹取：0（不限制）或 1~500
+        max_per_run = SyncUtil.safe_int(merged.get("maxTicketsPerRun"))
+        merged["maxTicketsPerRun"] = 0 if max_per_run <= 0 else min(max(max_per_run, 1), 500)
+        merged["replayAssignment"] = SyncUtil.to_bool(merged.get("replayAssignment"), True)
         return merged
 
     # --- migrated from TicketSyncService._default_group_push_config ---
@@ -1824,6 +1881,10 @@ class TicketSyncConfigService:
         config["bitableWriteback"] = cls.normalize_service_now_bitable_writeback_config(
             config.get("bitableWriteback")
         )
+        # 模块回填段归一化（定时任务从多维表格回填空模块 SN 单，只补空不覆盖，默认关）
+        config["bitableModuleBackfill"] = cls.normalize_service_now_bitable_module_backfill_config(
+            config.get("bitableModuleBackfill")
+        )
         config.pop("automation", None)
         return config
 
@@ -1866,6 +1927,63 @@ class TicketSyncConfigService:
             "email": str(source.get("email") or "").strip(),
         }
 
+    # 人员槽位池形态的选人策略枚举（least_pending=按待处理工单数分层随机，含兜底人/cap 口径）
+    ASSIGNMENT_POOL_STRATEGIES = ("least_pending",)
+
+    @classmethod
+    def _normalize_assignment_person_pool(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化人员槽位的池形态（{"mode": "pool", "members": [...], "strategy", ...}）。
+
+        池形态用于负载均衡分配：命中规则时按成员当前待处理（非终态）工单数动态选人。
+        选人算法（用户拍板 2026-12-09）：
+        1. 统计池内每人非终态工单数（wait_user 计入负载，清单可配）；
+        2. 配了 cap（>0）时先剔除已达上限者；
+        3. 分层随机：优先 count<lowThreshold → 次选 count<highThreshold → 兜底全剩余者随机；
+        4. 剩余为空（cap 剔除光）走 fallback 兜底人；未配兜底则全池随机。
+
+        :param value: 原始池配置。
+        :return: 归一化后的池配置（members 为空时仍返回结构，选人时自然回退静态槽位语义）。
+        """
+        source = value if isinstance(value, dict) else {}
+        members: list[int] = []
+        raw_members = source.get("members") if isinstance(source.get("members"), list) else []
+        for item in raw_members:
+            # 成员支持 {"userId": x} 或纯数字两种写法；去重保序（负载统计与展示口径一致）
+            user_id = SyncUtil.safe_int(item.get("userId") if isinstance(item, dict) else item) or 0
+            if user_id > 0 and user_id not in members:
+                members.append(user_id)
+        strategy = str(source.get("strategy") or "least_pending").strip().lower()
+        low = SyncUtil.safe_int(source.get("lowThreshold"))
+        high = SyncUtil.safe_int(source.get("highThreshold"))
+        cap = SyncUtil.safe_int(source.get("cap"))
+        statuses = source.get("nonTerminalStatuses") if isinstance(source.get("nonTerminalStatuses"), list) else []
+        normalized_statuses = [str(item or "").strip() for item in statuses if str(item or "").strip()]
+        return {
+            "mode": "pool",
+            "members": members,
+            "strategy": strategy if strategy in cls.ASSIGNMENT_POOL_STRATEGIES else "least_pending",
+            # 分层阈值：负数/缺省归 0（0 表示该层不启用，直接看下一层）
+            "lowThreshold": max(low or 0, 0),
+            "highThreshold": max(high or 0, 0),
+            # 单人待处理上限：0=不启用 cap；>0 时达上限者退出选人、剩余空走兜底人
+            "cap": max(cap or 0, 0),
+            # 非终态清单（计负载口径）：空则用选人时的内置默认（枚举六工作态）
+            "nonTerminalStatuses": normalized_statuses,
+            # 兜底人（cap 剔除光时给谁）：静态槽位结构 {"userId","email"}
+            "fallback": cls._normalize_assignment_person_slot(source.get("fallback")),
+        }
+
+    @classmethod
+    def _is_assignment_pool_slot(cls, value: Any) -> bool:
+        """
+        判断槽位配置是否为池形态（{"mode": "pool", ...}）。
+
+        :param value: 原始槽位配置。
+        :return: 是否池形态。
+        """
+        return isinstance(value, dict) and str(value.get("mode") or "").strip().lower() == "pool"
+
     @classmethod
     def normalize_ticket_assignments_config(cls, value: Any, *, strict: bool = False) -> dict[str, Any]:
         """
@@ -1901,10 +2019,21 @@ class TicketSyncConfigService:
                 "status": str(row.get("status") or "").strip(),
             }
             for role_key in ("currentAssignee", "firstLine", "internalOwner"):
-                normalized_rule[role_key] = cls._normalize_assignment_person_slot(row.get(role_key))
+                raw_slot = row.get(role_key)
+                # 槽位双形态：{"mode":"pool",...} 池（负载均衡）或 {"userId","email"} 静态单人选人
+                if cls._is_assignment_pool_slot(raw_slot):
+                    normalized_rule[role_key] = cls._normalize_assignment_person_pool(raw_slot)
+                else:
+                    normalized_rule[role_key] = cls._normalize_assignment_person_slot(raw_slot)
             # 至少配置一个人员槽位或状态槽位才保留规则，避免空规则白白消耗条件求值
+            def _slot_has_value(slot: dict[str, Any]) -> bool:
+                """槽位是否配置了有效值（池形态看成员数，静态形态看 userId/email）。"""
+                if slot.get("mode") == "pool":
+                    return bool(slot.get("members"))
+                return bool(slot.get("userId") or slot.get("email"))
+
             if normalized_rule["status"] or any(
-                normalized_rule[role]["userId"] or normalized_rule[role]["email"]
+                _slot_has_value(normalized_rule[role])
                 for role in ("currentAssignee", "firstLine", "internalOwner")
             ):
                 rules.append(normalized_rule)

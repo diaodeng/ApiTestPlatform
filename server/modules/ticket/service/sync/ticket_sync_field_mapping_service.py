@@ -19,6 +19,7 @@ from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullProjectVendorMap, TicketLogPullStoreConfig
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.enums.ticket_enums import TicketStatus
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
 from utils.log_util import logger
 
@@ -1209,14 +1210,26 @@ class TicketSyncFieldMappingService:
         """
         解析单个人员槽位：userId 优先（系统人员库），否则邮箱（先反查人员库，未命中按外部邮箱人）。
 
+        槽位双形态（2026-12-09 负载均衡改造）：{"mode":"pool",...} 池形态走人员池
+        负载均衡选人（统计在手非终态工单数分层随机，cap/兜底人口径见池服务）；
+        {"userId","email"} 静态形态走原有单人选人。两种形态输出结构一致，
+        下游（入库链路/replay/分派通知）零改动。
+
         :param db: 数据库会话。
-        :param person: 人员槽位配置 {"userId": 数字, "email": 文本}。
+        :param person: 人员槽位配置（池形态或 {"userId": 数字, "email": 文本}）。
         :return: {"userId", "name", "email", "source"}；槽位为空返回 None。
         """
         from module_admin.entity.do.user_do import SysUser
 
         if not isinstance(person, dict):
             return None
+        # 池形态：委托人员池负载均衡服务选人
+        if TicketSyncConfigService._is_assignment_pool_slot(person):
+            from modules.ticket.service.sync.ticket_assignment_pool_service import (
+                TicketAssignmentPoolService,
+            )
+
+            return TicketAssignmentPoolService.pick_from_pool(db, pool=person)
         user_id = SyncUtil.safe_int(person.get("userId")) or 0
         email = str(person.get("email") or "").strip()
         if user_id > 0:

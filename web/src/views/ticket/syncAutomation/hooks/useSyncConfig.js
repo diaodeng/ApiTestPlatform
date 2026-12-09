@@ -338,6 +338,17 @@ export function useSyncConfig(proxy) {
         createWhenMissing: true,
         fieldMappings: [],
       },
+      // 模块回填段：定时任务从多维表格反查"系统模块"列回填空模块 SN 单，只补空不覆盖（与后端 default_service_now_bitable_module_backfill_config 同构）
+      bitableModuleBackfill: {
+        enabled: false,
+        dryRun: true,
+        appToken: '',
+        tableId: '',
+        ticketNoField: '(IT)SNow工单号_TICKET_NO',
+        moduleField: '系统模块',
+        maxTicketsPerRun: 100,
+        replayAssignment: true,
+      },
       tables: [
           { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
           { table: 'sc_task', enabled: false, queryOverride: '', fieldMappings: [], requiredFields: [] },
@@ -914,6 +925,17 @@ export function useSyncConfig(proxy) {
             })
           : [],
       },
+      // 模块回填段回填：与后端 normalize_service_now_bitable_module_backfill_config 同构
+      bitableModuleBackfill: {
+        enabled: Boolean(snowPull.bitableModuleBackfill?.enabled),
+        dryRun: snowPull.bitableModuleBackfill?.dryRun !== false,
+        appToken: String(snowPull.bitableModuleBackfill?.appToken || ''),
+        tableId: String(snowPull.bitableModuleBackfill?.tableId || ''),
+        ticketNoField: String(snowPull.bitableModuleBackfill?.ticketNoField || '(IT)SNow工单号_TICKET_NO'),
+        moduleField: String(snowPull.bitableModuleBackfill?.moduleField || '系统模块'),
+        maxTicketsPerRun: Number(snowPull.bitableModuleBackfill?.maxTicketsPerRun ?? 100),
+        replayAssignment: snowPull.bitableModuleBackfill?.replayAssignment !== false,
+      },
       tables: defaultSnowTables.map((defaultRow) => {
         const row = snowTablesByTable[defaultRow.table] || {}
         return {
@@ -934,9 +956,30 @@ export function useSyncConfig(proxy) {
       }),
     }
 
-    // 工单→人员映射回填：三角色槽位补 UI 辅助字段 mode（有 userId 用人员库，否则邮箱模式）。
+    // 工单→人员映射回填：三角色槽位补 UI 辅助字段 mode（pool=人员池，有 userId 用人员库，否则邮箱模式）。
     const ticketAssignments = payload.ticketAssignments || {}
     const normalizeAssignmentSlot = (slot) => {
+      // 池形态：展开 members + 阈值/cap/兜底人，另加非终态清单便捷文本列（保存层解析回数组）
+      if (slot?.mode === 'pool') {
+        const fallbackSlot = slot.fallback && typeof slot.fallback === 'object' ? slot.fallback : {}
+        const fallbackUserId = Number(fallbackSlot.userId) || 0
+        return {
+          mode: 'pool',
+          poolMembers: Array.isArray(slot.members) ? slot.members.map((id) => Number(id) || 0).filter(Boolean) : [],
+          lowThreshold: Number(slot.lowThreshold) || 0,
+          highThreshold: Number(slot.highThreshold) || 0,
+          cap: Number(slot.cap) || 0,
+          nonTerminalStatuses: Array.isArray(slot.nonTerminalStatuses) ? slot.nonTerminalStatuses.map((item) => String(item || '').trim()).filter(Boolean) : [],
+          nonTerminalStatusesText: Array.isArray(slot.nonTerminalStatuses)
+            ? slot.nonTerminalStatuses.map((item) => String(item || '').trim()).filter(Boolean).join(',')
+            : '',
+          fallback: {
+            mode: fallbackUserId ? 'user' : 'email',
+            userId: fallbackUserId || undefined,
+            email: String(fallbackSlot.email || '').trim(),
+          },
+        }
+      }
       const userId = Number(slot?.userId) || 0
       const email = String(slot?.email || '').trim()
       return { mode: userId ? 'user' : 'email', userId: userId || undefined, email }
@@ -1788,12 +1831,46 @@ export function useSyncConfig(proxy) {
                 .filter((item) => item.bitableField && item.ticketField)
             : [],
         },
+        // 模块回填段归一化：数值夹取与后端 normalize_service_now_bitable_module_backfill_config 同口径
+        bitableModuleBackfill: {
+          enabled: Boolean(payload.snowPull?.bitableModuleBackfill?.enabled),
+          dryRun: payload.snowPull?.bitableModuleBackfill?.dryRun !== false,
+          appToken: String(payload.snowPull?.bitableModuleBackfill?.appToken || '').trim(),
+          tableId: String(payload.snowPull?.bitableModuleBackfill?.tableId || '').trim(),
+          ticketNoField: String(payload.snowPull?.bitableModuleBackfill?.ticketNoField || '').trim(),
+          moduleField: String(payload.snowPull?.bitableModuleBackfill?.moduleField || '').trim(),
+          maxTicketsPerRun: Math.min(Math.max(Number(payload.snowPull?.bitableModuleBackfill?.maxTicketsPerRun ?? 100) || 0, 0), 500),
+          replayAssignment: payload.snowPull?.bitableModuleBackfill?.replayAssignment !== false,
+        },
       }
-      // 工单→人员映射归一化：剥离 UI 辅助字段 mode，槽位仅保留 {userId, email}（与后端归一化同口径）。
-      const normalizeAssignmentSlotPayload = (slot) => ({
-        userId: Number(slot?.userId) || 0,
-        email: String(slot?.email || '').trim(),
-      })
+      // 工单→人员映射归一化：池形态提交 {mode:pool,...} 完整结构（文本列解析回数组），
+      // 静态形态剥离 UI 辅助字段 mode 仅保留 {userId, email}（与后端归一化同口径）。
+      const normalizeAssignmentSlotPayload = (slot) => {
+        if (slot?.mode === 'pool') {
+          const fallbackUserId = Number(slot.fallback?.userId) || 0
+          return {
+            mode: 'pool',
+            members: Array.isArray(slot.poolMembers) ? slot.poolMembers.map((id) => Number(id) || 0).filter(Boolean) : [],
+            lowThreshold: Math.max(Number(slot.lowThreshold) || 0, 0),
+            highThreshold: Math.max(Number(slot.highThreshold) || 0, 0),
+            cap: Math.max(Number(slot.cap) || 0, 0),
+            // 非终态清单以文本列为准（逗号分隔，支持扩展状态码），去重保序
+            nonTerminalStatuses: Array.from(
+              new Set(
+                String(slot.nonTerminalStatusesText || '')
+                  .split(',')
+                  .map((item) => item.trim())
+                  .filter(Boolean),
+              ),
+            ),
+            fallback: { userId: fallbackUserId, email: String(slot.fallback?.email || '').trim() },
+          }
+        }
+        return {
+          userId: Number(slot?.userId) || 0,
+          email: String(slot?.email || '').trim(),
+        }
+      }
       payload.ticketAssignments = {
         enabled: Boolean(payload.ticketAssignments?.enabled),
         notifyOnAssign: Boolean(payload.ticketAssignments?.notifyOnAssign),
@@ -2322,11 +2399,20 @@ export function useSyncConfig(proxy) {
   }
 
   function handleAssignmentPersonModeChange(slot) {
-    // 模式切换时清空另一来源的值，避免 userId 与邮箱同时提交（保存层只按 userId>0 优先取值）
+    // 模式切换时清空另一来源的值：user/email 互斥清空；pool 保留池配置独立编辑（保存层按形态分流提交）
     if (slot.mode === 'user') {
       slot.email = ''
-    } else {
+    } else if (slot.mode === 'email') {
       slot.userId = undefined
+    }
+    // 池形态首次切换进入时补默认结构（回填层已带完整字段时不动）
+    if (slot.mode === 'pool') {
+      if (!Array.isArray(slot.poolMembers)) slot.poolMembers = []
+      if (slot.lowThreshold === undefined) slot.lowThreshold = 3
+      if (slot.highThreshold === undefined) slot.highThreshold = 10
+      if (slot.cap === undefined) slot.cap = 0
+      if (slot.nonTerminalStatusesText === undefined) slot.nonTerminalStatusesText = ''
+      if (!slot.fallback || typeof slot.fallback !== 'object') slot.fallback = { mode: 'user', userId: undefined, email: '' }
     }
   }
 

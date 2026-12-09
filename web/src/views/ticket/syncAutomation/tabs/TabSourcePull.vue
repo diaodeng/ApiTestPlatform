@@ -1354,6 +1354,103 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
+                  <el-divider content-position="left">SN 模块回填（多维表格 → 系统）</el-divider>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用回填">
+                    <el-switch
+                      v-model="form.snowPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      定时任务从多维表格按工单号反查"系统模块"列，回填系统内模块为空的 SN 直连单；
+                      只补空不覆盖（已有模块的单不动），启用后需在任务管理登记定时任务
+                      backfill_service_now_module_from_bitable（建议 30 分钟一轮）
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="演练模式">
+                    <el-switch
+                      v-model="form.snowPull.bitableModuleBackfill.dryRun"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开启时只统计"将回填哪些单、解析结果是什么"不写库，验证解析准确后再关
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="数据源 appToken">
+                    <el-input
+                      v-model="form.snowPull.bitableModuleBackfill.appToken"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      placeholder="留空回退多维表格公共配置"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="数据源 tableId">
+                    <el-input
+                      v-model="form.snowPull.bitableModuleBackfill.tableId"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      placeholder="留空回退多维表格公共配置"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="工单号反查列">
+                    <el-input
+                      v-model="form.snowPull.bitableModuleBackfill.ticketNoField"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      placeholder="(IT)SNow工单号_TICKET_NO"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="系统模块列">
+                    <el-input
+                      v-model="form.snowPull.bitableModuleBackfill.moduleField"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      placeholder="系统模块"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="单次回填上限">
+                    <el-input-number
+                      v-model="form.snowPull.bitableModuleBackfill.maxTicketsPerRun"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      :min="0"
+                      :max="500"
+                      :step="10"
+                      style="width: 100%"
+                    />
+                    <div class="switch-inline-desc__text">
+                      每轮任务最多回填的工单数，0=不限制；存量首轮回填量大时用限流控制分派通知噪音
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回填后补人">
+                    <el-switch
+                      v-model="form.snowPull.bitableModuleBackfill.replayAssignment"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      回填成功后重放工单→人员映射规则：只给当前处理人为空的纯邮箱兜底单补人，已有处理人不动
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
                   <el-form-item
                     v-for="(snowTable, snowTableIndex) in form.snowPull.tables"
                     :key="`snow-table-${snowTable.table}`"

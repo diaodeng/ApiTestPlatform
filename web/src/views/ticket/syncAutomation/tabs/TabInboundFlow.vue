@@ -421,6 +421,7 @@
                             >
                               <el-radio-button value="user">人员库</el-radio-button>
                               <el-radio-button value="email">邮箱</el-radio-button>
+                              <el-radio-button value="pool">人员池</el-radio-button>
                             </el-radio-group>
                             <UserSelect
                               v-if="scope.row[role.key].mode === 'user'"
@@ -429,11 +430,84 @@
                               placeholder="选择系统用户"
                             />
                             <el-input
-                              v-else
+                              v-else-if="scope.row[role.key].mode === 'email'"
                               v-model="scope.row[role.key].email"
                               placeholder="人员邮箱（飞书圈人按邮箱匹配）"
                               style="margin-top: 4px"
                             />
+                            <!-- 人员池（负载均衡）：多选成员 + 阈值/cap/兜底人紧凑配置 -->
+                            <div v-else class="assignment-pool-slot">
+                              <UserSelect
+                                v-model="scope.row[role.key].poolMembers"
+                                multiple
+                                style="width: 100%; margin-top: 4px"
+                                placeholder="选择池成员（系统用户，多选）"
+                              />
+                              <div class="assignment-pool-row">
+                                <el-input-number
+                                  v-model="scope.row[role.key].lowThreshold"
+                                  :min="0"
+                                  :max="999"
+                                  size="small"
+                                  controls-position="right"
+                                  style="width: 90px"
+                                />
+                                <span class="assignment-pool-label">低阈值</span>
+                                <el-input-number
+                                  v-model="scope.row[role.key].highThreshold"
+                                  :min="0"
+                                  :max="999"
+                                  size="small"
+                                  controls-position="right"
+                                  style="width: 90px"
+                                />
+                                <span class="assignment-pool-label">高阈值</span>
+                                <el-input-number
+                                  v-model="scope.row[role.key].cap"
+                                  :min="0"
+                                  :max="999"
+                                  size="small"
+                                  controls-position="right"
+                                  style="width: 90px"
+                                />
+                                <span class="assignment-pool-label">手上限</span>
+                              </div>
+                              <div class="assignment-pool-row">
+                                <el-input
+                                  v-model="scope.row[role.key].nonTerminalStatusesText"
+                                  size="small"
+                                  placeholder="非终态清单，逗号分隔（留空=pending,processing,wait_user,wait_dev,wait_release,wait_verify）"
+                                />
+                              </div>
+                              <div class="assignment-pool-row">
+                                <span class="assignment-pool-label">兜底人：</span>
+                                <el-radio-group
+                                  v-model="scope.row[role.key].fallback.mode"
+                                  size="small"
+                                >
+                                  <el-radio-button value="user">人员库</el-radio-button>
+                                  <el-radio-button value="email">邮箱</el-radio-button>
+                                </el-radio-group>
+                                <UserSelect
+                                  v-if="scope.row[role.key].fallback.mode === 'user'"
+                                  v-model="scope.row[role.key].fallback.userId"
+                                  size="small"
+                                  style="width: 140px"
+                                  placeholder="兜底人"
+                                />
+                                <el-input
+                                  v-else
+                                  v-model="scope.row[role.key].fallback.email"
+                                  size="small"
+                                  style="width: 170px"
+                                  placeholder="兜底人邮箱"
+                                />
+                              </div>
+                              <div class="assignment-pool-hint">
+                                按池成员当前待处理工单数分层随机：优先低于低阈值→次选低于高阈值→再随机；
+                                手上限&gt;0 时达上限者退出选人、全员达上限走兜底人（0=不限）
+                              </div>
+                            </div>
                           </div>
                         </template>
                       </el-table-column>
