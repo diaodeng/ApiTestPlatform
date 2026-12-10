@@ -207,8 +207,15 @@ class TicketSgPullService:
             if current_user is None
             else cls.normalize_current_user_payload(current_user.model_dump())
         )
-        required_fields = TicketSyncConfigService.derive_required_fields_from_external_field_model(
-            config.get("externalFieldModel")
+        # 必填字段优先级：模型"SG必填"开关（sgRequired）派生 > 模型"默认必填"（required）派生；
+        # 未配置任何 SG 必填开关时回落默认必填链（行为与 SN 拉取的 snowRequired 派生同构）。
+        required_fields = (
+            TicketSyncConfigService.derive_sg_required_fields_from_external_field_model(
+                config.get("externalFieldModel")
+            )
+            or TicketSyncConfigService.derive_required_fields_from_external_field_model(
+                config.get("externalFieldModel")
+            )
         )
 
         # 1. 会话建立 + 增量窗口工单清单抓取（掉登录自动重登重试一次）

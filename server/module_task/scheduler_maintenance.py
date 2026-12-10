@@ -862,6 +862,77 @@ def backfill_service_now_module_from_bitable(
     return result
 
 
+@register_job("module_task.scheduler_maintenance.backfill_sg_module_from_bitable")
+def backfill_sg_module_from_bitable(
+    *args,
+    **kwargs,
+):
+    """
+    SG 空模块工单回填定时任务（多维表格 → 系统）。
+
+    从飞书多维表格按工单号反查"系统模块"列，把模块文本解析成内部模块后，
+    回填到系统内 module_id 为空的 SG 提取单（source_system=sg_pull）。
+    复用 SN 模块回填模式：只补空不覆盖（已有模块的单不动），表格模块列留空的行
+    天然不参与，解析不出内部模块的只记日志跳过，绝不写猜测值。
+    与 SN 模块回填任务独立调度，建议每 30 分钟 1 轮。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | enabled | 布尔 | 否 | 配置中心 | 是否启用本任务链路 |
+    | dryRun | 布尔 | 否 | true | 演练模式：只统计匹配结果不写库 |
+    | appToken | 字符串 | 否 | 配置中心 | 数据源表 appToken 覆盖（留空回退 bitableCommon） |
+    | tableId | 字符串 | 否 | 配置中心 | 数据源表 tableId 覆盖（留空回退 bitableCommon） |
+    | ticketNoField | 字符串 | 否 | 配置中心 | 工单号反查列名覆盖（SG 表的工单号列名） |
+    | moduleField | 字符串 | 否 | 系统模块 | 系统模块列名覆盖 |
+    | maxTicketsPerRun | 数字 | 否 | 100 | 单次任务最多回填工单数（0=不限制，1-500） |
+    | replayAssignment | 布尔 | 否 | true | 回填成功后是否重放工单→人员映射规则（只补空处理人） |
+
+    平铺写法支持驼峰与下划线（如 dryRun / dry_run）。
+
+    **参数示例：**
+
+    ```json
+    {"enabled": true, "dryRun": true, "maxTicketsPerRun": 100}
+    ```
+
+    **注意事项：**
+    - 全局配置已在「工单同步配置」的 SG 工单拉取（sgPull）卡片"模块回填"段维护时，
+      任务参数建议留空；任务参数仅做临时覆盖（如灰度期手动 dryRun）。
+    - 上线先保持 dryRun=true 观察"将回填什么"日志，确认解析准确（unresolved=0 或可解释）
+      后再关闭演练。
+    - 需要飞书应用对该表有读权限（与 SG 回写同源凭证即可）。
+    - 回填成功且 replayAssignment 开启时，会重放工单→人员映射规则（只补"当前处理人
+      id 为空"的纯邮箱兜底角色，已有处理人不动），可能触发分派飞书通知。
+    - 回填结果（scannedRows/moduleRows/matchedTickets/backfilled/unresolved）见任务日志。
+
+    详细文档：web/public/docs/job_tasks.md 的「SG 空模块工单回填」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.backfill_sg_module_from_bitable开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    # 参数提取复用 SN 模块回填的通用构建器（回填段键名两场景完全同构）
+    override = _build_service_now_module_backfill_override(kwargs)
+    with SessionLocal() as db:
+        result = TicketSnowBitableModuleBackfillService.run_module_backfill(db, override=override, scene="sg_pull")
+    logger.info(
+        f"SG 模块回填任务执行完成 | scanned={result.get('scannedRows')} "
+        f"moduleRows={result.get('moduleRows')} matched={result.get('matchedTickets')} "
+        f"backfilled={result.get('backfilled')} unresolved={result.get('unresolved')} "
+        f"dryRun={result.get('dryRun')} reason={result.get('reason')} "
+        f"override_keys={list(override.keys())}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.backfill_sg_module_from_bitable执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result
+
+
 @register_job("module_task.scheduler_maintenance.pull_feishu_bitable_record_comments")
 async def pull_feishu_bitable_record_comments(
     *args,

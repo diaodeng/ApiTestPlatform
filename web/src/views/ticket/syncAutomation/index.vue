@@ -1268,6 +1268,23 @@
     'location',
     'u_rich_description',
   ];
+  // SG（OTRS/Znuny）字段映射下拉候选：sourceField 与后端 TicketSgPullService 抓取结果键一致
+  // （Ticket Information 页面 label 原文 + 少量 Customer Information 合成键），支持手动输入扩展。
+  const sgFieldOptions = [
+    'Ticket No',
+    'Title',
+    'Email Content',
+    'Created',
+    'Queue',
+    'Site',
+    'State',
+    'Service',
+    'Priority',
+    'Customer Email',
+    'Customer Name',
+    'Customer City',
+    'Customer Country',
+  ];
   // 场景含义：外部推送=第三方系统直推；远端拉取=内网定时拉取公网工单；多维表格拉取=飞书多维表格定时拉取；
   // ServiceNow拉取=ServiceNow 实例定时拉取；手动创建=页面手工新增工单。
   const sceneMatrixScenes = ['外部推送', '远端拉取', '多维表格拉取', 'ServiceNow拉取', 'SG拉取', '手动创建'];
@@ -1493,6 +1510,14 @@
   const snowModuleBackfillFieldOptions = ref([]);
   const snowModuleBackfillFieldsLoading = ref(false);
   const snowModuleBackfillFieldsLoaded = ref(false);
+  // SG 回写目标表字段下拉选项：[{name,type,valueTypeSuggestion}]（按 sgPull 回写段配置实时预览）
+  const sgWritebackFieldOptions = ref([]);
+  const sgWritebackFieldsLoading = ref(false);
+  const sgWritebackFieldsLoaded = ref(false);
+  // SG 模块回填数据源表字段选项：[{name,type,valueTypeSuggestion}]（按 sgPull 回填段配置实时预览）
+  const sgModuleBackfillFieldOptions = ref([]);
+  const sgModuleBackfillFieldsLoading = ref(false);
+  const sgModuleBackfillFieldsLoaded = ref(false);
   const groupSendForm = reactive({
     ticketNo: '',
     forcePush: false,
@@ -1937,8 +1962,9 @@
    * 构建目标表字段预览请求载荷（sectionKey 区分回写段/模块回填段；空值由后端回退库内配置）。
    *
    * @param {string} sectionKey 业务段：bitableWriteback（默认）或 bitableModuleBackfill。
+   * @param {string} pullSection 拉取主段：snowPull（默认，读 snowPull.<sectionKey>）或 sgPull（读 sgPull.<sectionKey>）。
    */
-  function buildSnowWritebackPreviewPayload(sectionKey = 'bitableWriteback') {
+  function buildSnowWritebackPreviewPayload(sectionKey = 'bitableWriteback', pullSection = 'snowPull') {
     const payload = {
       bitableCommon: {
         appId: String(form.bitableCommon?.appId || '').trim(),
@@ -1951,16 +1977,20 @@
         appSecret: String(form.feishuAuth?.appSecret || '').trim(),
       },
     };
+    // SG 主段取 sgPull 下的业务段；SN 主段取 snowPull 下的业务段
+    const sectionSource = pullSection === 'sgPull' ? form.sgPull : form.snowPull;
     if (sectionKey === 'bitableModuleBackfill') {
       payload.sectionKey = sectionKey;
+      payload.pullSection = pullSection;
       payload.bitableModuleBackfill = {
-        appToken: String(form.snowPull?.bitableModuleBackfill?.appToken || '').trim(),
-        tableId: String(form.snowPull?.bitableModuleBackfill?.tableId || '').trim(),
+        appToken: String(sectionSource?.bitableModuleBackfill?.appToken || '').trim(),
+        tableId: String(sectionSource?.bitableModuleBackfill?.tableId || '').trim(),
       };
     } else {
+      payload.pullSection = pullSection;
       payload.bitableWriteback = {
-        appToken: String(form.snowPull?.bitableWriteback?.appToken || '').trim(),
-        tableId: String(form.snowPull?.bitableWriteback?.tableId || '').trim(),
+        appToken: String(sectionSource?.bitableWriteback?.appToken || '').trim(),
+        tableId: String(sectionSource?.bitableWriteback?.tableId || '').trim(),
       };
     }
     return payload;
@@ -2094,6 +2124,90 @@
       })
       .finally(() => {
         snowModuleBackfillFieldsLoading.value = false;
+      });
+  }
+
+  /**
+   * 读取 SG 回写目标表字段（sgPull.bitableWriteback 段；「读取表格字段」按钮 + 下拉展开自动加载共用）。
+   */
+  function handlePreviewSgWritebackFields() {
+    sgWritebackFieldsLoading.value = true;
+    previewTicketSyncSnowWritebackFields(buildSnowWritebackPreviewPayload('bitableWriteback', 'sgPull'))
+      .then((response) => {
+        const fields = Array.isArray(response.data?.fields) ? response.data.fields : [];
+        sgWritebackFieldOptions.value = fields;
+        sgWritebackFieldsLoaded.value = true;
+        proxy.$modal.msgSuccess(
+          fields.length
+            ? `已读取 ${fields.length} 个字段`
+            : '未读取到字段，请检查目标表配置或表格是否有字段'
+        );
+      })
+      .catch((error) => {
+        sgWritebackFieldOptions.value = [];
+        sgWritebackFieldsLoaded.value = false;
+        proxy.$modal.msgError(error?.message || '读取回写目标表字段失败');
+      })
+      .finally(() => {
+        sgWritebackFieldsLoading.value = false;
+      });
+  }
+
+  /**
+   * SG 回写字段映射「表格列名」下拉展开时自动加载目标表字段（首次展开拉一次，之后缓存）。
+   */
+  function handleSgWritebackFieldSelectVisibleChange(visible) {
+    if (!visible) {
+      return;
+    }
+    if (sgWritebackFieldsLoading.value || sgWritebackFieldsLoaded.value) {
+      return;
+    }
+    handlePreviewSgWritebackFields();
+  }
+
+  /**
+   * SG 回写映射行表格列名变更：按飞书字段类型建议写入类型，仅写空值不覆盖用户已选。
+   */
+  function handleSgWritebackBitableFieldChange(row, fieldName) {
+    const meta = sgWritebackFieldOptions.value.find((item) => item.name === fieldName);
+    if (!meta?.valueTypeSuggestion) {
+      return;
+    }
+    if (!row.valueType) {
+      row.valueType = meta.valueTypeSuggestion;
+    }
+  }
+
+  /**
+   * 读取 SG 模块回填数据源表字段（sgPull.bitableModuleBackfill 段；下拉展开自动加载；首次拉一次，之后缓存）。
+   */
+  function handleSgModuleBackfillFieldSelectVisibleChange(visible) {
+    if (!visible) {
+      return;
+    }
+    if (sgModuleBackfillFieldsLoading.value || sgModuleBackfillFieldsLoaded.value) {
+      return;
+    }
+    sgModuleBackfillFieldsLoading.value = true;
+    previewTicketSyncSnowWritebackFields(buildSnowWritebackPreviewPayload('bitableModuleBackfill', 'sgPull'))
+      .then((response) => {
+        const fields = Array.isArray(response.data?.fields) ? response.data.fields : [];
+        sgModuleBackfillFieldOptions.value = fields;
+        sgModuleBackfillFieldsLoaded.value = true;
+        proxy.$modal.msgSuccess(
+          fields.length
+            ? `已读取 ${fields.length} 个字段`
+            : '未读取到字段，请检查数据源表配置或表格是否有字段'
+        );
+      })
+      .catch((error) => {
+        sgModuleBackfillFieldOptions.value = [];
+        sgModuleBackfillFieldsLoaded.value = false;
+        proxy.$modal.msgError(error?.message || '读取数据源表字段失败');
+      })
+      .finally(() => {
+        sgModuleBackfillFieldsLoading.value = false;
       });
   }
 
@@ -2597,6 +2711,11 @@
     snowWritebackTicketFieldsLoading,
     snowModuleBackfillFieldOptions,
     snowModuleBackfillFieldsLoading,
+    sgWritebackFieldOptions,
+    sgWritebackFieldsLoading,
+    sgModuleBackfillFieldOptions,
+    sgModuleBackfillFieldsLoading,
+    sgFieldOptions,
     groupSendForm,
     manualAutomationForm,
     personQueryForm,
@@ -2631,6 +2750,10 @@
     handleSnowWritebackTicketFieldChange,
     handleSnowWritebackBitableFieldChange,
     handleSnowModuleBackfillFieldSelectVisibleChange,
+    handlePreviewSgWritebackFields,
+    handleSgWritebackFieldSelectVisibleChange,
+    handleSgWritebackBitableFieldChange,
+    handleSgModuleBackfillFieldSelectVisibleChange,
     parseAutoCategoryRegexRules,
     parseAutoCategoryTicketNos,
     buildAutoCategoryPayload,

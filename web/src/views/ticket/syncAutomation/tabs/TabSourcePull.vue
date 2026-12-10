@@ -2001,12 +2001,40 @@
                     <el-table :data="form.sgPull.fieldMappings" size="small" border>
                       <el-table-column label="OTRS 字段" width="220">
                         <template #default="{ row }">
-                          <el-input v-model="row.sourceField" placeholder="如 Queue / Site / State" />
+                          <el-select
+                            v-model="row.sourceField"
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="width: 100%"
+                            placeholder="选择 OTRS 字段或手动输入"
+                          >
+                            <el-option
+                              v-for="item in sgFieldOptions"
+                              :key="`sg-field-${item}`"
+                              :label="item"
+                              :value="item"
+                            />
+                          </el-select>
                         </template>
                       </el-table-column>
                       <el-table-column label="内部字段" width="220">
                         <template #default="{ row }">
-                          <el-input v-model="row.targetField" placeholder="如 ticketModle / ticketVender" />
+                          <el-select
+                            v-model="row.targetField"
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="width: 100%"
+                            placeholder="选择外部字段模型中的字段"
+                          >
+                            <el-option
+                              v-for="item in externalFieldModelOptions"
+                              :key="`sg-target-field-${item.value}`"
+                              :label="item.label"
+                              :value="item.value"
+                            />
+                          </el-select>
                         </template>
                       </el-table-column>
                       <el-table-column label="操作" width="80">
@@ -2087,40 +2115,263 @@
                 </el-col>
                 <el-col :span="24">
                   <el-form-item label="回写字段映射">
-                    <el-table :data="form.sgPull.bitableWriteback.fieldMappings" size="small" border>
-                      <el-table-column label="表格列名" width="200">
-                        <template #default="{ row }">
-                          <el-input v-model="row.bitableField" placeholder="目标表列名" />
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="内部字段" width="200">
-                        <template #default="{ row }">
-                          <el-input v-model="row.ticketField" placeholder="如 ticket_no / status" />
-                        </template>
-                      </el-table-column>
-                      <el-table-column label="写入类型" width="130">
-                        <template #default="{ row }">
-                          <el-select v-model="row.valueType" style="width: 100%">
-                            <el-option label="文本" value="text" />
-                            <el-option label="日期" value="date" />
-                            <el-option label="数字" value="number" />
+                    <div class="mb8">
+                      <el-button
+                        type="primary"
+                        plain
+                        size="small"
+                        :disabled="!form.sgPull.bitableWriteback.enabled"
+                        @click="addSgWritebackMapping"
+                      >
+                        添加映射
+                      </el-button>
+                      <el-button
+                        size="small"
+                        :disabled="!form.sgPull.bitableWriteback.enabled"
+                        :loading="sgWritebackFieldsLoading"
+                        @click="handlePreviewSgWritebackFields"
+                      >
+                        读取表格字段
+                      </el-button>
+                      <span
+                        v-if="sgWritebackFieldOptions.length"
+                        class="mapping-desc"
+                        style="margin-left: 12px"
+                      >
+                        已读取 {{ sgWritebackFieldOptions.length }} 个字段
+                      </span>
+                    </div>
+                    <el-table
+                      v-if="form.sgPull.bitableWriteback.fieldMappings.length"
+                      :data="form.sgPull.bitableWriteback.fieldMappings"
+                      border
+                      size="small"
+                      style="margin-top: 8px"
+                    >
+                      <el-table-column label="表格列名" min-width="180">
+                        <template #default="scope">
+                          <el-select
+                            v-model="scope.row.bitableField"
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="width: 100%"
+                            placeholder="选择表格字段或手动输入"
+                            :disabled="!form.sgPull.bitableWriteback.enabled"
+                            :loading="sgWritebackFieldsLoading"
+                            @visible-change="handleSgWritebackFieldSelectVisibleChange"
+                            @change="handleSgWritebackBitableFieldChange(scope.row, $event)"
+                          >
+                            <el-option
+                              v-for="item in sgWritebackFieldOptions"
+                              :key="`sg-writeback-field-${item.name}`"
+                              :label="item.name"
+                              :value="item.name"
+                            >
+                              <span>{{ item.name }}</span>
+                              <span v-if="item.valueTypeSuggestion !== 'text'" class="mapping-desc" style="margin-left: 8px; font-size: 12px">
+                                {{ item.type }}
+                              </span>
+                            </el-option>
                           </el-select>
                         </template>
                       </el-table-column>
-                      <el-table-column label="操作" width="80">
-                        <template #default="{ $index }">
-                          <el-button type="danger" link @click="form.sgPull.bitableWriteback.fieldMappings.splice($index, 1)">删除</el-button>
+                      <el-table-column label="内部字段" min-width="200">
+                        <template #default="scope">
+                          <el-select
+                            v-model="scope.row.ticketField"
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="width: 100%"
+                            placeholder="选择内部字段或手动输入"
+                            :disabled="!form.sgPull.bitableWriteback.enabled"
+                            :loading="snowWritebackTicketFieldsLoading"
+                            @visible-change="handleSnowWritebackTicketFieldSelectVisibleChange"
+                            @change="handleSnowWritebackTicketFieldChange(scope.row, $event)"
+                          >
+                            <el-option-group
+                              v-for="group in snowWritebackTicketFieldGroups"
+                              :key="`sg-writeback-ticket-group-${group.key}`"
+                              :label="group.label"
+                            >
+                              <el-option
+                                v-for="item in group.options"
+                                :key="`sg-writeback-ticket-field-${item.value}`"
+                                :label="item.label"
+                                :value="item.value"
+                              />
+                            </el-option-group>
+                          </el-select>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="写入类型" width="130">
+                        <template #default="scope">
+                          <el-select v-model="scope.row.valueType" style="width: 100%">
+                            <el-option label="文本" value="text" />
+                            <el-option label="单选" value="single_select" />
+                            <el-option label="人员(open_id)" value="user" />
+                            <el-option label="日期" value="date" />
+                          </el-select>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="选项映射/邮箱字段" min-width="220">
+                        <template #default="scope">
+                          <el-input
+                            v-if="scope.row.valueType === 'single_select'"
+                            v-model="scope.row.valueMapText"
+                            placeholder="内部值=选项文本，逗号分隔，如 processing=处理中,closed=已关闭"
+                          />
+                          <el-input
+                            v-else-if="scope.row.valueType === 'user'"
+                            v-model="scope.row.emailField"
+                            placeholder="open_id 解析用邮箱来源内部字段，如 current_assignee_email"
+                          />
+                          <span v-else class="mapping-desc">-</span>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="操作" width="80" align="center">
+                        <template #default="scope">
+                          <el-button
+                            link
+                            type="danger"
+                            size="small"
+                            @click="removeSgWritebackMapping(scope.$index)"
+                          >删除</el-button>
                         </template>
                       </el-table-column>
                     </el-table>
-                    <div class="mt8">
-                      <el-button
-                        type="primary"
-                        link
-                        icon="Plus"
-                        @click="form.sgPull.bitableWriteback.fieldMappings.push({ bitableField: '', ticketField: '', valueType: 'text' })"
-                        >新增映射</el-button
+                    <div v-else class="mapping-desc" style="margin-top: 8px">
+                      暂无映射行：开启回写后点击「添加映射」新增一行，或点「读取表格字段」按目标表列名快速选列
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-divider content-position="left">SG 模块回填（多维表格 → 系统）</el-divider>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用回填">
+                    <el-switch
+                      v-model="form.sgPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      定时任务从多维表格按工单号反查"系统模块"列，回填系统内模块为空的 SG 提取单；
+                      只补空不覆盖（已有模块的单不动），启用后需在任务管理登记定时任务
+                      backfill_sg_module_from_bitable（建议 30 分钟一轮）
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回填演练模式">
+                    <el-switch
+                      v-model="form.sgPull.bitableModuleBackfill.dryRun"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开启时只统计"将回填哪些单、解析结果是什么"不写库，验证解析准确后再关
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="数据源 appToken">
+                    <el-input
+                      v-model="form.sgPull.bitableModuleBackfill.appToken"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      placeholder="留空回退多维表格公共配置"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="数据源 tableId">
+                    <el-input
+                      v-model="form.sgPull.bitableModuleBackfill.tableId"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      placeholder="留空回退多维表格公共配置"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="工单号反查列">
+                    <el-select
+                      v-model="form.sgPull.bitableModuleBackfill.ticketNoField"
+                      filterable
+                      allow-create
+                      default-first-option
+                      style="width: 100%"
+                      placeholder="选择表格列标题或手动输入"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      :loading="sgModuleBackfillFieldsLoading"
+                      @visible-change="handleSgModuleBackfillFieldSelectVisibleChange"
+                    >
+                      <el-option
+                        v-for="item in sgModuleBackfillFieldOptions"
+                        :key="`sg-backfill-ticketno-field-${item.name}`"
+                        :label="item.name"
+                        :value="item.name"
                       >
+                        <span>{{ item.name }}</span>
+                        <span class="mapping-desc" style="margin-left: 8px; font-size: 12px">{{ item.type }}</span>
+                      </el-option>
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="系统模块列">
+                    <el-select
+                      v-model="form.sgPull.bitableModuleBackfill.moduleField"
+                      filterable
+                      allow-create
+                      default-first-option
+                      style="width: 100%"
+                      placeholder="选择表格列标题或手动输入，如 系统模块"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      :loading="sgModuleBackfillFieldsLoading"
+                      @visible-change="handleSgModuleBackfillFieldSelectVisibleChange"
+                    >
+                      <el-option
+                        v-for="item in sgModuleBackfillFieldOptions"
+                        :key="`sg-backfill-module-field-${item.name}`"
+                        :label="item.name"
+                        :value="item.name"
+                      >
+                        <span>{{ item.name }}</span>
+                        <span class="mapping-desc" style="margin-left: 8px; font-size: 12px">{{ item.type }}</span>
+                      </el-option>
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="单次回填上限">
+                    <el-input-number
+                      v-model="form.sgPull.bitableModuleBackfill.maxTicketsPerRun"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      :min="0"
+                      :max="500"
+                      :step="10"
+                      style="width: 100%"
+                    />
+                    <div class="switch-inline-desc__text">
+                      每轮任务最多回填的工单数，0=不限制；存量首轮回填量大时用限流控制分派通知噪音
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回填后补人">
+                    <el-switch
+                      v-model="form.sgPull.bitableModuleBackfill.replayAssignment"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      回填成功后重放工单→人员映射规则（只补空处理人），可能触发分派飞书通知
                     </div>
                   </el-form-item>
                 </el-col>
@@ -2199,12 +2450,18 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     removeSnowPullFieldMapping,
     addSnowWritebackMapping,
     removeSnowWritebackMapping,
+    addSgWritebackMapping,
+    removeSgWritebackMapping,
     handlePreviewSnowWritebackFields,
     handleSnowWritebackFieldSelectVisibleChange,
     handleSnowWritebackTicketFieldSelectVisibleChange,
     handleSnowWritebackTicketFieldChange,
     handleSnowWritebackBitableFieldChange,
     handleSnowModuleBackfillFieldSelectVisibleChange,
+    handlePreviewSgWritebackFields,
+    handleSgWritebackFieldSelectVisibleChange,
+    handleSgWritebackBitableFieldChange,
+    handleSgModuleBackfillFieldSelectVisibleChange,
     addTicketAssignmentRule,
     removeTicketAssignmentRule,
     handleAssignmentPersonModeChange,
@@ -2309,6 +2566,11 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     snowWritebackTicketFieldsLoading,
     snowModuleBackfillFieldOptions,
     snowModuleBackfillFieldsLoading,
+    sgWritebackFieldOptions,
+    sgWritebackFieldsLoading,
+    sgModuleBackfillFieldOptions,
+    sgModuleBackfillFieldsLoading,
+    sgFieldOptions,
     groupSendForm,
     manualAutomationForm,
     personQueryForm,

@@ -1567,6 +1567,7 @@ class TicketSyncConfigService:
                     "label": str(field.get("label") or field.get("name") or field_name).strip() or field_name,
                     "required": bool(field.get("required")),
                     "snowRequired": bool(field.get("snowRequired") or field.get("snow_required")),
+                    "sgRequired": bool(field.get("sgRequired") or field.get("sg_required")),
                     "category": str(field.get("category") or "custom").strip() or "custom",
                     "description": str(field.get("description") or "").strip(),
                 }
@@ -1629,6 +1630,30 @@ class TicketSyncConfigService:
             if field_name and field_name not in snow_required:
                 snow_required.append(field_name)
         return snow_required or list(cls.DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS)
+
+    @classmethod
+    def derive_sg_required_fields_from_external_field_model(cls, value: Any) -> list[str]:
+        """
+        根据外部字段模型推导 SG 工单提取（sgPull）的必填字段列表。
+
+        按"SG必填"开关（sgRequired）派生，仅作用于 sgPull 场景；
+        未配置任何 SG 必填开关时返回空列表，由调用方回落"默认必填"（required）派生链，
+        保持 SG 拉取的必填校验行为不变；外部推送/多维表格/SN 拉取的必填口径不受影响。
+
+        :param value: 外部字段模型配置。
+        :return: SG 必填字段列表（fieldName），未配置返回空列表。
+        """
+        model_config = cls.normalize_external_field_model_config(value)
+        sg_required: list[str] = []
+        for item in model_config.get("fields") or []:
+            if not isinstance(item, dict):
+                continue
+            if not bool(item.get("sgRequired")):
+                continue
+            field_name = str(item.get("fieldName") or "").strip()
+            if field_name and field_name not in sg_required:
+                sg_required.append(field_name)
+        return sg_required
 
     # --- migrated from TicketSyncService._normalize_bitable_filter_config ---
 
@@ -1993,6 +2018,9 @@ class TicketSyncConfigService:
             "attachmentMode": "auto",
             # 回写段：复用 SN 回写模式（查到更新/查不到新增），仅作用于 sg_pull 场景工单
             "bitableWriteback": cls.default_service_now_bitable_writeback_config(),
+            # 模块回填段：复用 SN 模块回填模式（多维表格按工单号反查"系统模块"列回填空模块单，
+            # 只补空不覆盖），仅作用于 source_system=sg_pull 的工单
+            "bitableModuleBackfill": cls.default_service_now_bitable_module_backfill_config(),
         }
 
     @classmethod
@@ -2053,6 +2081,10 @@ class TicketSyncConfigService:
         # 回写段归一化（复用 SN 回写配置结构，仅作用于 sg_pull 场景）
         config["bitableWriteback"] = cls.normalize_service_now_bitable_writeback_config(
             config.get("bitableWriteback")
+        )
+        # 模块回填段归一化（复用 SN 模块回填配置结构，仅作用于 sg_pull 来源工单）
+        config["bitableModuleBackfill"] = cls.normalize_service_now_bitable_module_backfill_config(
+            config.get("bitableModuleBackfill")
         )
         return config
 

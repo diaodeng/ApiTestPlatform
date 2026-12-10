@@ -752,6 +752,11 @@
                       <el-switch v-model="scope.row.snowRequired" />
                     </template>
                   </el-table-column>
+                  <el-table-column label="SG必填" width="120">
+                    <template #default="scope">
+                      <el-switch v-model="scope.row.sgRequired" />
+                    </template>
+                  </el-table-column>
                   <el-table-column label="说明" min-width="200">
                     <template #default="scope">
                       <el-input v-model="scope.row.description" placeholder="可选说明" />

@@ -1470,6 +1470,10 @@ class TicketSnowWritebackFieldPreviewModel(BaseModel):
         default="bitableWriteback",
         description="业务段键名：bitableWriteback=SN 回写段；bitableModuleBackfill=SN 模块回填段",
     )
+    pull_section: Literal["snowPull", "sgPull"] = Field(
+        default="snowPull",
+        description="拉取主段键名：snowPull=ServiceNow 拉取段（默认）；sgPull=SG 工单提取段（复用 SN 模式）",
+    )
     bitable_writeback: dict[str, Any] | None = Field(
         default=None,
         description="回写段临时配置覆盖（snowPull.bitableWriteback 结构，空值字段回退库内配置）",

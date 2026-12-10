@@ -1,8 +1,9 @@
 """
-ServiceNow 模块回填子服务（飞书多维表格 → 系统空模块 SN 单）。
+ServiceNow/SG 模块回填子服务（飞书多维表格 → 系统空模块工单）。
 
 职责：定时任务周期性从飞书多维表格按工单号反查"系统模块"列，
-把模块文本解析成内部模块后，回填到系统内 module_id 为空的 SN 直连单。
+把模块文本解析成内部模块后，回填到系统内 module_id 为空的对应来源单
+（scene=snow_pull 命中 SN 直连单；scene=sg_pull 命中 SG 提取单，复用同款回填模式）。
 
 覆盖口径（用户拍板 2026-12-09）：
 - 只补空不覆盖：只处理 module_id 为空的工单（SQL WHERE module_id IS NULL 乐观守卫），
@@ -38,7 +39,13 @@ class TicketSnowBitableModuleBackfillService:
     """SN 空模块工单回填：定时从多维表格反查"系统模块"列，只补空不覆盖。"""
 
     @classmethod
-    def run_module_backfill(cls, db: Session, *, override: dict[str, Any] | None = None) -> dict[str, Any]:
+    def run_module_backfill(
+        cls,
+        db: Session,
+        *,
+        override: dict[str, Any] | None = None,
+        scene: str = "snow_pull",
+    ) -> dict[str, Any]:
         """
         回填同步门面（供定时任务调用）。
 
@@ -50,12 +57,13 @@ class TicketSnowBitableModuleBackfillService:
 
         :param db: 同步数据库会话。
         :param override: 配置覆盖（定时任务参数，与回填段同键名）。
+        :param scene: 回填场景（snow_pull=SN 直连单；sg_pull=SG 提取单），决定读哪段配置与命中哪些工单。
         :return: 回填结果摘要。
         """
         import concurrent.futures
 
         async def _run() -> dict[str, Any]:
-            return await cls.run_module_backfill_async(db, override=override)
+            return await cls.run_module_backfill_async(db, override=override, scene=scene)
 
         try:
             asyncio.get_running_loop()
@@ -71,16 +79,19 @@ class TicketSnowBitableModuleBackfillService:
         db: Session,
         *,
         override: dict[str, Any] | None = None,
+        scene: str = "snow_pull",
     ) -> dict[str, Any]:
         """
         执行一轮模块回填（异步主方法）。
 
         实现过程：
-        1. 读全局同步配置取 snowPull.bitableModuleBackfill 段并合并任务参数覆盖；
+        1. 按场景读全局同步配置的回填段（snow_pull=snowPull.bitableModuleBackfill；
+           sg_pull=sgPull.bitableModuleBackfill，复用 SN 回填模式）并合并任务参数覆盖；
            enabled=false 直接跳过；
         2. 合并运行时数据源表配置（独立配置优先，bitableCommon/feishuAuth 兜底）；
         3. 分页扫表构建 ticketNo → 模块文本映射（只保留模块列非空的行）；
-        4. 查询系统内 module_id 为空且工单号命中映射的 SN 直连单；
+        4. 查询系统内 module_id 为空且工单号命中映射的对应来源单
+           （snow_pull=SN 直连单；sg_pull=source_system=sg_pull 的提取单）；
         5. 逐单解析模块文本（moduleMappings + hrm_module 精确匹配），解析失败只记日志；
         6. 非 dryRun 且解析成功：定向 UPDATE 模块三字段 + extra_data 留痕，
            WHERE module_id IS NULL 乐观守卫防竞态覆盖；replayAssignment 开启时
@@ -88,8 +99,11 @@ class TicketSnowBitableModuleBackfillService:
 
         :param db: 同步数据库会话。
         :param override: 任务参数覆盖（键名与回填段一致，如 {"enabled": true, "dryRun": false}）。
+        :param scene: 回填场景（snow_pull=SN 直连单；sg_pull=SG 提取单）。
         :return: 回填结果摘要（scannedRows/matchedTickets/backfilled/dryRun/skipped 明细等）。
         """
+        if scene not in {"snow_pull", "sg_pull"}:
+            raise ValueError(f"不支持的模块回填场景: {scene}")
         summary: dict[str, Any] = {
             "skipped": True,
             "dryRun": False,
@@ -104,12 +118,22 @@ class TicketSnowBitableModuleBackfillService:
             "reason": "",
         }
         config = TicketSyncConfigService.load_sync_config_sync(db)
-        snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
-        backfill = (
-            snow_pull.get("bitableModuleBackfill")
-            if isinstance(snow_pull.get("bitableModuleBackfill"), dict)
-            else TicketSyncConfigService.normalize_service_now_bitable_module_backfill_config(None)
-        )
+        # 场景感知取回填段：snow_pull 用 snowPull.bitableModuleBackfill；
+        # sg_pull 用 sgPull.bitableModuleBackfill（SG 拉取复用 SN 回填模式，配置结构同构）
+        if scene == "sg_pull":
+            sg_pull = config.get("sgPull") if isinstance(config.get("sgPull"), dict) else {}
+            backfill = (
+                sg_pull.get("bitableModuleBackfill")
+                if isinstance(sg_pull.get("bitableModuleBackfill"), dict)
+                else TicketSyncConfigService.normalize_service_now_bitable_module_backfill_config(None)
+            )
+        else:
+            snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
+            backfill = (
+                snow_pull.get("bitableModuleBackfill")
+                if isinstance(snow_pull.get("bitableModuleBackfill"), dict)
+                else TicketSyncConfigService.normalize_service_now_bitable_module_backfill_config(None)
+            )
         # 任务参数覆盖（定时任务平铺参数）：非空才覆盖
         for key, value in (override or {}).items():
             if value is None or (isinstance(value, str) and not value.strip()):
@@ -127,7 +151,7 @@ class TicketSnowBitableModuleBackfillService:
         ]
         if missing_keys:
             summary["reason"] = f"config_missing:{','.join(missing_keys)}"
-            logger.warning(f"SN模块回填配置缺失跳过: {summary['reason']}")
+            logger.warning(f"{scene}场景模块回填配置缺失跳过: {summary['reason']}")
             return summary
 
         # 第一步：分页扫表构建 工单号 → 模块文本 映射（只保留模块列非空的行）
@@ -142,17 +166,20 @@ class TicketSnowBitableModuleBackfillService:
         summary["moduleRows"] = len(module_map.get("items", {}))
         if not module_map.get("items"):
             summary["reason"] = module_map.get("reason") or "no_module_rows"
-            logger.info(f"SN模块回填扫表无可用模块行: scanned={summary['scannedRows']}, reason={summary['reason']}")
+            logger.info(
+                f"{scene}场景模块回填扫表无可用模块行: "
+                f"scanned={summary['scannedRows']}, reason={summary['reason']}"
+            )
             return summary
 
-        # 第二步：查询 module_id 为空且工单号命中映射的 SN 直连单
+        # 第二步：查询 module_id 为空且工单号命中映射的对应来源单
         ticket_nos = list(module_map["items"].keys())
-        candidates = cls._query_empty_module_tickets(db, ticket_nos=ticket_nos)
+        candidates = cls._query_empty_module_tickets(db, ticket_nos=ticket_nos, scene=scene)
         summary["matchedTickets"] = len(candidates)
         if not candidates:
             summary["skipped"] = False
             summary["reason"] = "no_empty_module_tickets"
-            logger.info(f"SN模块回填无待回填工单: 表格模块行={summary['moduleRows']}")
+            logger.info(f"{scene}场景模块回填无待回填工单: 表格模块行={summary['moduleRows']}")
             return summary
 
         dry_run = bool(backfill.get("dryRun"))
@@ -186,7 +213,7 @@ class TicketSnowBitableModuleBackfillService:
                 summary["unresolved"] += 1
                 details.append(detail)
                 logger.warning(
-                    f"SN模块回填解析失败跳过: ticket_no={ticket_no}, module_text={module_text!r}, "
+                    f"{scene}场景模块回填解析失败跳过: ticket_no={ticket_no}, module_text={module_text!r}, "
                     f"matched_by={result.matched_by}"
                 )
                 continue
@@ -220,7 +247,7 @@ class TicketSnowBitableModuleBackfillService:
         if not dry_run:
             db.commit()
         logger.info(
-            f"SN模块回填执行完成 | dryRun={dry_run} scanned={summary['scannedRows']} "
+            f"{scene}场景模块回填执行完成 | dryRun={dry_run} scanned={summary['scannedRows']} "
             f"moduleRows={summary['moduleRows']} matched={summary['matchedTickets']} "
             f"capped={summary.get('capped', 0)} resolved={summary['resolved']} "
             f"unresolved={summary['unresolved']} backfilled={summary['backfilled']} "
@@ -248,7 +275,7 @@ class TicketSnowBitableModuleBackfillService:
             )
         except Exception as exc:
             result["reason"] = f"bitable_query_failed:{exc}"
-            logger.warning(f"SN模块回填扫表失败: {exc}")
+            logger.warning(f"模块回填扫表失败: {exc}")
             return result
         return cls._build_module_map_from_records(
             records, ticket_no_field=ticket_no_field, module_field=module_field
@@ -316,15 +343,19 @@ class TicketSnowBitableModuleBackfillService:
         return str(raw).strip()
 
     @classmethod
-    def _query_empty_module_tickets(cls, db: Session, *, ticket_nos: list[str]) -> list[Ticket]:
+    def _query_empty_module_tickets(
+        cls, db: Session, *, ticket_nos: list[str], scene: str = "snow_pull"
+    ) -> list[Ticket]:
         """
-        查询 module_id 为空且工单号命中映射的 SN 直连单。
+        查询 module_id 为空且工单号命中映射的对应来源单。
 
         SN 直连判定：工单号 INC/SCTASK 前缀（bitablePull skipNumberPrefixes 同号段口径）；
+        SG 提取单判定：source_system=sg_pull（SG 拉取入库写入的来源标识，号段无固定前缀）。
         只取未删除单，按 ticket_id 升序保证多轮任务间回填顺序稳定（单次上限截断语义可预期）。
 
         :param db: 同步数据库会话。
         :param ticket_nos: 命中表格模块行的工单号列表。
+        :param scene: 回填场景（snow_pull=SN 直连单；sg_pull=SG 提取单）。
         :return: 工单 ORM 实体列表。
         """
         if not ticket_nos:
@@ -334,13 +365,17 @@ class TicketSnowBitableModuleBackfillService:
         batch_size = 500
         for start in range(0, len(ticket_nos), batch_size):
             batch = ticket_nos[start:start + batch_size]
+            filters = [
+                Ticket.del_flag == "0",
+                Ticket.module_id.is_(None),
+                Ticket.ticket_no.in_(batch),
+            ]
+            # sg_pull 场景只命中 SG 提取来源的单，防止误回填其他来源同名号（如多维表格同名行）
+            if scene == "sg_pull":
+                filters.append(Ticket.source_system == "sg_pull")
             rows = (
                 db.query(Ticket)
-                .filter(
-                    Ticket.del_flag == "0",
-                    Ticket.module_id.is_(None),
-                    Ticket.ticket_no.in_(batch),
-                )
+                .filter(*filters)
                 .order_by(Ticket.ticket_id.asc())
                 .all()
             )

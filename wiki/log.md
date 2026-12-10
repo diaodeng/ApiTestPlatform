@@ -3,10 +3,24 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-10
+updated: 2026-12-11
 ---
 
 # 操作日志
+
+## [2026-12-11] FIX+FEAT | SG 拉取配置补齐（字段模型开关/映射下拉/模块回填/场景开关回弹）
+
+- 现象（用户反馈四点）：①外部工单字段模型只有「SN必填」没有 SG 开关；②SG 字段映射覆盖与回写字段映射是裸 input，不像 SN 的下拉模式；③SG 缺模块回填配置；④场景×步骤总表「SG拉取」列开关打开保存后又回弹关闭。
+- 根因（④）：12-10 重构时后端六处场景 map 与场景矩阵列全补了 sg_pull，但前端 useSyncConfig 的三处重建（createDefaultForm 默认 / loadConfig 回填 / handleSave payload 重建）漏了 6 个 SG 开关键（sgPullEnabled/translateOnSgPull/runOnSgPull/auto 三键）——保存 payload 重建直接丢键，后端 default 兜底 false 回库，下次加载即回弹。与 snowPullEnabled 死键是同一类错：**前端 payload 显式重建 = 白名单，加场景必须三处同步**，这次把注释里的"15 键"口径一并更正为"21 键"。
+- 改法：
+  1. ④：useSyncConfig 三处补 6 个 SG 键（默认/回填/保存）。
+  2. ①：字段模型行新增 `sgRequired`（后端 normalize_external_field_model_config 兼容 sg_required 蛇形；新增 derive_sg_required_fields_from_external_field_model，未配置返回空列表由调用方回落 required 派生链——SN 的 snowRequired 派生回落内置默认清单，SG 无既有兜底清单故回落 required，行为不变）；sg_pull_service 必填改为 sgRequired 派生 > required 派生；前端弹窗加「SG必填」列，load/save 两处补键。
+  3. ②：字段映射覆盖两列改 el-select（sourceField=sgFieldOptions 新常量：OTRS 页面 label 原文+合成键，allow-create；targetField=externalFieldModelOptions）；回写字段映射整块照 SN 回写重做（添加映射/读取表格字段按钮、表格列名=sgWritebackFieldOptions 下拉+类型建议、内部字段=内部字段分组下拉复用 ticket-fields 反射接口、写入类型 text/single_select/user/date+选项映射/邮箱字段列）。旧 UI 的"数字"写入类型实为后端不支持的死选项（归一化回落 text），本次一并修正。
+  4. ②后端：fields-preview 支持 pull_section（snowPull|sgPull），vo 加 pull_section 字段、controller 透传；service 内 SG 段回写覆盖合并先经 normalize_sg_otrs_pull_config 再叠 appToken/tableId（SG 段结构走 sg 归一化口径）。
+  5. ③：sgPull 配置段新增 bitableModuleBackfill（默认/归一化复用 SN 回填结构）；回填服务 run_module_backfill(_async) 加 scene 参数（snow_pull|sg_pull）：读段切换（snowPull/sgPull）+ 查单过滤切换（sg_pull 加 source_system=sg_pull 守卫，防误回填其他来源同名号）；日志统一 {scene} 场景前缀；新增定时任务 backfill_sg_module_from_bitable（参数提取复用 SN 通用 builder，两段键名同构）；前端 SG 弹窗加"SG 模块回填"区段（照 SN 区段，反查列/模块列下拉按 sgPull 回填段数据源表读取）。
+  6. 预览载荷 builder 泛化：buildSnowWritebackPreviewPayload(sectionKey, pullSection) 按 pullSection 取 form.snowPull / form.sgPull；新增 SG 回写/回填字段预览 state 与 handler（provide→inject 全链透传）。
+- 验证：后端 ruff（改动文件）+ job_doc 契约测试；前端 build:prod。
+- 教训：给"场景×步骤"加新场景列时，前端三处（默认/回填/保存 payload 白名单）与后端配置键必须成对检查；UI 下拉候选常量（snowFieldOptions/sgFieldOptions）与后端字段源键名要同源维护。
 
 ## [2026-12-10] REWORK | SG 拉取重构为 SN 同模式公共入库（废弃 POS 路由与直写飞书表）
 

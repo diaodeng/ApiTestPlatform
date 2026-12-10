@@ -462,9 +462,10 @@ export function useSyncConfig(proxy) {
         runOnExternalSync: false,
         runOnRemotePull: false,
         runOnManualCreate: false,
-        runOnBitablePull: false,
-        runOnSnowPull: false,
-        runOnStatusChange: false,
+      runOnBitablePull: false,
+      runOnSnowPull: false,
+      runOnSgPull: false,
+      runOnStatusChange: false,
         statusChangeTriggerStatuses: [],
         statusChangeForceReclassify: false,
         providerCode: '',
@@ -478,6 +479,7 @@ export function useSyncConfig(proxy) {
         remotePullEnabled: false,
         bitablePullEnabled: false,
         snowPullEnabled: false,
+        sgPullEnabled: false,
         manualCreateEnabled: false,
         providerCode: '',
         modelName: '',
@@ -495,6 +497,7 @@ export function useSyncConfig(proxy) {
         translateOnBitablePull: true,
         translateOnManualCreate: false,
         translateOnSnowPull: false,
+        translateOnSgPull: false,
         timeoutSec: 90,
       },
       titleSummaryConfig: {
@@ -551,16 +554,19 @@ export function useSyncConfig(proxy) {
         autoIdentifyOnBitablePull: true,
         autoIdentifyOnManualCreate: false,
         autoIdentifyOnSnowPull: false,
+        autoIdentifyOnSgPull: false,
         autoLogPullOnExternalSync: false,
         autoLogPullOnRemotePull: false,
         autoLogPullOnBitablePull: false,
         autoLogPullOnManualCreate: false,
         autoLogPullOnSnowPull: false,
+        autoLogPullOnSgPull: false,
         autoAiAnalysisOnExternalSync: false,
         autoAiAnalysisOnRemotePull: false,
         autoAiAnalysisOnBitablePull: false,
         autoAiAnalysisOnManualCreate: false,
         autoAiAnalysisOnSnowPull: false,
+        autoAiAnalysisOnSgPull: false,
       },
       automationNotification: {
         enabled: false,
@@ -822,6 +828,7 @@ export function useSyncConfig(proxy) {
             label: String(item?.label || '').trim(),
             required: Boolean(item?.required),
             snowRequired: Boolean(item?.snowRequired),
+            sgRequired: Boolean(item?.sgRequired),
             category: String(item?.category || 'custom').trim(),
             description: String(item?.description || '').trim(),
           }))
@@ -1043,13 +1050,34 @@ export function useSyncConfig(proxy) {
           ticketField: String(sgPull.bitableWriteback?.lookup?.ticketField || 'ticket_no'),
         },
         createWhenMissing: sgPull.bitableWriteback?.createWhenMissing !== false,
+        // 后端 valueMap 对象 {内部值: 选项文本} 转 UI 行数组 + 便捷文本列（SN 回写同款）
         fieldMappings: Array.isArray(sgPull.bitableWriteback?.fieldMappings)
-          ? sgPull.bitableWriteback.fieldMappings.map((item) => ({
-              bitableField: String(item?.bitableField || '').trim(),
-              ticketField: String(item?.ticketField || '').trim(),
-              valueType: String(item?.valueType || 'text'),
-            }))
+          ? sgPull.bitableWriteback.fieldMappings.map((item) => {
+              const valueMapEntries = Object.entries(item?.valueMap || {}).map(([sourceValue, displayText]) => ({
+                sourceValue: String(sourceValue || ''),
+                displayText: String(displayText || ''),
+              }))
+              return {
+                bitableField: String(item?.bitableField || '').trim(),
+                ticketField: String(item?.ticketField || '').trim(),
+                valueType: String(item?.valueType || 'text'),
+                valueMap: valueMapEntries,
+                valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
+                emailField: String(item?.emailField || '').trim(),
+              }
+            })
           : [],
+      },
+      // SG 模块回填段：复用 SN 模块回填模式（多维表格按工单号反查"系统模块"列，只补空不覆盖）
+      bitableModuleBackfill: {
+        enabled: Boolean(sgPull.bitableModuleBackfill?.enabled),
+        dryRun: sgPull.bitableModuleBackfill?.dryRun !== false,
+        appToken: String(sgPull.bitableModuleBackfill?.appToken || ''),
+        tableId: String(sgPull.bitableModuleBackfill?.tableId || ''),
+        ticketNoField: String(sgPull.bitableModuleBackfill?.ticketNoField || ''),
+        moduleField: String(sgPull.bitableModuleBackfill?.moduleField || '系统模块'),
+        maxTicketsPerRun: Number(sgPull.bitableModuleBackfill?.maxTicketsPerRun ?? 100),
+        replayAssignment: sgPull.bitableModuleBackfill?.replayAssignment !== false,
       },
     }
 
@@ -1353,6 +1381,7 @@ export function useSyncConfig(proxy) {
       runOnManualCreate: Boolean(aiClassification.runOnManualCreate),
       runOnBitablePull: Boolean(aiClassification.runOnBitablePull),
       runOnSnowPull: Boolean(aiClassification.runOnSnowPull),
+      runOnSgPull: Boolean(aiClassification.runOnSgPull),
       runOnStatusChange: Boolean(aiClassification.runOnStatusChange),
       statusChangeTriggerStatuses: Array.isArray(aiClassification.statusChangeTriggerStatuses)
         ? aiClassification.statusChangeTriggerStatuses.map((item) => String(item || '').trim()).filter(Boolean)
@@ -1373,6 +1402,7 @@ export function useSyncConfig(proxy) {
       remotePullEnabled: Boolean(aiSyncExtract.remotePullEnabled),
       bitablePullEnabled: Boolean(aiSyncExtract.bitablePullEnabled),
       snowPullEnabled: Boolean(aiSyncExtract.snowPullEnabled),
+      sgPullEnabled: Boolean(aiSyncExtract.sgPullEnabled),
       manualCreateEnabled: Boolean(aiSyncExtract.manualCreateEnabled),
       providerCode: aiSyncExtract.providerCode || '',
       modelName: aiSyncExtract.modelName || '',
@@ -1394,6 +1424,7 @@ export function useSyncConfig(proxy) {
       translateOnBitablePull: translateConfig.translateOnBitablePull !== false,
       translateOnManualCreate: Boolean(translateConfig.translateOnManualCreate),
       translateOnSnowPull: Boolean(translateConfig.translateOnSnowPull),
+      translateOnSgPull: Boolean(translateConfig.translateOnSgPull),
       timeoutSec: Number(translateConfig.timeoutSec) > 0 ? Number(translateConfig.timeoutSec) : 90,
     }
 
@@ -1464,16 +1495,19 @@ export function useSyncConfig(proxy) {
       autoIdentifyOnBitablePull: automationConfig.autoIdentifyOnBitablePull !== false,
       autoIdentifyOnManualCreate: Boolean(automationConfig.autoIdentifyOnManualCreate),
       autoIdentifyOnSnowPull: Boolean(automationConfig.autoIdentifyOnSnowPull),
+      autoIdentifyOnSgPull: Boolean(automationConfig.autoIdentifyOnSgPull),
       autoLogPullOnExternalSync: Boolean(automationConfig.autoLogPullOnExternalSync),
       autoLogPullOnRemotePull: Boolean(automationConfig.autoLogPullOnRemotePull),
       autoLogPullOnBitablePull: Boolean(automationConfig.autoLogPullOnBitablePull),
       autoLogPullOnManualCreate: Boolean(automationConfig.autoLogPullOnManualCreate),
       autoLogPullOnSnowPull: Boolean(automationConfig.autoLogPullOnSnowPull),
+      autoLogPullOnSgPull: Boolean(automationConfig.autoLogPullOnSgPull),
       autoAiAnalysisOnExternalSync: Boolean(automationConfig.autoAiAnalysisOnExternalSync),
       autoAiAnalysisOnRemotePull: Boolean(automationConfig.autoAiAnalysisOnRemotePull),
       autoAiAnalysisOnBitablePull: Boolean(automationConfig.autoAiAnalysisOnBitablePull),
       autoAiAnalysisOnManualCreate: Boolean(automationConfig.autoAiAnalysisOnManualCreate),
       autoAiAnalysisOnSnowPull: Boolean(automationConfig.autoAiAnalysisOnSnowPull),
+      autoAiAnalysisOnSgPull: Boolean(automationConfig.autoAiAnalysisOnSgPull),
     }
 
     const automationNotification = payload.automationNotification || {}
@@ -1639,6 +1673,7 @@ export function useSyncConfig(proxy) {
                 label: String(item?.label || '').trim(),
                 required: Boolean(item?.required),
                 snowRequired: Boolean(item?.snowRequired),
+                sgRequired: Boolean(item?.sgRequired),
                 category: String(item?.category || 'custom').trim(),
                 description: String(item?.description || '').trim(),
               }))
@@ -1995,13 +2030,39 @@ export function useSyncConfig(proxy) {
           createWhenMissing: payload.sgPull?.bitableWriteback?.createWhenMissing !== false,
           fieldMappings: Array.isArray(payload.sgPull?.bitableWriteback?.fieldMappings)
             ? payload.sgPull.bitableWriteback.fieldMappings
-                .map((item) => ({
-                  bitableField: String(item?.bitableField || '').trim(),
-                  ticketField: String(item?.ticketField || '').trim(),
-                  valueType: String(item?.valueType || 'text'),
-                }))
+                .map((item) => {
+                  // valueMap 以 valueMapText 文本列为准（UI 编辑的临时真值），"内部值=选项文本"逗号分隔；
+                  // 解析回后端对象 {内部值: 选项文本}（与 SN 回写保存口径一致）
+                  const valueMap = {}
+                  String(item?.valueMapText || '')
+                    .split(',')
+                    .forEach((pair) => {
+                      const [source, ...rest] = pair.split('=')
+                      const sourceValue = String(source || '').trim()
+                      const displayText = rest.join('=').trim()
+                      if (sourceValue && displayText) valueMap[sourceValue] = displayText
+                    })
+                  return {
+                    bitableField: String(item?.bitableField || '').trim(),
+                    ticketField: String(item?.ticketField || '').trim(),
+                    valueType: String(item?.valueType || 'text'),
+                    valueMap,
+                    emailField: String(item?.emailField || '').trim(),
+                  }
+                })
                 .filter((item) => item.bitableField && item.ticketField)
             : [],
+        },
+        // SG 模块回填段归一化：数值夹取与后端 normalize_service_now_bitable_module_backfill_config 同口径
+        bitableModuleBackfill: {
+          enabled: Boolean(payload.sgPull?.bitableModuleBackfill?.enabled),
+          dryRun: payload.sgPull?.bitableModuleBackfill?.dryRun !== false,
+          appToken: String(payload.sgPull?.bitableModuleBackfill?.appToken || '').trim(),
+          tableId: String(payload.sgPull?.bitableModuleBackfill?.tableId || '').trim(),
+          ticketNoField: String(payload.sgPull?.bitableModuleBackfill?.ticketNoField || '').trim(),
+          moduleField: String(payload.sgPull?.bitableModuleBackfill?.moduleField || '').trim(),
+          maxTicketsPerRun: Math.min(Math.max(Number(payload.sgPull?.bitableModuleBackfill?.maxTicketsPerRun ?? 100) || 0, 0), 500),
+          replayAssignment: payload.sgPull?.bitableModuleBackfill?.replayAssignment !== false,
         },
       }
       // 工单→人员映射归一化：池形态提交 {mode:pool,...} 完整结构（文本列解析回数组），
@@ -2239,6 +2300,7 @@ export function useSyncConfig(proxy) {
         runOnManualCreate: Boolean(payload.aiClassification?.runOnManualCreate),
         runOnBitablePull: Boolean(payload.aiClassification?.runOnBitablePull),
         runOnSnowPull: Boolean(payload.aiClassification?.runOnSnowPull),
+        runOnSgPull: Boolean(payload.aiClassification?.runOnSgPull),
         runOnStatusChange: Boolean(payload.aiClassification?.runOnStatusChange),
         statusChangeTriggerStatuses: Array.isArray(payload.aiClassification?.statusChangeTriggerStatuses)
           ? Array.from(new Set(payload.aiClassification.statusChangeTriggerStatuses.map((item) => String(item || '').trim()).filter(Boolean)))
@@ -2257,6 +2319,7 @@ export function useSyncConfig(proxy) {
         remotePullEnabled: Boolean(payload.aiSyncExtract?.remotePullEnabled),
         bitablePullEnabled: Boolean(payload.aiSyncExtract?.bitablePullEnabled),
         snowPullEnabled: Boolean(payload.aiSyncExtract?.snowPullEnabled),
+        sgPullEnabled: Boolean(payload.aiSyncExtract?.sgPullEnabled),
         manualCreateEnabled: Boolean(payload.aiSyncExtract?.manualCreateEnabled),
         providerCode: String(payload.aiSyncExtract?.providerCode || '').trim(),
         modelName: String(payload.aiSyncExtract?.modelName || '').trim(),
@@ -2276,6 +2339,7 @@ export function useSyncConfig(proxy) {
         translateOnBitablePull: payload.translateConfig?.translateOnBitablePull !== false,
         translateOnManualCreate: Boolean(payload.translateConfig?.translateOnManualCreate),
         translateOnSnowPull: Boolean(payload.translateConfig?.translateOnSnowPull),
+        translateOnSgPull: Boolean(payload.translateConfig?.translateOnSgPull),
         timeoutSec: Math.min(Math.max(Number(payload.translateConfig?.timeoutSec) || 90, 10), 600),
       }
       payload.titleSummaryConfig = {
@@ -2334,24 +2398,27 @@ export function useSyncConfig(proxy) {
         imageStoreCandidatesEnabled: payload.storeExtractionConfig?.imageStoreCandidatesEnabled !== false,
         maxCandidates: Math.min(Math.max(Number(payload.storeExtractionConfig?.maxCandidates) || 8, 1), 20),
       }
-      // automationConfig 重建必须覆盖全部 15 个开关键（含 SnowPull 三键），
-      // 漏键会被后端默认值兜底为 false，导致场景×步骤总表中 ServiceNow 列开关保存后回弹关闭。
+      // automationConfig 重建必须覆盖全部 21 个开关键（含 SnowPull/SgPull 各三键），
+      // 漏键会被后端默认值兜底为 false，导致场景×步骤总表中 ServiceNow/SG 列开关保存后回弹关闭。
       payload.automationConfig = {
         autoIdentifyOnExternalSync: Boolean(payload.automationConfig?.autoIdentifyOnExternalSync),
         autoIdentifyOnRemotePull: Boolean(payload.automationConfig?.autoIdentifyOnRemotePull),
         autoIdentifyOnBitablePull: payload.automationConfig?.autoIdentifyOnBitablePull !== false,
         autoIdentifyOnManualCreate: Boolean(payload.automationConfig?.autoIdentifyOnManualCreate),
         autoIdentifyOnSnowPull: Boolean(payload.automationConfig?.autoIdentifyOnSnowPull),
+        autoIdentifyOnSgPull: Boolean(payload.automationConfig?.autoIdentifyOnSgPull),
         autoLogPullOnExternalSync: Boolean(payload.automationConfig?.autoLogPullOnExternalSync),
         autoLogPullOnRemotePull: Boolean(payload.automationConfig?.autoLogPullOnRemotePull),
         autoLogPullOnBitablePull: Boolean(payload.automationConfig?.autoLogPullOnBitablePull),
         autoLogPullOnManualCreate: Boolean(payload.automationConfig?.autoLogPullOnManualCreate),
         autoLogPullOnSnowPull: Boolean(payload.automationConfig?.autoLogPullOnSnowPull),
+        autoLogPullOnSgPull: Boolean(payload.automationConfig?.autoLogPullOnSgPull),
         autoAiAnalysisOnExternalSync: Boolean(payload.automationConfig?.autoAiAnalysisOnExternalSync),
         autoAiAnalysisOnRemotePull: Boolean(payload.automationConfig?.autoAiAnalysisOnRemotePull),
         autoAiAnalysisOnBitablePull: Boolean(payload.automationConfig?.autoAiAnalysisOnBitablePull),
         autoAiAnalysisOnManualCreate: Boolean(payload.automationConfig?.autoAiAnalysisOnManualCreate),
         autoAiAnalysisOnSnowPull: Boolean(payload.automationConfig?.autoAiAnalysisOnSnowPull),
+        autoAiAnalysisOnSgPull: Boolean(payload.automationConfig?.autoAiAnalysisOnSgPull),
       }
       payload.automationNotification = {
         enabled: Boolean(payload.automationNotification?.enabled),
@@ -2560,6 +2627,26 @@ export function useSyncConfig(proxy) {
     form.snowPull.bitableWriteback.fieldMappings.splice(rowIndex, 1)
   }
 
+  // === SG 回写字段映射行辅助（复用 SN 回写模式，valueMapText 便捷文本列口径一致） ===
+  function addSgWritebackMapping() {
+    if (!Array.isArray(form.sgPull.bitableWriteback.fieldMappings)) {
+      form.sgPull.bitableWriteback.fieldMappings = []
+    }
+    form.sgPull.bitableWriteback.fieldMappings.push({
+      bitableField: '',
+      ticketField: '',
+      valueType: 'text',
+      valueMap: [],
+      valueMapText: '',
+      emailField: '',
+    })
+  }
+
+  function removeSgWritebackMapping(rowIndex) {
+    if (!Array.isArray(form.sgPull.bitableWriteback.fieldMappings)) return
+    form.sgPull.bitableWriteback.fieldMappings.splice(rowIndex, 1)
+  }
+
   function addTicketAssignmentRule() {
     const emptySlot = () => ({ mode: 'user', userId: undefined, email: '' })
     form.ticketAssignments.rules.push({
@@ -2682,6 +2769,7 @@ export function useSyncConfig(proxy) {
     removeExternalFieldModel, addBitablePullFieldMapping, removeBitablePullFieldMapping,
     addSnowPullFieldMapping, removeSnowPullFieldMapping,
     addSnowWritebackMapping, removeSnowWritebackMapping,
+    addSgWritebackMapping, removeSgWritebackMapping,
     addTicketAssignmentRule, removeTicketAssignmentRule, handleAssignmentPersonModeChange,
     addTicketFieldRule, removeTicketFieldRule,
   }
