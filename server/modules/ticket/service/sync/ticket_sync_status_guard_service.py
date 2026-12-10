@@ -95,7 +95,9 @@ class TicketSyncStatusGuardService:
         """
         主同步链路（build_upsert_payload）守卫判定。
 
-        仅 snow_pull 场景启用；其余场景直接放行且不写审计，保持各链路口径独立。
+        仅 snow_pull / sg_pull 场景启用（两个外部拉取链路的状态文本都沉淀在
+        external_field_mapping.ticketStatus 快照键，判定数据同构）；其余场景直接放行
+        且不写审计，保持各链路口径独立。
 
         :param ticket: 存量工单实体（新建场景为 None）。
         :param sync_object: 本次外部同步入参。
@@ -106,7 +108,7 @@ class TicketSyncStatusGuardService:
         """
         incoming_text = cls.resolve_incoming_status_text(sync_object)
         previous_text = cls.resolve_previous_status_text(ticket)
-        if sync_scene != "snow_pull":
+        if sync_scene not in ("snow_pull", "sg_pull"):
             return StatusGuardDecision(
                 keep_internal=False, reason="", audit={"kept": False, "scope": sync_scene or "-"}
             )

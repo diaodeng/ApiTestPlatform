@@ -33,6 +33,7 @@ class TicketSyncAiConfigService:
             "translateOnBitablePull": True,
             "translateOnManualCreate": False,
             "translateOnSnowPull": False,
+            "translateOnSgPull": False,
         },
         "titleSummaryConfig": {
             "enabled": False,
@@ -54,6 +55,7 @@ class TicketSyncAiConfigService:
             "bitablePullEnabled": False,
             "manualCreateEnabled": False,
             "snowPullEnabled": False,
+            "sgPullEnabled": False,
             "providerCode": "",
             "modelName": "",
             "promptCode": "ticket_sync_extract_default",
@@ -120,11 +122,13 @@ class TicketSyncAiConfigService:
         "translateOnBitablePull",
         "translateOnManualCreate",
         "translateOnSnowPull",
+        "translateOnSgPull",
         "externalPushEnabled",
         "remotePullEnabled",
         "bitablePullEnabled",
         "manualCreateEnabled",
         "snowPullEnabled",
+        "sgPullEnabled",
         "runOnStatusChange",
         "regenerateOnReTrigger",
         "recognizeOnIngest",
@@ -349,6 +353,7 @@ class TicketSyncAiConfigService:
             "bitable_pull": "bitablePullEnabled",
             "manual_create": "manualCreateEnabled",
             "snow_pull": "snowPullEnabled",
+            "sg_pull": "sgPullEnabled",
         }
         field_name = scene_field_map.get(str(sync_scene or "").strip())
         if not field_name:

@@ -66,6 +66,37 @@ class CredentialResolveService:
         return headers
 
     @classmethod
+    def resolve_basic_auth_credentials_sync(
+        cls, db: Session, binding_id: int | str, target_url: str | None = None
+    ) -> tuple[str, str]:
+        """同步链路按 basic_auth 绑定解析账密明文（供表单登录链路使用，如 SG 工单 OTRS 提取）。
+
+        语义与 resolve_http_headers_sync 一致：绑定/凭证校验、域名白名单、解密；
+        差异在于不走 HTTP 头投影，直接返回 username/password 供表单 POST。
+
+        :param db: 数据库会话。
+        :param binding_id: 凭证绑定 ID。
+        :param target_url: 目标地址（用于域名白名单校验，空则用绑定默认目标）。
+        :return: (username, password) 元组。
+        :raises ValueError: 绑定/凭证无效、投影非法或账密缺失。
+        """
+        binding, credential, secret = cls._resolve_binding_secret_sync(db, binding_id, "http")
+        if binding.projection_type != "basic_auth" or credential.credential_type != "basic_auth":
+            raise ValueError("凭证绑定必须为 basic_auth 投影与凭证")
+        effective_url = target_url or binding.target_url
+        cls._assert_target_allowed_sync(db, binding, credential, effective_url)
+        username = str(secret.get("username") or "").strip()
+        password = str(secret.get("password") or secret.get("token") or "")
+        if not username or not password:
+            raise ValueError("Basic Auth 凭证缺少用户名或密码/Token")
+        target_host = urlparse(effective_url).netloc if effective_url else "-"
+        logger.info(
+            f"已解析 Basic Auth 凭证账密，binding_id={binding.binding_id}，"
+            f"credential_id={credential.credential_id}，target={target_host}"
+        )
+        return username, password
+
+    @classmethod
     def resolve_playwright_storage_state_sync(
         cls,
         db: Session,

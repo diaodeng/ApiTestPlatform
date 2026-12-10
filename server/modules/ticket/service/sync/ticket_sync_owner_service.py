@@ -33,6 +33,7 @@ class TicketSyncOwnerService:
     SOURCE_SYSTEM_SCENE_MAP = {
         "feishu_bitable_pull": "bitable_pull",
         "snow_pull": "snow_pull",
+        "sg_pull": "sg_pull",
     }
 
     @classmethod

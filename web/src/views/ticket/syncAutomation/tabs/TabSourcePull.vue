@@ -1821,6 +1821,318 @@
           </el-dialog>
   </template>
 
+  <template v-else-if="sourceGroup === 'sg'">
+          <!-- SG 工单拉取卡片：摘要卡 + 设置弹窗形态；按 SN 拉取同模式接入公共入库链路；配置跟随页面底部"保存配置"一起保存 -->
+          <el-card shadow="never" class="sync-config-card mt16">
+            <template #header>
+              <div class="sync-card-header">
+                <span>SG 工单拉取</span>
+                <el-tag type="warning" effect="plain">OTRS 前端抓取，映射入内部模型走公共链路</el-tag>
+                <el-button
+                  type="primary"
+                  plain
+                  size="small"
+                  class="card-setting-btn"
+                  @click="sgPullDialogVisible = true"
+                >
+                  设置
+                </el-button>
+              </div>
+            </template>
+            <div class="card-summary-grid">
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.sgPull.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                  />；凭证绑定 {{ form.sgPull.credentialBindingId ? '已绑定' : '未绑定' }}；演练模式
+                  {{ form.sgPull.dryRun ? '开' : '关' }}；冲突策略
+                  {{ form.sgPull.conflictPolicy === 'overwrite' ? '覆盖' : '让位' }}
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">单轮限量 / 重试</div>
+                <div class="card-summary-item__value">
+                  单轮最多 {{ form.sgPull.maxTickets || 50 }} 单；重试 {{ form.sgPull.maxRetries || 3 }} 次 /
+                  退避 {{ form.sgPull.retryDelaySec || 2 }} 秒
+                </div>
+              </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">回写多维表格</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.sgPull.bitableWriteback.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />；{{ form.sgPull.bitableWriteback.appToken ? `token ${form.sgPull.bitableWriteback.appToken.slice(0, 8)}...` : '未配置' }}
+                </div>
+              </div>
+            </div>
+          </el-card>
+
+          <!-- SG 工单拉取设置弹窗：连接/限量/冲突/字段映射/回写收进弹窗维护 -->
+          <el-dialog
+            v-model="sgPullDialogVisible"
+            title="SG 工单拉取设置"
+            class="config-dialog"
+            append-to-body
+            destroy-on-close
+            v-bind="configDialogAttrs"
+          >
+            <el-form :model="form.sgPull" label-width="160px">
+              <el-row :gutter="16">
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用 SG 工单拉取">
+                    <el-switch
+                      v-model="form.sgPull.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      启用后需在「定时任务」页登记任务：module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync（下拉可搜"SG 工单提取"）
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="演练模式">
+                    <el-switch
+                      v-model="form.sgPull.dryRun"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      只抓取与判定不写库；任务日志输出 dryRunCandidates（工单号/是否新单），核对映射结果后再关
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="OTRS 域名">
+                    <el-input v-model="form.sgPull.host" placeholder="helpdesk.css1983.com" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="凭证绑定">
+                    <el-select
+                      v-model="form.sgPull.credentialBindingId"
+                      filterable
+                      clearable
+                      style="width: 100%"
+                      placeholder="选择 basic_auth 投影的 OTRS 客服账密绑定"
+                    >
+                      <el-option
+                        v-for="item in sgCredentialOptions"
+                        :key="item.bindingId"
+                        :label="`${item.bindingName} / ${item.credentialName}`"
+                        :value="item.bindingId"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="来源冲突策略">
+                    <el-select v-model="form.sgPull.conflictPolicy" style="width: 100%">
+                      <el-option label="让位（存量单属多维表格拉取时跳过）" value="skip" />
+                      <el-option label="覆盖（SG 数据为准）" value="overwrite" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="附件策略">
+                    <el-select v-model="form.sgPull.attachmentMode" style="width: 100%">
+                      <el-option label="自动（URL 可直连存链接，否则传飞书）" value="auto" />
+                      <el-option label="一律传飞书" value="always_upload" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="单请求超时（秒）">
+                    <el-input-number v-model="form.sgPull.timeoutSec" :min="5" :max="120" style="width: 100%" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="单轮限量（单）">
+                    <el-input-number v-model="form.sgPull.maxTickets" :min="1" :max="500" style="width: 100%" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="增量窗口(分钟)">
+                    <div style="display: flex; gap: 8px; width: 100%">
+                      <el-input-number v-model="form.sgPull.windowMinutes" :min="5" :max="1440" style="flex: 1" />
+                      <el-input-number v-model="form.sgPull.windowOverlapMultiplier" :min="1" :max="10" style="flex: 1" />
+                    </div>
+                    <div class="switch-inline-desc__text">
+                      按工单更新时间增量拉取（所有状态进窗，含关闭单），实际窗口=基数×重叠倍数；重复拉到的靠快照去重
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="状态过滤（可选）">
+                    <el-input v-model="form.sgPull.searchStatesText" placeholder="留空=全部状态；如 Closed,Resolved" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="关闭时间窗全量拉取">
+                    <el-switch
+                      v-model="form.sgPull.disableTimeWindow"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">全量补数/首轮初始化用，注意单轮限量</div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="重试次数 / 退避（秒）">
+                    <div style="display: flex; gap: 8px; width: 100%">
+                      <el-input-number v-model="form.sgPull.maxRetries" :min="1" :max="10" style="flex: 1" />
+                      <el-input-number v-model="form.sgPull.retryDelaySec" :min="1" :max="30" style="flex: 1" />
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="字段映射覆盖">
+                    <el-table :data="form.sgPull.fieldMappings" size="small" border>
+                      <el-table-column label="OTRS 字段" width="220">
+                        <template #default="{ row }">
+                          <el-input v-model="row.sourceField" placeholder="如 Queue / Site / State" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="内部字段" width="220">
+                        <template #default="{ row }">
+                          <el-input v-model="row.targetField" placeholder="如 ticketModle / ticketVender" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="操作" width="80">
+                        <template #default="{ $index }">
+                          <el-button type="danger" link @click="form.sgPull.fieldMappings.splice($index, 1)">删除</el-button>
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                    <div class="mt8">
+                      <el-button
+                        type="primary"
+                        link
+                        icon="Plus"
+                        @click="form.sgPull.fieldMappings.push({ sourceField: '', targetField: '' })"
+                        >新增映射</el-button
+                      >
+                      <span class="switch-inline-desc__text" style="margin-left: 8px">
+                        留空使用内置默认映射（Ticket No→工单号 / Title→标题 / Email Content→描述 / Queue→模块 / Site→商家 / State→状态 / Created→创建时间 / Customer Email→报告人邮箱）
+                      </span>
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="回写多维表格">
+                    <el-switch
+                      v-model="form.sgPull.bitableWriteback.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      复用 SN 回写模式：工单变更按映射查目标表记录，查到更新 / 查不到新增；仅作用于 SG 拉取场景的单
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回写目标表 appToken">
+                    <el-input v-model="form.sgPull.bitableWriteback.appToken" placeholder="多维表格 appToken" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回写目标表 tableId">
+                    <el-input v-model="form.sgPull.bitableWriteback.tableId" placeholder="数据表 ID" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回写查找模式">
+                    <el-select v-model="form.sgPull.bitableWriteback.lookup.mode" style="width: 100%">
+                      <el-option label="按字段匹配" value="field_match" />
+                      <el-option label="按记录 ID" value="record_id" />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回写工单号列">
+                    <el-input v-model="form.sgPull.bitableWriteback.lookup.bitableField" placeholder="目标表工单号列名，如 工单编号" />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="回写演练模式">
+                    <el-switch
+                      v-model="form.sgPull.bitableWriteback.dryRun"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="查不到新增">
+                    <el-switch
+                      v-model="form.sgPull.bitableWriteback.createWhenMissing"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-form-item label="回写字段映射">
+                    <el-table :data="form.sgPull.bitableWriteback.fieldMappings" size="small" border>
+                      <el-table-column label="表格列名" width="200">
+                        <template #default="{ row }">
+                          <el-input v-model="row.bitableField" placeholder="目标表列名" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="内部字段" width="200">
+                        <template #default="{ row }">
+                          <el-input v-model="row.ticketField" placeholder="如 ticket_no / status" />
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="写入类型" width="130">
+                        <template #default="{ row }">
+                          <el-select v-model="row.valueType" style="width: 100%">
+                            <el-option label="文本" value="text" />
+                            <el-option label="日期" value="date" />
+                            <el-option label="数字" value="number" />
+                          </el-select>
+                        </template>
+                      </el-table-column>
+                      <el-table-column label="操作" width="80">
+                        <template #default="{ $index }">
+                          <el-button type="danger" link @click="form.sgPull.bitableWriteback.fieldMappings.splice($index, 1)">删除</el-button>
+                        </template>
+                      </el-table-column>
+                    </el-table>
+                    <div class="mt8">
+                      <el-button
+                        type="primary"
+                        link
+                        icon="Plus"
+                        @click="form.sgPull.bitableWriteback.fieldMappings.push({ bitableField: '', ticketField: '', valueType: 'text' })"
+                        >新增映射</el-button
+                      >
+                    </div>
+                  </el-form-item>
+                </el-col>
+              </el-row>
+            </el-form>
+            <template #footer>
+              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
+              <el-button type="primary" @click="sgPullDialogVisible = false">完成</el-button>
+            </template>
+          </el-dialog>
+  </template>
+
   <template v-else-if="sourceGroup === 'backendLog'">
           <!-- 后端日志探查配置（AI 取证扩展）：独立读写 sys_config ticket.logPull.backendLog -->
           <BackendLogConfigCard />
@@ -1839,6 +2151,7 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
   const externalSyncBitableDialogVisible = ref(false); // 外部推送邮箱补全
   const remoteSyncDialogVisible = ref(false); // 远端同步链接
   const snowPullDialogVisible = ref(false); // ServiceNow 拉取
+  const sgPullDialogVisible = ref(false); // SG 工单提取
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
   const {
@@ -1867,6 +2180,7 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     remoteCredentialOptions,
     snowCredentialOptions,
     snowWriteCredentialOptions,
+    sgCredentialOptions,
     loadConfig,
     loadRemoteCredentialOptions,
     loadSnowCredentialOptions,
@@ -2053,8 +2367,9 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
   const sourceGroupOptions = [
     { label: '飞书', value: 'feishu' },
     { label: '远端同步', value: 'remote' },
-    { label: 'ServiceNow', value: 'snow' },
-    { label: '后端日志探查', value: 'backendLog' },
+  { label: 'ServiceNow', value: 'snow' },
+  { label: 'SG 提取', value: 'sg' },
+  { label: '后端日志探查', value: 'backendLog' },
   ];
 </script>
 

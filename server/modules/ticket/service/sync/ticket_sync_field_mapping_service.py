@@ -388,6 +388,42 @@ class TicketSyncFieldMappingService:
         )
 
     @classmethod
+    @classmethod
+    def match_mapping_by_type(cls, field_value: str, mappings: Any) -> dict[str, Any] | None:
+        """
+        按条目 matchType 匹配映射配置（exact 精确 / prefix 开头为 / contains 包含）。
+
+        实现过程：条目可携带 matchType 字段声明匹配方式，缺省 exact 精确等值
+        （兼容存量配置行为不变）；值与关键词统一小写去空白后比较，首个命中的
+        条目返回。适用外部值为"前缀-后缀"形态（如 SG Site 的 SGCS-SSC/门店名）
+        无法逐值枚举的场景。
+
+        :param field_value: 外部字段值。
+        :param mappings: 映射配置列表（条目含 keywords/matchType）。
+        :return: 命中的映射对象；无命中返回 None。
+        """
+        target = str(field_value or "").strip().lower()
+        if not target or not isinstance(mappings, list):
+            return None
+        for mapping in mappings:
+            if not isinstance(mapping, dict):
+                continue
+            match_type = str(mapping.get("matchType") or "exact").strip().lower()
+            if match_type not in {"exact", "prefix", "contains"}:
+                match_type = "exact"
+            for keyword in cls.mapping_keywords(mapping):
+                keyword_text = str(keyword).strip().lower()
+                if not keyword_text:
+                    continue
+                if (
+                    (match_type == "exact" and target == keyword_text)
+                    or (match_type == "prefix" and target.startswith(keyword_text))
+                    or (match_type == "contains" and keyword_text in target)
+                ):
+                    return mapping
+        return None
+
+    @classmethod
     def match_mapping_exact(cls, field_value: str, mappings: Any) -> dict[str, Any] | None:
         """
         按完整关键字做精确映射，不进行模糊猜测。
@@ -444,7 +480,9 @@ class TicketSyncFieldMappingService:
         vendor_text = str(ticket_vender or "").strip()
         if not vendor_text:
             return None, ""
-        matched_mapping = cls.match_mapping_contains(vendor_text, project_mappings)
+        # matchType 支持 exact/prefix/contains（缺省 exact 兼容存量），适配
+        # "前缀-后缀"形态外部值（如 SG Site）无法逐值枚举的场景
+        matched_mapping = cls.match_mapping_by_type(vendor_text, project_mappings)
         if isinstance(matched_mapping, dict):
             project_id = SyncUtil.safe_int(
                 matched_mapping.get("projectId") or matched_mapping.get("project_id") or matched_mapping.get("id")
@@ -699,7 +737,7 @@ class TicketSyncFieldMappingService:
         vendor_text = str(ticket_vender or "").strip()
         if not vendor_text:
             return None, ""
-        matched_mapping = cls.match_mapping_contains(vendor_text, vendor_mappings)
+        matched_mapping = cls.match_mapping_by_type(vendor_text, vendor_mappings)
         if isinstance(matched_mapping, dict):
             vendor_id = SyncUtil.safe_int(
                 matched_mapping.get("vendorId") or matched_mapping.get("vendor_id") or matched_mapping.get("id")

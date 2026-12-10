@@ -31,7 +31,7 @@ export function useSyncConfig(proxy) {
   const mappingSections = [
     {
       key: 'projectMappings', label: '项目映射',
-      description: '示例：[{"keywords":["支付中心","pay-center"],"projectId":1001,"projectName":"支付平台"}]',
+      description: '示例：[{"keywords":["支付中心","pay-center"],"matchType":"prefix","projectId":1001,"projectName":"支付平台"}]（matchType 可选 exact 精确/prefix 开头为/contains 包含，缺省精确）',
       rows: 6,
     },
     {
@@ -41,7 +41,7 @@ export function useSyncConfig(proxy) {
     },
     {
       key: 'vendorMappings', label: '商家映射',
-      description: '示例：[{"keywords":["京东","jd"],"vendorId":3001,"vendorName":"京东商户"}]',
+      description: '示例：[{"keywords":["SGCS"],"matchType":"prefix","vendorId":3001,"vendorName":"京东商户"}]（matchType 可选 exact/prefix/contains，缺省精确）',
       rows: 6,
     },
     {
@@ -362,6 +362,34 @@ export function useSyncConfig(proxy) {
           { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
           { table: 'sc_task', enabled: false, queryOverride: '', fieldMappings: [], requiredFields: [] },
         ],
+      },
+      // SG 工单拉取（sgPull）：与后端 default_sg_otrs_pull_config 同构；字段映射/回写与 SN 拉取同模式。
+      sgPull: {
+        enabled: false,
+        dryRun: true,
+        host: 'helpdesk.css1983.com',
+        credentialBindingId: '',
+        timeoutSec: 30,
+        maxTickets: 50,
+        windowMinutes: 30,
+        windowOverlapMultiplier: 3,
+        disableTimeWindow: false,
+        searchStates: [],
+        maxRetries: 3,
+        retryDelaySec: 2,
+        conflictPolicy: 'skip',
+        fieldMappings: [],
+        attachmentMode: 'auto',
+        bitableWriteback: {
+          enabled: false,
+          dryRun: true,
+          appToken: '',
+          tableId: '',
+          condition: '',
+          lookup: { mode: 'field_match', bitableField: '工单编号', ticketField: 'ticket_no' },
+          createWhenMissing: true,
+          fieldMappings: [],
+        },
       },
       // 工单→人员映射（ticketAssignments）：规则行含 UI 辅助字段 mode（user/email），保存时剥离。
       ticketAssignments: {
@@ -972,6 +1000,57 @@ export function useSyncConfig(proxy) {
           requiredFields: Array.isArray(row.requiredFields) ? row.requiredFields.map((item) => String(item || '').trim()).filter(Boolean) : [],
         }
       }),
+    }
+
+    // SG 工单提取回填：与后端 normalize_sg_otrs_pull_config 同构（嵌套段兜底默认值）。
+    const sgPull = payload.sgPull || {}
+    form.sgPull = {
+      enabled: Boolean(sgPull.enabled),
+      dryRun: sgPull.dryRun !== false,
+      host: String(sgPull.host || 'helpdesk.css1983.com').trim(),
+      credentialBindingId: String(sgPull.credentialBindingId || '').trim(),
+      timeoutSec: Number(sgPull.timeoutSec || 30),
+      maxTickets: Number(sgPull.maxTickets || 50),
+      windowMinutes: Number(sgPull.windowMinutes || 30),
+      windowOverlapMultiplier: Number(sgPull.windowOverlapMultiplier || 3),
+      disableTimeWindow: Boolean(sgPull.disableTimeWindow),
+      searchStates: Array.isArray(sgPull.searchStates)
+        ? sgPull.searchStates.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      // 便捷文本列（一行一条逗号分隔），保存层解析回数组
+      searchStatesText: Array.isArray(sgPull.searchStates)
+        ? sgPull.searchStates.map((item) => String(item || '').trim()).filter(Boolean).join(',')
+        : '',
+      maxRetries: Number(sgPull.maxRetries || 3),
+      retryDelaySec: Number(sgPull.retryDelaySec || 2),
+      conflictPolicy: sgPull.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
+      fieldMappings: Array.isArray(sgPull.fieldMappings)
+        ? sgPull.fieldMappings.map((item) => ({
+            sourceField: String(item?.sourceField || '').trim(),
+            targetField: String(item?.targetField || '').trim(),
+          }))
+        : [],
+      attachmentMode: sgPull.attachmentMode === 'always_upload' ? 'always_upload' : 'auto',
+      bitableWriteback: {
+        enabled: Boolean(sgPull.bitableWriteback?.enabled),
+        dryRun: sgPull.bitableWriteback?.dryRun !== false,
+        appToken: String(sgPull.bitableWriteback?.appToken || ''),
+        tableId: String(sgPull.bitableWriteback?.tableId || ''),
+        condition: String(sgPull.bitableWriteback?.condition || ''),
+        lookup: {
+          mode: sgPull.bitableWriteback?.lookup?.mode === 'record_id' ? 'record_id' : 'field_match',
+          bitableField: String(sgPull.bitableWriteback?.lookup?.bitableField || '工单编号'),
+          ticketField: String(sgPull.bitableWriteback?.lookup?.ticketField || 'ticket_no'),
+        },
+        createWhenMissing: sgPull.bitableWriteback?.createWhenMissing !== false,
+        fieldMappings: Array.isArray(sgPull.bitableWriteback?.fieldMappings)
+          ? sgPull.bitableWriteback.fieldMappings.map((item) => ({
+              bitableField: String(item?.bitableField || '').trim(),
+              ticketField: String(item?.ticketField || '').trim(),
+              valueType: String(item?.valueType || 'text'),
+            }))
+          : [],
+      },
     }
 
     // 工单→人员映射回填：三角色槽位补 UI 辅助字段 mode（pool=人员池，有 userId 用人员库，否则邮箱模式）。
@@ -1870,6 +1949,61 @@ export function useSyncConfig(proxy) {
           replayAssignment: payload.snowPull?.bitableModuleBackfill?.replayAssignment !== false,
         },
       }
+      // SG 工单拉取段归一化：数值夹取 + 字段映射行 + 回写段（与后端 normalize_sg_otrs_pull_config 同口径）。
+      payload.sgPull = {
+        enabled: Boolean(payload.sgPull?.enabled),
+        dryRun: payload.sgPull?.dryRun !== false,
+        host: String(payload.sgPull?.host || '').trim().replace(/^https?:\/\//, '').replace(/\/+$/, ''),
+        credentialBindingId: String(payload.sgPull?.credentialBindingId || '').trim(),
+        timeoutSec: Math.min(Math.max(Number(payload.sgPull?.timeoutSec || 30), 5), 120),
+        maxTickets: Math.min(Math.max(Number(payload.sgPull?.maxTickets || 50), 1), 500),
+        windowMinutes: Math.min(Math.max(Number(payload.sgPull?.windowMinutes || 30), 5), 1440),
+        windowOverlapMultiplier: Math.min(Math.max(Number(payload.sgPull?.windowOverlapMultiplier || 3), 1), 10),
+        disableTimeWindow: Boolean(payload.sgPull?.disableTimeWindow),
+        // 状态过滤以文本列为准（UI 编辑的临时真值），解析回数组去重
+        searchStates: Array.from(
+          new Set(
+            String(payload.sgPull?.searchStatesText ?? (Array.isArray(payload.sgPull?.searchStates) ? payload.sgPull.searchStates.join(',') : ''))
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ),
+        maxRetries: Math.min(Math.max(Number(payload.sgPull?.maxRetries || 3), 1), 10),
+        retryDelaySec: Math.min(Math.max(Number(payload.sgPull?.retryDelaySec || 2), 1), 30),
+        conflictPolicy: payload.sgPull?.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
+        attachmentMode: payload.sgPull?.attachmentMode === 'always_upload' ? 'always_upload' : 'auto',
+        fieldMappings: Array.isArray(payload.sgPull?.fieldMappings)
+          ? payload.sgPull.fieldMappings
+              .map((item) => ({
+                sourceField: String(item?.sourceField || '').trim(),
+                targetField: String(item?.targetField || '').trim(),
+              }))
+              .filter((item) => item.sourceField && item.targetField)
+          : [],
+        bitableWriteback: {
+          enabled: Boolean(payload.sgPull?.bitableWriteback?.enabled),
+          dryRun: payload.sgPull?.bitableWriteback?.dryRun !== false,
+          appToken: String(payload.sgPull?.bitableWriteback?.appToken || '').trim(),
+          tableId: String(payload.sgPull?.bitableWriteback?.tableId || '').trim(),
+          condition: String(payload.sgPull?.bitableWriteback?.condition || '').trim(),
+          lookup: {
+            mode: payload.sgPull?.bitableWriteback?.lookup?.mode === 'record_id' ? 'record_id' : 'field_match',
+            bitableField: String(payload.sgPull?.bitableWriteback?.lookup?.bitableField || '').trim(),
+            ticketField: String(payload.sgPull?.bitableWriteback?.lookup?.ticketField || '').trim(),
+          },
+          createWhenMissing: payload.sgPull?.bitableWriteback?.createWhenMissing !== false,
+          fieldMappings: Array.isArray(payload.sgPull?.bitableWriteback?.fieldMappings)
+            ? payload.sgPull.bitableWriteback.fieldMappings
+                .map((item) => ({
+                  bitableField: String(item?.bitableField || '').trim(),
+                  ticketField: String(item?.ticketField || '').trim(),
+                  valueType: String(item?.valueType || 'text'),
+                }))
+                .filter((item) => item.bitableField && item.ticketField)
+            : [],
+        },
+      }
       // 工单→人员映射归一化：池形态提交 {mode:pool,...} 完整结构（文本列解析回数组），
       // 静态形态剥离 UI 辅助字段 mode 仅保留 {userId, email}（与后端归一化同口径）。
       const normalizeAssignmentSlotPayload = (slot) => {
@@ -2380,6 +2514,15 @@ export function useSyncConfig(proxy) {
       .catch(() => { snowWriteCredentialOptions.value = [] })
   }
 
+  // SG 提取凭证选项：业务类型 ticket_sg_otrs_pull
+  const sgCredentialOptions = ref([])
+
+  function loadSgCredentialOptions() {
+    return listCredentialBindingOptions('ticket_sg_otrs_pull')
+      .then((res) => { sgCredentialOptions.value = res.data || [] })
+      .catch(() => { sgCredentialOptions.value = [] })
+  }
+
   function addSnowPullFieldMapping(tableIndex) {
     const table = form.snowPull.tables[tableIndex]
     if (!table) return
@@ -2520,7 +2663,7 @@ export function useSyncConfig(proxy) {
   }
 
   return {
-    loading, saving, workflowStatusOptions, remoteCredentialOptions, snowCredentialOptions, snowWriteCredentialOptions,
+    loading, saving, workflowStatusOptions, remoteCredentialOptions, snowCredentialOptions, snowWriteCredentialOptions, sgCredentialOptions,
     mappingTexts, posPatternsText, scoPatternsText, versionPatternsText,
     mappingSections, notifySendModes,
     externalSyncRequiredFieldOptions, personDataSourceOptions,
@@ -2530,8 +2673,7 @@ export function useSyncConfig(proxy) {
     form, createDefaultForm,
     normalizeArray, normalizeStatOptionRows, normalizeStatClassificationConfig,
     normalizeDateTimeText, normalizeWorkflowStatusOptions, parseJsonArray,
-    applyConfig, loadConfig, loadWorkflowStatuses, loadRemoteCredentialOptions, loadSnowCredentialOptions,
-    loadSnowWriteCredentialOptions,
+    applyConfig, loadConfig, loadWorkflowStatuses, loadRemoteCredentialOptions, loadSnowCredentialOptions, loadSnowWriteCredentialOptions, loadSgCredentialOptions,
     validateElForm, handleSave,
     addStatOption, removeStatOption, addCategoryCandidate, removeCategoryCandidate, addExternalFieldModel,
     addExternalClassificationMapping, removeExternalClassificationMapping,

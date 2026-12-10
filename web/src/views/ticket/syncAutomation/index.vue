@@ -1034,10 +1034,12 @@
     remoteCredentialOptions,
     snowCredentialOptions,
     snowWriteCredentialOptions,
+    sgCredentialOptions,
     loadConfig,
     loadRemoteCredentialOptions,
     loadSnowCredentialOptions,
     loadSnowWriteCredentialOptions,
+    loadSgCredentialOptions,
     loadWorkflowStatuses,
     handleSave,
     addStatOption,
@@ -1266,7 +1268,7 @@
   ];
   // 场景含义：外部推送=第三方系统直推；远端拉取=内网定时拉取公网工单；多维表格拉取=飞书多维表格定时拉取；
   // ServiceNow拉取=ServiceNow 实例定时拉取；手动创建=页面手工新增工单。
-  const sceneMatrixScenes = ['外部推送', '远端拉取', '多维表格拉取', 'ServiceNow拉取', '手动创建'];
+  const sceneMatrixScenes = ['外部推送', '远端拉取', '多维表格拉取', 'ServiceNow拉取', 'SG拉取', '手动创建'];
   const sceneMatrixRows = [
     {
       section: 'aiSyncExtract',
@@ -1277,6 +1279,7 @@
         'remotePullEnabled',
         'bitablePullEnabled',
         'snowPullEnabled',
+        'sgPullEnabled',
         'manualCreateEnabled',
       ],
     },
@@ -1290,6 +1293,7 @@
         'translateOnRemotePull',
         'translateOnBitablePull',
         'translateOnSnowPull',
+        'translateOnSgPull',
         'translateOnManualCreate',
       ],
     },
@@ -1298,7 +1302,7 @@
       label: '⑥ AI 自动分类',
       hint: '状态变更触发的重归类在「AI 分类统计配置」卡片单独控制',
       master: 'enabled',
-      fields: ['runOnExternalSync', 'runOnRemotePull', 'runOnBitablePull', 'runOnSnowPull', 'runOnManualCreate'],
+      fields: ['runOnExternalSync', 'runOnRemotePull', 'runOnBitablePull', 'runOnSnowPull', 'runOnSgPull', 'runOnManualCreate'],
     },
     {
       section: 'automationConfig',
@@ -1309,6 +1313,7 @@
         'autoIdentifyOnRemotePull',
         'autoIdentifyOnBitablePull',
         'autoIdentifyOnSnowPull',
+        'autoIdentifyOnSgPull',
         'autoIdentifyOnManualCreate',
       ],
     },
@@ -1321,6 +1326,7 @@
         'autoLogPullOnRemotePull',
         'autoLogPullOnBitablePull',
         'autoLogPullOnSnowPull',
+        'autoLogPullOnSgPull',
         'autoLogPullOnManualCreate',
       ],
     },
@@ -1333,6 +1339,7 @@
         'autoAiAnalysisOnRemotePull',
         'autoAiAnalysisOnBitablePull',
         'autoAiAnalysisOnSnowPull',
+        'autoAiAnalysisOnSgPull',
         'autoAiAnalysisOnManualCreate',
       ],
     },
@@ -1346,6 +1353,7 @@
         'sendAfterRemotePull',
         'sendAfterBitablePull',
         'sendAfterSnowPull',
+        'sendAfterSgPull',
         'sendAfterManualCreate',
       ],
     },
@@ -2385,11 +2393,12 @@
   const activeConfigTab = ref('入库流程');
   // 页签名 → 数据加载动作映射
   const tabDataLoaders = {
-    // 来源与拉取：远端同步链接凭证 + SN 拉取凭证 + SN 接单回写凭据
+    // 来源与拉取：远端同步链接凭证 + SN 拉取凭证 + SN 接单回写凭据 + SG 提取凭据
     来源与拉取: () => {
       loadRemoteCredentialOptions();
       loadSnowCredentialOptions();
       loadSnowWriteCredentialOptions();
+      loadSgCredentialOptions();
     },
     评论同步: () => {},
     通知任务: () => {
@@ -2459,10 +2468,12 @@
     remoteCredentialOptions,
     snowCredentialOptions,
     snowWriteCredentialOptions,
+    sgCredentialOptions,
     loadConfig,
     loadRemoteCredentialOptions,
     loadSnowCredentialOptions,
     loadSnowWriteCredentialOptions,
+    loadSgCredentialOptions,
     loadWorkflowStatuses,
     handleSave,
     addStatOption,

@@ -339,6 +339,88 @@ class TicketSyncNotifyService:
         return cls._resolve_feishu_auth(config)
 
     @classmethod
+    def get_tenant_access_token(cls, app_id: str, app_secret: str) -> str:
+        """
+        公开获取飞书租户访问令牌（内存缓存共享），供子服务调用未封装的飞书接口。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :return: tenant_access_token。
+        """
+        return cls._get_tenant_access_token(app_id, app_secret)
+
+    @classmethod
+    def upload_bitable_attachment(
+        cls,
+        *,
+        app_id: str,
+        app_secret: str,
+        app_token: str,
+        file_bytes: bytes,
+        filename: str,
+        content_type: str = "application/octet-stream",
+    ) -> str:
+        """
+        上传附件到飞书多维表格并返回 file_token（drive/v1/medias/upload）。
+
+        实现过程：multipart 表单携带 file_name/parent_type=bitable_file/
+        parent_node=app_token/size 与文件二进制；成功响应 data.file_token 即
+        多维表格附件列可引用的 token（图片等小文件走该接口，与原 sg 提取脚本
+        upload_image 语义一致）。
+
+        :param app_id: 飞书应用 app_id。
+        :param app_secret: 飞书应用 app_secret。
+        :param app_token: 多维表格 app_token（作为附件父节点）。
+        :param file_bytes: 文件二进制内容。
+        :param filename: 上传文件名。
+        :param content_type: 文件 MIME 类型。
+        :return: 飞书 file_token。
+        :raises RuntimeError: 凭证缺失、接口失败或响应缺少 file_token。
+        """
+        normalized_app_id = str(app_id or "").strip()
+        normalized_secret = str(app_secret or "").strip()
+        normalized_app_token = str(app_token or "").strip()
+        if not normalized_app_id or not normalized_secret:
+            raise RuntimeError("飞书应用 appId/appSecret 未配置，无法上传多维表格附件")
+        if not normalized_app_token:
+            raise RuntimeError("多维表格 appToken 未配置，无法上传附件")
+        if not file_bytes:
+            raise RuntimeError("附件内容为空，已跳过上传")
+        token = cls._get_tenant_access_token(normalized_app_id, normalized_secret)
+        url = f"{cls.FEISHU_BASE_URL}/drive/v1/medias/upload"
+        headers = {"Authorization": f"Bearer {token}"}
+        try:
+            response = httpx.post(
+                url,
+                headers=headers,
+                data={
+                    "file_name": str(filename or "attachment"),
+                    "parent_type": "bitable_file",
+                    "parent_node": normalized_app_token,
+                    "size": str(len(file_bytes)),
+                },
+                files={"file": (str(filename or "attachment"), file_bytes, content_type or "application/octet-stream")},
+            )
+        except Exception as exc:
+            raise RuntimeError(f"多维表格附件上传请求异常: {exc}") from exc
+        if response.status_code != 200:
+            raise RuntimeError(
+                f"多维表格附件上传失败: http={response.status_code}, body={response.text[:300]}"
+            )
+        try:
+            data = response.json()
+        except Exception as exc:
+            raise RuntimeError(f"多维表格附件上传响应解析失败: {response.text[:300]}") from exc
+        if int(data.get("code") or 0) != 0:
+            raise RuntimeError(
+                f"多维表格附件上传失败: code={data.get('code')}, msg={data.get('msg')}"
+            )
+        file_token = str((data.get("data") or {}).get("file_token") or "").strip()
+        if not file_token:
+            raise RuntimeError(f"多维表格附件上传响应缺少 file_token: {data}")
+        return file_token
+
+    @classmethod
     def _request_feishu_json(
         cls,
         *,

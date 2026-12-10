@@ -94,12 +94,20 @@ class TicketSnowBitableWritebackService:
             "reason": "",
         }
         config = TicketSyncConfigService.load_sync_config_sync(db)
-        snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
-        writeback = (
-            snow_pull.get("bitableWriteback")
-            if isinstance(snow_pull.get("bitableWriteback"), dict)
-            else TicketSyncConfigService.normalize_service_now_bitable_writeback_config(None)
-        )
+        # 场景感知取回写段：snow_pull 用 snowPull.bitableWriteback，sg_pull 用 sgPull.bitableWriteback
+        # （SG 拉取复用 SN 回写模式：查到更新/查不到新增，配置结构同构）
+        if sync_scene == "sg_pull":
+            scene_config = config.get("sgPull") if isinstance(config.get("sgPull"), dict) else {}
+            writeback = TicketSyncConfigService.normalize_sg_otrs_pull_config(scene_config).get("bitableWriteback")
+            if not isinstance(writeback, dict):
+                writeback = TicketSyncConfigService.normalize_service_now_bitable_writeback_config(None)
+        else:
+            snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
+            writeback = (
+                snow_pull.get("bitableWriteback")
+                if isinstance(snow_pull.get("bitableWriteback"), dict)
+                else TicketSyncConfigService.normalize_service_now_bitable_writeback_config(None)
+            )
         if not writeback.get("enabled"):
             return summary
         mappings = writeback.get("fieldMappings") or []

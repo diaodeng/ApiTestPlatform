@@ -21,6 +21,7 @@ from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitabl
 from modules.ticket.service.sync.ticket_remote_sync_service import TicketRemoteSyncService
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_service_now_reconcile_service import TicketServiceNowReconcileService
+from modules.ticket.service.sync.ticket_sg_pull_service import TicketSgPullService
 from modules.ticket.service.sync.ticket_snow_bitable_module_backfill_service import (
     TicketSnowBitableModuleBackfillService,
 )
@@ -517,6 +518,130 @@ def pull_service_now_ticket_sync(
     )
     logger.info(
         f"任务module_task.scheduler_maintenance.pull_service_now_ticket_sync执行耗时："
+        f"{time.time() - start_time}"
+    )
+    return result
+
+
+def _build_sg_otrs_pull_config_override(kwargs: dict[str, Any]) -> dict[str, Any]:
+    """
+    从定时任务参数中提取 SG 工单拉取覆盖配置。
+
+    支持 sgPull 嵌套对象或平铺字段两种写法，平铺支持驼峰与下划线别名。
+
+    :param kwargs: 定时任务关键字参数。
+    :return: 非空覆盖配置。
+    """
+    nested_config = kwargs.pop("sgPull", None)
+    if nested_config is None:
+        nested_config = kwargs.pop("sg_pull", None)
+    source_config = dict(nested_config) if isinstance(nested_config, dict) else {}
+    for key, value in kwargs.items():
+        if value is None:
+            continue
+        if isinstance(value, str) and str(value).strip() == "":
+            continue
+        source_config[key] = value
+    field_aliases = {
+        "enabled": ("enabled",),
+        "dryRun": ("dryRun", "dry_run"),
+        "host": ("host",),
+        "credentialBindingId": ("credentialBindingId", "credential_binding_id", "credentialBinding"),
+        "timeoutSec": ("timeoutSec", "timeout_sec"),
+        "maxTickets": ("maxTickets", "max_tickets"),
+        "windowMinutes": ("windowMinutes", "window_minutes"),
+        "windowOverlapMultiplier": ("windowOverlapMultiplier", "window_overlap_multiplier"),
+        "disableTimeWindow": ("disableTimeWindow", "disable_time_window"),
+        "searchStates": ("searchStates", "search_states"),
+        "maxRetries": ("maxRetries", "max_retries"),
+        "retryDelaySec": ("retryDelaySec", "retry_delay_sec"),
+        "conflictPolicy": ("conflictPolicy", "conflict_policy"),
+        "fieldMappings": ("fieldMappings", "field_mappings"),
+        "priorityMappings": ("priorityMappings", "priority_mappings"),
+        "forceSync": ("forceSync", "force_sync"),
+    }
+    override: dict[str, Any] = {}
+    for target_key, aliases in field_aliases.items():
+        for alias in aliases:
+            if alias in source_config:
+                override[target_key] = source_config.get(alias)
+                break
+    return override
+
+
+@register_job("module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync")
+def pull_sg_otrs_ticket_sync(
+    *args,
+    **kwargs,
+):
+    """
+    SG 工单拉取定时任务。
+
+    从 OTRS/Znuny 前端按更新时间窗增量抓取工单清单（所有状态进窗，含关闭单），
+    经 fieldMappings 映射到内部工单模型后走公共入库链路（模块归属/状态映射/人员
+    映射/通知/AI 全走平台公共解析）；工单号幂等 + 快照哈希去重 + 来源冲突让位 +
+    状态复写保护；所有参数均可选，不传时使用「工单同步配置」中的 SG 工单拉取
+    （sgPull）配置。参数支持 sgPull 嵌套对象或平铺字段两种写法。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | enabled | 布尔 | 否 | 配置中心 | 是否启用本任务链路 |
+    | dryRun | 布尔 | 否 | true | 演练模式：只抓取与判定不写库 |
+    | host | 字符串 | 否 | helpdesk.css1983.com | OTRS 域名覆盖 |
+    | credentialBindingId | 字符串 | 否 | 配置中心 | OTRS 账密凭证绑定 ID 覆盖 |
+    | timeoutSec | 数字 | 否 | 30 | 单请求超时（秒） |
+    | maxTickets | 数字 | 否 | 50 | 单轮最多处理工单数 |
+    | windowMinutes | 数字 | 否 | 30 | 增量窗口基数（分钟），实际窗口=该值×重叠倍数 |
+    | windowOverlapMultiplier | 数字 | 否 | 3 | 窗口重叠倍数，覆盖调度间隔与时钟偏差 |
+    | disableTimeWindow | 布尔 | 否 | false | 关闭时间窗全量拉取（全量补数用，注意限量） |
+    | searchStates | 字符串/数组 | 否 | 空（全部状态） | 状态过滤覆盖，如 "Closed" 或 ["Closed","Resolved"] |
+    | maxRetries | 数字 | 否 | 3 | 瞬态错误最大尝试次数 |
+    | retryDelaySec | 数字 | 否 | 2 | 瞬态错误基础退避秒数（等待=该值×尝试次数） |
+    | conflictPolicy | 字符串 | 否 | skip | 来源冲突策略：skip 遇多维表格来源单跳过 / overwrite 覆盖 |
+    | fieldMappings | 数组 | 否 | 配置中心 | 字段映射覆盖（[{sourceField, targetField}]） |
+    | priorityMappings | 对象 | 否 | 配置中心 | Service P 码 → 内部优先级映射覆盖 |
+    | forceSync | 布尔 | 否 | false | 跳过快照增量判断强制入库（全量补数用） |
+
+    平铺写法支持驼峰与下划线（如 dryRun / dry_run）。
+
+    **参数示例：**
+
+    ```json
+    {"enabled": true, "dryRun": false, "maxTickets": 50, "forceSync": false}
+    ```
+
+    **注意事项：**
+    - 全局配置已在「工单同步配置」维护时，任务参数建议留空。
+    - 首轮开启前建议 dryRun=true 跑一轮，核对 dryRunCandidates 判定结果后再关演练。
+    - 工单号幂等（00007955 与 7955 视为同一单）+ 快照哈希去重，重跑不重复建单；
+      存量单属多维表格拉取来源时默认让位跳过（skipReasons 计 sg_conflict_bitable_owner）。
+    - 邮件图片 URL 可匿名直连时存直连链接，否则传飞书 im 文件（记录 mediaKey）。
+
+    详细文档：web/public/docs/job_tasks.md 的「SG 工单拉取」小节
+    """
+    start_time = time.time()
+    logger.info(f"任务module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync开始执行:{start_time}")
+
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+    if task_id and is_task_stop_requested(task_id):
+        raise TaskStopRequestedError("任务已手动终止")
+    override = _build_sg_otrs_pull_config_override(kwargs)
+    with SessionLocal() as db:
+        result = TicketSgPullService.run_sg_pull_services(
+            db,
+            trigger_source="scheduler",
+            current_user=None,
+            sg_pull_override=override,
+        )
+    logger.info(
+        f"SG 工单拉取任务执行完成 | record_count={result.get('recordCount')} "
+        f"synced={result.get('syncedCount')} skipped={result.get('skippedCount')} "
+        f"failed={result.get('failedCount')} override_keys={list(override.keys())}"
+    )
+    logger.info(
+        f"任务module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync执行耗时："
         f"{time.time() - start_time}"
     )
     return result

@@ -345,16 +345,19 @@ class TicketSyncConfigService:
             "autoIdentifyOnBitablePull": True,
             "autoIdentifyOnManualCreate": False,
             "autoIdentifyOnSnowPull": False,
+            "autoIdentifyOnSgPull": False,
             "autoLogPullOnExternalSync": False,
             "autoLogPullOnRemotePull": False,
             "autoLogPullOnBitablePull": False,
             "autoLogPullOnManualCreate": False,
             "autoLogPullOnSnowPull": False,
+            "autoLogPullOnSgPull": False,
             "autoAiAnalysisOnExternalSync": False,
             "autoAiAnalysisOnRemotePull": False,
             "autoAiAnalysisOnBitablePull": False,
             "autoAiAnalysisOnManualCreate": False,
             "autoAiAnalysisOnSnowPull": False,
+            "autoAiAnalysisOnSgPull": False,
         }
 
     @classmethod
@@ -873,6 +876,7 @@ class TicketSyncConfigService:
             "sendAfterBitablePull": False,
             "sendAfterManualCreate": False,
             "sendAfterSnowPull": False,
+            "sendAfterSgPull": False,
             "template": "",
             "manualTemplate": "",
             "aiResultFollowUp": {
@@ -1223,6 +1227,7 @@ class TicketSyncConfigService:
             "runOnStatusChange": False,
             "runOnBitablePull": False,
             "runOnSnowPull": False,
+            "runOnSgPull": False,
             "statusChangeTriggerStatuses": [],
             "statusChangeForceReclassify": False,
             "moduleOptions": [],
@@ -1473,6 +1478,7 @@ class TicketSyncConfigService:
             "runOnStatusChange": bool(source.get("runOnStatusChange", source.get("run_on_status_change", False))),
             "runOnBitablePull": bool(source.get("runOnBitablePull", source.get("run_on_bitable_pull", False))),
             "runOnSnowPull": bool(source.get("runOnSnowPull", source.get("run_on_snow_pull", False))),
+            "runOnSgPull": bool(source.get("runOnSgPull", source.get("run_on_sg_pull", False))),
             "statusChangeTriggerStatuses": cls.normalize_ai_classification_status_triggers(
                 source.get("statusChangeTriggerStatuses", source.get("status_change_trigger_statuses"))
             ),
@@ -1935,6 +1941,119 @@ class TicketSyncConfigService:
             config.get("bitableModuleBackfill")
         )
         config.pop("automation", None)
+        return config
+
+    @classmethod
+    def default_sg_otrs_pull_config(cls) -> dict[str, Any]:
+        """
+        构建 SG 工单提取（sgPull）默认配置。
+
+        SG 链路按 SN 拉取同模式接入公共入库链路：从 OTRS/Znuny 前端抓取开放工单，
+        经 fieldMappings 映射到内部工单模型后走 sync_external_ticket 公共入库
+        （模块归属/状态映射/人员映射/通知/AI 全走公共解析）；回写段复用 SN 回写模式。
+
+        :return: SG 工单提取配置默认值。
+        """
+        return {
+            # 总开关：默认关（上线灰度用）
+            "enabled": False,
+            # 演练模式：true 只抓取与构建同步对象，不写库不回写（观察解析/映射结果后再关）
+            "dryRun": True,
+            # OTRS/Znuny 前端域名（原脚本内置 helpdesk.css1983.com）
+            "host": "helpdesk.css1983.com",
+            # OTRS 客服账密凭证绑定 ID（basic_auth 凭证投影，账密不落配置明文）
+            "credentialBindingId": "",
+            # 单请求超时（秒）
+            "timeoutSec": 30,
+            # 单轮最多处理工单数（防首轮存量过大灌入）
+            "maxTickets": 50,
+            # 增量窗口基数（分钟）：实际窗口 = windowMinutes × windowOverlapMultiplier，
+            # 按 OTRS TicketUpdate 时间（等价 SN sys_updated_on）增量查询，所有状态进窗
+            # （含 Closed/Resolved，解决关闭事件同步不到的问题）
+            "windowMinutes": 30,
+            # 窗口重叠倍数：覆盖调度间隔边界与时钟偏差，重复拉到的靠快照哈希去重
+            "windowOverlapMultiplier": 3,
+            # 关闭时间窗全量拉取开关（全量补数/首轮初始化用；工单量大时注意单轮限量）
+            "disableTimeWindow": False,
+            # 状态过滤覆盖（逗号分隔文本或数组）：空=全部状态进窗；如 ["Closed"] 只拉关闭单
+            "searchStates": [],
+            # 瞬态网络错误重试次数与基础退避秒数（等待 = delay × attempt）
+            "maxRetries": 3,
+            "retryDelaySec": 2,
+            # 来源冲突策略：skip（默认，存量单属 bitable_pull 时跳过）/ overwrite
+            "conflictPolicy": "skip",
+            # 字段映射覆盖（[{sourceField, targetField}]）：sourceField 为 OTRS 页面字段名
+            # （Ticket No/Title/Email Content/Queue/Site/State/Service/Created/Customer Email 等），
+            # targetField 为内部模型标准外部字段（ticketNo/title/description/ticketModle/ticketStatus 等）
+            "fieldMappings": [],
+            # Service P1-P4 → 内部优先级码映射（与 SN priorityMappings 同口径）
+            "priorityMappings": {"P1": "P0", "P2": "P1", "P3": "P2", "P4": "P3"},
+            # 附件策略：邮件图片 URL 可匿名直连时存直连链接；否则传飞书 im 文件（mediaKey）
+            # （attachmentMode 预留：auto=直连优先/always_upload=一律传飞书）
+            "attachmentMode": "auto",
+            # 回写段：复用 SN 回写模式（查到更新/查不到新增），仅作用于 sg_pull 场景工单
+            "bitableWriteback": cls.default_service_now_bitable_writeback_config(),
+        }
+
+    @classmethod
+    def normalize_sg_otrs_pull_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化 SG 工单提取配置。
+
+        :param value: 原始配置（可能为空或结构不完整）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        config = {**cls.default_sg_otrs_pull_config(), **source}
+        # 清掉旧版直写飞书链路的遗留键（target/列名映射/商家映射/POS 路由已废弃，
+        # 存量配置里可能残留，不清理会一直带着脏键透传；maxListingPages 为 v2 前全量
+        # 口径的翻页防护，增量窗口口径下无意义）
+        for legacy_key in (
+            "target", "fieldMapping", "merchantMap", "genericMerchant",
+            "priorityResponseMap", "posRouting", "maxListingPages",
+        ):
+            config.pop(legacy_key, None)
+        config["enabled"] = SyncUtil.to_bool(config.get("enabled"), False)
+        config["dryRun"] = SyncUtil.to_bool(config.get("dryRun"), True)
+        # host：剥掉协议与斜杠，只留域名（请求时统一拼 https）
+        config["host"] = (
+            str(config.get("host") or "").strip()
+            .removeprefix("https://").removeprefix("http://").rstrip("/")
+        )
+        config["credentialBindingId"] = str(config.get("credentialBindingId") or "").strip()
+        config["timeoutSec"] = min(max(SyncUtil.safe_int(config.get("timeoutSec")) or 30, 5), 120)
+        config["maxTickets"] = min(max(SyncUtil.safe_int(config.get("maxTickets")) or 50, 1), 500)
+        config["windowMinutes"] = min(max(SyncUtil.safe_int(config.get("windowMinutes")) or 30, 5), 1440)
+        config["windowOverlapMultiplier"] = min(max(SyncUtil.safe_int(config.get("windowOverlapMultiplier")) or 3, 1), 10)
+        config["disableTimeWindow"] = SyncUtil.to_bool(config.get("disableTimeWindow"), False)
+        raw_search_states = config.get("searchStates")
+        if isinstance(raw_search_states, str):
+            search_states = [item.strip() for item in raw_search_states.split(",") if item.strip()]
+        elif isinstance(raw_search_states, list):
+            search_states = [str(item or "").strip() for item in raw_search_states if str(item or "").strip()]
+        else:
+            search_states = []
+        config["searchStates"] = search_states
+        config["maxRetries"] = min(max(SyncUtil.safe_int(config.get("maxRetries")) or 3, 1), 10)
+        config["retryDelaySec"] = min(max(SyncUtil.safe_int(config.get("retryDelaySec")) or 2, 1), 30)
+        # 冲突策略只允许 skip/overwrite，非法值回退 skip（保守默认防交叉覆盖，与 snowPull 同口径）
+        conflict_policy = str(config.get("conflictPolicy") or "skip").strip().lower()
+        config["conflictPolicy"] = conflict_policy if conflict_policy in {"skip", "overwrite"} else "skip"
+        # 字段映射覆盖：复用 bitable/SN 同款行归一（sourceField/targetField/默认值/拼接符）
+        config["fieldMappings"] = cls.normalize_bitable_field_mappings(config.get("fieldMappings"))
+        # 优先级映射：只保留非空字符串键值对（P 码大写）
+        raw_priority_map = config.get("priorityMappings") if isinstance(config.get("priorityMappings"), dict) else {}
+        config["priorityMappings"] = {
+            str(key).strip().upper(): str(val).strip()
+            for key, val in raw_priority_map.items()
+            if str(key).strip() and str(val).strip()
+        }
+        attachment_mode = str(config.get("attachmentMode") or "auto").strip().lower()
+        config["attachmentMode"] = attachment_mode if attachment_mode in {"auto", "always_upload"} else "auto"
+        # 回写段归一化（复用 SN 回写配置结构，仅作用于 sg_pull 场景）
+        config["bitableWriteback"] = cls.normalize_service_now_bitable_writeback_config(
+            config.get("bitableWriteback")
+        )
         return config
 
     @classmethod
@@ -2537,6 +2656,8 @@ class TicketSyncConfigService:
         )
         # ServiceNow 拉取段：默认值兜底 + 归一化，保证保存其他配置段时该段不被冲掉
         merged["snowPull"] = cls.normalize_service_now_pull_config(merged.get("snowPull"))
+        # SG 工单提取段：默认值兜底 + 归一化，保证保存其他配置段时该段不被冲掉
+        merged["sgPull"] = cls.normalize_sg_otrs_pull_config(merged.get("sgPull"))
         external_sync_required_fields = merged.get("externalSyncRequiredFields")
         if isinstance(external_sync_required_fields, list):
             normalized_required_fields: list[str] = []
@@ -2578,6 +2699,7 @@ class TicketSyncConfigService:
         group_push["sendAfterBitablePull"] = bool(group_push.get("sendAfterBitablePull"))
         group_push["sendAfterManualCreate"] = bool(group_push.get("sendAfterManualCreate"))
         group_push["sendAfterSnowPull"] = bool(group_push.get("sendAfterSnowPull"))
+        group_push["sendAfterSgPull"] = bool(group_push.get("sendAfterSgPull"))
         group_push["pushIds"] = TicketSyncNotifyService._normalize_push_ids(group_push.get("pushIds"))
         group_push["appChatIds"] = TicketSyncNotifyService._normalize_chat_ids(group_push.get("appChatIds"))
         group_push["autoPushCondition"] = str(group_push.get("autoPushCondition") or "").strip()

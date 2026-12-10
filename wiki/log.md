@@ -8,6 +8,35 @@ updated: 2026-12-10
 
 # 操作日志
 
+## [2026-12-10] REWORK | SG 拉取重构为 SN 同模式公共入库（废弃 POS 路由与直写飞书表）
+
+- 背景与需求溯源：v1（同日部署的"抓取→直写飞书目标表"）dryRun 验证通过后，用户调整业务口径——①POS 路由配置与路由逻辑不需要，统一按平台公共系统模块逻辑处理；②"尽量保留原有逻辑"限定为**字段提取逻辑**（OTRS 页面解析/正文清洗/图片抓取）；③外部字段需配置映射进内部模型。用户拍板四点：按 SN 流程处理、场景开关独立配置、回写复用 SN 回写模式（不直写）、附件 URL 可直连存链接否则传飞书。
+- 实现：
+  1. 配置段重定义（default/normalize_sg_otrs_pull_config）：去 target/fieldMapping(列名)/merchantMap/priorityResponseMap/posRouting，新增 conflictPolicy/fieldMappings(行数组)/priorityMappings(P1→P0…)/attachmentMode(auto|always_upload)/bitableWriteback(复用 SN 回写配置结构)；归一化显式清除 v1 遗留脏键（存量配置平滑迁移）。
+  2. 新编排 `ticket_sg_pull_service.py`（SN 服务同构）：DEFAULT_FIELD_MAPPINGS（Ticket No→ticketNo/Queue→ticketModle/Site→ticketVender/State→ticketStatus 等 10 对）+ 成对覆盖、P 码 priorityMappings→complete_ticket_priority_pair、complete_assignee_alias_pair、顶层别名映射、必填校验、双层查重（ticketNo+sourceRecordId=OTRS TicketID）、快照哈希（extra_data.sg_otrs_pull.snapshotHash）、冲突让位（owner_scene=bitable_pull，skip_reason=sg_conflict_bitable_owner）、sync_external_ticket(scene=sg_pull)+延后后处理；dryRun 到冲突判定为止输出 dryRunCandidates。
+  3. 附件双形态：detail 服务 SgOtrsTicketImage 增 src_url 捕获；auto 模式匿名 GET（无 cookie）200+image/* 存 {"name","url"}，否则二进制 asyncio.run 包装 upload_feishu_file_async 传飞书存 {"name","mediaKey","size"}（feishuAuth 凭证），落 extra_data.sg_otrs_attachments={"otrsImages":[...]}。
+  4. 场景接线（吸取 snowPullEnabled 死键教训，六处 map 全补 sg_pull）：SOURCE_SYSTEM_SCENE_MAP、post-process 向量/翻译/自动化三个 scene map、AI 提取 is_sync_extract_enabled_for_scene、AI 分类场景分支、群推送 scene_map；配置键新增 automationConfig 三键（autoIdentifyOnSgPull 等）、aiSyncExtract.sgPullEnabled、groupPush.sendAfterSgPull、translateConfig.translateOnSgPull（默认+布尔集合）。
+  5. 回写接入：post-process 门控改 `sync_scene in ("snow_pull","sg_pull")`；`writeback_for_ticket_async` 场景感知取段（sg_pull→normalize_sg_otrs_pull_config(sgPull).bitableWriteback），复用全部回写机制（查到更新/查不到新增/record_id 缓存/condition/dryRun）。
+  6. 删除 `ticket_sg_otrs_sync_service.py`/`ticket_sg_otrs_bitable_write_service.py`（v1 直写链路）；field_util 瘦身至三个纯函数（P 码提取/normalize_ticket_no/parse_otrs_datetime——"10/27/2026 09:02 (Asia/Hong_Kong)" 解析）。
+  7. 前端：SG 卡片/弹窗整块重做（连接/限量/冲突策略/附件策略/字段映射表格/回写小节，去 POS/目标表），useSyncConfig 三处（默认/回填/保存）同构重写；场景矩阵 sceneMatrixScenes 加「SG拉取」列（七行 fields 各插 sgPull 键）。
+  8. 任务 docstring 重写为新参数口径（task_key 不变 pull_sg_otrs_ticket_sync，服务器已登记任务无需重登记）。
+- 坑与设计取舍：①查重从"目标表全表比对"改"平台库双层查重"，顺带消灭 1.3 万行全表拉取 10 分钟的性能问题；②SG 单号无前缀，不进 bitablePull.skipNumberPrefixes（冲突让位走 owner_scene 而非前缀）；③附件 URL 形态与飞书 mediaKey 形态分存（bitable_attachments 只认 fileToken，SG 用独立 sg_otrs_attachments 键，查看链 URL 直接 <a>、mediaKey 走评论媒体换链）；④pushedAt 用 OTRS Created 本地时区原值入库（原脚本口径，不做时区换算）。
+- 验证：ruff 改动文件全过（存量 E501 已逐一核对非本次引入）；回归测试 524 过（config/snow/writeback/job_doc/assignment/sg/credential 子集）；新旧配置归一化冒烟（脏键清理/新结构/时间解析）过；全链导入+任务导入冒烟过；web build:prod 构建通过。
+- 文档：ticket-sync-automation.md 6.9 节重写（SN 同模式口径）、job_tasks.md SG 小节重写、history.md 条目改写、设计文档全文重写（ticket-sg-otrs-pull-design.md，含 v1→v2 演进）。
+- 部署欠账：服务端重启 + Web 重建 dist + 服务器 sys_config sgPull 段重写（沿用旧 setup 脚本口径改字段）。
+- **同日追补（实测驱动三轮迭代，均已部署阿里云并重启生效）**：
+  1. **实际同步实测**：两轮共 72/75 单入库（3 单 Customer 档案缺名卡 reporterName 必填，属真实数据边界，用户可在外部字段模型关必填）；createTime 为 OTRS 原文导致 pydantic 全量拒绝的 bug 已修（parse_otrs_datetime 预解析）。
+  2. **商家/模块对比结论**：Queue 恒为 "CSSVDR Dmall Support"，**OTRS 页面无模块信息，模块做不成字段映射**——AI 分类解析率 33/72（46%），未解析单留 Queue 原文待人工/回填；prod 表"(IT)商家"大多为空，Site 原值（SGCS-SSC / SGCS-073 Great World City 门店形态）与平台门店口径同构——Site→ticketStore 一行映射已加（零代码），Site 前缀→商家需 sgPull 新增 sitePrefixVenderMappings 配置键（vendorMappings 是精确等值匹配做不了前缀，待用户确认文案后实现）。
+  3. **状态清单与映射**：OTRS 全量 CSV 枚举状态共 7 种（open/Assigned/In Progress/Pending to Customer/Resolved/Cancelled/Closed），statusMappings 已落 7 条映射（→pending/processing/processing/wait_user/wait_verify/rejected/closed）；首轮 28 单在映射落库前入库状态为原文，等下次内容变更自愈或 forceSync 一轮。
+  4. **增量窗口改造（用户指出全量口径不合理后）**：主查询从"仪表盘开放清单+In Progress 双路全量"改为 AgentTicketSearch CSV + 更新时间窗增量（TicketTimeNewerDate=now−窗口×重叠倍数，TimeSearchType=TicketUpdate，等价 SN sys_updated_on 口径）——所有状态进窗（关闭事件不丢）、每轮只拉变更单；disableTimeWindow 全量补数开关 + searchStates 状态过滤；删除 dashboard 分页机制（CSV 无 TicketID，详情按显示号-1 推算，原脚本同款且实测可用）。配置新增 windowMinutes/windowOverlapMultiplier/disableTimeWindow/searchStates，maxListingPages 废弃。
+  5. **状态复写保护补 SG**：守卫原硬编码仅 snow_pull，已加 sg_pull（判定数据同构：State 原文沉淀在 external_field_mapping.ticketStatus）。
+  6. **两个坑**：①httpx 0.27 `data=[tuple]` 多值键编码有缺陷（body 混入 tuple 触发 h11 TypeError），改手动 urlencode+content；②全量 CSV 上万行需 read 超时放大（Timeout(timeout_sec, read=120)）。
+  7. **增量管道 dryRun 实测**：全量口径 1513 单一次拉回、限量 5 单处理、4 单 snapshot_not_changed 跳过（幂等生效）、1 新单候选、0 失败；回写表已配成 SN 回写同表（DOq7bE.../tblzL9ao...，dryRun 开）。
+  8. 遗留待办：sitePrefixVenderMappings 商家前缀映射键（等文案确认）；首轮 28 单状态归一（forceSync 一轮或等变更自愈）；AI 解析率 46% 的提升观察（正文长的单解析率待观察）。
+  9. **matchType 通用匹配增强（按用户思路落地，替代 SG 专用前缀键）**：项目映射/商家映射条目新增 matchType 字段（exact 精确=缺省兼容存量/prefix 开头为/contains 包含），统一在 field_mapping 服务新增 match_mapping_by_type 并替换 resolve_project_by_ticket_vender/resolve_vendor_by_ticket_vender 的匹配调用——SG 商家归属变为纯配置（项目映射加 {keywords:["SGCS"],"matchType":"prefix","projectId":...}），SN/其他链路同样受益；页面映射本就是 JSON 文本域零前端改动，仅更新两处示例提示文案；三种语义+缺省兼容冒烟过，回归 456 过，已部署重启。
+  10. 遗留待办（更新）：商家映射改用 matchType 后原 sitePrefixVenderMappings 方案作废；首轮 28 单状态归一（forceSync 一轮或等变更自愈）；reporterName 必填由用户在页面自行调整。
+- 设计文档：wiki/features/ticket-sg-otrs-pull-design.md（已按 v2 重写）。
+
 ## [2026-12-10] FIX | SN 回写「添加映射」点击无响应根因修复：provide 漏传两个映射方法
 
 - 现象与误判史：用户三次反馈「工单同步配置 → ServiceNow 拉取设置 → 回写字段映射 → 添加映射」点击无响应（可点击、无请求、无控制台报错）。首轮误判为按钮 disabled（`:disabled="!bitableWriteback.enabled"`），但用户澄清按钮处于可点击状态仍无响应。
@@ -44,6 +73,26 @@ updated: 2026-12-10
 - 验证：新增 2 用例（回填段独立配置解析/非法段拒绝）共 10 过；SN 相关回归 79 过；ruff 改动文件全过；web build:prod 过。
 - 用户说明：ticket-sync-automation.md 6.7/6.8 节配置表两处更新下拉说明；history.md 已记。
 - 部署欠账：服务端重启 + Web 重建 dist。
+## [2026-12-10] FEAT | SG 工单提取上平台（sgPull：OTRS 抓取 → 飞书目标表差集补录）
+
+- 背景与需求溯源：原 sg 工单提取为独立脚本集（compare_ticket/read_ticket/sync_tickets.sh），硬编码 OTRS 账密与飞书 app_secret、无幂等护栏、无运行可观测性；用户需求"接入当前系统，功能迁移尽量不要破坏原逻辑"。技术路线实测定案：网关层阻断 SOAP（rpc.pl 502）与 REST（nph-genericinterface.pl 503 upstream termination）且账号无管理员权限，HTML 抓取为唯一可行路线；阿里云 ECS（47.108.62.91）实测登录/仪表盘分页/In Progress CSV 全通（TCP 71ms），部署环境无网络障碍。
+- 实现（分层）：
+  1. 配置段 sgPull（default/normalize_sg_otrs_pull_config 挂 merged 主流程）：连接（host/凭证绑定/超时）+ 限量（maxTickets/maxListingPages/maxRetries）+ target（appToken/tableId/ticketNoField/viewId，飞书凭证留空走 feishuAuth 继承）+ fieldMapping（16 列名默认与原脚本一致）+ merchantMap/priorityResponseMap/posRouting；dryRun 默认开。
+  2. 会话子服务 `ticket_sg_otrs_session_service.py`：表单登录（ChallengeToken 随机化，服务端不校验）+ GCLB 固定值同款、cookie 进程内缓存 + 互斥双重检查重登、失效三口径探测（登录页 title/session invalid/DataTable 缺失）、is_transient_error/call_with_retry 重试原语（退避=delay×attempt，全链路共用）。
+  3. 列表子服务 `ticket_sg_otrs_open_pull_service.py`：dashboard 0130-TicketOpen 分页（following_start_hit 防跳页漏页 + RemoveFilters=1）+ AgentTicketSearch CSV 补 In Progress + ticket_no 去重；行 href 解析真实 TicketID（原脚本详情侧只用"显示号-1"推算，存在错单风险，现 href 优先、n-1 仅兜底）。
+  4. 详情子服务 `ticket_sg_otrs_detail_service.py`：Ticket Information label/value（[...] 截断取 title、Email 提取）、customer widget、article ID 四级优先发现、正文清洗（隐藏元素/块级断行/邮件头与签名特例）、图片 FileID 下载（base64 JSON 落盘改内存 bytes 语义等价）。
+  5. 写入子服务 `ticket_sg_otrs_bitable_write_service.py`：全表工单号查重（不用视图过滤防 Site '-' 空商家行被视图隐藏重复补录——原脚本踩过的坑）、字段裁剪（可选列跳过/核心列中止）、单选选项补建（保留颜色+透传 property 其余键）、附件上传；notify 服务新增公开 `get_tenant_access_token` 与 `upload_bitable_attachment`（drive/v1/medias/upload parent_type=bitable_file）。
+  6. 主编排 `ticket_sg_otrs_sync_service.py`：compare→dryRun 拦截→限量截断（truncated_by_max_tickets）→逐单提取-映射-写入；掉登录自动重登重试一次；POS 模块选项建记录前 ensure。
+  7. 字段映射纯函数 `util/ticket_sg_otrs_field_util.py` + 数据模型 `entity/vo/ticket_sg_otrs_vo.py`（dataclass，dict 仅飞书响应边界）；凭证解析新增公开方法 `CredentialResolveService.resolve_basic_auth_credentials_sync`（basic_auth 投影+域名白名单，避免跨类调私有方法）。
+- 前端：来源与拉取页签新增"SG 提取"二级分组（摘要卡+设置弹窗形态：连接/限量/目标表/POS 路由）；useSyncConfig.js 默认值/回填/保存载荷三处同构（与后端 normalize 口径一致）。
+- 任务：`pull_sg_otrs_ticket_sync` 注册 + 参数别名覆盖构建器 + docstring 契约；job_tasks.md 新增"SG 工单提取"小节。
+- 坑与设计取舍：①feishu 附件上传走 im/v1/files 拿到的 file_key 不能用于 bitable 附件列（须 drive/v1/medias upload + parent_type=bitable_file）；②`query_bitable_fields` 受 viewId 过滤，ensure 选项时若配了 viewId 可能漏列（文档注明 viewId 建议留空）；③ POS 路由负责人 open_id 从硬编码改配置（ownerOpenId 留空不写负责人列，行为可关）；④不进本系统工单库——数据落点按"不破坏原逻辑"口径直接写目标表；⑤**编排层必须自行合并飞书凭证兜底链**（sgPull.target → bitableCommon → feishuAuth，复用 SN 回写 resolve_writeback_runtime_config 同款语义）——notify 服务不做继承，首版漏合并导致 dryRun 在查重步骤报"appId/appSecret 未配置"，已修（_resolve_target_config）。
+- 验证：ruff 新增/改动文件全过（全仓 488 错误为 HEAD 存量）；uv sync 装 beautifulsoup4==4.13.5；全链路导入冒烟 + sgPull 归一化 + POS 独立词/误伤判定冒烟过；test_job_doc_contracts.py 17 过；相关回归 432 过；web build:prod 过（两轮，第二轮含凭证业务类型枚举）；服务器 ast 语法校验 + 部署后服务三进程 RUNNING + 线上新 hash 生效 + 首页/API 200；**阿里云 dryRun 全链路试跑通过**：OTRS 登录抓到 75 开放单（dashboard 75 + In Progress 23 去重）、feishuAuth 读目标表 13202 条工单号、差集 missed=0（与原脚本持续补录的现状一致）、凭证密文回读解密 ✓。
+- 增量补充：凭证绑定新增 `ticket_sg_otrs_pull` 业务类型枚举（credential_vo.py 两处 Literal + 前端 sgCredentialOptions 选项组），不复用 SN 业务类型避免语义混淆。
+- 用户说明：ticket-sync-automation.md 6.9 节；job_tasks.md"SG 工单提取"小节；history.md 已记。
+- 部署：**已完成（2026-12-10 阿里云）**——scp 变更文件（首轮 13 + 增量 credential_vo/sync_service 两轮）+ uv sync（bs4 4.13.5）+ 前端 dist 替换（config.js 保留还原）+ supervisor 三件套两轮重启全绿；配置落库：凭证 credential_id=26（basic_auth，密文加密）、绑定 binding_id=23（ticket_sg_otrs_pull，域名限定 helpdesk）、任务 task_id=12（`pull_sg_otrs_ticket_sync`，cron 0 */2 * * *，**enabled=false 待用户页面启用**）、sys_config sgPull 段合并（enabled=true + dryRun=true + target=QWPrbe.../tblI4s...，appId/appSecret 留空走 feishuAuth）；备份在 /tmp/aliyun_bak_1210。配置/验证脚本留存 server/scripts/（setup_sg_otrs_pull.py 幂等可重跑 + verify_sg_otrs_pull.py）。
+- 优化建议（后续）：查重走 iter_bitable_records 每页带 shared url 补齐，目标表 1.3 万行全表约 10 分钟——可给查重链路加 field_names 精简 + 跳过 hydration 的轻量拉取路径。
+- 设计文档：wiki/features/ticket-sg-otrs-pull-design.md（含原脚本语义逐项对照表）。
 
 ## [2026-12-10] FEAT | SN 回写字段映射两列改下拉选择（表格列名读目标表 + 内部字段 ORM 分组）
 

@@ -159,6 +159,39 @@
 
 - **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。legacy 终态回刷带状态复写保护：SN state 文本与上次对账沉淀值相同（内部状态可能被人工改过）时跳过回刷，任务日志 skipReasons 计 `legacy_guard_keep_internal`。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
 
+### SG 工单拉取
+
+- **调用方法**：`module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync`
+- **功能**：从 SG helpdesk（OTRS/Znuny 前端）按更新时间窗增量抓取工单（所有状态进窗，含关闭单；关闭事件不丢失），经字段映射写入内部工单模型后走公共入库链路（模块归属/状态映射/人员映射/通知/AI 全走平台公共解析）；工单号幂等 + 快照哈希去重；邮件图片 URL 可直连时存链接，否则传飞书。适用 SG helpdesk 工单进平台场景。
+- **参数**：均可选，留空使用「工单同步配置 → SG 工单拉取」配置；支持 `sgPull` 嵌套对象或平铺字段（驼峰/下划线均可）。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| enabled | 布尔 | 是否启用本任务链路 |
+| dryRun | 布尔 | 演练模式：只抓取与判定不写库（默认开） |
+| host | 字符串 | OTRS 域名覆盖（默认 helpdesk.css1983.com） |
+| credentialBindingId | 字符串 | OTRS 账密凭证绑定 ID 覆盖（basic_auth 投影） |
+| timeoutSec | 数字 | 单请求超时（秒，5-120） |
+| maxTickets | 数字 | 单轮最多处理工单数（1-500，默认 50） |
+| windowMinutes | 数字 | 增量窗口基数（分钟），实际窗口=该值×重叠倍数（默认 30×3） |
+| windowOverlapMultiplier | 数字 | 窗口重叠倍数（覆盖调度间隔与时钟偏差） |
+| disableTimeWindow | 布尔 | 关闭时间窗全量拉取（全量补数用） |
+| searchStates | 字符串/数组 | 状态过滤覆盖（留空=全部状态进窗） |
+| maxRetries | 数字 | 瞬态错误最大尝试次数 |
+| retryDelaySec | 数字 | 瞬态错误基础退避秒数（等待=该值×尝试次数） |
+| conflictPolicy | 字符串 | 来源冲突策略：skip / overwrite |
+| fieldMappings | 数组 | 字段映射覆盖（[{sourceField, targetField}]） |
+| priorityMappings | 对象 | Service P 码 → 内部优先级映射覆盖 |
+| forceSync | 布尔 | 跳过快照增量判断强制入库（全量补数用） |
+
+- **参数示例**：
+
+```json
+{"enabled": true, "dryRun": false, "maxTickets": 50, "forceSync": false}
+```
+
+- **注意**：上线先保持 dryRun=true 跑一轮，核对任务日志 dryRunCandidates（工单号/是否新单）与模块/状态映射解析结果后再关演练。工单号幂等（00007955 与 7955 视为同一单）+ 快照哈希去重，重跑不重复建单；存量单属多维表格拉取来源时默认让位跳过（skipReasons 计 `sg_conflict_bitable_owner`）。回写多维表格在「工单同步配置 → SG 工单拉取 → 回写」段配置（复用 SN 回写模式，默认关）。需先在「凭证管理」创建 basic_auth 凭证绑定（OTRS 客服账密），并在配置页绑定后才能运行。
+
 ### ServiceNow 空模块工单回填
 
 - **调用方法**：`module_task.scheduler_maintenance.backfill_service_now_module_from_bitable`

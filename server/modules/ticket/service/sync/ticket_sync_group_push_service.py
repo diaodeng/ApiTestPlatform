@@ -1443,6 +1443,7 @@ class TicketSyncGroupPushService:
             "bitable_pull": "sendAfterBitablePull",
             "manual_create": "sendAfterManualCreate",
             "snow_pull": "sendAfterSnowPull",
+            "sg_pull": "sendAfterSgPull",
         }
         config_key = scene_map.get(sync_scene)
         if config_key:
