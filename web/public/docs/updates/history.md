@@ -5,6 +5,8 @@
 
 ## 2026-12-10
 
+- SN 拉取信息补全：拉取字段白名单扩展关闭/解决类字段（close_code/close_notes/resolved_*/closed_*/hold_reason/impact/urgency/severity/u_source_system/u_vendor_ticket_number 等，除 close_notes 外需在字段映射配置按需启用）；`close_notes` 默认映射为排查过程并幂等同步为工单评论（追加/变化经快照哈希感知）；sc_task 描述为空时自动二段拉取父单 RITM 表单变量（sc_item_option_mtom→sc_item_option）拼为描述，失败回退 short_description，解决目录类 SCTASK 描述空白问题。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步配置](../ticket-sync-automation.md)）
+
 - SN 回写/模块回填配置项下拉化扩展：回写段「反查字段」「对应内部字段」与模块回填段「工单号反查列」「系统模块列」四个手输控件改下拉选择（回写段复用目标表字段预览与内部字段分组选项、模块回填段按数据源表配置读取字段列表），均保留手动输入兜底，存量配置不受影响；目标表字段读取失败时报错透出实际使用的 appToken/tableId 组合便于发现配置错位。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步配置](../ticket-sync-automation.md)）
 - SN 拉取新增接单回写：对每轮新建且同步成功的工单把 assigned_to 写回 SN 表示平台已接单（仅 SN 侧无指派人的单触发、存量单不补写、成功后打标记防重复），支持 sys_id/显示名两种指派值形态、写凭据选配（留空复用拉取凭据）、可重试错误当轮重试与 403 读探测区分凭据失效/工单只读；配置挂在「工单同步配置 → ServiceNow 拉取 → 接单回写」，默认关+dryRun 开，无需登记定时任务。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步配置](../ticket-sync-automation.md)）
 - SN 回写字段映射两列改下拉选择：表格列名支持读取回写目标表字段列表下拉选择（含飞书字段类型后缀展示、下拉展开自动加载）、内部字段下拉按语义分组展示系统全部工单字段（含 SN 扩展键），均保留手动输入兜底；按选中字段的类型自动建议写入类型（仅建议不覆盖已选值）；存量手输配置不受影响。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步配置](../ticket-sync-automation.md)）

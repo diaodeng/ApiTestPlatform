@@ -8,6 +8,19 @@ updated: 2026-12-10
 
 # 操作日志
 
+## [2026-12-10] FEAT | SN 拉取信息补全：字段白名单扩展 + close_notes→排查过程评论 + sc_task 父单变量描述兜底
+
+- 背景与需求溯源：同日只读实测（报告 server/scripts/sn_pull_probe_report_20261210.md）定案三件事——①Activity 拉不到是 `sys_journal_field` 表级 ACL 静默过滤（全表 0 条对照）+ `sys_audit` 403，需 SN 管理员授权，非代码问题；②sc_task 的 description 表字段在目录类单据（Leavers Form 等）上本身是空串，真身在父单 RITM 表单变量里；③关闭/解决类字段（close_code/close_notes/resolved_* 等）不在拉取白名单。用户拍板实施 ②+③（①走管理授权）。
+- 补充探查（决定方案的两个事实）：SN `user_input` 字段（平台自动变量摘要）在该实例为空串不可用；`sc_item_option` 的 `parent`/`parent_scenario` 过滤无效（返回全表混合数据），唯一可用链路是 mtom 中间表 `sc_item_option_mtom(request_item=<RITM sys_id>)` → `sc_item_option(sys_id IN ...)`；题目表 `item_option_new` 受 ACL（单条 404/批量 403）拿不到题目文本，只拼答案值。另发现 SN 编码查询 `numberXXX` 不带 `=` 是模糊匹配会命中不相关单（探查脚本坑，与生产无关——生产 query 由 window 拼接不带 number 条件）。
+- 实现（三层）：
+  1. 新子服务 `ticket_service_now_variable_service.py`（纯 HTTP 拼装，无 DB 无业务状态机，按工程边界独立文件）：`fetch_variables_text` 二段查询——先解析父单 sys_id（优先从主拉取记录 `request_item.link` 直取，缺失回查 SCTASK 详情一次），再 mtom 关联 + `sys_idIN` 批量取 value/order，按 (order, sys_id) 稳定排序拼行；任何失败 warning + 返回空串不阻断入库；GET-only 与主拉取护栏同语义。
+  2. 主拉取服务 `ticket_service_now_pull_service.py`：白名单追加 13 键（close_code/close_notes/resolved_at/resolved_by/closed_at/closed_by/hold_reason/impact/urgency/severity/u_source_system/u_vendor_ticket_number/request_item/parent——其中 request_item 是变量兜底与 dot-walk 共用的引用源，parent 留配置映射）；`DEFAULT_FIELD_MAPPINGS` 加 `close_notes→stepReason`（复用既有 `sync_step_reason_comments` 幂等评论链路，非空才写）；`build_service_now_pull_sync_object` 加 `request_headers` 参数（sync_single_record 透传），描述兜底链升级为 sc_task 专属两段：description 空 → 父单变量 → short_description；`SNAPSHOT_HASH_FIELDS` 加 stepReason（close_notes 追加能触发重新入库，与 bitable 拉取 stepReasonHash 语义对齐）。
+  3. stepReason 落模型走 Pydantic to_camel 别名自动映射（payload["stepReason"] → step_reason），`_resolve_field_text` 的读取顺序（模型属性→extra_data→映射快照→raw_payload）天然覆盖。
+- 坑与设计取舍：①变量子服务失败语义=返回空串+warning 而非抛异常：描述兜底是"锦上添花"，失败应回退 short_description 而非让整单入库失败；②request_headers 用 `| None = None` 缺省，老调用方（既有测试桩/手工构造）零改动兼容，且 incident 表不触发变量查询（table==sc_task 门控）；③close_notes 默认映射但扩展字段不默认映射——解决说明是通用语义（已有评论链路承接），close_code→resolutionCode 这类映射目标语义需业务确认，留给 fieldMappings 配置；④哈希白名单加 stepReason 而非把 close_code 等都加进去：只有进入 payload 的映射结果才参与哈希，未映射的扩展字段不触发无意义更新。
+- 验证：新增 `tests/test_ticket_service_now_variable.py` 8 用例（link 直取不回查/缺失回查/order 排序空值过滤/mtom 失败/option 失败/无 RITM 放弃）+ 主测试 3 用例（sc_task 变量兜底/无 headers 保持回退/close_notes→stepReason 含空值语义/哈希感知 close_notes），SN 拉取+变量+接单回写+对账 82 过；job 契约 17 过；ruff 改动文件零新增（全仓 484 为存量）。未做阿里云实测（本机无 SN 凭证直连，部署后以线上定时任务日志观察 variables_text_length 与 close_notes 评论入库为准）。
+- 用户说明：ticket-sync-automation.md 6.6 节字段映射段重写（白名单扩展清单+两条新机制说明）；history.md 已记。
+- 部署欠账：服务端重启 + Web 重建 dist；上线后建议观察 sc_task 空描述单（如 SCTASK000000674875）重拉一轮验证描述补全；Activity/评论仍需 SN 管理员授权 sys_journal_field（另：阿里云 commentSync.enabled 当前为 false）。
+
 ## [2026-12-10] FEAT | SN 回写/模块回填四配置项下拉化 + 预览报错透出目标表组合
 
 - 背景与需求溯源：上一轮（同日 FEAT）只覆盖了回写映射表格两列；用户实测反馈四控件仍手输（回写段「反查字段」「对应内部字段」+ 模块回填段「工单号反查列」「系统模块列」），且读取表格字段报 `TableIdNotFound` 不知哪个组合错了（后经用户确认为换表后 appToken/tableId 配置错位，非代码 bug）。

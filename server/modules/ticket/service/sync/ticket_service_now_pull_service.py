@@ -26,6 +26,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.sync.ticket_service_now_ack_write_service import TicketServiceNowAckWriteService
+from modules.ticket.service.sync.ticket_service_now_variable_service import TicketServiceNowVariableService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
@@ -322,6 +323,7 @@ class TicketServiceNowPullService:
                             force_sync=force_sync,
                             summary=table_summary,
                             ack_write_candidates=ack_write_candidates,
+                            request_headers=request_headers,
                         )
                     if not has_more:
                         break
@@ -386,12 +388,15 @@ class TicketServiceNowPullService:
         force_sync: bool,
         summary: dict[str, Any],
         ack_write_candidates: list[dict[str, Any]] | None = None,
+        request_headers: dict[str, str] | None = None,
     ) -> None:
         """
         单条 ServiceNow 记录的转换、去重、冲突检查与入库（异常兜底到 failures，不中断整批）。
 
         :param ack_write_candidates: 接单回写候选收集容器（可空）；同步成功的新单追加进该列表，
             由表级拉取结束后统一执行接单回写段。
+        :param request_headers: SN 请求头（含 Authorization）；透传给转换函数供
+            sc_task 描述为空时二段拉取父单表单变量。
         """
         summary["recordCount"] = summary.get("recordCount", 0)
         sys_id = str(record.get("sys_id") or "").strip()
@@ -401,6 +406,7 @@ class TicketServiceNowPullService:
             config=pull_config,
             table_config=table_config,
             required_fields=required_fields,
+            request_headers=request_headers,
         )
         if not sync_object:
             summary["failedCount"] += 1
@@ -608,7 +614,10 @@ class TicketServiceNowPullService:
             "sys_created_on,sys_updated_on,sys_updated_by,caller_id,caller_id.email,assigned_to,"
             "assigned_to.email,assignment_group,u_dfi_subcategory,category,subcategory,contact_type,"
             "opened_by,requested_for,requested_for.email,u_site,location,"
-            "request_item.requested_for,request_item.requested_for.email,u_rich_description"
+            "request_item.requested_for,request_item.requested_for.email,u_rich_description,"
+            "close_code,close_notes,resolved_at,resolved_by,closed_at,closed_by,"
+            "hold_reason,impact,urgency,severity,u_source_system,u_vendor_ticket_number,"
+            "request_item,parent"
         )
         records, has_more = cls._request_service_now_list(
             instance_url=instance_url,
@@ -688,6 +697,8 @@ class TicketServiceNowPullService:
     # request_item.requested_for dot-walk 获取（实例实证可用）；u_site/location 供门店识别。
     # caller_id/requested_for 同时映射 firstLineAssigneeName：一线字段默认值=报告人，
     # 工单人员规则（ticketAssignments）命中时复写覆盖；无规则配置时保持现状语义平滑兼容。
+    # close_notes→stepReason（2026-12-10 起）：SN 关闭备注（解决说明）幂等同步为内部"排查过程"评论，
+    # 只映射非空值；close_code/resolved_* 等扩展字段不默认映射，留配置 fieldMappings 按需启用。
     DEFAULT_FIELD_MAPPINGS: list[tuple[str, str]] = [
         ("number", "ticketNo"),
         ("short_description", "title"),
@@ -707,6 +718,7 @@ class TicketServiceNowPullService:
         ("assignment_group", "internalOwner"),
         ("u_dfi_subcategory", "ticketModle"),
         ("state", "ticketStatus"),
+        ("close_notes", "stepReason"),
     ]
 
     # ServiceNow 优先级数字编码 → 内部优先级（P 码）；可通过 snowPull.priorityMappings 覆盖
@@ -727,6 +739,7 @@ class TicketServiceNowPullService:
         config: dict[str, Any],
         table_config: dict[str, Any],
         required_fields: list[str] | None = None,
+        request_headers: dict[str, str] | None = None,
     ) -> TicketExternalSyncUpsertModel | None:
         """
         将 ServiceNow 记录（display_value 模式）转换为外部工单同步模型。
@@ -736,6 +749,8 @@ class TicketServiceNowPullService:
         :param config: 归一化后的 snowPull 配置。
         :param table_config: 单表配置（含 fieldMappings/requiredFields 覆盖）。
         :param required_fields: 外部同步必填字段列表，来源于外部字段模型。
+        :param request_headers: SN 请求头（含凭证投影的 Authorization）；提供且当前表为
+            sc_task 时，描述为空会触发父单 RITM 表单变量二段拉取补描述（失败不阻断）。
         :return: 外部同步模型，缺少关键字段时返回 None。
         """
         sys_id = str(record.get("sys_id") or "").strip()
@@ -822,7 +837,24 @@ class TicketServiceNowPullService:
             subcategory = str(display_values.get("subcategory") or "").strip()
             if subcategory:
                 payload["ticketModle"] = subcategory
-        # 6. 描述兜底：description 为空时回退 short_description（必填字段）
+        # 6. 描述兜底（sc_task 优先父单表单变量）：
+        #    6a. sc_task 的 description 表字段在目录类单据上常为空串，用户填写的真身在
+        #        父单 RITM 表单变量里——description 为空且提供了请求头时，二段拉取变量值
+        #        拼为描述（失败/无变量不阻断，继续走后续兜底）；
+        #    6b. 仍为空时回退 short_description（必填字段）。
+        if not str(payload.get("description") or "").strip() and table == "sc_task" and request_headers:
+            variables_text = TicketServiceNowVariableService.fetch_variables_text(
+                instance_url=instance_url,
+                request_headers=request_headers,
+                task_sys_id=sys_id,
+                request_item_ref=record.get("request_item"),
+            )
+            if variables_text:
+                payload["description"] = variables_text
+                logger.info(
+                    f"ServiceNow sc_task 描述回退父单表单变量: sys_id={sys_id}, "
+                    f"variables_text_length={len(variables_text)}"
+                )
         if not str(payload.get("description") or "").strip():
             short_desc = str(display_values.get("short_description") or "").strip()
             if short_desc:
@@ -901,7 +933,9 @@ class TicketServiceNowPullService:
             logger.warning(f"ServiceNow 记录转换外部同步模型失败: table={table}, sys_id={sys_id}, error={exc}")
             return None
 
-    # 快照哈希输入白名单：只吃映射后的业务字段（工单变了能感知），剔除 sys_updated_by 等 SN 内部噪声
+    # 快照哈希输入白名单：只吃映射后的业务字段（工单变了能感知），剔除 sys_updated_by 等 SN 内部噪声。
+    # stepReason（SN close_notes 关闭备注）纳入哈希：备注追加/变化能触发重新入库，
+    # 保证 close_notes→排查过程评论的增量同步（与 bitable 拉取 stepReasonHash 语义对齐）。
     SNAPSHOT_HASH_FIELDS = (
         "ticketNo",
         "title",
@@ -920,6 +954,7 @@ class TicketServiceNowPullService:
         "moduleName",
         "createTime",
         "ticketUrl",
+        "stepReason",
     )
 
     @classmethod

@@ -124,6 +124,54 @@ class TestBuildServiceNowPullSyncObject:
         assert sync_object is not None
         assert sync_object.description == record["short_description"]
 
+    def test_sctask_description_falls_back_to_ritm_variables(self):
+        """sc_task 描述为空且提供请求头时应拉取父单 RITM 表单变量拼为描述。"""
+        record = _sample_display_record()
+        record["description"] = ""
+        record["request_item"] = {
+            "display_value": "RITM000000552449",
+            "link": "https://snow.example.com/api/now/table/sc_req_item/6125637d93c99354263bbbe97bba10af",
+        }
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service."
+            "TicketServiceNowVariableService.fetch_variables_text",
+            return_value="Hi all,\n\nPlease add the flat key",
+        ) as variables_mock:
+            sync_object = TicketServiceNowPullService.build_service_now_pull_sync_object(
+                record=record,
+                table="sc_task",
+                config=_pull_config(),
+                table_config=_table_config(),
+                request_headers={"Authorization": "Basic test"},
+            )
+        assert sync_object is not None
+        assert sync_object.description == "Hi all,\n\nPlease add the flat key"
+        # 父单引用原样透传（由子服务解析 sys_id），无需在转换层拆解
+        assert variables_mock.call_args.kwargs["request_item_ref"] == record["request_item"]
+        assert variables_mock.call_args.kwargs["task_sys_id"] == record["sys_id"]
+
+    def test_sctask_description_without_headers_keeps_short_description_fallback(self):
+        """sc_task 描述为空但未提供请求头（老调用方/测试桩）时保持回退 short_description。"""
+        record = _sample_display_record()
+        record["description"] = ""
+        record["request_item"] = {
+            "display_value": "RITM000000552449",
+            "link": "https://snow.example.com/api/now/table/sc_req_item/6125637d93c99354263bbbe97bba10af",
+        }
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service."
+            "TicketServiceNowVariableService.fetch_variables_text"
+        ) as variables_mock:
+            sync_object = TicketServiceNowPullService.build_service_now_pull_sync_object(
+                record=record,
+                table="sc_task",
+                config=_pull_config(),
+                table_config=_table_config(),
+            )
+        assert sync_object is not None
+        assert sync_object.description == record["short_description"]
+        variables_mock.assert_not_called()
+
     def test_snapshot_hash_changes_with_state(self):
         """状态文本变化应改变快照哈希（变化能感知），噪声字段不影响哈希。"""
         base = TicketServiceNowPullService.build_service_now_pull_sync_object(
@@ -151,6 +199,43 @@ class TestBuildServiceNowPullSyncObject:
             base.extra_data["service_now_pull"]["snapshotHash"]
             == noise.extra_data["service_now_pull"]["snapshotHash"]
         )
+
+    def test_snapshot_hash_changes_with_close_notes(self):
+        """close_notes（stepReason）变化应改变快照哈希，保证关闭备注追加能触发重新入库。"""
+        base = TicketServiceNowPullService.build_service_now_pull_sync_object(
+            record=_sample_display_record(),
+            table="incident",
+            config=_pull_config(),
+            table_config=_table_config(),
+        )
+        changed = TicketServiceNowPullService.build_service_now_pull_sync_object(
+            record={**_sample_display_record(), "close_notes": "已修复并验证通过"},
+            table="incident",
+            config=_pull_config(),
+            table_config=_table_config(),
+        )
+        base_hash = base.extra_data["service_now_pull"]["snapshotHash"]
+        assert base_hash != changed.extra_data["service_now_pull"]["snapshotHash"]
+
+    def test_close_notes_mapped_to_step_reason(self):
+        """close_notes 应默认映射为 stepReason（排查过程评论来源），非空才写入。"""
+        sync_object = TicketServiceNowPullService.build_service_now_pull_sync_object(
+            record={**_sample_display_record(), "close_notes": "Root cause: POS cache stale"},
+            table="incident",
+            config=_pull_config(),
+            table_config=_table_config(),
+        )
+        assert sync_object is not None
+        assert sync_object.step_reason == "Root cause: POS cache stale"
+        # 空值不写入
+        empty_object = TicketServiceNowPullService.build_service_now_pull_sync_object(
+            record={**_sample_display_record(), "close_notes": ""},
+            table="incident",
+            config=_pull_config(),
+            table_config=_table_config(),
+        )
+        assert empty_object is not None
+        assert not empty_object.step_reason
 
 
 class TestShouldSkipServiceNowPullRecord:
