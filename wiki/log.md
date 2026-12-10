@@ -8,6 +8,19 @@ updated: 2026-12-11
 
 # 操作日志
 
+## [2026-12-11] FIX | 人员池切换单元格消失（EP change 晚于渲染）+ 纯池规则保存被静默丢弃
+
+- 现象：工单→人员映射规则里点击"人员池"后单元格内容消失；配置纯人员池规则保存后规则不见了。
+- 复现与根因（本地起 dev 前后端 + 浏览器自动化实测，错误捕获 `Cannot read properties of undefined (reading 'mode')`）：
+  1. **渲染早于 @change**：Element Plus el-radio-group 的 changeEvent 是 `emit(update:modelValue)` 后 **`nextTick(() => emit('change'))`**——`@change` 兜底补池结构（fallback/poolMembers）晚于 Vue 渲染 job 执行。槽位对象（新增 emptySlot 与回填静态分支）只有 {mode,userId,email}，切池渲染读 `slot.fallback.mode` 时 fallback 还是 undefined → patch 中断、DOM 残留旧态（单元格"消失"），Vue 内部 vdom 被打断（后续 emitsOptions 报错链）。切"邮箱"不崩是因为 email 键初始就存在。
+  2. **保存过滤不认池形态**：前端 handleSave 的规则过滤只看 `slot.userId || slot.email`，池形态提交 {mode:'pool', members,...} 无这两个键 → 纯池规则被静默丢弃（后端 `_slot_has_value` 池形态看 members，前端漏同步）。
+- 改法（useSyncConfig.js）：
+  1. 新增 `buildAssignmentSlotDefaults()`——新增规则与加载回填两条路径统一给槽位带全池 UI 辅助字段（poolMembers/low/high/cap/nonTerminalStatusesText/fallback），渲染永不缺键；`handleAssignmentPersonModeChange` 保留清理与兜底补结构职责，注释写明 change 晚于渲染不能依赖；
+  2. 保存链路新增 `assignmentSlotHasPerson`（池形态看 members、静态形态看 userId/email，与后端 `_slot_has_value` 同口径）替换 userId/email 过滤。
+- 验证（浏览器端到端）：切池渲染完整（成员多选/阈值/兜底人）且 errs=[]；三列全池 + 选成员保存成功（1 条）；刷新回填后存量池规则正常渲染、静态槽位切池无报错；空池规则按口径判空丢弃；前端 build:prod 过。测试痕迹已清理（规则删除、uitest 临时用户删除）。
+- 教训：**el-radio-group 的 @change 是 nextTick 后触发**，依赖它在渲染前补数据结构必崩——结构性字段要在数据构造/回填层带全；前后端"有效规则"过滤口径要成对检查（与开关键白名单同类错法）。
+- 部署欠账：Web 重建 dist（阿里云 12-10 版本同样存在此 bug）。
+
 ## [2026-12-11] FIX | 场景总表⑧自动群推送 SG 开关保存回弹 + SG 映射/回写字段落配置
 
 - 现象：场景×步骤总表「⑧ 自动群推送」行「SG拉取」列开关打开保存后回弹关闭；随后用户要求直接配置 SG 的拉取映射字段与回写字段。
@@ -18,6 +31,7 @@ updated: 2026-12-11
   2. 回写段启用（dryRun=true 演练）：目标表 QWPrbeQWFa9c1js6f8EcHs3Cnpd/tblI4sZg9UwCFKxl（IT 工单跟踪表），field_match 按 (IT)SNow工单号_TICKET_NO 反查 ticket_no，查不到可新增；9 行映射按目标表字段元数据实配——工单状态→status（valueMap 六状态码→选项文本）、事故等级→internal_priority（P0→P1…P3→P4）、系统模块→module_name、商家→merchant_name（多选列不匹配跳过不阻断）、事件简述 DETAILS/SUBJECT→description/title、当前负责人→current_assignee_name（user 型，open_id 按 extra_data.currentAssigneeEmail 解析）、StoreCode→ticketStore、L1 Response→l1Response（extra_data 顶层键）。
   3. 配置手法：目标表列元数据/单选选项用 query_bitable_fields_async 从字段 property.options 读取（不全表扫描）；valueMap 内部值口径 = statusCodes（pending/processing/wait_verify/wait_user/closed/rejected）。
 - 风险与后续：wait_user→"6. Pending CSS Reply" 与 wait_verify→"5. 产研处理完毕" 为就近映射，用户可在配置页调整；(IT)商家 为多选列且 merchant_name（SG Helpdesk）不在选项内，写入会跳过告警属预期；当前负责人 open_id 解析依赖 SG 拉取单 extra_data 带 currentAssigneeEmail，解析不到跳字段；上线服务器需重跑该脚本（改 sys.path 为应用根）+ 服务端重启 + Web 重建 dist。
+- **阿里云落库（2026-12-11）**：本地版 sed 适配（chdir /tmp + sys.path=/home/xj/qtr/api + 落库前备份 /tmp/sys_config_backup_sg_mapping_20261211_025241.json）后 scp 至 /tmp，`~/.local/bin/uv run python /tmp/...`（ssh 免密 xj@47.108.62.91，uv 不在非交互 PATH 需绝对路径）执行成功；回读验证 sgPull 既有键保留（enabled/dryRun/binding=23）、fieldMappings=Site→ticketStore、回写段 9 行映射与 valueMap 均在。本地版脚本 configure_sg_mapping_writeback.py 与服务器版 _aliyun.py 均留存 server/scripts/。注意：服务器代码仍为 12-10 版本（本会话新增的模块回填/下拉 UI/开关修复未部署），配置键写入不受影响；新代码部署欠账仍在。
 
 ## [2026-12-11] FIX+FEAT | SG 拉取配置补齐（字段模型开关/映射下拉/模块回填/场景开关回弹）
 

@@ -1108,7 +1108,14 @@ export function useSyncConfig(proxy) {
       }
       const userId = Number(slot?.userId) || 0
       const email = String(slot?.email || '').trim()
-      return { mode: userId ? 'user' : 'email', userId: userId || undefined, email }
+      // 静态形态（user/email）也带全池结构 UI 辅助字段：用户切"人员池"时渲染先于 @change 兜底，
+      // 槽位缺 fallback/poolMembers 等键会读 undefined 崩渲染（单元格消失），故回填层统一补全
+      return {
+        ...buildAssignmentSlotDefaults(),
+        mode: userId ? 'user' : 'email',
+        userId: userId || undefined,
+        email,
+      }
     }
     form.ticketAssignments = {
       enabled: Boolean(ticketAssignments.enabled),
@@ -2095,6 +2102,16 @@ export function useSyncConfig(proxy) {
           email: String(slot?.email || '').trim(),
         }
       }
+      // 工单→人员映射归一化：池形态提交 {mode:pool,...} 完整结构（文本列解析回数组），
+      // 静态形态剥离 UI 辅助字段 mode 仅保留 {userId, email}（与后端归一化同口径）。
+      // 槽位是否配置了有效人员（与后端 _slot_has_value 同口径：池形态看成员数，静态形态看 userId/email）。
+      const assignmentSlotHasPerson = (slot) => {
+        if (!slot) return false
+        if (slot.mode === 'pool') {
+          return Array.isArray(slot.members) && slot.members.length > 0
+        }
+        return Boolean(slot.userId) || Boolean(String(slot.email || '').trim())
+      }
       payload.ticketAssignments = {
         enabled: Boolean(payload.ticketAssignments?.enabled),
         notifyOnAssign: Boolean(payload.ticketAssignments?.notifyOnAssign),
@@ -2114,7 +2131,7 @@ export function useSyncConfig(proxy) {
                 firstLine: normalizeAssignmentSlotPayload(rule?.firstLine),
                 internalOwner: normalizeAssignmentSlotPayload(rule?.internalOwner),
               }))
-              .filter((rule) => rule.status || rule.currentAssignee.userId || rule.currentAssignee.email || rule.firstLine.userId || rule.firstLine.email || rule.internalOwner.userId || rule.internalOwner.email)
+              .filter((rule) => rule.status || assignmentSlotHasPerson(rule.currentAssignee) || assignmentSlotHasPerson(rule.firstLine) || assignmentSlotHasPerson(rule.internalOwner))
           : [],
       }
       // 工单字段归属规则归一化：规则行平铺 assignments（与后端 normalize 同口径），全空规则剔除。
@@ -2649,15 +2666,29 @@ export function useSyncConfig(proxy) {
     form.sgPull.bitableWriteback.fieldMappings.splice(rowIndex, 1)
   }
 
+  // 人员槽位的池形态 UI 辅助字段默认值（新增/回填统一补全，保证切"人员池"时渲染不缺键）
+  function buildAssignmentSlotDefaults() {
+    return {
+      mode: 'user',
+      userId: undefined,
+      email: '',
+      poolMembers: [],
+      lowThreshold: 3,
+      highThreshold: 10,
+      cap: 0,
+      nonTerminalStatusesText: '',
+      fallback: { mode: 'user', userId: undefined, email: '' },
+    }
+  }
+
   function addTicketAssignmentRule() {
-    const emptySlot = () => ({ mode: 'user', userId: undefined, email: '' })
     form.ticketAssignments.rules.push({
       name: '',
       condition: '',
       status: '',
-      currentAssignee: emptySlot(),
-      firstLine: emptySlot(),
-      internalOwner: emptySlot(),
+      currentAssignee: buildAssignmentSlotDefaults(),
+      firstLine: buildAssignmentSlotDefaults(),
+      internalOwner: buildAssignmentSlotDefaults(),
     })
   }
 
@@ -2667,13 +2698,14 @@ export function useSyncConfig(proxy) {
   }
 
   function handleAssignmentPersonModeChange(slot) {
-    // 模式切换时清空另一来源的值：user/email 互斥清空；pool 保留池配置独立编辑（保存层按形态分流提交）
+    // 模式切换时清空另一来源的值：user/email 互斥清空；pool 保留池配置独立编辑（保存层按形态分流提交）。
+    // 注意：el-radio-group 的 change 事件在 nextTick 后触发（晚于渲染），切池所需的池结构
+    // 不能依赖此处补齐——新增/回填层统一用 buildAssignmentSlotDefaults 带全字段，这里仅兜底。
     if (slot.mode === 'user') {
       slot.email = ''
     } else if (slot.mode === 'email') {
       slot.userId = undefined
     }
-    // 池形态首次切换进入时补默认结构（回填层已带完整字段时不动）
     if (slot.mode === 'pool') {
       if (!Array.isArray(slot.poolMembers)) slot.poolMembers = []
       if (slot.lowThreshold === undefined) slot.lowThreshold = 3
