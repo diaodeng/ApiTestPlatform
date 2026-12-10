@@ -876,6 +876,22 @@
                 </div>
               </div>
               <div class="card-summary-item">
+                <div class="card-summary-item__label">接单回写</div>
+                <div class="card-summary-item__value">
+                  <el-switch
+                    v-model="form.snowPull.ackWrite.enabled"
+                    inline-prompt
+                    active-text="开"
+                    inactive-text="关"
+                    size="small"
+                  />
+                  <span v-if="form.snowPull.ackWrite.enabled" style="margin-left: 8px">
+                    {{ form.snowPull.ackWrite.dryRun ? '演练模式' : '正式写入' }}；指派
+                    {{ form.snowPull.ackWrite.assignTo || '未配置' }}
+                  </span>
+                </div>
+              </div>
+              <div class="card-summary-item">
                 <div class="card-summary-item__label">拉取表</div>
                 <div class="card-summary-item__value">
                   {{ (form.snowPull.tables || []).map((table) => table.table).join('、') || '未配置' }}
@@ -1032,6 +1048,103 @@
                     />
                     <div class="switch-inline-desc__text">
                       全量补数用：配合某表查询覆盖放宽条件后开启，跑完恢复
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
+                  <el-divider content-position="left">SN 接单回写（assigned_to）</el-divider>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="启用接单回写">
+                    <el-switch
+                      v-model="form.snowPull.ackWrite.enabled"
+                      inline-prompt
+                      active-text="开"
+                      inactive-text="关"
+                    />
+                    <div class="switch-inline-desc__text">
+                      对本轮新建且同步成功的工单把 assigned_to 写回 SN 表示平台已接单；SN 侧已有指派人的单自动跳过，存量单不补写
+                    </div>
+                    <div class="switch-inline-desc__text">
+                      无需登记定时任务：跟随 ServiceNow 拉取任务在每轮拉取后执行
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="演练模式">
+                    <el-switch
+                      v-model="form.snowPull.ackWrite.dryRun"
+                      :disabled="!form.snowPull.ackWrite.enabled"
+                      inline-prompt
+                      active-text="是"
+                      inactive-text="否"
+                    />
+                    <div class="switch-inline-desc__text">
+                      开启时只记录将回写的工单不真写 SN，观察候选清单无误后再关
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="指派值">
+                    <el-input
+                      v-model="form.snowPull.ackWrite.assignTo"
+                      :disabled="!form.snowPull.ackWrite.enabled"
+                      placeholder="SN 用户 sys_id 或显示名"
+                    />
+                    <div class="switch-inline-desc__text">
+                      写入 SN assigned_to 的值；sys_id 获取：后台 sys_user.list 打开目标账号，URL 中 sys_id 参数即所需值，
+                      或用读凭据调 GET /api/now/table/sys_user?sysparm_query=user_name=账号 反查
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="指派值形态">
+                    <el-select
+                      v-model="form.snowPull.ackWrite.assignToIsDisplayValue"
+                      :disabled="!form.snowPull.ackWrite.enabled"
+                      style="width: 100%"
+                    >
+                      <el-option label="sys_id（直写，推荐）" :value="false" />
+                      <el-option label="显示名（SN 自行解析）" :value="true" />
+                    </el-select>
+                    <div class="switch-inline-desc__text">
+                      显示名形态通过 sysparm_input_display_value=true 提交，SN 按文本解析用户
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="写凭据绑定">
+                    <el-select
+                      v-model="form.snowPull.ackWrite.writeCredentialBindingId"
+                      :disabled="!form.snowPull.ackWrite.enabled"
+                      filterable
+                      clearable
+                      style="width: 100%"
+                      placeholder="留空复用上方拉取凭据"
+                    >
+                      <el-option
+                        v-for="item in snowWriteCredentialOptions"
+                        :key="item.bindingId"
+                        :label="`${item.bindingName} / ${item.credentialName}`"
+                        :value="item.bindingId"
+                      />
+                    </el-select>
+                    <div class="switch-inline-desc__text">
+                      选配：SN 账号无写权限时可另建 basic_auth 投影、业务类型 ticket_servicenow_write 的绑定；留空则复用拉取凭据
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="失败重试次数">
+                    <el-input-number
+                      v-model="form.snowPull.ackWrite.retryAttempts"
+                      :disabled="!form.snowPull.ackWrite.enabled"
+                      :min="0"
+                      :max="5"
+                      style="width: 100%"
+                    />
+                    <div class="switch-inline-desc__text">
+                      网络异常/5xx/429 等可重试错误的当轮立即重试次数；401/403 鉴权类不重试
                     </div>
                   </el-form-item>
                 </el-col>
@@ -1684,9 +1797,11 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     remoteRules,
     remoteCredentialOptions,
     snowCredentialOptions,
+    snowWriteCredentialOptions,
     loadConfig,
     loadRemoteCredentialOptions,
     loadSnowCredentialOptions,
+    loadSnowWriteCredentialOptions,
     loadWorkflowStatuses,
     handleSave,
     addStatOption,

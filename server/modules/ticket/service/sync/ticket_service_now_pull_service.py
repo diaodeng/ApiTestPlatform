@@ -25,6 +25,7 @@ from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
+from modules.ticket.service.sync.ticket_service_now_ack_write_service import TicketServiceNowAckWriteService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
@@ -269,6 +270,8 @@ class TicketServiceNowPullService:
         page_size = int(pull_config.get("pageSize") or 200)
         # 本轮窗口内处理的记录清单（sys_id, ticket_no），供评论同步段按批查询 journal
         processed_records: list[tuple[str, str]] = []
+        # 接单回写候选（ackWrite）：本轮"新建且同步成功"的工单（sys_id + 工单号 + SN 原始记录 + 内部工单 ID）
+        ack_write_candidates: list[dict[str, Any]] = []
         # 跨查询去重：多条查询（如括号语义拆分的互斥/重叠子查询）可能返回同一工单，按 sys_id 跳过
         seen_sys_ids: set[str] = set()
         try:
@@ -318,6 +321,7 @@ class TicketServiceNowPullService:
                             deferred_current_user_payload=deferred_current_user_payload,
                             force_sync=force_sync,
                             summary=table_summary,
+                            ack_write_candidates=ack_write_candidates,
                         )
                     if not has_more:
                         break
@@ -332,6 +336,21 @@ class TicketServiceNowPullService:
             logger.exception(f"ServiceNow 拉取单表失败: table={table}, error={exc}")
             table_summary["failedCount"] += 1
             table_summary["failures"].append({"table": table, "reason": str(exc)})
+        # 接单回写段（ackWrite）：对本轮"新建且同步成功"的工单把 assigned_to 写回 SN 表示已接单
+        try:
+            cls._run_ack_write_segment(
+                db,
+                pull_config=pull_config,
+                table=table,
+                instance_url=instance_url,
+                request_headers=request_headers,
+                ack_write_candidates=ack_write_candidates,
+                summary=table_summary,
+            )
+        except Exception as exc:
+            # 接单回写失败不影响工单数据，只记日志与失败明细
+            logger.exception(f"ServiceNow 接单回写失败: table={table}, error={exc}")
+            table_summary["failures"].append({"table": table, "reason": f"ack_write_failed: {exc}"})
         # 评论同步段（二期，独立通道）：不依赖工单是否入库更新，只要窗口内记录的工单存在即同步
         try:
             comment_summary = cls._sync_table_comments(
@@ -366,9 +385,13 @@ class TicketServiceNowPullService:
         deferred_current_user_payload: dict[str, Any],
         force_sync: bool,
         summary: dict[str, Any],
+        ack_write_candidates: list[dict[str, Any]] | None = None,
     ) -> None:
         """
         单条 ServiceNow 记录的转换、去重、冲突检查与入库（异常兜底到 failures，不中断整批）。
+
+        :param ack_write_candidates: 接单回写候选收集容器（可空）；同步成功的新单追加进该列表，
+            由表级拉取结束后统一执行接单回写段。
         """
         summary["recordCount"] = summary.get("recordCount", 0)
         sys_id = str(record.get("sys_id") or "").strip()
@@ -391,6 +414,8 @@ class TicketServiceNowPullService:
             ticket_no=sync_object.ticket_no,
             sys_id=sys_id,
         )
+        # 新单判定：双层查找都未命中（接单回写只对新建工单触发，存量单不补写）
+        is_new_ticket = existing_ticket is None
         if lookup_note:
             # 改号分支已把旧工单号更新为新号；此处记录强告警供人工审计
             logger.warning(f"ServiceNow 工单改号分支: {lookup_note}")
@@ -420,6 +445,16 @@ class TicketServiceNowPullService:
             )
             if result.is_success:
                 summary["syncedCount"] += 1
+                # 接单回写候选：仅"新建且同步成功"的工单（存量单/快照未变/冲突跳过的单不触发）
+                if ack_write_candidates is not None and is_new_ticket:
+                    ack_write_candidates.append(
+                        {
+                            "sysId": sys_id,
+                            "ticketNo": sync_object.ticket_no,
+                            "record": record,
+                            "ticketId": int(existing_ticket.ticket_id) if existing_ticket else 0,
+                        }
+                    )
                 deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
                     sync_object.model_dump(),
                     deferred_current_user_payload,
@@ -968,6 +1003,42 @@ class TicketServiceNowPullService:
             owner_scene="bitable_pull",
             conflict_policy=conflict_policy,
             skip_reason="snow_conflict_bitable_owner",
+        )
+
+    @classmethod
+    def _run_ack_write_segment(
+        cls,
+        db: Session,
+        *,
+        pull_config: dict[str, Any],
+        table: str,
+        instance_url: str,
+        request_headers: dict[str, str],
+        ack_write_candidates: list[dict[str, Any]],
+        summary: dict[str, Any],
+    ) -> None:
+        """
+        接单回写段（snowPull.ackWrite）：把本轮新建工单的 assigned_to 写回 SN 表示已接单。
+
+        与评论同步段同构的后置段：工单入库不依赖本段结果，本段失败只记摘要不阻断；
+        未启用时跳过（摘要仍带空 ackWrite 结构便于前端统一展示）。
+
+        :param db: 数据库会话。
+        :param pull_config: 归一化后的 snowPull 配置（含 ackWrite 段）。
+        :param table: SN 业务表名。
+        :param instance_url: SN 实例地址。
+        :param request_headers: 拉取链路读凭据请求头（写凭据未配置时的回退来源）。
+        :param ack_write_candidates: 本轮新建且同步成功的工单候选。
+        :param summary: 表级摘要（结果并入 summary["ackWrite"]）。
+        """
+        TicketServiceNowAckWriteService.run_ack_write_for_records(
+            db,
+            pull_config=pull_config,
+            table=table,
+            instance_url=instance_url,
+            read_auth_headers=request_headers,
+            candidates=ack_write_candidates,
+            summary=summary,
         )
 
     # 评论同步（二期，独立通道）：数据源为 SN journal 底表 sys_journal_field，

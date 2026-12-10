@@ -291,6 +291,34 @@ SN 同步产生的工单变更反向回写目标飞书多维表格：按自定�
 
 26 个单测（`tests/test_ticket_snow_bitable_writeback.py`：配置归一化/跳过口径/条件判定/值转换/diff 防环/记录定位/dryRun/更新/新增/失败告警）+ SN 拉取/对账回归 48 过 + 通知/契约 19 过 + 同步链路 34 过 + 前端 build:prod 过。部署 = 服务端重启 + dist，无 SQL；需在飞书后台核对应用对目标表的可编辑权限（现有链路只读）。
 
+## 15. 接单回写（ackWrite，2026-12-10 实施）
+
+### 15.1 需求与口径
+
+SN 拉取到新工单后把 `assigned_to` 写回 SN，表示平台已知晓该工单（接单确权，替代旧 Java 链路同职责）。触发口径（拍板 2026-12-10）：
+
+- **仅本轮"新建且同步成功"的工单**（双层查找未命中 + `sync_external_ticket` 成功）回写一次；存量单不补写，同步失败的新单下轮仍是"新单"自然自愈；
+- **仅 assigned_to 为空时写**：SN 记录显示值已有指派人的单跳过（`skippedAssignToNotEmpty`），零额外 API 调用（字段本在拉取白名单）；
+- 防重复：PATCH 成功后工单 `extra_data.service_now_pull` 写 `ackState=written` 标记（`ackAssignedTo`/`ackAt`/`ackNote`），配合快照哈希双保险（PATCH 推高 `sys_updated_on` 后下轮快照未变跳过）。
+
+### 15.2 实现结构
+
+- 子服务 `ticket_service_now_ack_write_service.py`（`TicketServiceNowAckWriteService`）：`run_ack_write_for_records` 段入口 + `_patch_assigned_to` PATCH 通道 + `_probe_read_access` 403 读探测 + 标记读写；挂载点在 `_pull_single_table` 拉取循环后、评论同步段前（与评论段同构的 try/except 隔离后置段）；候选收集在 `sync_single_record` 成功分支（`ack_write_candidates` 参数）。
+- 结果三态（沿用旧 Java `AssigneeOutcome` 语义）：`written`（2xx）/ `pending`（网络异常/5xx/429，当轮立即重试 `retryAttempts` 次，耗尽打 pending 标记）/ `failed`（其他 4xx）；401 与"403 且 GET 探测也失败"归 `auth_failed`（写凭据失效），"403 且 GET 探测成功"= 工单级 ACL 拒绝（如已解决只读）归 `failed` 仅告警。
+- HTTP 护栏边界：拉取服务只读护栏（仅 GET）不变；PATCH 只在本子服务发生，body 字段白名单 `ALLOWED_FIELDS = ("assigned_to",)`，配置无法注入其他字段。
+
+### 15.3 配置（snowPull.ackWrite）
+
+`enabled`（默认关）/ `dryRun`（默认 true）/ `writeCredentialBindingId`（选配，留空复用读凭据）/ `assignTo`（写入值）/ `assignToIsDisplayValue`（false=sys_id 直写；true=显示名，PATCH 带 `sysparm_input_display_value=true`）/ `retryAttempts`（0~5 默认 2）。归一化 `normalize_service_now_ack_write_config`；写凭据业务类型 `ticket_servicenow_write`（basic_auth 投影强制）。
+
+### 15.4 前端配置
+
+SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接单回写（assigned_to）"段（启用/演练/指派值/指派值形态/写凭据绑定/失败重试次数）。指派值 sys_id 获取方式已写入表单帮助文案。`useSyncConfig.js` 默认对象/保存 payload/回显解析三处显式键列表同步。
+
+### 15.5 验证
+
+23 个单测（`tests/test_ticket_service_now_ack_write.py`：归一化夹取/无候选/未启用/缺 assignTo/assigned_to 非空跳过/已接单跳过/演练模式/三态分类矩阵/403 探测分支/值形态参数/写凭据回退与失败/标记读写）+ SN 拉取/对账回归 49 过 + 前端 vite build 过 + ruff 新文件零问题。部署 = 服务端重启 + dist，无 SQL 无新定时任务。
+
 ## 参见
 
 - [工单外部同步与内网拉取流程](../flows/ticket-external-sync-flow.md)

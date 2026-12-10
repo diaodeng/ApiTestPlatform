@@ -178,6 +178,11 @@ class CredentialBindingService:
                 return "ServiceNow 拉取绑定必须使用 basic_auth 投影"
             if credential.credential_type != "basic_auth":
                 return "ServiceNow 拉取绑定必须引用 basic_auth 凭证"
+        elif model.business_type == "ticket_servicenow_write":
+            if model.projection_type != "basic_auth":
+                return "ServiceNow 接单回写绑定必须使用 basic_auth 投影"
+            if credential.credential_type != "basic_auth":
+                return "ServiceNow 接单回写绑定必须引用 basic_auth 凭证"
         elif model.business_type == "jenkins":
             if model.projection_type != "basic_auth":
                 return "Jenkins 绑定必须使用 basic_auth 投影"

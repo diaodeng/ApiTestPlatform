@@ -313,6 +313,15 @@ export function useSyncConfig(proxy) {
         overrideApplyWindow: true,
         priorityMappings: [],
       commentSync: { enabled: false, includeWorkNotes: false },
+      // 接单回写段：新建工单把 assigned_to 写回 SN 表示已接单（与后端 default_service_now_ack_write_config 同构）
+      ackWrite: {
+        enabled: false,
+        dryRun: true,
+        writeCredentialBindingId: '',
+        assignTo: '',
+        assignToIsDisplayValue: false,
+        retryAttempts: 2,
+      },
       // 对账段：按工单号反查 SN 真实状态回刷失联工单（与后端 default_service_now_reconcile_config 同构）
       reconcile: {
         enabled: false,
@@ -878,6 +887,15 @@ export function useSyncConfig(proxy) {
       commentSync: {
         enabled: Boolean(snowPull.commentSync?.enabled),
         includeWorkNotes: Boolean(snowPull.commentSync?.includeWorkNotes),
+      },
+      // 接单回写段回填：与后端 normalize_service_now_ack_write_config 同构
+      ackWrite: {
+        enabled: Boolean(snowPull.ackWrite?.enabled),
+        dryRun: snowPull.ackWrite?.dryRun !== false,
+        writeCredentialBindingId: String(snowPull.ackWrite?.writeCredentialBindingId || ''),
+        assignTo: String(snowPull.ackWrite?.assignTo || ''),
+        assignToIsDisplayValue: Boolean(snowPull.ackWrite?.assignToIsDisplayValue),
+        retryAttempts: Number(snowPull.ackWrite?.retryAttempts ?? 2),
       },
       // 对账段回填：候选状态/终态名单是字符串码列表（支持扩展状态码，不在基础枚举内）
       reconcile: {
@@ -1778,6 +1796,15 @@ export function useSyncConfig(proxy) {
           enabled: Boolean(payload.snowPull?.commentSync?.enabled),
           includeWorkNotes: Boolean(payload.snowPull?.commentSync?.includeWorkNotes),
         },
+        // 接单回写段归一化：重试次数夹取 0~5（与后端 normalize_service_now_ack_write_config 同口径）
+        ackWrite: {
+          enabled: Boolean(payload.snowPull?.ackWrite?.enabled),
+          dryRun: payload.snowPull?.ackWrite?.dryRun !== false,
+          writeCredentialBindingId: String(payload.snowPull?.ackWrite?.writeCredentialBindingId || '').trim(),
+          assignTo: String(payload.snowPull?.ackWrite?.assignTo || '').trim(),
+          assignToIsDisplayValue: Boolean(payload.snowPull?.ackWrite?.assignToIsDisplayValue),
+          retryAttempts: Math.min(Math.max(Number(payload.snowPull?.ackWrite?.retryAttempts ?? 2), 0), 5),
+        },
         // 对账段归一化：候选/终态状态码去重、数值夹取（与后端 normalize_service_now_reconcile_config 同口径）
         reconcile: {
           enabled: Boolean(payload.snowPull?.reconcile?.enabled),
@@ -2344,6 +2371,15 @@ export function useSyncConfig(proxy) {
       .catch(() => { snowCredentialOptions.value = [] })
   }
 
+  // 接单回写写凭据选项：业务类型 ticket_servicenow_write（选配，留空复用拉取凭据）
+  const snowWriteCredentialOptions = ref([])
+
+  function loadSnowWriteCredentialOptions() {
+    return listCredentialBindingOptions('ticket_servicenow_write')
+      .then((res) => { snowWriteCredentialOptions.value = res.data || [] })
+      .catch(() => { snowWriteCredentialOptions.value = [] })
+  }
+
   function addSnowPullFieldMapping(tableIndex) {
     const table = form.snowPull.tables[tableIndex]
     if (!table) return
@@ -2484,7 +2520,7 @@ export function useSyncConfig(proxy) {
   }
 
   return {
-    loading, saving, workflowStatusOptions, remoteCredentialOptions, snowCredentialOptions,
+    loading, saving, workflowStatusOptions, remoteCredentialOptions, snowCredentialOptions, snowWriteCredentialOptions,
     mappingTexts, posPatternsText, scoPatternsText, versionPatternsText,
     mappingSections, notifySendModes,
     externalSyncRequiredFieldOptions, personDataSourceOptions,
@@ -2495,6 +2531,7 @@ export function useSyncConfig(proxy) {
     normalizeArray, normalizeStatOptionRows, normalizeStatClassificationConfig,
     normalizeDateTimeText, normalizeWorkflowStatusOptions, parseJsonArray,
     applyConfig, loadConfig, loadWorkflowStatuses, loadRemoteCredentialOptions, loadSnowCredentialOptions,
+    loadSnowWriteCredentialOptions,
     validateElForm, handleSave,
     addStatOption, removeStatOption, addCategoryCandidate, removeCategoryCandidate, addExternalFieldModel,
     addExternalClassificationMapping, removeExternalClassificationMapping,

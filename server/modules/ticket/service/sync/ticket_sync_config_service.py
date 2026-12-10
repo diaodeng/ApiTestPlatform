@@ -522,6 +522,8 @@ class TicketSyncConfigService:
                 # 内部工作日志（work_notes）默认关：SN 侧内部讨论敏感
                 "includeWorkNotes": False,
             },
+            # 接单回写段：对本轮新建且同步成功的工单把 assigned_to 写回 SN 表示已接单（默认关）
+            "ackWrite": cls.default_service_now_ack_write_config(),
             # 对账段：按工单号反查 SN 真实状态，回刷"已离开拉取过滤范围"的失联工单
             # （queryOverride 过滤掉的单拉取链路永远看不到，靠对账闭环到终态）。详见对账子服务。
             "reconcile": cls.default_service_now_reconcile_config(),
@@ -530,6 +532,31 @@ class TicketSyncConfigService:
             # 模块回填段：定时任务从多维表格按工单号反查"系统模块"列，
             # 回填 module_id 为空的 SN 直连单（只补空不覆盖，默认关）
             "bitableModuleBackfill": cls.default_service_now_bitable_module_backfill_config(),
+        }
+
+    @classmethod
+    def default_service_now_ack_write_config(cls) -> dict[str, Any]:
+        """
+        构建 ServiceNow 接单回写（snowPull.ackWrite）默认配置。
+
+        触发口径：仅本轮"新建且同步成功"的工单回写一次，且仅当 SN 记录 assigned_to
+        显示值为空时执行（SN 侧已被人工指派的单跳过）；存量单不补写。
+
+        :return: 接单回写配置默认值。
+        """
+        return {
+            # 总开关：默认关（上线灰度用）
+            "enabled": False,
+            # 演练模式：true 只记录将 PATCH 的单不真写，观察候选清单无误后再关
+            "dryRun": True,
+            # 写凭据绑定 ID：留空复用读凭据 credentialBindingId（选配口径）
+            "writeCredentialBindingId": "",
+            # 要写入 SN assigned_to 的值（SN 用户 sys_id 或显示名，按 assignToIsDisplayValue 解释）
+            "assignTo": "",
+            # 值形态：false=assignTo 是 sys_id 直写；true=assignTo 是显示名（PATCH 带 sysparm_input_display_value）
+            "assignToIsDisplayValue": False,
+            # 可重试错误（网络异常/5xx/429）的当轮立即重试次数（0=不重试，上限 5）
+            "retryAttempts": 2,
         }
 
     @classmethod
@@ -573,6 +600,26 @@ class TicketSyncConfigService:
             # 防止 SN 粗粒度状态覆盖多维表格维护的业务细粒度中间态）
             "legacyFinalStatuses": ["closed"],
         }
+
+    @classmethod
+    def normalize_service_now_ack_write_config(cls, value: Any) -> dict[str, Any]:
+        """
+        归一化 ServiceNow 接单回写配置（snowPull.ackWrite）。
+
+        :param value: 原始配置（可能为空或结构不完整）。
+        :return: 带默认值与类型约束的配置。
+        """
+        source = value if isinstance(value, dict) else {}
+        merged = {**cls.default_service_now_ack_write_config(), **source}
+        merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
+        merged["dryRun"] = SyncUtil.to_bool(merged.get("dryRun"), True)
+        merged["writeCredentialBindingId"] = str(merged.get("writeCredentialBindingId") or "").strip()
+        merged["assignTo"] = str(merged.get("assignTo") or "").strip()
+        merged["assignToIsDisplayValue"] = SyncUtil.to_bool(merged.get("assignToIsDisplayValue"), False)
+        # 可重试次数：缺省/负数回退 2，上限 5（负数视为非法输入而非 0）
+        retry_attempts = SyncUtil.safe_int(merged.get("retryAttempts"))
+        merged["retryAttempts"] = min(max(retry_attempts if retry_attempts is not None and retry_attempts >= 0 else 2, 0), 5)
+        return merged
 
     @classmethod
     def normalize_service_now_reconcile_config(cls, value: Any) -> dict[str, Any]:
@@ -1875,6 +1922,8 @@ class TicketSyncConfigService:
             "enabled": SyncUtil.to_bool(raw_comment_sync.get("enabled"), False),
             "includeWorkNotes": SyncUtil.to_bool(raw_comment_sync.get("includeWorkNotes"), False),
         }
+        # 接单回写段归一化（新建工单把 assigned_to 写回 SN 表示已接单，默认关）
+        config["ackWrite"] = cls.normalize_service_now_ack_write_config(config.get("ackWrite"))
         # 对账段归一化（双轨：snowPull 来源全量回刷 / legacy 来源仅终态回刷）
         config["reconcile"] = cls.normalize_service_now_reconcile_config(config.get("reconcile"))
         # 回写段归一化（SN 同步变更反向回写多维表格，默认关）

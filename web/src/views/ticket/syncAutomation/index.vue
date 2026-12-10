@@ -1033,9 +1033,11 @@
     remoteRules,
     remoteCredentialOptions,
     snowCredentialOptions,
+    snowWriteCredentialOptions,
     loadConfig,
     loadRemoteCredentialOptions,
     loadSnowCredentialOptions,
+    loadSnowWriteCredentialOptions,
     loadWorkflowStatuses,
     handleSave,
     addStatOption,
@@ -2336,10 +2338,11 @@
   const activeConfigTab = ref('入库流程');
   // 页签名 → 数据加载动作映射
   const tabDataLoaders = {
-    // 来源与拉取：远端同步链接凭证 + SN 拉取凭证
+    // 来源与拉取：远端同步链接凭证 + SN 拉取凭证 + SN 接单回写凭据
     来源与拉取: () => {
       loadRemoteCredentialOptions();
       loadSnowCredentialOptions();
+      loadSnowWriteCredentialOptions();
     },
     评论同步: () => {},
     通知任务: () => {
@@ -2408,9 +2411,11 @@
     remoteRules,
     remoteCredentialOptions,
     snowCredentialOptions,
+    snowWriteCredentialOptions,
     loadConfig,
     loadRemoteCredentialOptions,
     loadSnowCredentialOptions,
+    loadSnowWriteCredentialOptions,
     loadWorkflowStatuses,
     handleSave,
     addStatOption,
