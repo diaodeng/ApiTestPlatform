@@ -19,7 +19,7 @@ from modules.configuration_task.entity.vo.resource_vo import (
 from modules.configuration_task.service.resource_extended_service import (
     ResourceExtendedService,
 )
-from modules.configuration_task.util.sftp_provider import (
+from modules.storage.util.sftp_provider import (
     SftpConfig,
     SftpProvider,
     validate_object_key,
@@ -96,7 +96,7 @@ async def test_validate_object_key_rejects_traversal_and_absolute():
     assert validate_object_key("inputs\\demo.txt") == "inputs/demo.txt"
     import pytest
 
-    from modules.configuration_task.util.sftp_provider import SftpProviderError
+    from modules.storage.util.sftp_provider import SftpProviderError
 
     for bad in ("/abs/path", "../escape", "a/../b", "", "~/home", "a//b"):
         with pytest.raises(SftpProviderError):

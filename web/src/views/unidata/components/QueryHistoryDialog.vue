@@ -4,7 +4,7 @@
       <span class="history-tip">仅保存在本机浏览器，最近 {{ limit }} 条，不含查询结果数据</span>
       <el-button v-if="history.length" size="small" type="danger" link icon="Delete" @click="clearHistory">清空历史</el-button>
     </div>
-    <el-table v-if="history.length" :data="history" size="small" border max-height="56vh">
+    <el-table v-if="history.length" :data="history" size="small" border max-height="56vh" :tooltip-options="SQL_TOOLTIP_OPTIONS">
       <el-table-column prop="time" label="时间" width="160" />
       <el-table-column label="状态" width="70">
         <template #default="{ row }">
@@ -39,6 +39,9 @@ const props = defineProps({
   limit: { type: Number, default: 200 },
 })
 const emit = defineEmits(['update:modelValue', 'apply', 'clear'])
+
+/* SQL 列浮层复用结果表格样式（限宽 420px + 换行），避免超长 SQL 横穿整屏 */
+const SQL_TOOLTIP_OPTIONS = { popperClass: 'unidata-cell-tooltip', showAfter: 200, offset: 6 }
 
 const visible = computed({
   get: () => props.modelValue,

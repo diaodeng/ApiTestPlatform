@@ -91,6 +91,8 @@ from modules.monitor_log.controller.app_log_controller import appLogController
 from modules.monitor_log.controller.exception_alert_config_controller import exceptionAlertController
 from modules.monitor_log.controller.server_log_controller import serverLogController
 from modules.monitor_log.perms import register as register_monitor_log_permission_defs
+from modules.storage.controller.data_storage_controller import storageController
+from modules.storage.perms import register as register_storage_permission_defs
 from modules.ticket.controller.ticket_ai_controller import ticketAiController
 from modules.ticket.controller.ticket_ai_mcp_controller import ticketAiMcpController
 from modules.ticket.controller.ticket_ai_test_controller import ticketAiTestController
@@ -113,9 +115,11 @@ from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.unidata.controller.unidata_controller import unidataController
 from modules.unidata.controller.unidata_datasource_controller import datasourceController
+from modules.unidata.controller.unidata_job_controller import batchJobController
 from modules.unidata.perms import register as register_unidata_permission_defs
 from modules.unidata.service import unidata_batch_export_runner as runner
 from modules.unidata.service.unidata_batch_export_service import UnidataBatchExportService
+from modules.unidata.service.unidata_batch_job_service import UnidataBatchJobService
 from sub_applications.handle import handle_sub_applications
 from utils.common_util import worship
 from utils.log_util import logger
@@ -133,6 +137,9 @@ async def lifespan(app: FastAPI):
             await UnidataBatchExportService.fail_stale_tasks(export_db)
         # 登记主事件循环：供同步线程（飞书卡片回调）经 run_coroutine_threadsafe 提交导数任务
         runner.set_main_loop(asyncio.get_running_loop())
+        # 大数据导数作业：同上，重启后遗留的进行中作业标记失败（可一键重试失败实例）
+        async with AsyncSessionLocal() as job_db:
+            await UnidataBatchJobService.fail_stale_jobs(job_db)
         register_admin_permission_defs()
         register_hrm_permission_defs()
         register_monitor_log_permission_defs()
@@ -140,6 +147,7 @@ async def lifespan(app: FastAPI):
         register_ticket_permission_defs()
         register_metrics_permission_defs()
         register_unidata_permission_defs()
+        register_storage_permission_defs()
         register_configuration_task_permission_defs()
         register_jenkins_permission_defs()
         register_intranet_permission_defs()
@@ -290,6 +298,8 @@ controller_list = [
     {"router": ticketWebhookController, "tags": ["工单消息回调"]},
     {"router": unidataController, "tags": ["大数据查询"]},
     {"router": datasourceController, "tags": ["大数据查询-数据源配置"]},
+    {"router": batchJobController, "tags": ["大数据导数"]},
+    {"router": storageController, "tags": ["数据存储配置"]},
     {"router": intranetController, "tags": ["内网工具箱"]},
 ]
 

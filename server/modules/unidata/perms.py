@@ -78,6 +78,22 @@ MENU_DEFS: tuple[MenuConfig, ...] = (
         order=2,
         remark="数据查询数据源配置：Unidata 网关与 MySQL/Oracle/OceanBase/Doris 直连数据源维护、测试连接",
     ),
+    _menu(
+        "unidata.batchjob",
+        "大数据导数",
+        "C",
+        "unidata.root",
+        perm="unidata:job:list",
+        path="batch-job",
+        component="unidata/batchjob",
+        icon="el-icon-download",
+        order=3,
+        remark="大数据循环导数：SQL 模板 × 商家/时间变量矩阵展开批量执行，产物本地下载或投递 SFTP",
+    ),
+    _menu("unidata.batchjob.run", "创建导数作业", "F", "unidata.batchjob", perm="unidata:job:run", order=1),
+    _menu("unidata.batchjob.cancel", "取消导数作业", "F", "unidata.batchjob", perm="unidata:job:cancel", order=2),
+    _menu("unidata.batchjob.retry", "重试失败实例", "F", "unidata.batchjob", perm="unidata:job:retry", order=3),
+    _menu("unidata.batchjob.download", "下载导数产物", "F", "unidata.batchjob", perm="unidata:job:download", order=4),
 )
 
 

@@ -1031,7 +1031,7 @@ function onVariableEnter(event) {
 
 /* 执行只读 SQL；Ctrl+Enter 亦可触发。先做模板变量校验与替换，再本地校验格式（单条只读白名单+语法），
    不合法直接报错不发请求。有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；
-   执行记录进本机查询历史（存模板、保留占位符，便于换值复跑）。 */
+   本机查询历史保存实际提交的 SQL，便于确认当时的变量值。 */
 function runQuery() {
   if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
   const templateSql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
@@ -1066,11 +1066,11 @@ function runQuery() {
   )
     .then(response => {
       requestState.result = response.data
-      pushHistory(true, templateSql, response.data)
+      pushHistory(true, sql, response.data)
     })
     .catch(error => {
       requestState.error = error?.message || '查询失败'
-      pushHistory(false, templateSql, null, requestState.error)
+      pushHistory(false, sql, null, requestState.error)
       // 全局 toast 已禁用（msg 可能是整段引擎堆栈）：这里只弹一句简要结论，完整错误看下方错误面板
       const brief = describeUnidataError(requestState.error)
       proxy.$modal.msgWarning(brief.summary || '查询失败')

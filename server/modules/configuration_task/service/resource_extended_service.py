@@ -29,13 +29,13 @@ from modules.configuration_task.entity.vo.resource_vo import (
     ResourceSftpCreateModel,
     ResourceSftpUploadModel,
 )
-from modules.configuration_task.util.sftp_provider import (
+from modules.credential.dao.credential_dao import CredentialDao
+from modules.credential.util.credential_secret_util import decrypt_secret
+from modules.storage.util.sftp_provider import (
     SftpProvider,
     SftpProviderError,
     resolve_sftp_config,
 )
-from modules.credential.dao.credential_dao import CredentialDao
-from modules.credential.util.credential_secret_util import decrypt_secret
 
 # 引用保护检查上限：超过该数量的引用拒绝删除并提示先清理产物。
 MAX_REFERENCE_CHECK = 200
