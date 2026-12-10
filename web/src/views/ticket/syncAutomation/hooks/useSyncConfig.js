@@ -263,7 +263,8 @@ export function useSyncConfig(proxy) {
           { priorities: ['P3', 'P4'], pushIds: [], chatIds: [] },
         ],
         sendAfterExternalSync: false, sendAfterRemotePull: false,
-        sendAfterBitablePull: false, sendAfterManualCreate: false, sendAfterSnowPull: false,
+        sendAfterBitablePull: false, sendAfterManualCreate: false,
+        sendAfterSnowPull: false, sendAfterSgPull: false,
         template: '', manualTemplate: '',
         aiResultFollowUp: {
           enabled: false, sendOn: 'none', replyInThread: true, template: '',
@@ -1190,6 +1191,7 @@ export function useSyncConfig(proxy) {
       sendAfterBitablePull: Boolean(groupPush.sendAfterBitablePull),
       sendAfterManualCreate: Boolean(groupPush.sendAfterManualCreate),
       sendAfterSnowPull: Boolean(groupPush.sendAfterSnowPull),
+      sendAfterSgPull: Boolean(groupPush.sendAfterSgPull),
       autoPushCondition: groupPush.autoPushCondition || '',
       template: groupPush.template || '',
       manualTemplate: groupPush.manualTemplate || '',

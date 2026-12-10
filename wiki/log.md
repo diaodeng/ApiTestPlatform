@@ -8,6 +8,17 @@ updated: 2026-12-11
 
 # 操作日志
 
+## [2026-12-11] FIX | 场景总表⑧自动群推送 SG 开关保存回弹 + SG 映射/回写字段落配置
+
+- 现象：场景×步骤总表「⑧ 自动群推送」行「SG拉取」列开关打开保存后回弹关闭；随后用户要求直接配置 SG 的拉取映射字段与回写字段。
+- 根因：与上一条 sgPullEnabled 回弹同类——groupPush 的 sendAfterSgPull 键后端早已支持（default/normalize 均有），但前端 useSyncConfig 三处重建只补了默认值与加载回填两处（保存走 form 深拷贝直传键不丢），漏了 `createDefaultForm` 与 `loadConfig` 两处，保存成功后 loadConfig 重建 form.groupPush 即丢键回弹。**教训重申：加场景开关键必须默认/回填/保存三处成对检查，本次此类错已是第二次。**
+- 改法：useSyncConfig 两处补 `sendAfterSgPull`（默认值 + 加载回填）。
+- SG 映射/回写配置（server/scripts/configure_sg_mapping_writeback.py，git 忽略目录，幂等可重跑）：
+  1. 字段映射补充 Site→ticketStore（门店原值进快照，与服务器 round2 脚本同款）；
+  2. 回写段启用（dryRun=true 演练）：目标表 QWPrbeQWFa9c1js6f8EcHs3Cnpd/tblI4sZg9UwCFKxl（IT 工单跟踪表），field_match 按 (IT)SNow工单号_TICKET_NO 反查 ticket_no，查不到可新增；9 行映射按目标表字段元数据实配——工单状态→status（valueMap 六状态码→选项文本）、事故等级→internal_priority（P0→P1…P3→P4）、系统模块→module_name、商家→merchant_name（多选列不匹配跳过不阻断）、事件简述 DETAILS/SUBJECT→description/title、当前负责人→current_assignee_name（user 型，open_id 按 extra_data.currentAssigneeEmail 解析）、StoreCode→ticketStore、L1 Response→l1Response（extra_data 顶层键）。
+  3. 配置手法：目标表列元数据/单选选项用 query_bitable_fields_async 从字段 property.options 读取（不全表扫描）；valueMap 内部值口径 = statusCodes（pending/processing/wait_verify/wait_user/closed/rejected）。
+- 风险与后续：wait_user→"6. Pending CSS Reply" 与 wait_verify→"5. 产研处理完毕" 为就近映射，用户可在配置页调整；(IT)商家 为多选列且 merchant_name（SG Helpdesk）不在选项内，写入会跳过告警属预期；当前负责人 open_id 解析依赖 SG 拉取单 extra_data 带 currentAssigneeEmail，解析不到跳字段；上线服务器需重跑该脚本（改 sys.path 为应用根）+ 服务端重启 + Web 重建 dist。
+
 ## [2026-12-11] FIX+FEAT | SG 拉取配置补齐（字段模型开关/映射下拉/模块回填/场景开关回弹）
 
 - 现象（用户反馈四点）：①外部工单字段模型只有「SN必填」没有 SG 开关；②SG 字段映射覆盖与回写字段映射是裸 input，不像 SN 的下拉模式；③SG 缺模块回填配置；④场景×步骤总表「SG拉取」列开关打开保存后又回弹关闭。
