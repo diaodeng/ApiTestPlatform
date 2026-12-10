@@ -1461,14 +1461,22 @@ class TicketGroupMemberRefreshModel(BaseModel):
 
 class TicketSnowWritebackFieldPreviewModel(BaseModel):
     """
-    SN 回写目标表字段预览请求模型（复用回写段与公共段配置覆盖）。
+    SN 回写/模块回填目标表字段预览请求模型（复用业务段与公共段配置覆盖）。
     """
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
 
+    section_key: Literal["bitableWriteback", "bitableModuleBackfill"] = Field(
+        default="bitableWriteback",
+        description="业务段键名：bitableWriteback=SN 回写段；bitableModuleBackfill=SN 模块回填段",
+    )
     bitable_writeback: dict[str, Any] | None = Field(
         default=None,
         description="回写段临时配置覆盖（snowPull.bitableWriteback 结构，空值字段回退库内配置）",
+    )
+    bitable_module_backfill: dict[str, Any] | None = Field(
+        default=None,
+        description="模块回填段临时配置覆盖（snowPull.bitableModuleBackfill 的 appToken/tableId，空值回退库内配置）",
     )
     bitable_common: dict[str, Any] | None = Field(
         default=None, description="多维表格公共配置临时覆盖（appId/appSecret/appToken/tableId）"
@@ -1483,6 +1491,8 @@ class TicketSnowWritebackFieldPreviewModel(BaseModel):
         """
         if not isinstance(self.bitable_writeback, dict):
             self.bitable_writeback = None
+        if not isinstance(self.bitable_module_backfill, dict):
+            self.bitable_module_backfill = None
         if not isinstance(self.bitable_common, dict):
             self.bitable_common = None
         if not isinstance(self.feishu_auth, dict):

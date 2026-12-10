@@ -1351,20 +1351,57 @@
                 </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item label="反查字段">
-                    <el-input
+                    <el-select
                       v-model="form.snowPull.bitableWriteback.lookup.bitableField"
+                      filterable
+                      allow-create
+                      default-first-option
+                      style="width: 100%"
+                      placeholder="选择表格列标题或手动输入，如 工单编号"
                       :disabled="!form.snowPull.bitableWriteback.enabled"
-                      placeholder="表格列标题，如 工单编号"
-                    />
+                      :loading="snowWritebackFieldsLoading"
+                      @visible-change="handleSnowWritebackFieldSelectVisibleChange"
+                    >
+                      <el-option
+                        v-for="item in snowWritebackFieldOptions"
+                        :key="`snow-writeback-lookup-field-${item.name}`"
+                        :label="item.name"
+                        :value="item.name"
+                      >
+                        <span>{{ item.name }}</span>
+                        <span v-if="item.valueTypeSuggestion !== 'text'" class="mapping-desc" style="margin-left: 8px; font-size: 12px">
+                          {{ item.type }}
+                        </span>
+                      </el-option>
+                    </el-select>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item label="对应内部字段">
-                    <el-input
+                    <el-select
                       v-model="form.snowPull.bitableWriteback.lookup.ticketField"
+                      filterable
+                      allow-create
+                      default-first-option
+                      style="width: 100%"
+                      placeholder="选择内部字段或手动输入，如 ticket_no"
                       :disabled="!form.snowPull.bitableWriteback.enabled"
-                      placeholder="工单 ORM 字段名，如 ticket_no"
-                    />
+                      :loading="snowWritebackTicketFieldsLoading"
+                      @visible-change="handleSnowWritebackTicketFieldSelectVisibleChange"
+                    >
+                      <el-option-group
+                        v-for="group in snowWritebackTicketFieldGroups"
+                        :key="`snow-writeback-lookup-ticket-group-${group.key}`"
+                        :label="group.label"
+                      >
+                        <el-option
+                          v-for="item in group.options"
+                          :key="`snow-writeback-lookup-ticket-${item.value}`"
+                          :label="item.label"
+                          :value="item.value"
+                        />
+                      </el-option-group>
+                    </el-select>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
@@ -1582,20 +1619,52 @@
                 </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item label="工单号反查列">
-                    <el-input
+                    <el-select
                       v-model="form.snowPull.bitableModuleBackfill.ticketNoField"
+                      filterable
+                      allow-create
+                      default-first-option
+                      style="width: 100%"
+                      placeholder="选择表格列标题或手动输入，如 (IT)SNow工单号_TICKET_NO"
                       :disabled="!form.snowPull.bitableModuleBackfill.enabled"
-                      placeholder="(IT)SNow工单号_TICKET_NO"
-                    />
+                      :loading="snowModuleBackfillFieldsLoading"
+                      @visible-change="handleSnowModuleBackfillFieldSelectVisibleChange"
+                    >
+                      <el-option
+                        v-for="item in snowModuleBackfillFieldOptions"
+                        :key="`snow-backfill-ticketno-field-${item.name}`"
+                        :label="item.name"
+                        :value="item.name"
+                      >
+                        <span>{{ item.name }}</span>
+                        <span class="mapping-desc" style="margin-left: 8px; font-size: 12px">{{ item.type }}</span>
+                      </el-option>
+                    </el-select>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item label="系统模块列">
-                    <el-input
+                    <el-select
                       v-model="form.snowPull.bitableModuleBackfill.moduleField"
+                      filterable
+                      allow-create
+                      default-first-option
+                      style="width: 100%"
+                      placeholder="选择表格列标题或手动输入，如 系统模块"
                       :disabled="!form.snowPull.bitableModuleBackfill.enabled"
-                      placeholder="系统模块"
-                    />
+                      :loading="snowModuleBackfillFieldsLoading"
+                      @visible-change="handleSnowModuleBackfillFieldSelectVisibleChange"
+                    >
+                      <el-option
+                        v-for="item in snowModuleBackfillFieldOptions"
+                        :key="`snow-backfill-module-field-${item.name}`"
+                        :label="item.name"
+                        :value="item.name"
+                      >
+                        <span>{{ item.name }}</span>
+                        <span class="mapping-desc" style="margin-left: 8px; font-size: 12px">{{ item.type }}</span>
+                      </el-option>
+                    </el-select>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
@@ -1821,6 +1890,7 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     handleSnowWritebackTicketFieldSelectVisibleChange,
     handleSnowWritebackTicketFieldChange,
     handleSnowWritebackBitableFieldChange,
+    handleSnowModuleBackfillFieldSelectVisibleChange,
     addTicketAssignmentRule,
     removeTicketAssignmentRule,
     handleAssignmentPersonModeChange,
@@ -1923,6 +1993,8 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     snowWritebackFieldsLoading,
     snowWritebackTicketFieldGroups,
     snowWritebackTicketFieldsLoading,
+    snowModuleBackfillFieldOptions,
+    snowModuleBackfillFieldsLoading,
     groupSendForm,
     manualAutomationForm,
     personQueryForm,

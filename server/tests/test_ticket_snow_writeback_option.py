@@ -186,3 +186,48 @@ class TestPreviewTargetTableFields:
         # 凭证回退库内飞书凭证
         assert called_config["appId"] == "fa_id"
         assert called_config["appSecret"] == "fa_secret"
+
+
+class TestPreviewModuleBackfillSection:
+    """模块回填段字段预览测试（section_key=bitableModuleBackfill）。"""
+
+    @pytest.mark.asyncio
+    async def test_backfill_section_uses_own_target(self):
+        """模块回填段应按回填段配置解析目标表；覆盖段只补 appToken/tableId。"""
+        saved_config = {
+            "feishuAuth": {"appId": "fa_id", "appSecret": "fa_secret"},
+            "bitableCommon": {"appToken": "bc_token", "tableId": "bc_tbl"},
+            "snowPull": {
+                "bitableModuleBackfill": {"appToken": "", "tableId": ""},
+            },
+        }
+        override = {
+            "sectionKey": "bitableModuleBackfill",
+            "snowPull": {"bitableModuleBackfill": {"appToken": "bf_token", "tableId": "bf_tbl"}},
+        }
+        with patch(
+            "modules.ticket.service.sync.ticket_snow_writeback_option_service.TicketSyncConfigService.load_sync_config",
+            new=AsyncMock(return_value=saved_config),
+        ), patch(
+            "modules.ticket.service.sync.ticket_snow_writeback_option_service.TicketSyncNotifyService"
+            ".query_bitable_fields_async",
+            new=AsyncMock(return_value=[{"field_name": "系统模块", "type": "Text"}]),
+        ) as mock_query:
+            result = await TicketSnowWritebackOptionService.preview_target_table_fields_services_async(
+                None, config_override=override, section_key="bitableModuleBackfill"
+            )
+        called_config = mock_query.call_args.args[0]
+        # 覆盖段独立配置优先（覆盖回填段空值 + 公共段兜底）
+        assert called_config["appToken"] == "bf_token"
+        assert called_config["tableId"] == "bf_tbl"
+        # 凭证回退飞书凭证
+        assert called_config["appId"] == "fa_id"
+        assert result["fieldNames"] == ["系统模块"]
+
+    @pytest.mark.asyncio
+    async def test_invalid_section_rejected(self):
+        """非法业务段应报 ValueError。"""
+        with pytest.raises(ValueError, match="不支持的业务段"):
+            await TicketSnowWritebackOptionService.preview_target_table_fields_services_async(
+                None, section_key="invalid"
+            )

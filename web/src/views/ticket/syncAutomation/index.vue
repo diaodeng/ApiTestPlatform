@@ -1479,6 +1479,10 @@
   const snowWritebackTicketFieldMap = ref({});
   const snowWritebackTicketFieldsLoading = ref(false);
   const snowWritebackTicketFieldsLoaded = ref(false);
+  // SN 模块回填数据源表字段选项：[{name,type,valueTypeSuggestion}]（按回填段配置实时预览）
+  const snowModuleBackfillFieldOptions = ref([]);
+  const snowModuleBackfillFieldsLoading = ref(false);
+  const snowModuleBackfillFieldsLoaded = ref(false);
   const groupSendForm = reactive({
     ticketNo: '',
     forcePush: false,
@@ -1920,14 +1924,12 @@
   }
 
   /**
-   * 构建回写目标表字段预览请求载荷（回写段 + 公共段 + 飞书凭证，空值由后端回退库内配置）。
+   * 构建目标表字段预览请求载荷（sectionKey 区分回写段/模块回填段；空值由后端回退库内配置）。
+   *
+   * @param {string} sectionKey 业务段：bitableWriteback（默认）或 bitableModuleBackfill。
    */
-  function buildSnowWritebackPreviewPayload() {
-    return {
-      bitableWriteback: {
-        appToken: String(form.snowPull?.bitableWriteback?.appToken || '').trim(),
-        tableId: String(form.snowPull?.bitableWriteback?.tableId || '').trim(),
-      },
+  function buildSnowWritebackPreviewPayload(sectionKey = 'bitableWriteback') {
+    const payload = {
       bitableCommon: {
         appId: String(form.bitableCommon?.appId || '').trim(),
         appSecret: String(form.bitableCommon?.appSecret || '').trim(),
@@ -1939,6 +1941,19 @@
         appSecret: String(form.feishuAuth?.appSecret || '').trim(),
       },
     };
+    if (sectionKey === 'bitableModuleBackfill') {
+      payload.sectionKey = sectionKey;
+      payload.bitableModuleBackfill = {
+        appToken: String(form.snowPull?.bitableModuleBackfill?.appToken || '').trim(),
+        tableId: String(form.snowPull?.bitableModuleBackfill?.tableId || '').trim(),
+      };
+    } else {
+      payload.bitableWriteback = {
+        appToken: String(form.snowPull?.bitableWriteback?.appToken || '').trim(),
+        tableId: String(form.snowPull?.bitableWriteback?.tableId || '').trim(),
+      };
+    }
+    return payload;
   }
 
   /**
@@ -2038,6 +2053,38 @@
     if (!row.valueType) {
       row.valueType = meta.valueTypeSuggestion;
     }
+  }
+
+  /**
+   * 读取模块回填数据源表字段（回填段下拉展开自动加载；首次拉一次，之后缓存）。
+   */
+  function handleSnowModuleBackfillFieldSelectVisibleChange(visible) {
+    if (!visible) {
+      return;
+    }
+    if (snowModuleBackfillFieldsLoading.value || snowModuleBackfillFieldsLoaded.value) {
+      return;
+    }
+    snowModuleBackfillFieldsLoading.value = true;
+    previewTicketSyncSnowWritebackFields(buildSnowWritebackPreviewPayload('bitableModuleBackfill'))
+      .then((response) => {
+        const fields = Array.isArray(response.data?.fields) ? response.data.fields : [];
+        snowModuleBackfillFieldOptions.value = fields;
+        snowModuleBackfillFieldsLoaded.value = true;
+        proxy.$modal.msgSuccess(
+          fields.length
+            ? `已读取 ${fields.length} 个字段`
+            : '未读取到字段，请检查数据源表配置或表格是否有字段'
+        );
+      })
+      .catch((error) => {
+        snowModuleBackfillFieldOptions.value = [];
+        snowModuleBackfillFieldsLoaded.value = false;
+        proxy.$modal.msgError(error?.message || '读取数据源表字段失败');
+      })
+      .finally(() => {
+        snowModuleBackfillFieldsLoading.value = false;
+      });
   }
 
   function parseAutoCategoryRegexRules() {
@@ -2531,6 +2578,8 @@
     snowWritebackFieldsLoading,
     snowWritebackTicketFieldGroups,
     snowWritebackTicketFieldsLoading,
+    snowModuleBackfillFieldOptions,
+    snowModuleBackfillFieldsLoading,
     groupSendForm,
     manualAutomationForm,
     personQueryForm,
@@ -2564,6 +2613,7 @@
     handleSnowWritebackTicketFieldSelectVisibleChange,
     handleSnowWritebackTicketFieldChange,
     handleSnowWritebackBitableFieldChange,
+    handleSnowModuleBackfillFieldSelectVisibleChange,
     parseAutoCategoryRegexRules,
     parseAutoCategoryTicketNos,
     buildAutoCategoryPayload,

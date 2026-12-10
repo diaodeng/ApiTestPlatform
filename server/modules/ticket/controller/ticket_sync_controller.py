@@ -253,18 +253,22 @@ async def preview_snow_writeback_fields(
     query_db: AsyncSession = Depends(async_get_db),
 ):
     """
-    按回写段配置预览目标多维表格字段列表（含飞书字段类型与写入类型建议）。
+    按 SN 业务段配置预览目标多维表格字段列表（含飞书字段类型与写入类型建议）。
 
-    供「SN 回写多维表格」配置区「表格列名」下拉选择；页面临时配置覆盖库内配置（空值回退）。
+    支持回写段（bitableWriteback，默认）与模块回填段（bitableModuleBackfill）两段；
+    供「表格列名」「反查字段」「工单号反查列」「系统模块列」下拉选择；
+    页面临时配置覆盖库内配置（空值回退）。
     """
     try:
         result = await TicketSnowWritebackOptionService.preview_target_table_fields_services_async(
             query_db,
             config_override={
-                "snowPull": {"bitableWriteback": preview_object.bitable_writeback or {}},
+                "snowPull": {"bitableWriteback": preview_object.bitable_writeback or {},
+                             "bitableModuleBackfill": preview_object.bitable_module_backfill or {}},
                 "bitableCommon": preview_object.bitable_common or {},
                 "feishuAuth": preview_object.feishu_auth or {},
             },
+            section_key=preview_object.section_key or "bitableWriteback",
         )
         return ResponseUtil.success(data=result)
     except ValueError as e:

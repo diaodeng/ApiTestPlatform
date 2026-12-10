@@ -8,6 +8,19 @@ updated: 2026-12-10
 
 # 操作日志
 
+## [2026-12-10] FEAT | SN 回写/模块回填四配置项下拉化 + 预览报错透出目标表组合
+
+- 背景与需求溯源：上一轮（同日 FEAT）只覆盖了回写映射表格两列；用户实测反馈四控件仍手输（回写段「反查字段」「对应内部字段」+ 模块回填段「工单号反查列」「系统模块列」），且读取表格字段报 `TableIdNotFound` 不知哪个组合错了（后经用户确认为换表后 appToken/tableId 配置错位，非代码 bug）。
+- 实现：
+  1. 预览服务段化：`preview_target_table_fields_services_async` 加 `section_key` 参数（bitableWriteback 默认 | bitableModuleBackfill），回填段覆盖只补 appToken/tableId 不走归一化（回填段无 valueType 结构）；非法段名 ValueError。
+  2. 报错增强：飞书查询失败时 warning 日志+ValueError 透出实际生效的 appToken/tableId（含回退后的值），提示核对"两键须来自同一张表"+应用权限；controller ValueError→failure 而非 500（既有口径）。
+  3. VO：`TicketSnowWritebackFieldPreviewModel` 加 `section_key`（Literal 枚举）与 `bitable_module_backfill` 覆盖段。
+  4. 前端：`buildSnowWritebackPreviewPayload(sectionKey)` 分段构建载荷；index.vue 新增模块回填字段选项三态（options/loading/loaded）与 `handleSnowModuleBackfillFieldSelectVisibleChange`（下拉展开自动加载，照回写段先例）；TabSourcePull 四控件改 `el-select filterable allow-create`（反查字段/工单号反查列/系统模块列选项带飞书类型后缀，对应内部字段复用 el-option-group 分组）。
+- 坑与设计取舍：①回填段与回写段运行时配置合并语义相同但结构不同（回填段配置归一化不含 fieldMappings），服务内分流处理而非强转归一化；②报错文案同时列出两键实际值，配置错位一眼可辨（本次 TableIdNotFound 即此类）；③「添加映射无响应」复核为非代码问题——读取按钮与添加按钮 disabled 条件完全相同（`!enabled`），读取能报错说明 enabled=true，代码链路 grep 全量核对无回归。
+- 验证：新增 2 用例（回填段独立配置解析/非法段拒绝）共 10 过；SN 相关回归 79 过；ruff 改动文件全过；web build:prod 过。
+- 用户说明：ticket-sync-automation.md 6.7/6.8 节配置表两处更新下拉说明；history.md 已记。
+- 部署欠账：服务端重启 + Web 重建 dist。
+
 ## [2026-12-10] FEAT | SN 回写字段映射两列改下拉选择（表格列名读目标表 + 内部字段 ORM 分组）
 
 - 背景与需求溯源：回写字段映射此前两列纯手输（表格列名/内部字段），用户不知道内部字段有哪些；多维表格拉取的字段映射已有"下拉+手输"先例（`preview_bitable_pull_fields` + `bitablePullFieldOptions` + `visible-change` 自动加载）。用户拍板：方案 C（内部字段 ORM 全量反射+按语义分组）、表格列名照多维拉取同款、接口放现有 sync controller 权限沿用 `ticket:sync:config:list`。

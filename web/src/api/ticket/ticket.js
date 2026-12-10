@@ -338,7 +338,7 @@ export function previewTicketSyncBitablePullFields(data) {
   });
 }
 
-// 预览 SN 回写目标多维表格字段（含飞书字段类型与写入类型建议）
+// 预览 SN 回写目标多维表格字段（含飞书字段类型与写入类型建议；sectionKey 区分回写段/模块回填段）
 export function previewTicketSyncSnowWritebackFields(data) {
   return request({
     url: '/ticket/sync/automation/snow-writeback/fields-preview',

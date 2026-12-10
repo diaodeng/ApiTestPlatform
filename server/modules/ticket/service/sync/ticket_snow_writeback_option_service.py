@@ -22,6 +22,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+from utils.log_util import logger
 
 
 class TicketSnowWritebackOptionService:
@@ -175,20 +176,30 @@ class TicketSnowWritebackOptionService:
         db,
         *,
         config_override: dict[str, Any] | None = None,
+        section_key: str = "bitableWriteback",
     ) -> dict[str, Any]:
         """
-        按回写段配置预览目标多维表格字段列表（含飞书字段类型，供写入类型建议）。
+        按 SN 业务段配置预览目标多维表格字段列表（含飞书字段类型，供写入类型建议）。
+
+        支持两个业务段：
+        - bitableWriteback：SN 回写段（默认），「表格列名」「反查字段」下拉数据源；
+        - bitableModuleBackfill：SN 模块回填段，「工单号反查列」「系统模块列」下拉数据源。
+
+        两段运行时配置合并语义一致（独立配置优先，bitableCommon/feishuAuth 兜底）。
 
         实现过程：
-        1. 读全局同步配置取 snowPull.bitableWriteback 段；
+        1. 读全局同步配置取 snowPull.<section_key> 段；
         2. 用页面临时配置覆盖（appToken/tableId/feishuAuth/bitableCommon 空值不覆盖）；
         3. 复用回写子服务公开的目标表合并语义解析运行时配置；
         4. 调飞书字段元数据接口返回列名与类型；类型可映射为写入类型建议。
 
         :param db: 异步数据库会话。
-        :param config_override: 页面当前临时配置覆盖（snowPull.bitableWriteback / feishuAuth / bitableCommon 三段）。
+        :param config_override: 页面当前临时配置覆盖（snowPull.<section_key> / feishuAuth / bitableCommon 三段）。
+        :param section_key: 业务段键名（bitableWriteback 或 bitableModuleBackfill）。
         :return: 字段预览结果 {fieldNames, fields:[{name,type,valueTypeSuggestion}], source}。
         """
+        if section_key not in {"bitableWriteback", "bitableModuleBackfill"}:
+            raise ValueError(f"不支持的业务段: {section_key}")
         # 1. 读库内当前配置（与回写执行链路同源）
         config = await TicketSyncConfigService.load_sync_config(db)
         # 2. 页面临时配置覆盖：空值不覆盖已保存配置（与多维拉取预览同口径）
@@ -210,28 +221,46 @@ class TicketSnowWritebackOptionService:
                         saved_common[key] = value
                 config["bitableCommon"] = saved_common
         snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
-        writeback_override = (
-            config_override.get("snowPull", {}).get("bitableWriteback") if isinstance(config_override, dict) else None
+        section_override = (
+            config_override.get("snowPull", {}).get(section_key) if isinstance(config_override, dict) else None
         )
-        if isinstance(writeback_override, dict):
-            # 走归一化再落位：只取有效键（enabled 归一化无副作用，预览不依赖开关）
+        if isinstance(section_override, dict) and section_key == "bitableWriteback":
+            # 回写段走归一化（可带 valueType 等完整结构）；回填段只取目标表四键，无需归一化
             snow_pull["bitableWriteback"] = TicketSyncConfigService.normalize_service_now_bitable_writeback_config(
-                writeback_override
+                section_override
             )
-        writeback = (
-            snow_pull.get("bitableWriteback")
-            if isinstance(snow_pull.get("bitableWriteback"), dict)
+        elif isinstance(section_override, dict):
+            saved_section = (
+                snow_pull.get(section_key) if isinstance(snow_pull.get(section_key), dict) else {}
+            )
+            for key in ("appToken", "tableId"):
+                value = str(section_override.get(key) or "").strip()
+                if value:
+                    saved_section[key] = value
+            snow_pull[section_key] = saved_section
+        section_config = (
+            snow_pull.get(section_key)
+            if isinstance(snow_pull.get(section_key), dict)
             else TicketSyncConfigService.normalize_service_now_bitable_writeback_config(None)
         )
         # 3. 目标表运行时配置：与回写执行链路完全同口径（独立配置优先，公共段/飞书凭证兜底）
-        runtime_config = TicketSnowBitableWritebackService.resolve_writeback_runtime_config(config, writeback)
-        has_target = (
-            str(runtime_config.get("appToken") or "").strip() and str(runtime_config.get("tableId") or "").strip()
-        )
-        if not has_target:
+        runtime_config = TicketSnowBitableWritebackService.resolve_writeback_runtime_config(config, section_config)
+        app_token = str(runtime_config.get("appToken") or "").strip()
+        table_id = str(runtime_config.get("tableId") or "").strip()
+        if not (app_token and table_id):
             raise ValueError("回写目标表未配置：请先填写目标 appToken/tableId，或配置多维表格公共配置")
-        # 4. 拉字段元数据（带类型）
-        fields_metadata = await TicketSyncNotifyService.query_bitable_fields_async(runtime_config)
+        # 4. 拉字段元数据（带类型）；失败透出实际 app/table 组合，便于用户自查配置错位
+        try:
+            fields_metadata = await TicketSyncNotifyService.query_bitable_fields_async(runtime_config)
+        except Exception as exc:
+            logger.warning(
+                f"SN选项字段预览失败(段={section_key}): appToken={app_token}, tableId={table_id}, error={exc}"
+            )
+            raise ValueError(
+                f"读取表格字段失败（appToken={app_token or '空'} / tableId={table_id or '空'}）：{exc}。"
+                "请核对目标表配置是否填错位（appToken 与 tableId 须来自同一张表），"
+                "以及所用飞书应用是否有该表访问权限。"
+            ) from exc
         field_items: list[dict[str, Any]] = []
         for item in fields_metadata:
             if not isinstance(item, dict):
