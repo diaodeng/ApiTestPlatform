@@ -2475,6 +2475,10 @@
     removeBitablePullFieldMapping,
     addSnowPullFieldMapping,
     removeSnowPullFieldMapping,
+    // SN 回写映射行增删：useSyncConfig 返回后必须同时进 provide 列表，
+    // 否则子页签 inject 解构为 undefined，@click 绑空点击无任何响应（无报错/无请求）
+    addSnowWritebackMapping,
+    removeSnowWritebackMapping,
     addTicketAssignmentRule,
     removeTicketAssignmentRule,
     handleAssignmentPersonModeChange,

@@ -8,6 +8,17 @@ updated: 2026-12-10
 
 # 操作日志
 
+## [2026-12-10] FIX | SN 回写「添加映射」点击无响应根因修复：provide 漏传两个映射方法
+
+- 现象与误判史：用户三次反馈「工单同步配置 → ServiceNow 拉取设置 → 回写字段映射 → 添加映射」点击无响应（可点击、无请求、无控制台报错）。首轮误判为按钮 disabled（`:disabled="!bitableWriteback.enabled"`），但用户澄清按钮处于可点击状态仍无响应。
+- 排查过程（本地复现，阿里云被 panda 账号权限挡住）：本地起独立 sqlite+memory 后端（19099 端口，`server/scripts` 目录思路的临时进程，用完即停）+ vite 代理临时切 19099，以 admin 登录后走到 SN 拉取设置弹窗，开启「启用回写」后点击「添加映射」——复现成功：无请求、无报错、映射行数不变。通过页面 Vue 实例树逐层检查：`TabSourcePull.vue` 实例 `setupState` 中 `'addSnowWritebackMapping' in ss === true` 但值为 **undefined**（键存在值缺失是 provide/inject 解构 undefined 的典型特征）。
+- 根因：`useSyncConfig.js` 定义并返回了 `addSnowWritebackMapping`/`removeSnowWritebackMapping`（下拉化改造时新增），`TabSourcePull.vue` 也正确从 `inject('syncAutomationCtx')` 解构并在模板绑定 `@click`，但 `index.vue` 的 `provide('syncAutomationCtx', {...})` 列表**漏加了这两个键**——inject 解构得到 undefined，`@click="undefined"` 点击静默无响应（Vue 不报错不告警）。这是本页签拆分 provide/inject 架构第二次踩同类坑（上次是 `ticketStatusOptions` 漏 provide 导致下拉空，当时已加注释警示）。
+- 修复：`index.vue` provide 列表补两键并加注释说明此类漏传的静默失效特征。
+- 验证：修复后检查 vite 编译产物确认 provide 列表包含两键、TabSourcePull 编译产物 `@click` 绑定指向 `$setup.addSnowWritebackMapping`；`build:prod` 全量构建通过（产物 TabSourcePull.*.js 与 index.*.js 均含 `addSnowWritebackMapping`）。UI 端到端点击验证未完成——IAB 测试浏览器里本应用的 fade-transform 路由切换动画在该环境下挂死（transitionend 不触发、computed transition 属性解析异常），多次导航/刷新无法稳定进入目标弹窗，属测试环境渲染缺陷而非被测代码问题；逻辑链路（定义→hook 返回→provide→inject 解构→模板绑定）已全链路静态核实闭环。
+- 教训：provide/inject 解构漏键是**静默失败**（undefined 绑定无告警），同类问题已出现两次；后续页签新增交互方法时，应把「useSyncConfig 返回 → index.vue provide → 子页签解构」三处作为同一变更单元核对，必要时用契约测试（渲染 TabSourcePull 断言 setupState 方法均为 function）兜底。
+- 环境收尾：vite 代理已还原 9099、19099 后端进程已停、测试 sqlite 已删、测试浏览器标签已关。
+- 文档：无用户可见行为变化（修复回归），history.md 记一句话。
+
 ## [2026-12-10] FEAT | SN 拉取信息补全：字段白名单扩展 + close_notes→排查过程评论 + sc_task 父单变量描述兜底
 
 - 背景与需求溯源：同日只读实测（报告 server/scripts/sn_pull_probe_report_20261210.md）定案三件事——①Activity 拉不到是 `sys_journal_field` 表级 ACL 静默过滤（全表 0 条对照）+ `sys_audit` 403，需 SN 管理员授权，非代码问题；②sc_task 的 description 表字段在目录类单据（Leavers Form 等）上本身是空串，真身在父单 RITM 表单变量里；③关闭/解决类字段（close_code/close_notes/resolved_* 等）不在拉取白名单。用户拍板实施 ②+③（①走管理授权）。

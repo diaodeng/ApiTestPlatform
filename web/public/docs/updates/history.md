@@ -5,6 +5,7 @@
 
 ## 2026-12-10
 
+- 修复 SN 回写「添加映射」按钮点击无响应：修复配置下发链路漏传行增删方法导致按钮点击静默无效的问题。（部署：Web 重建 dist）（说明：[工单同步配置](../ticket-sync-automation.md)）
 - SN 拉取信息补全：拉取字段白名单扩展关闭/解决类字段（close_code/close_notes/resolved_*/closed_*/hold_reason/impact/urgency/severity/u_source_system/u_vendor_ticket_number 等，除 close_notes 外需在字段映射配置按需启用）；`close_notes` 默认映射为排查过程并幂等同步为工单评论（追加/变化经快照哈希感知）；sc_task 描述为空时自动二段拉取父单 RITM 表单变量（sc_item_option_mtom→sc_item_option）拼为描述，失败回退 short_description，解决目录类 SCTASK 描述空白问题。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步配置](../ticket-sync-automation.md)）
 
 - SN 回写/模块回填配置项下拉化扩展：回写段「反查字段」「对应内部字段」与模块回填段「工单号反查列」「系统模块列」四个手输控件改下拉选择（回写段复用目标表字段预览与内部字段分组选项、模块回填段按数据源表配置读取字段列表），均保留手动输入兜底，存量配置不受影响；目标表字段读取失败时报错透出实际使用的 appToken/tableId 组合便于发现配置错位。（部署：服务端重启 + Web 重建 dist）（说明：[工单同步配置](../ticket-sync-automation.md)）
