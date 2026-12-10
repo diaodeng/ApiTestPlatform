@@ -1052,6 +1052,8 @@
     removeBitablePullFieldMapping,
     addSnowPullFieldMapping,
     removeSnowPullFieldMapping,
+    addSnowWritebackMapping,
+    removeSnowWritebackMapping,
     addTicketAssignmentRule,
     removeTicketAssignmentRule,
     handleAssignmentPersonModeChange,
