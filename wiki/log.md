@@ -3,10 +3,24 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-09
+updated: 2026-12-10
 ---
 
 # 操作日志
+
+## [2026-12-10] FEAT | SN 回写字段映射两列改下拉选择（表格列名读目标表 + 内部字段 ORM 分组）
+
+- 背景与需求溯源：回写字段映射此前两列纯手输（表格列名/内部字段），用户不知道内部字段有哪些；多维表格拉取的字段映射已有"下拉+手输"先例（`preview_bitable_pull_fields` + `bitablePullFieldOptions` + `visible-change` 自动加载）。用户拍板：方案 C（内部字段 ORM 全量反射+按语义分组）、表格列名照多维拉取同款、接口放现有 sync controller 权限沿用 `ticket:sync:config:list`。
+- 实现（四层）：
+  1. 选项子服务 `ticket_snow_writeback_option_service.py`：`build_ticket_field_options` 反射 `Ticket.__table__.columns` 全 71 列（列名+中文 comment+DateTime/Date/Time 类型标记 isDatetime），按 COLUMN_GROUP_MAP 九组归类（基础/状态/人员/模块/版本/结论/时间/其他 + SN 扩展键 5 项白名单组）；`preview_target_table_fields_services_async` 按回写段配置预览目标表字段（复用公开化的 `resolve_writeback_runtime_config` + `query_bitable_fields_async`），返回 name/type/valueTypeSuggestion（飞书类型→写入类型建议映射）。
+  2. 回写子服务公开化：`_resolve_runtime_config` → `resolve_writeback_runtime_config`（唯一调用方同步改名，无 shim）；按规范方法被跨文件调用必须公开命名。
+  3. 接口两枚（Pydantic 契约，无裸 dict 入参）：`POST /sync/automation/snow-writeback/fields-preview`（请求模型 `TicketSnowWritebackFieldPreviewModel`：bitableWriteback/bitableCommon/feishuAuth 三段覆盖，空值回退库内配置；目标表未配置抛 ValueError 转 failure 提示）、`GET /sync/automation/snow-writeback/ticket-fields`（纯反射无 DB，run_in_threadpool 包装防阻塞）。
+  4. 前端：api 函数加 `ticket.js`（index.vue 现有 sync API 都从 ticket.js 导入，sync.js 同名函数是历史重复定义未动）；index.vue 新增两组选项状态+加载/建议函数（下拉展开自动加载照抄 bitablePull 先例）；TabSourcePull 回写映射表格两列改 `el-select filterable allow-create`（表格列名选项带飞书类型后缀、内部字段 el-option-group 九组），「读取表格字段」按钮与"添加映射"并排，禁用联动沿用 `:disabled="!enabled"`。
+- 写入类型建议口径：仅 `row.valueType` 为空时写入建议值，不覆盖用户已手动选定的类型（避免隐藏配置被主动覆盖）。
+- 坑与设计取舍：①回写目标表 ≠ 多维拉取源表（回写独立 appToken/tableId），不能复用现有 `/bitable-pull/fields-preview`，须按 bitableWriteback 段构建新预览入口；②内部字段不只是 ORM 列——回写 `_read_ticket_field_value` 兜底读 extra_data 顶层键，下拉加 SN 扩展键组、allow-create 兜底自定义键；③预览失败（目标表/凭证未配）不阻塞手输兜底。
+- 验证：新增 `tests/test_ticket_snow_writeback_option.py` 7 用例（分组全量/时间标记/运行时合并优先级/未配置报错/类型建议/覆盖合并）全过；回写+配置+SN 回归 76 过；ruff 改动文件全过（全仓 483 错误均为 HEAD 存量，逐一核对与改动文件无关）；web build:prod 过；冒烟验证选项构建 9 组 76 项。
+- 用户说明：ticket-sync-automation.md 6.7 节新增"回写字段映射的下拉选择"段；history.md 已记。
+- 部署欠账：服务端重启 + Web 重建 dist。
 
 ## [2026-12-09] FEAT | 工单人员映射槽位"人员池"负载均衡分配（ticketAssignments 池形态）
 

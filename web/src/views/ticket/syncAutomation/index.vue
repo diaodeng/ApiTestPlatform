@@ -926,11 +926,13 @@
   import {
     batchReclassifyTicketSync,
     getTicketSyncAutoCategoryStats,
+    getTicketSyncSnowWritebackTicketFields,
     listTicketSyncNotifyPushOptions,
     listTicketProjectOptions,
     listTicketModuleOptions,
     previewTicketSyncBitablePullFields,
     previewTicketSyncPersonReminder,
+    previewTicketSyncSnowWritebackFields,
     runTicketManualAutomation,
     runTicketSyncPersonReminder,
     runTicketSyncSummaryReport,
@@ -1464,6 +1466,17 @@
   const autoCategoryStats = ref(null);
   const autoCategoryRegexText = ref('[]');
   const bitablePullFieldOptions = ref([]);
+  // SN 回写目标表字段下拉选项：[{name,type,valueTypeSuggestion}]（按回写段配置实时预览）
+  const snowWritebackFieldOptions = ref([]);
+  // SN 回写目标表字段名集合（快速判断选中的列名是否在选项内）
+  const snowWritebackFieldNameSet = ref(new Set());
+  const snowWritebackFieldsLoading = ref(false);
+  const snowWritebackFieldsLoaded = ref(false);
+  // SN 回写内部工单字段分组选项：[{key,label,options:[{value,label,isDatetime}]}]
+  const snowWritebackTicketFieldGroups = ref([]);
+  const snowWritebackTicketFieldMap = ref({});
+  const snowWritebackTicketFieldsLoading = ref(false);
+  const snowWritebackTicketFieldsLoaded = ref(false);
   const groupSendForm = reactive({
     ticketNo: '',
     forcePush: false,
@@ -1902,6 +1915,127 @@
       return;
     }
     handlePreviewBitablePullFields();
+  }
+
+  /**
+   * 构建回写目标表字段预览请求载荷（回写段 + 公共段 + 飞书凭证，空值由后端回退库内配置）。
+   */
+  function buildSnowWritebackPreviewPayload() {
+    return {
+      bitableWriteback: {
+        appToken: String(form.snowPull?.bitableWriteback?.appToken || '').trim(),
+        tableId: String(form.snowPull?.bitableWriteback?.tableId || '').trim(),
+      },
+      bitableCommon: {
+        appId: String(form.bitableCommon?.appId || '').trim(),
+        appSecret: String(form.bitableCommon?.appSecret || '').trim(),
+        appToken: String(form.bitableCommon?.appToken || '').trim(),
+        tableId: String(form.bitableCommon?.tableId || '').trim(),
+      },
+      feishuAuth: {
+        appId: String(form.feishuAuth?.appId || '').trim(),
+        appSecret: String(form.feishuAuth?.appSecret || '').trim(),
+      },
+    };
+  }
+
+  /**
+   * 读取回写目标表字段（「读取表格字段」按钮 + 下拉展开自动加载共用）。
+   */
+  function handlePreviewSnowWritebackFields() {
+    snowWritebackFieldsLoading.value = true;
+    previewTicketSyncSnowWritebackFields(buildSnowWritebackPreviewPayload())
+      .then((response) => {
+        const fields = Array.isArray(response.data?.fields) ? response.data.fields : [];
+        snowWritebackFieldOptions.value = fields;
+        snowWritebackFieldNameSet.value = new Set(fields.map((item) => item.name));
+        snowWritebackFieldsLoaded.value = true;
+        proxy.$modal.msgSuccess(
+          fields.length
+            ? `已读取 ${fields.length} 个字段`
+            : '未读取到字段，请检查目标表配置或表格是否有字段'
+        );
+      })
+      .catch((error) => {
+        snowWritebackFieldOptions.value = [];
+        snowWritebackFieldNameSet.value = new Set();
+        snowWritebackFieldsLoaded.value = false;
+        proxy.$modal.msgError(error?.message || '读取回写目标表字段失败');
+      })
+      .finally(() => {
+        snowWritebackFieldsLoading.value = false;
+      });
+  }
+
+  /**
+   * 回写字段映射「表格列名」下拉展开时自动加载目标表字段（首次展开拉一次，之后缓存）。
+   */
+  function handleSnowWritebackFieldSelectVisibleChange(visible) {
+    if (!visible) {
+      return;
+    }
+    if (snowWritebackFieldsLoading.value || snowWritebackFieldsLoaded.value) {
+      return;
+    }
+    handlePreviewSnowWritebackFields();
+  }
+
+  /**
+   * 读取内部工单字段分组选项（首次展开拉一次，之后缓存；纯反射接口无数据库访问）。
+   */
+  function handleSnowWritebackTicketFieldSelectVisibleChange(visible) {
+    if (!visible) {
+      return;
+    }
+    if (snowWritebackTicketFieldsLoading.value || snowWritebackTicketFieldsLoaded.value) {
+      return;
+    }
+    snowWritebackTicketFieldsLoading.value = true;
+    getTicketSyncSnowWritebackTicketFields()
+      .then((response) => {
+        const groups = Array.isArray(response.data?.groups) ? response.data.groups : [];
+        snowWritebackTicketFieldGroups.value = groups;
+        const valueMap = {};
+        groups.forEach((group) => {
+          (group.options || []).forEach((option) => {
+            valueMap[option.value] = option;
+          });
+        });
+        snowWritebackTicketFieldMap.value = valueMap;
+        snowWritebackTicketFieldsLoaded.value = true;
+      })
+      .catch((error) => {
+        proxy.$modal.msgError(error?.message || '读取内部字段选项失败');
+      })
+      .finally(() => {
+        snowWritebackTicketFieldsLoading.value = false;
+      });
+  }
+
+  /**
+   * 回写映射行内部字段变更：按字段元数据建议写入类型（时间列→日期），仅写空值不覆盖用户已选。
+   */
+  function handleSnowWritebackTicketFieldChange(row, fieldName) {
+    const meta = snowWritebackTicketFieldMap.value?.[fieldName];
+    if (!meta) {
+      return;
+    }
+    if (meta.isDatetime && !row.valueType) {
+      row.valueType = 'date';
+    }
+  }
+
+  /**
+   * 回写映射行表格列名变更：按飞书字段类型建议写入类型，仅写空值不覆盖用户已选。
+   */
+  function handleSnowWritebackBitableFieldChange(row, fieldName) {
+    const meta = snowWritebackFieldOptions.value.find((item) => item.name === fieldName);
+    if (!meta?.valueTypeSuggestion) {
+      return;
+    }
+    if (!row.valueType) {
+      row.valueType = meta.valueTypeSuggestion;
+    }
   }
 
   function parseAutoCategoryRegexRules() {
@@ -2388,6 +2522,10 @@
     autoCategoryStats,
     autoCategoryRegexText,
     bitablePullFieldOptions,
+    snowWritebackFieldOptions,
+    snowWritebackFieldsLoading,
+    snowWritebackTicketFieldGroups,
+    snowWritebackTicketFieldsLoading,
     groupSendForm,
     manualAutomationForm,
     personQueryForm,
@@ -2416,6 +2554,11 @@
     handleRunManualAutomation,
     handlePreviewBitablePullFields,
     handleBitablePullFieldSelectVisibleChange,
+    handlePreviewSnowWritebackFields,
+    handleSnowWritebackFieldSelectVisibleChange,
+    handleSnowWritebackTicketFieldSelectVisibleChange,
+    handleSnowWritebackTicketFieldChange,
+    handleSnowWritebackBitableFieldChange,
     parseAutoCategoryRegexRules,
     parseAutoCategoryTicketNos,
     buildAutoCategoryPayload,

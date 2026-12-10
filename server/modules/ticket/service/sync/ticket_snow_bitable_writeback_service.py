@@ -127,7 +127,7 @@ class TicketSnowBitableWritebackService:
                 summary["reason"] = "condition_eval_failed"
                 return summary
 
-        runtime_config = cls._resolve_runtime_config(config, writeback)
+        runtime_config = cls.resolve_writeback_runtime_config(config, writeback)
         has_target = all(
             str(runtime_config.get(key) or "").strip() for key in ("appToken", "tableId")
         )
@@ -233,12 +233,13 @@ class TicketSnowBitableWritebackService:
             return summary
 
     @classmethod
-    def _resolve_runtime_config(cls, config: dict[str, Any], writeback: dict[str, Any]) -> dict[str, Any]:
+    def resolve_writeback_runtime_config(cls, config: dict[str, Any], writeback: dict[str, Any]) -> dict[str, Any]:
         """
-        合并回写运行时目标表配置：独立配置优先，bitableCommon/feishuAuth 兜底。
+        合并回写运行时目标表配置：独立配置优先，bitableCommon/feishuAuth 兜底（公开方法）。
 
         复用 resolve_bitable_runtime_config 的合并语义，但以 bitableWriteback 为业务段——
         该方法要求段名存在于总配置，因此这里手工按同一优先级拼装。
+        回写配置选项子服务（ticket_snow_writeback_option_service）复用本方法保持口径一致。
         """
         feishu_auth = config.get("feishuAuth") if isinstance(config.get("feishuAuth"), dict) else {}
         bitable_common = config.get("bitableCommon") if isinstance(config.get("bitableCommon"), dict) else {}

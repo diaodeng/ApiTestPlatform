@@ -18,6 +18,7 @@ from modules.ticket.entity.vo.ticket_vo import (
     TicketGroupMemberRefreshModel,
     TicketGroupMessageSendModel,
     TicketManualAutomationRunModel,
+    TicketSnowWritebackFieldPreviewModel,
     TicketSyncAckRequestModel,
     TicketSyncGroupPushSendModel,
     TicketSyncMentionRulePreviewModel,
@@ -36,6 +37,7 @@ from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitabl
 from modules.ticket.service.sync.ticket_bitable_record_comment_service import TicketBitableRecordCommentService
 from modules.ticket.service.sync.ticket_external_sync_request_service import TicketExternalSyncRequestService
 from modules.ticket.service.sync.ticket_manual_automation_service import TicketManualAutomationService
+from modules.ticket.service.sync.ticket_snow_writeback_option_service import TicketSnowWritebackOptionService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_delivery_service import TicketSyncDeliveryService
 from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
@@ -235,6 +237,56 @@ async def preview_bitable_pull_fields(
             query_db,
             bitable_pull_override=config_value,
         )
+        return ResponseUtil.success(data=result)
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.post(
+    "/sync/automation/snow-writeback/fields-preview",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
+)
+async def preview_snow_writeback_fields(
+    request: Request,
+    preview_object: TicketSnowWritebackFieldPreviewModel,
+    query_db: AsyncSession = Depends(async_get_db),
+):
+    """
+    按回写段配置预览目标多维表格字段列表（含飞书字段类型与写入类型建议）。
+
+    供「SN 回写多维表格」配置区「表格列名」下拉选择；页面临时配置覆盖库内配置（空值回退）。
+    """
+    try:
+        result = await TicketSnowWritebackOptionService.preview_target_table_fields_services_async(
+            query_db,
+            config_override={
+                "snowPull": {"bitableWriteback": preview_object.bitable_writeback or {}},
+                "bitableCommon": preview_object.bitable_common or {},
+                "feishuAuth": preview_object.feishu_auth or {},
+            },
+        )
+        return ResponseUtil.success(data=result)
+    except ValueError as e:
+        # 目标表/凭证未配置等用户可自查场景：返回失败提示而非 500
+        return ResponseUtil.failure(msg=str(e))
+    except Exception as e:
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.get(
+    "/sync/automation/snow-writeback/ticket-fields",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:list"))],
+)
+async def get_snow_writeback_ticket_fields(request: Request):
+    """
+    获取 SN 回写内部工单字段选项（全量 ORM 列反射 + SN 扩展键，按语义分组）。
+
+    供「SN 回写多维表格」配置区「内部字段」下拉分组展示；纯反射无数据库访问。
+    """
+    try:
+        result = await run_in_threadpool(TicketSnowWritebackOptionService.build_ticket_field_options)
         return ResponseUtil.success(data=result)
     except Exception as e:
         logger.exception(e)

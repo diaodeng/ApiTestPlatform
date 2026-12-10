@@ -1,0 +1,254 @@
+"""
+ServiceNow 拉取回写配置的选项支撑子服务。
+
+职责：为「SN 回写多维表格」配置区的回写字段映射提供两列下拉选项——
+1. 目标表字段预览：按回写段配置（独立 appToken/tableId 优先，bitableCommon/feishuAuth 兜底）
+   调飞书字段元数据接口，返回目标表的列名与飞书字段类型，供「表格列名」下拉与写入类型建议；
+2. 内部字段选项：反射 Ticket ORM 全部列（列自带中文 comment），按语义分组，
+   外加 SN 拉取链路写入 extra_data 的常用扩展键白名单，供「内部字段」下拉分组展示。
+
+设计要点：
+- 只读无副作用：本服务不写任何配置/工单数据，预览只发飞书只读请求；
+- 与回写执行链路同口径：目标表解析直接复用回写子服务公开化的
+  resolve_writeback_runtime_config（独立配置优先、公共段兜底），
+  字段元数据复用 TicketSyncNotifyService.query_bitable_fields_async；
+- 存量兼容：下拉均支持手输（allow-create），接口选项只做辅助提示，归一化口径不变。
+"""
+from typing import Any
+
+from sqlalchemy import Date, DateTime, Time
+
+from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+
+
+class TicketSnowWritebackOptionService:
+    """SN 回写字段映射下拉选项：目标表字段预览 + 内部工单字段分组清单。"""
+
+    # 内部字段分组标题（按用户查找习惯组织，顺序即展示顺序）
+    GROUP_LABELS = {
+        "base": "基础信息",
+        "status": "状态与优先级",
+        "person": "人员",
+        "module": "模块与项目",
+        "version": "版本与问题实例",
+        "result": "处理结论与根因",
+        "time": "时间字段",
+        "extra": "SN 扩展字段（extra_data）",
+        "other": "其他",
+    }
+
+    # ORM 列名 → 分组键的映射（未命中的列归入 other）
+    COLUMN_GROUP_MAP = {
+        "ticket_id": "base",
+        "ticket_no": "base",
+        "ticket_url": "base",
+        "title": "base",
+        "description": "base",
+        "source": "base",
+        "tags": "base",
+        "status": "status",
+        "customer_priority": "status",
+        "internal_priority": "status",
+        "severity": "status",
+        "issue_type_id": "status",
+        "issue_type_name": "status",
+        "classification_source": "status",
+        "classification_rule_id": "status",
+        "reporter_id": "person",
+        "reporter_name": "person",
+        "current_assignee_id": "person",
+        "current_assignee_name": "person",
+        "first_line_assignee_id": "person",
+        "first_line_assignee_name": "person",
+        "internal_owner_id": "person",
+        "internal_owner_name": "person",
+        "project_id": "module",
+        "merchant_name": "module",
+        "module_id": "module",
+        "module_code": "module",
+        "module_name": "module",
+        "category_id": "module",
+        "category_name": "module",
+        "issue_id": "version",
+        "issue_relation_type": "version",
+        "affected_version_id": "version",
+        "planned_fix_version_id": "version",
+        "fixed_version_id": "version",
+        "released_version_id": "version",
+        "is_problem": "result",
+        "root_cause_type": "result",
+        "solution_type": "result",
+        "resolution_code": "result",
+        "resolution_name": "result",
+        "problem_pattern_code": "result",
+        "problem_pattern_name": "result",
+        "problem_pattern_confidence": "result",
+        "problem_pattern_source": "result",
+        "problem_pattern_verified": "result",
+        "problem_pattern_verified_by": "result",
+        "problem_pattern_verified_at": "result",
+        "root_cause": "result",
+        "solution": "result",
+        "submit_time": "time",
+        "started_at": "time",
+        "resolved_at": "time",
+        "closed_at": "time",
+        "first_response_at": "time",
+        "processed_at": "time",
+        "released_at": "time",
+        "verified_at": "time",
+    }
+
+    # SN 拉取/回写链路写入 extra_data 顶层的常用扩展键（回写读取口径：extra_data 顶层键直取）
+    EXTRA_DATA_OPTIONS = [
+        {"value": "taskEffectiveNumber", "label": "SN 生效工单号（taskEffectiveNumber）"},
+        {"value": "snowRecordId", "label": "SN 记录 sys_id（snowRecordId）"},
+        {"value": "snowTable", "label": "SN 表名（snowTable）"},
+        {"value": "sysUpdatedOn", "label": "SN 最后更新时间（sysUpdatedOn）"},
+        {"value": "ticketStatus", "label": "SN 原始状态值（ticketStatus）"},
+    ]
+
+    # 飞书字段类型 → 写入类型建议（与回写子服务支持的 valueType 枚举对齐）
+    FEISHU_TYPE_TO_VALUE_TYPE = {
+        "SingleSelect": "single_select",
+        "MultiSelect": "single_select",
+        "User": "user",
+        "Date": "date",
+        "DateTime": "date",
+        "CreatedTime": "date",
+        "ModifiedTime": "date",
+    }
+
+    @classmethod
+    def build_ticket_field_options(cls) -> dict[str, Any]:
+        """
+        构建内部工单字段下拉选项（全量 ORM 列 + SN 扩展键，按语义分组）。
+
+        实现过程：
+        1. 反射 Ticket 实体全部列，取列名/中文注释/类型；
+        2. 按 COLUMN_GROUP_MAP 分组，未命中列归 other；
+        3. 时间类型列带 isDatetime 标记，供前端建议写入类型=date；
+        4. 追加 SN 扩展字段分组（extra_data 常用键白名单）。
+
+        :return: 分组选项结构 {groups: [{key, label, options: [{value, label, isDatetime}]}], totalCount}。
+        """
+        groups: dict[str, list[dict[str, Any]]] = {}
+        total_count = 0
+        # 反射 ORM 全列：列名即回写可用的内部字段名（_read_ticket_field_value 优先按属性读取）
+        for column in Ticket.__table__.columns:
+            field_name = column.name
+            comment = str(column.comment or "").strip()
+            # 时间类型列（DateTime/Date/Time）标记 isDatetime，前端据此建议写入类型=日期
+            is_datetime = isinstance(column.type, (DateTime, Date, Time))
+            label = f"{comment}（{field_name}）" if comment else field_name
+            group_key = cls.COLUMN_GROUP_MAP.get(field_name, "other")
+            groups.setdefault(group_key, []).append({
+                "value": field_name,
+                "label": label,
+                "isDatetime": is_datetime,
+            })
+            total_count += 1
+        # 组装为有序分组列表（GROUP_LABELS 顺序即展示顺序，空组跳过）
+        result_groups: list[dict[str, Any]] = []
+        for group_key, group_label in cls.GROUP_LABELS.items():
+            options = groups.get(group_key)
+            if not options:
+                continue
+            result_groups.append({"key": group_key, "label": group_label, "options": options})
+        # SN 扩展字段分组：extra_data 顶层常用键（回写读取口径支持任意顶层键，此处只列常用项）
+        result_groups.append({
+            "key": "extra",
+            "label": cls.GROUP_LABELS["extra"],
+            "options": [dict(item, isDatetime=False) for item in cls.EXTRA_DATA_OPTIONS],
+        })
+        return {
+            "groups": result_groups,
+            "totalCount": total_count + len(cls.EXTRA_DATA_OPTIONS),
+        }
+
+    @classmethod
+    async def preview_target_table_fields_services_async(
+        cls,
+        db,
+        *,
+        config_override: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """
+        按回写段配置预览目标多维表格字段列表（含飞书字段类型，供写入类型建议）。
+
+        实现过程：
+        1. 读全局同步配置取 snowPull.bitableWriteback 段；
+        2. 用页面临时配置覆盖（appToken/tableId/feishuAuth/bitableCommon 空值不覆盖）；
+        3. 复用回写子服务公开的目标表合并语义解析运行时配置；
+        4. 调飞书字段元数据接口返回列名与类型；类型可映射为写入类型建议。
+
+        :param db: 异步数据库会话。
+        :param config_override: 页面当前临时配置覆盖（snowPull.bitableWriteback / feishuAuth / bitableCommon 三段）。
+        :return: 字段预览结果 {fieldNames, fields:[{name,type,valueTypeSuggestion}], source}。
+        """
+        # 1. 读库内当前配置（与回写执行链路同源）
+        config = await TicketSyncConfigService.load_sync_config(db)
+        # 2. 页面临时配置覆盖：空值不覆盖已保存配置（与多维拉取预览同口径）
+        if isinstance(config_override, dict):
+            override_feishu = config_override.get("feishuAuth")
+            if isinstance(override_feishu, dict):
+                saved_feishu = config.get("feishuAuth") if isinstance(config.get("feishuAuth"), dict) else {}
+                for key in ("appId", "appSecret"):
+                    value = str(override_feishu.get(key) or "").strip()
+                    if value:
+                        saved_feishu[key] = value
+                config["feishuAuth"] = saved_feishu
+            override_common = config_override.get("bitableCommon")
+            if isinstance(override_common, dict):
+                saved_common = config.get("bitableCommon") if isinstance(config.get("bitableCommon"), dict) else {}
+                for key in ("appId", "appSecret", "appToken", "tableId"):
+                    value = str(override_common.get(key) or "").strip()
+                    if value:
+                        saved_common[key] = value
+                config["bitableCommon"] = saved_common
+        snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
+        writeback_override = (
+            config_override.get("snowPull", {}).get("bitableWriteback") if isinstance(config_override, dict) else None
+        )
+        if isinstance(writeback_override, dict):
+            # 走归一化再落位：只取有效键（enabled 归一化无副作用，预览不依赖开关）
+            snow_pull["bitableWriteback"] = TicketSyncConfigService.normalize_service_now_bitable_writeback_config(
+                writeback_override
+            )
+        writeback = (
+            snow_pull.get("bitableWriteback")
+            if isinstance(snow_pull.get("bitableWriteback"), dict)
+            else TicketSyncConfigService.normalize_service_now_bitable_writeback_config(None)
+        )
+        # 3. 目标表运行时配置：与回写执行链路完全同口径（独立配置优先，公共段/飞书凭证兜底）
+        runtime_config = TicketSnowBitableWritebackService.resolve_writeback_runtime_config(config, writeback)
+        has_target = (
+            str(runtime_config.get("appToken") or "").strip() and str(runtime_config.get("tableId") or "").strip()
+        )
+        if not has_target:
+            raise ValueError("回写目标表未配置：请先填写目标 appToken/tableId，或配置多维表格公共配置")
+        # 4. 拉字段元数据（带类型）
+        fields_metadata = await TicketSyncNotifyService.query_bitable_fields_async(runtime_config)
+        field_items: list[dict[str, Any]] = []
+        for item in fields_metadata:
+            if not isinstance(item, dict):
+                continue
+            field_name = str(item.get("field_name") or "").strip()
+            if not field_name:
+                continue
+            feishu_type = str(item.get("type") or "").strip()
+            field_items.append({
+                "name": field_name,
+                "type": feishu_type,
+                # 类型可识别时给出写入类型建议（仅建议不强制，用户可改）
+                "valueTypeSuggestion": cls.FEISHU_TYPE_TO_VALUE_TYPE.get(feishu_type, "text"),
+            })
+        field_names = [item["name"] for item in field_items]
+        return {
+            "fieldNames": sorted(field_names),
+            "fields": field_items,
+            "source": "fields",
+        }

@@ -338,6 +338,23 @@ export function previewTicketSyncBitablePullFields(data) {
   });
 }
 
+// 预览 SN 回写目标多维表格字段（含飞书字段类型与写入类型建议）
+export function previewTicketSyncSnowWritebackFields(data) {
+  return request({
+    url: '/ticket/sync/automation/snow-writeback/fields-preview',
+    method: 'post',
+    data,
+  });
+}
+
+// 获取 SN 回写内部工单字段选项（全量 ORM 列反射 + SN 扩展键，按语义分组）
+export function getTicketSyncSnowWritebackTicketFields() {
+  return request({
+    url: '/ticket/sync/automation/snow-writeback/ticket-fields',
+    method: 'get',
+  });
+}
+
 // 按指定工单手动执行同步自动化
 export function runTicketManualAutomation(data) {
   return request({

@@ -1457,3 +1457,69 @@ class TicketGroupMemberRefreshModel(BaseModel):
                     normalized.append(chat_id)
             self.chat_ids = normalized or None
         return self
+
+
+class TicketSnowWritebackFieldPreviewModel(BaseModel):
+    """
+    SN 回写目标表字段预览请求模型（复用回写段与公共段配置覆盖）。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    bitable_writeback: dict[str, Any] | None = Field(
+        default=None,
+        description="回写段临时配置覆盖（snowPull.bitableWriteback 结构，空值字段回退库内配置）",
+    )
+    bitable_common: dict[str, Any] | None = Field(
+        default=None, description="多维表格公共配置临时覆盖（appId/appSecret/appToken/tableId）"
+    )
+    feishu_auth: dict[str, Any] | None = Field(default=None, description="飞书凭证临时覆盖（appId/appSecret）")
+
+    @model_validator(mode="after")
+    def validate_writeback_preview(self):
+        """
+        归一化覆盖段：整体非 dict 时置空，避免下游逐键判断。
+        :return: 当前模型。
+        """
+        if not isinstance(self.bitable_writeback, dict):
+            self.bitable_writeback = None
+        if not isinstance(self.bitable_common, dict):
+            self.bitable_common = None
+        if not isinstance(self.feishu_auth, dict):
+            self.feishu_auth = None
+        return self
+
+
+class TicketSnowWritebackTicketFieldOptionModel(BaseModel):
+    """
+    SN 回写内部工单字段选项（分组结构单项）。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    value: str = Field(description="内部字段名（ORM 列名或 extra_data 顶层键）")
+    label: str = Field(description="展示文案（中文注释+字段名）")
+    is_datetime: bool = Field(default=False, description="是否时间类型字段（供写入类型建议=日期）")
+
+
+class TicketSnowWritebackTicketFieldGroupModel(BaseModel):
+    """
+    SN 回写内部工单字段分组（分组结构）。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    key: str = Field(description="分组键")
+    label: str = Field(description="分组展示名")
+    options: list[TicketSnowWritebackTicketFieldOptionModel] = Field(default_factory=list, description="分组内选项")
+
+
+class TicketSnowWritebackTicketFieldOptionsResponseModel(BaseModel):
+    """
+    SN 回写内部工单字段选项响应模型。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel)
+
+    groups: list[TicketSnowWritebackTicketFieldGroupModel] = Field(default_factory=list, description="分组列表")
+    total_count: int = Field(default=0, description="选项总数")

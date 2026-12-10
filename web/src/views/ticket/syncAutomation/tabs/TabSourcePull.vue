@@ -1282,15 +1282,32 @@
                 </el-col>
                 <el-col :span="24">
                   <el-form-item label="回写字段映射">
-                    <el-button
-                      type="primary"
-                      plain
-                      size="small"
-                      :disabled="!form.snowPull.bitableWriteback.enabled"
-                      @click="addSnowWritebackMapping"
-                    >
-                      添加映射
-                    </el-button>
+                    <div class="mb8">
+                      <el-button
+                        type="primary"
+                        plain
+                        size="small"
+                        :disabled="!form.snowPull.bitableWriteback.enabled"
+                        @click="addSnowWritebackMapping"
+                      >
+                        添加映射
+                      </el-button>
+                      <el-button
+                        size="small"
+                        :disabled="!form.snowPull.bitableWriteback.enabled"
+                        :loading="snowWritebackFieldsLoading"
+                        @click="handlePreviewSnowWritebackFields"
+                      >
+                        读取表格字段
+                      </el-button>
+                      <span
+                        v-if="snowWritebackFieldOptions.length"
+                        class="mapping-desc"
+                        style="margin-left: 12px"
+                      >
+                        已读取 {{ snowWritebackFieldOptions.length }} 个字段
+                      </span>
+                    </div>
                     <el-table
                       v-if="form.snowPull.bitableWriteback.fieldMappings.length"
                       :data="form.snowPull.bitableWriteback.fieldMappings"
@@ -1300,12 +1317,59 @@
                     >
                       <el-table-column label="表格列名" min-width="180">
                         <template #default="scope">
-                          <el-input v-model="scope.row.bitableField" placeholder="如 状态" />
+                          <el-select
+                            v-model="scope.row.bitableField"
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="width: 100%"
+                            placeholder="选择表格字段或手动输入"
+                            :disabled="!form.snowPull.bitableWriteback.enabled"
+                            :loading="snowWritebackFieldsLoading"
+                            @visible-change="handleSnowWritebackFieldSelectVisibleChange"
+                            @change="handleSnowWritebackBitableFieldChange(scope.row, $event)"
+                          >
+                            <el-option
+                              v-for="item in snowWritebackFieldOptions"
+                              :key="`snow-writeback-field-${item.name}`"
+                              :label="item.name"
+                              :value="item.name"
+                            >
+                              <span>{{ item.name }}</span>
+                              <span v-if="item.valueTypeSuggestion !== 'text'" class="mapping-desc" style="margin-left: 8px; font-size: 12px">
+                                {{ item.type }}
+                              </span>
+                            </el-option>
+                          </el-select>
                         </template>
                       </el-table-column>
                       <el-table-column label="内部字段" min-width="200">
                         <template #default="scope">
-                          <el-input v-model="scope.row.ticketField" placeholder="ORM 字段名，如 status" />
+                          <el-select
+                            v-model="scope.row.ticketField"
+                            filterable
+                            allow-create
+                            default-first-option
+                            style="width: 100%"
+                            placeholder="选择内部字段或手动输入"
+                            :disabled="!form.snowPull.bitableWriteback.enabled"
+                            :loading="snowWritebackTicketFieldsLoading"
+                            @visible-change="handleSnowWritebackTicketFieldSelectVisibleChange"
+                            @change="handleSnowWritebackTicketFieldChange(scope.row, $event)"
+                          >
+                            <el-option-group
+                              v-for="group in snowWritebackTicketFieldGroups"
+                              :key="`snow-writeback-ticket-group-${group.key}`"
+                              :label="group.label"
+                            >
+                              <el-option
+                                v-for="item in group.options"
+                                :key="`snow-writeback-ticket-field-${item.value}`"
+                                :label="item.label"
+                                :value="item.value"
+                              />
+                            </el-option-group>
+                          </el-select>
                         </template>
                       </el-table-column>
                       <el-table-column label="写入类型" width="130">
@@ -1637,6 +1701,11 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     removeSnowPullFieldMapping,
     addSnowWritebackMapping,
     removeSnowWritebackMapping,
+    handlePreviewSnowWritebackFields,
+    handleSnowWritebackFieldSelectVisibleChange,
+    handleSnowWritebackTicketFieldSelectVisibleChange,
+    handleSnowWritebackTicketFieldChange,
+    handleSnowWritebackBitableFieldChange,
     addTicketAssignmentRule,
     removeTicketAssignmentRule,
     handleAssignmentPersonModeChange,
@@ -1735,6 +1804,10 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     autoCategoryStats,
     autoCategoryRegexText,
     bitablePullFieldOptions,
+    snowWritebackFieldOptions,
+    snowWritebackFieldsLoading,
+    snowWritebackTicketFieldGroups,
+    snowWritebackTicketFieldsLoading,
     groupSendForm,
     manualAutomationForm,
     personQueryForm,
