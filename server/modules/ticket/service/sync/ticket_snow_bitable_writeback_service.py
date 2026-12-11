@@ -324,21 +324,68 @@ class TicketSnowBitableWritebackService:
         filter 采用 CurrentValue.[字段名]="值" 文本公式，与飞书 records/search 的
         filter 公式语义一致；命中多条取第一条（正常业务下工单号唯一）。
         """
-        filter_formula = f'CurrentValue.[{bitable_field}]="{lookup_value}"'
+        # 反查走 records 列表 GET 接口 + 等值公式 filter：该环境 records/search 端点对
+        # filter 参数不生效（实测全表返回），列表接口等值公式实测生效；公式引擎不支持
+        # Find() 且表格列值存在带前后空格的脏数据（等值必须含空格才命中），因此按
+        # 原值/前空格/后空格/两侧四个变体逐次探测，命中后代码内 strip 精确比对兜底。
+        lookup_token = str(lookup_value).replace('"', "").strip()
+        app_id, app_secret = TicketSyncNotifyService._resolve_feishu_auth(runtime_config)
         try:
-            records = await TicketSyncNotifyService.iter_bitable_records_async(
-                {**runtime_config, "filterFormula": filter_formula, "pageSize": 20}
+            tenant_token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
+            list_url = (
+                f"{TicketSyncNotifyService.FEISHU_BASE_URL}/bitable/v1/apps/"
+                f"{runtime_config.get('appToken')}/tables/{runtime_config.get('tableId')}/records"
             )
+            value_variants = (
+                lookup_token,
+                f" {lookup_token}",
+                f"{lookup_token} ",
+                f" {lookup_token} ",
+            )
+            matched_record_id = ""
+            for value_variant in value_variants:
+                formula = f'CurrentValue.[{bitable_field}]="{value_variant}"'
+                response_data = (
+                    await TicketSyncNotifyService._request_feishu_json_async(
+                        method="GET",
+                        url=list_url,
+                        tenant_access_token=tenant_token,
+                        params={
+                            "page_size": 50,
+                            "filter": formula,
+                            "with_shared_url": "true",
+                        },
+                    )
+                ).get("data") or {}
+                items = response_data.get("items") or []
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    record_id = str(item.get("record_id") or item.get("recordId") or "").strip()
+                    if not record_id:
+                        continue
+                    fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+                    raw_value = fields.get(bitable_field)
+                    if isinstance(raw_value, list):
+                        record_text = "".join(
+                            str(segment.get("text") or "") if isinstance(segment, dict) else str(segment or "")
+                            for segment in raw_value
+                        )
+                    elif isinstance(raw_value, dict):
+                        record_text = str(raw_value.get("text") or "")
+                    else:
+                        record_text = str(raw_value or "")
+                    if record_text.strip() == lookup_token:
+                        matched_record_id = record_id
+                        break
+                if matched_record_id:
+                    break
         except Exception as exc:
             logger.warning(
                 f"SN回写反查记录失败: bitableField={bitable_field}, value={lookup_value}, error={exc}"
             )
             return ""
-        for record in records:
-            record_id = str(record.get("record_id") or record.get("recordId") or "").strip()
-            if record_id:
-                return record_id
-        return ""
+        return matched_record_id
 
     @classmethod
     async def _load_field_meta_async(cls, runtime_config: dict[str, Any]) -> dict[str, dict[str, Any]]:

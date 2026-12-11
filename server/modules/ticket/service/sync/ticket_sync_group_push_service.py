@@ -1809,7 +1809,14 @@ class TicketSyncGroupPushService:
                     feishu_user = TicketSyncNotifyService.query_feishu_user_by_email(
                         app_id=app_id, app_secret=app_secret, email=email
                     )
-                    open_id = str((feishu_user or {}).get("open_id") or (feishu_user or {}).get("userId") or "").strip()
+                    # query_feishu_user_by_email 返回键是驼峰 openId（历史写法 open_id/userId
+                    # 都取不到值 → @ 标签永远为空退化为纯文本名字），此处兼容三种键兜底
+                    open_id = str(
+                        (feishu_user or {}).get("openId")
+                        or (feishu_user or {}).get("open_id")
+                        or (feishu_user or {}).get("userId")
+                        or ""
+                    ).strip()
                 except Exception as exc:
                     logger.warning(f"分派通知按邮箱查飞书用户失败: email={email}, error={exc}")
             at_tag = f'<at user_id="{open_id}"></at>' if open_id else ""

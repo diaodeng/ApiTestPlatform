@@ -370,9 +370,12 @@ class TicketSnowBitableModuleBackfillService:
                 Ticket.module_id.is_(None),
                 Ticket.ticket_no.in_(batch),
             ]
-            # sg_pull 场景只命中 SG 提取来源的单，防止误回填其他来源同名号（如多维表格同名行）
+            # sg_pull 场景只命中 SG 提取来源的单（来源标识在 extra_data.external_sync.sourceSystem，
+            # Ticket 无 source_system 列），防止误回填其他来源同名号（如多维表格同名行）
             if scene == "sg_pull":
-                filters.append(Ticket.source_system == "sg_pull")
+                filters.append(
+                    Ticket.extra_data["external_sync"]["sourceSystem"].as_string() == "sg_pull"
+                )
             rows = (
                 db.query(Ticket)
                 .filter(*filters)

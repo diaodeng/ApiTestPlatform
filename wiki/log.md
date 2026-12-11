@@ -8,6 +8,53 @@ updated: 2026-12-11
 
 # 操作日志
 
+## [2026-12-11] FIX | 分派通知只发人名不圈人（query_feishu_user_by_email 返回键驼峰/下划线不匹配）
+
+- 现象：工单人员变更通知（ticketAssignments.notifyOnAssign）在飞书话题回帖里只有人名文本，没有 @ 圈人（例单 INC00002391616，人员池分配 Mary Joy/CHRIS JAN BEBOSO）。
+- 根因：`query_feishu_user_by_email` 返回结构是 **{"openId": ...}（驼峰）**，而分派通知构造 @ 标签处取的是 `.get("open_id") or .get("userId")`（下划线）——两个键都取不到值，open_id 恒为空 → at 标签永远不生成，通知退化为纯文本名字。其余调用点（群推送四角色解析、圈人规则、AI 回帖等）都用对了 `openId`，仅分派通知一处错。
+- 佐证：roles 里有 email（池选人从 sys_user 带出）、独立调 query_feishu_user_by_email 能查到 ou_xxx（用分派通知的同一套凭证 cli_aa91fb192238dcc7）——数据与凭证都通，唯独键名错。
+- 修复：ticket_sync_group_push_service.py 取键改为 `openId` 并兼容 `open_id`/`userId` 兜底（一行）；ruff + 相关回归 141 过；部署阿里云并重启 fastapi/celery-worker。
+- 验证：清掉该单 notificationDigest 防重标记后重发分派通知（notified=true, anchor=thread_reply，真实回帖已发，可在飞书话题看到 @ 效果）；修复后构造链复验三个角色全部拿到 open_id（已圈人）。
+- 教训：同类查询函数的返回键命名要全仓统一（驼峰 vs 下划线混用是本次根因）；排查"发的是名字不是 @"先看 @ 标签构造处取键与数据源返回键是否一致。
+
+## [2026-12-11] OPS | 全量上线验证 + 定时任务开启（dryRun 全关，阿里云）
+
+- 承接上一条：用户要求修复后自行部署、dryRun 试跑检查、正常则关 dryRun 开任务正式使用。
+- **补修与部署**：回写映射写入类型持久落库（当前负责人/(IT) L1 PIC→user+emailField、(RD)工單狀態→single_select+选项映射——三列在目标表分别是人员/人员/单选类型，文本写会 UserFieldConvFail）；模块回填 sg_pull 来源过滤修复部署。
+- **权限探测结论**：bitableCommon/feishuAuth 两套凭证对 QWPrbe/DOq7bEVh/CMGQwdq 三个基均只读（PUT 先字段校验后 1254302/91403 拒绝）。**飞书授权只能用户做**；授权前回写表格 PUT 会告警（不阻断），授权后零配置自动生效。
+- 真实验证：SN 58/58、SG 50/50 入库；接单回写 assigned_to 实写成功（incident 1 + sc_task 7）；模块回填真实写库 snow 场景 36 张全成功（conflict=0）、sg 场景剩量解析不出不猜；AI 分类 101 单入库；人员分配与预演一致；群推送链路通但 appChatIds 为空未实发（用户需配渠道）。
+- 上线动作：dryRun 全关（SG 拉取/SG 回写/SG 回填/SN 回写/SN 回填/ackWrite）；SG 拉取定时任务启用（每 2h）；登记并启用两个模块回填任务（错峰 30 分钟）；beat/worker 重启加载；bitablePull 保持关闭。
+- 教训：飞书校验顺序=字段转换→权限（错误码会先暴露字段问题）；脚本"恢复原值"模式会回退中途落库的修正，长链路验证时修正类变更要一次落库不回退。
+- 业务明细：server/scripts/aliyun_prod_ticket_analysis_20261211.md。
+
+## [2026-12-11] FIX×3 + OPS | 回写反查三连 bug 修复与 SN/SG 链路只读/演练全量验证（阿里云）
+
+- 澄清与纠偏：用户口径是"多维表格只做回写目标与模块回填数据源，不做工单来源"——此前误跑的 bitablePull 导入数据已随清库清除，bitablePull.enabled 显式置 false。
+- **修复三个真 bug（本地修复+阿里云部署重启，各带回归测试）**：
+  1. 回写反查 `await` 直调异步生成器（iter_bitable_records_async）→ 反查全部抛错被误判"查不到→将新增"；
+  2. 该环境 records/search 端点 filter 参数不生效（实测全表返回 13919 行）→ 反查改走 records 列表 GET + 等值公式 filter，按 原值/前空格/后空格/两侧 四变体探测 + strip 精确比对（表格工单号列有带空格脏数据，且该公式引擎不支持 Find()）；
+  3. 模块回填 sg_pull 场景误用 Ticket.source_system（ORM 无此列）→ 改 extra_data.external_sync.sourceSystem JSON 路径。
+- **回写映射写入类型修正（配置层）**：(RD)工單狀態→single_select+六状态选项映射；当前负责人、(IT) L1 PIC 为人员类型列→user+emailField。文本写人员列会 UserFieldConvFail。
+- 验证结果：SN 拉取 58/58；SG 拉取 50/50；SG 回写演练 50 单反查全命中、diff 正确；模块回填两场景 dryRun（命中 49/44、解析 36/33、未解析不猜）；反查命中→将更新→真实 PUT 已打到权限层。
+- **遗留阻塞（用户处理）**：飞书应用对回写目标表无编辑权限（91403/1254302，GET 可读 PUT 拒绝）——需授权；(IT)商家 多选列选项不匹配需 valueMap。
+- 教训：同一端点在不同环境行为可能不同（search filter 失效），先小样本实测再定实现；表格列类型（人员/单选/多选）决定写入 payload 形态，映射配置必须与列类型对齐；改 ORM 引用前先 show columns 验证列真实存在。
+- 业务明细：server/scripts/aliyun_prod_ticket_analysis_20261211.md。
+
+## [2026-12-11] OPS | 阿里云清库重建 + 多维表格同步实测（prod 弃用切换）
+
+- 背景：用户拍板弃用 prod 环境、以阿里云为唯一环境（多维表格为数据源），要求清空阿里云工单数据、实测一次多维表格同步并依据日志判断能否关 dryRun。
+- 执行（均为运维操作，无代码改动）：全库备份 /tmp/aliyun_apitest_bak_20261211_042647.sql.gz → 清 20 张工单域表（含评论/事件/消息/快照/统计/相似度/日志拉取记录）→ 带 14 天窗口手动跑 bitablePull。
+- 结果：1878 行读入 → 174 同步成功、1440 SN 号段让位跳过（冲突口径正确）、264 必填缺失转换失败（系统模块/L1 PIC 空行，日志逐单透出）；SN 定时任务窗口期自拉 58 单。入库抽查映射/人员分配全正常（详见 server/scripts/aliyun_prod_ticket_analysis_20261211.md）。
+- 结论：链路正常可关 dryRun；遗留口径决策——264 缺必填行是否放宽收单（外部字段模型"默认必填"开关）。
+- 坑：bitablePull 无 dryRun 键（跑一次即真实写库），测试窗口设计要靠 createdAfter 覆盖控制范围；增量窗口默认只拉最近 1 小时，清库后补历史必须显式传窗口。
+
+## [2026-12-11] ANALYZE | 阿里云/prod 工单数据盘点与人员分配只读预演（无代码改动）
+
+- 背景：用户提出"阿里云 SN/SG 多段 dryRun，分析阿里云数据 prod 是否都有，能否清阿里云工单数据后导 prod 数据；先 dryRun 试跑看人员自动分配是否正确"。澄清：prod=本地 .env.prod 指向的库（rtatest-ob），192.168.100.12 是本地 dev 旧快照。
+- 做法（全程只读/演练，无写库）：三库工单统计 + 阿里云/prod 工单号差集 + 两环境 sys_config dryRun 盘点；新增 server/scripts/preview_ticket_assignment_aliyun.py（复用真实链路 ticket_to_condition_fields + resolve_ticket_assignment 做分配预演，池负载分层口径透出）+ SG 拉取 dryRun 试跑一轮。业务数据明细记录在 server/scripts/aliyun_prod_ticket_analysis_20261211.md（git 忽略目录）。
+- 结论：阿里云工单 84% 已在 prod；314 单阿里云独有（SN 首轮全量+12月增量+SG 链路单）；同步幂等无需清表，建议"prod→阿里云 append-only 补历史"而非清库重建；人员规则（contains POS→池/兜底静态）预演命中与选人正常；SG dryRun 试跑 23 新单候选、failed=0。
+- 坑：阿里云/prod ticket 表均无 source_system 列（71 列），来源靠号段/extra_data 区分——按列名猜表结构前先 show columns；Git Bash 的 /tmp 与 Python 的 /tmp 在 Windows 不互通，跨工具传文件用 cygpath 转真实路径。
+
 ## [2026-12-11] FIX | 人员池切换单元格消失（EP change 晚于渲染）+ 纯池规则保存被静默丢弃
 
 - 现象：工单→人员映射规则里点击"人员池"后单元格内容消失；配置纯人员池规则保存后规则不见了。
