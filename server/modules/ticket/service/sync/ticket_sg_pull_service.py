@@ -77,6 +77,11 @@ class TicketSgPullService:
         ("Queue", "ticketModle"),
         ("Site", "ticketVender"),
         ("State", "ticketStatus"),
+        # Owner=OTRS 当前处理人（2026-12-13 补抓：Ticket Information widget 实测含 Owner/
+        # Responsible 等 19 个 label，此前漏映射导致 SG 单恒无处理人信号、规则空判断全命中）；
+        # Responsible=内部责任组映射 internalOwner（组名文本，与 SN assignment_group 同口径）
+        ("Owner", "currentAssigneeName"),
+        ("Responsible", "internalOwner"),
     ]
 
     # Service P1-P4 → 内部优先级码（P 码）；可通过 sgPull.priorityMappings 覆盖
@@ -88,6 +93,7 @@ class TicketSgPullService:
     }
 
     # 快照哈希输入白名单（SN 同口径：只吃映射后业务字段，附件不参与哈希）
+    # currentAssigneeName/internalOwner 为 2026-12-13 补抓 Owner/Responsible 后新增产出键
     SNAPSHOT_HASH_FIELDS = (
         "ticketNo",
         "title",

@@ -180,18 +180,24 @@ class TicketSyncService:
             payload["classification_source"] = "external_mapping"
             payload["classification_rule_id"] = external_classification_match.rule_id
             payload["classification_updated_at"] = datetime.now()
-        # 工单→人员映射补位产生的邮箱写入人员快照：供圈人规则/群推送 @ 按工单字段取邮箱
+        # 工单→人员映射补位产生的邮箱写入人员快照：供圈人规则/群推送 @ 按工单字段取邮箱；
+        # 同时写入规则留痕（assignment_rule_mark）：标记当前人员是规则兜底写入（非外部真实指派），
+        # 供 AI 补模块后重放守卫放宽识别（2026-12-13 固化治理）
         assignment_result = (detected or {}).get("ticketAssignmentResult") if isinstance(detected, dict) else None
         if assignment_result:
+            assignment_extra = (
+                dict(payload.get("extra_data")) if isinstance(payload.get("extra_data"), dict) else {}
+            )
             applied_emails = assignment_result.get("appliedEmails") or {}
             if applied_emails:
-                assignment_extra = (
-                    dict(payload.get("extra_data")) if isinstance(payload.get("extra_data"), dict) else {}
-                )
                 assignment_efm = dict(assignment_extra.get("external_field_mapping") or {})
                 assignment_efm.update(applied_emails)
                 assignment_extra["external_field_mapping"] = assignment_efm
-                payload["extra_data"] = assignment_extra
+            assignment_extra["assignment_rule_mark"] = {
+                "rule": str((assignment_result.get("matchedRule") or {}).get("name") or "").strip(),
+                "appliedAt": SyncUtil.now_iso(),
+            }
+            payload["extra_data"] = assignment_extra
         # 状态快照与发布状态占位：延后后处理按 sourceStatusBefore 判断状态变化类触发，
         # 群推送在 AI/自动化完成前不对外发布。
         meta["sourceStatusBefore"] = previous_status

@@ -1323,23 +1323,30 @@ class TicketSyncFieldMappingService:
         config: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         """
-        AI 补模块后重放工单→人员映射规则（2026-12-03 INC00002356902 竞态修复）。
+        AI 补模块后重放工单→人员映射规则（2026-12-03 INC00002356902 竞态修复；
+        2026-12-13 升级为完整重求值：三槽位+状态槽位+规则留痕守卫放宽）。
 
-        背景：ticketAssignments 规则在同步入库时求值，SN 原始单不带模块 → 条件含
+        背景：ticketAssignments 规则在同步入库时求值，SN/SG 原始单不带模块 → 条件含
         module_name 的规则不命中 → 落到条件为空的兜底规则；AI 分类稍后补出模块，
         但此前不重放规则，后续 SN 轮次快照未变化跳过，错误归属固化。
 
-        补位口径（与主链路"外部带人→外部赢"对齐的变体）：
-        - 只处理"当前处理人 id 为空"的角色——纯邮箱兜底人特征（规则 #3 类产出）；
-          id 有值说明是真实外部人员或规则已正确命中，一律不动；
-        - 首条命中即停；命中规则 currentAssignee 槽位解析出人才复写；
-        - 新值与现值相同（同名同人）时不重复写。
+        完整重求值口径（2026-12-13）：
+        - 三槽位（currentAssignee/firstLine/internalOwner）全部按规则重求值复写；
+        - 状态槽位（status）非空时同步覆盖工单状态（与主链路 statusOverride 语义一致）；
+        - 守卫分两类：
+          ① 留痕守卫放宽：extra_data.assignment_rule_mark 存在且其 rule 命中本次重放
+            规则时，视为"当前人员是规则兜底写入"（非外部真实指派），允许复写——
+            解决"规则兜底写了系统人员 userId>0 → 旧守卫跳过 → 固化"问题；
+          ② 无留痕时的保守守卫（历史单兼容）：仅复写 current_assignee_id 为空的
+            纯邮箱兜底角色，真实外部人员（id 有值）不动（原口径不变）；
+        - 首条命中即停；复写后更新留痕（规则名+时间），供下次重放识别；
+        - 新值与现值相同（同名同人）时跳过写库但仍刷新留痕。
 
         :param db: 数据库会话。
         :param ticket: AI 分类回填后的最新工单对象（module_name 已是识别值）。
         :param config: 同步自动化配置（不传则现读）。
-        :return: 复写结果审计 {"matchedRule", "roles", "appliedEmails", "changed"}；
-            规则未启用/未命中/无可复写角色返回 None。
+        :return: 复写结果审计 {"matchedRule", "roles", "appliedEmails", "changed",
+            "statusApplied", "guardRelaxed"}；规则未启用/未命中/无可复写角色返回 None。
         """
         ta_config = (
             config.get("ticketAssignments")
@@ -1350,8 +1357,18 @@ class TicketSyncFieldMappingService:
             return None
         assignee_id = SyncUtil.safe_int(getattr(ticket, "current_assignee_id", None)) or 0
         assignee_name = str(getattr(ticket, "current_assignee_name", "") or "").strip()
-        # 只补"当前处理人 id 为空"的纯邮箱兜底角色：真实外部人员（id 有值）不被覆盖
-        if assignee_id > 0 or not assignee_name:
+        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        rule_mark = (
+            extra_data.get("assignment_rule_mark")
+            if isinstance(extra_data.get("assignment_rule_mark"), dict)
+            else {}
+        )
+        marked_rule = str(rule_mark.get("rule") or "").strip()
+        # 守卫放宽判定：留痕存在 → 当前处理人是历史规则兜底写入（非外部真实指派），可复写
+        guard_relaxed = bool(marked_rule)
+        # 无留痕时维持保守守卫：只补"当前处理人 id 为空"的纯邮箱兜底角色，
+        # 真实外部人员（id 有值）不被覆盖
+        if not guard_relaxed and (assignee_id > 0 or not assignee_name):
             return None
         condition_fields = {
             "module_id": getattr(ticket, "module_id", None),
@@ -1360,42 +1377,85 @@ class TicketSyncFieldMappingService:
             "project_id": getattr(ticket, "project_id", None),
             "merchant_name": str(getattr(ticket, "merchant_name", "") or "").strip(),
             "status": str(getattr(ticket, "status", "") or "").strip(),
+            # 数据来源键：extra_data.external_sync.system 快照（snow_pull/sg_pull 等），
+            # 供规则条件按来源分流（与主链路 _build_assignment_condition_fields 同口径）
+            "sourceSystem": str(
+                (extra_data.get("external_sync") or {}).get("system") or ""
+            ).strip() if isinstance(extra_data.get("external_sync"), dict) else "",
         }
         assignment_result = cls.resolve_ticket_assignment(
             db, condition_fields=condition_fields, rules=ta_config.get("rules") or []
         )
         if not assignment_result:
             return None
-        person = (assignment_result.get("roles") or {}).get("currentAssignee")
-        if not isinstance(person, dict):
+        roles = assignment_result.get("roles") or {}
+        matched_name = str(assignment_result.get("matchedRule", {}).get("name") or "").strip()
+        status_override = str(assignment_result.get("statusOverride") or "").strip()
+        # 无人员槽位且无状态槽位（如规则只写了不相关配置）→ 无可复写内容
+        if not roles and not status_override:
             return None
-        person_id = SyncUtil.safe_int(person.get("userId")) or 0
-        person_name = str(person.get("name") or "").strip()
-        if not person_name:
+        # 三槽位复写（update_data 动态组装，最后一次性写库）
+        update_data: dict[str, Any] = {
+            "update_by": "system",
+            "update_time": datetime.now(),
+        }
+        emails: dict[str, str] = {}
+        slot_columns = {
+            "currentAssignee": ("current_assignee_id", "current_assignee_name"),
+            "firstLine": ("first_line_assignee_id", "first_line_assignee_name"),
+            "internalOwner": ("internal_owner_id", "internal_owner_name"),
+        }
+        slot_email_keys = {
+            "currentAssignee": "currentAssigneeEmail",
+            "firstLine": "firstLineAssigneeEmail",
+            "internalOwner": "internalOwnerEmail",
+        }
+        changed = False
+        for role_key, (id_col, name_col) in slot_columns.items():
+            person = roles.get(role_key)
+            if not isinstance(person, dict):
+                continue
+            person_id = SyncUtil.safe_int(person.get("userId")) or 0
+            person_name = str(person.get("name") or "").strip()
+            if not person_name:
+                continue
+            # 纯邮箱人（规则未配 userId）：保持外部原文口径不覆盖（与旧 replay 口径一致）
+            if person_id <= 0:
+                continue
+            # 新值与现值相同（同名同人）跳过写库
+            if SyncUtil.safe_int(getattr(ticket, id_col, None)) == person_id and (
+                str(getattr(ticket, name_col, "") or "").strip() == person_name
+            ):
+                continue
+            update_data[id_col] = person_id
+            update_data[name_col] = person_name
+            if person.get("email"):
+                emails[slot_email_keys[role_key]] = str(person["email"])
+            changed = True
+        # 状态槽位（可选）：命中规则且配置了 status 时覆盖状态映射结果
+        if status_override:
+            update_data["status"] = status_override
+            assignment_result["statusApplied"] = True
+            changed = True
+        if not changed:
             return None
-        # 纯邮箱人（规则未配 userId）：保持外部原文口径不覆盖
-        if person_id <= 0:
-            return None
-        # 复写当前处理人并同步邮箱快照（与主链路 appliedEmails 口径一致）
-        TicketDao.update_ticket_sync(
-            db,
-            ticket.ticket_id,
-            {
-                "current_assignee_id": person_id,
-                "current_assignee_name": person_name,
-                "update_by": "system",
-                "update_time": datetime.now(),
-            },
-        )
+        # 复写三槽位/状态 + 刷新规则留痕（供下次重放守卫放宽识别）
+        next_extra_data = dict(extra_data)
+        next_extra_data["assignment_rule_mark"] = {
+            "rule": matched_name,
+            "replayedAt": SyncUtil.now_iso(),
+        }
+        update_data["extra_data"] = next_extra_data
+        TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
         db.commit()
-        emails = assignment_result.setdefault("appliedEmails", {})
-        if person.get("email"):
-            emails["currentAssigneeEmail"] = str(person["email"])
+        if emails:
+            assignment_result["appliedEmails"] = emails
         assignment_result["changed"] = True
+        assignment_result["guardRelaxed"] = guard_relaxed
         logger.info(
-            f"AI补模块后重放人员映射规则复写当前处理人: ticket_id={ticket.ticket_id}, "
-            f"ticket_no={getattr(ticket, 'ticket_no', '')}, "
-            f"rule={assignment_result.get('matchedRule', {}).get('name') or '-'}, "
-            f"old=({assignee_id},{assignee_name!r}) -> new=({person_id},{person_name!r})"
+            f"补模块后重放人员映射规则复写: ticket_id={ticket.ticket_id}, "
+            f"ticket_no={getattr(ticket, 'ticket_no', '')}, rule={matched_name}, "
+            f"roles={list(roles.keys())}, status={status_override or '-'}, "
+            f"guardRelaxed={guard_relaxed}, oldAssignee=({assignee_id},{assignee_name!r})"
         )
         return assignment_result

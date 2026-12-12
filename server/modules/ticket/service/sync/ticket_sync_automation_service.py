@@ -797,10 +797,12 @@ class TicketSyncAutomationService:
         """
         构建条件表达式求值字段字典（人员映射/字段归属规则共用）。
 
-        三层取值：工单模型字段为基底（ticket_to_condition_fields 按 getattr 取值），
+        四层取值：工单模型字段为基底（ticket_to_condition_fields 按 getattr 取值），
         叠加外部字段映射快照键（external_field_mapping 的 targetField 名，如 ticketVender/
-        ticketStore/reporterEmail，仅补充模型没有的键，不覆盖识别结果），最后叠加本轮
-        识别结果覆盖（模块/项目/商家/状态以识别值为准）。
+        ticketStore/reporterEmail，仅补充模型没有的键，不覆盖识别结果），再叠加数据来源键
+        （sourceSystem=external_sync.system 快照，snow_pull/sg_pull 等拉取链路各自独立取值，
+        供规则条件按来源分流，如"仅 SN 未指派单改一线"），最后叠加本轮识别结果覆盖
+        （模块/项目/商家/状态以识别值为准）。
 
         :param sync_object: 外部同步载荷模型。
         :param overrides: 识别结果覆盖键值。
@@ -814,6 +816,13 @@ class TicketSyncAutomationService:
             # 快照键仅补充模型字段集合中没有的键（如 ticketStore/ticketVender），识别结果优先
             if key not in fields and value not in (None, ""):
                 fields[key] = value
+        # 数据来源键：external_sync.system 快照（snow_pull/sg_pull/bitable_pull 等），
+        # 仅在模型字段没有 sourceSystem 键时注入，供规则条件按数据来源分流
+        extra = sync_object.extra_data if isinstance(sync_object.extra_data, dict) else {}
+        source_snapshot = extra.get("external_sync") if isinstance(extra.get("external_sync"), dict) else {}
+        source_system = str(source_snapshot.get("system") or "").strip()
+        if source_system and "sourceSystem" not in fields:
+            fields["sourceSystem"] = source_system
         for key, value in (overrides or {}).items():
             if value not in (None, ""):
                 fields[key] = value

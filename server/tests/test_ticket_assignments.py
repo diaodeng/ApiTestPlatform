@@ -107,10 +107,36 @@ class TestResolveTicketAssignment:
         """条件字段应以识别结果覆盖载荷同名字段（模块识别值优先于外部原始文本）。"""
         sync_object = SimpleNamespace(
             module_name="原始模块文本", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={},
         )
         fields = TicketSyncAutomationServiceHelper.build_fields(sync_object, {"module_name": "支付"})
         assert fields["module_name"] == "支付"
         assert fields["ticket_no"] == "INC1"
+
+    def test_condition_fields_builder_injects_source_system(self):
+        """条件字段注入 sourceSystem（external_sync.system 快照）→ 规则可按数据来源分流。
+
+        2026-12-13 新增：SN/SG 拉取链路各自带 system 快照（snow_pull/sg_pull），
+        "仅 SN 未指派单改一线"类规则需要来源维度避免 SG 恒空单全部误命中。
+        """
+        sync_object = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={"external_sync": {"system": "snow_pull"}},
+        )
+        fields = TicketSyncAutomationServiceHelper.build_fields(sync_object, None)
+        assert fields["sourceSystem"] == "snow_pull"
+        # SG 场景取各自 system 值
+        sync_sg = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="0001", title="t",
+            extra_data={"external_sync": {"system": "sg_pull"}},
+        )
+        assert TicketSyncAutomationServiceHelper.build_fields(sync_sg, None)["sourceSystem"] == "sg_pull"
+        # 无 external_sync 快照（旧推送链路）不注入该键
+        sync_legacy = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC2", title="t",
+            extra_data={},
+        )
+        assert "sourceSystem" not in TicketSyncAutomationServiceHelper.build_fields(sync_legacy, None)
 
 
 class TicketSyncAutomationServiceHelper:
@@ -449,9 +475,9 @@ class TestNotifyTicketAssignment:
 
 
 class TestReplayAssignmentAfterModuleFill:
-    """AI 补模块后重放人员映射规则测试（2026-12-03 INC00002356902 竞态修复）。"""
+    """AI 补模块后重放人员映射规则测试（2026-12-03 竞态修复；2026-12-13 完整重求值口径）。"""
 
-    def _ticket(self, *, assignee_id=None, assignee_name="andrew.wong", module_name="POS-销售回传"):
+    def _ticket(self, *, assignee_id=None, assignee_name="andrew.wong", module_name="POS-销售回传", extra_data=None):
         """构建 AI 补模块后的工单桩：默认当前处理人是纯邮箱兜底人（id 空）。"""
         return SimpleNamespace(
             ticket_id=9,
@@ -464,7 +490,11 @@ class TestReplayAssignmentAfterModuleFill:
             status="processing",
             current_assignee_id=assignee_id,
             current_assignee_name=assignee_name,
-            extra_data={},
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            extra_data=extra_data if extra_data is not None else {},
         )
 
     def _rules(self):
@@ -497,14 +527,124 @@ class TestReplayAssignmentAfterModuleFill:
         data = update_mock.call_args.args[2]
         assert data["current_assignee_id"] == 3
         assert data["current_assignee_name"] == "panda"
+        # 2026-12-13：复写同时刷新规则留痕，供下次重放守卫放宽识别
+        assert data["extra_data"]["assignment_rule_mark"]["rule"] == "POS模块"
 
     def test_replay_skips_real_external_assignee(self):
-        """当前处理人 id 有值（真实外部人员/已命中）→ 不覆盖。"""
+        """当前处理人 id 有值（真实外部人员）且无规则留痕 → 不覆盖（保守守卫不变）。"""
         ticket = self._ticket(assignee_id=7, assignee_name="external.person")
         result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
             MagicMock(), ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
         )
         assert result is None
+
+    def test_replay_relaxes_guard_with_rule_mark(self):
+        """规则留痕存在（历史规则兜底写入的系统人员）+ id 有值 → 守卫放宽允许复写。
+
+        2026-12-13 固化治理：兜底规则写入系统人员 userId>0 → 旧守卫跳过 → 固化。
+        留痕标记当前人员来源=规则兜底（非外部真实指派），重放时允许按新规则复写。
+        """
+        ticket = self._ticket(
+            assignee_id=5,
+            assignee_name="伍宇薇",
+            extra_data={"assignment_rule_mark": {"rule": "兜底", "appliedAt": "2026-12-11T05:39:00"}},
+        )
+        sys_user = SimpleNamespace(user_id=3, user_name="panda", nick_name="panda", email="jie.xiong@dmall.com")
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = sys_user
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
+            )
+        assert result is not None
+        assert result["changed"] is True
+        assert result["guardRelaxed"] is True
+        data = update_mock.call_args.args[2]
+        assert data["current_assignee_id"] == 3
+        # 留痕刷新为本次重放命中的规则
+        assert data["extra_data"]["assignment_rule_mark"]["rule"] == "POS模块"
+
+    def test_replay_applies_status_override_and_three_slots(self):
+        """留痕放宽 + 命中规则带状态槽位与三槽位 → 状态与三槽位一并复写。
+
+        2026-12-13 完整重求值：replay 从只补 currentAssignee 扩展为三槽位+状态槽位。
+        """
+        rules = [
+            {
+                "name": "POS全槽位",
+                "condition": "contains(module_name, 'POS')",
+                "currentAssignee": {"userId": 3},
+                "firstLine": {"userId": 4},
+                "internalOwner": {"userId": 6},
+                "status": "2. 1.5线处理",
+            }
+        ]
+        ticket = self._ticket(
+            assignee_id=5,
+            assignee_name="伍宇薇",
+            extra_data={"assignment_rule_mark": {"rule": "兜底"}},
+        )
+        users = {
+            3: SimpleNamespace(user_id=3, user_name="panda", nick_name="panda", email="a@x.com"),
+            4: SimpleNamespace(user_id=4, user_name="u4", nick_name="用户四", email="b@x.com"),
+            6: SimpleNamespace(user_id=6, user_name="u6", nick_name="用户六", email="c@x.com"),
+        }
+
+        def _first_side_effect():
+            # resolve_ticket_assignment_person 每次调用查一次 SysUser：按槽位顺序依次返回
+            return _first_side_effect.queue.pop(0)
+
+        _first_side_effect.queue = [users[3], users[4], users[6]]
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.side_effect = _first_side_effect
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
+            )
+        assert result is not None
+        assert result["statusApplied"] is True
+        data = update_mock.call_args.args[2]
+        assert data["current_assignee_id"] == 3
+        assert data["first_line_assignee_id"] == 4
+        assert data["first_line_assignee_name"] == "用户四"
+        assert data["internal_owner_id"] == 6
+        assert data["internal_owner_name"] == "用户六"
+        assert data["status"] == "2. 1.5线处理"
+
+    def test_replay_condition_fields_include_source_system(self):
+        """重放条件字段注入 sourceSystem（external_sync.system 快照）→ 按来源分流规则可命中。"""
+        rules = [
+            {
+                "name": "SN未指派一线",
+                "condition": "not has(currentAssigneeName) and sourceSystem == 'snow_pull'",
+                "status": "1. 一线处理",
+            }
+        ]
+        ticket = self._ticket(
+            assignee_id=5,
+            assignee_name="伍宇薇",
+            extra_data={
+                "assignment_rule_mark": {"rule": "兜底"},
+                "external_sync": {"system": "snow_pull"},
+            },
+        )
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = None
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
+            )
+        # 命中规则且只有状态槽位：状态复写生效（人员槽位未配置不影响）
+        assert result is not None
+        assert result["statusApplied"] is True
+        data = update_mock.call_args.args[2]
+        assert data["status"] == "1. 一线处理"
 
     def _empty_db(self):
         """邮箱反查桩：SysUser 查询返回 None（纯外部邮箱人路径，规避 MagicMock.__int__=1 假命中）。"""
