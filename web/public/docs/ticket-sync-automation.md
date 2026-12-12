@@ -183,6 +183,7 @@
   - **工单模型字段（snake_case）**：`title`/`description`/`reporter_name`/`internal_priority`/`severity` 等绝大多数为**映射前外部原始值**；
   - **例外——识别结果覆盖（映射后值）**：`module_name`/`module_id`/`module_code`（模块映射后）、`project_name`/`project_code`（商家→项目映射后）、`merchant_name`（商家映射后显示名）、`status`（状态映射后内部码）取**映射后的识别值**，识别失败时回退外部原始值；
   - **外部字段映射快照键（targetField 名，映射前原始值）**：拉取任务字段映射（fieldMappings）搬运过来的外部字段，如 `ticketVender`/`ticketStore`/`location`，仅在工单模型没有同名键时补充可用；
+  - **数据来源键（2026-12-13 起新增）**：`sourceSystem` = 本轮同步的数据来源标识，取值为 `snow_pull`（ServiceNow 拉取）/ `sg_pull`（SG OTRS 拉取）/ `bitable_pull`（多维表格拉取）等；**典型用法**："仅 SN 未指派单改一线"写作 `not has(currentAssigneeName) and sourceSystem == 'snow_pull'`——避免 SG 工单（无处理人字段）被这类空判断规则全部误命中；
   - ⚠️ **易混淆**：`merchant_name` 是映射后的商家名，`ticketVender` 是外部原始商家字段，二者不是一回事——按外部原文判断用 `ticketVender`，按映射后商家判断用 `merchant_name`；与①.6 字段归属规则不同，本卡片条件在模块映射**之后**求值，①.6 在映射**之前**求值（供其短路映射链），两处 `module_name` 语义不同属既有设计；
 - **状态槽位（可选）**：命中规则且配置了状态时，把工单状态置为该状态码，**优先于状态映射（statusMappings）结果**；留空则状态走原映射逻辑不动。支持下拉选择基础状态或手动输入扩展状态码（如 handle_one）。典型用法：条件 `current_assignee_name == ''`（SN 工单被用户返回后 Assigned to 清空）→ 状态置待一线处理 + 当前处理人槽位补一线人员；
 - **人员槽位三来源（2026-12-09 起新增"人员池"）**——每条规则的三个槽位（当前处理人/一线人员/内部负责人）各有一个"人员库/邮箱/人员池"三选一切换按钮，池成员、阈值、手上限、兜底人在切换后的槽位单元格内直接配置：
@@ -198,7 +199,11 @@
 - **条件字段**：module_name/module_id/project_name/status/merchant_name 以**识别结果**为准（不是外部原始文本）——完整口径见上方"条件变量分层与映射口径"；
 - **分派通知只圈变更后的人**（2026-12-01 起）：通知 @ 的不是规则里的全部角色，而是**本轮实际发生变化的角色对应人员**——新建工单时规则补位的角色全部视为变更；后续同步时仅某个角色从空变为规则映射人才会再圈该角色；角色被外部换人（外部数据自己改了处理人）时不会误圈规则里配置的人；本轮无规则角色变化时不发通知；
 - **分派通知路径**：有话题锚点→回帖并 @；无锚点→独立通知群直接发（首条消息写为锚点）；无独立群且开了"无话题时新建话题"→走现有群推送路由建话题后回帖；都未配置→记日志跳过。
-- **AI 补模块后自动重放规则**（2026-12-03 起）：外部单（如 ServiceNow）入库时若尚未识别出模块，条件含 `module_name` 的规则会不命中而落到兜底规则；AI 分类稍后补出模块时会**自动重放一次人员规则**，把"当前处理人无系统 ID"的兜底邮箱人按最新模块复写为规则配置的人员（当前处理人有系统 ID 的真实外部人员不会被覆盖）；复写生效时按分派通知链路 @ 变更后的当前处理人（受"分派通知"开关控制）。此前该场景下错误归属会固化（后续同步快照未变化直接跳过），需要人工修正。
+- **AI 补模块后自动重放规则**（2026-12-03 起；**2026-12-13 升级为完整重求值**）：外部单（如 ServiceNow/SG OTRS）入库时若尚未识别出模块，条件含 `module_name` 的规则会不命中而落到兜底规则；AI 分类稍后补出模块时会**自动重放一次人员规则**，按最新模块重新求值并复写。重放口径：
+  - **三槽位（当前处理人/一线/内部负责人）+ 状态槽位全部按规则重求值复写**（此前只补当前处理人一个角色）；
+  - **守卫分两类**：规则命中复写时会在工单上留痕（记录来源规则与时间）；有留痕 = 当前人员是规则兜底写入（非外部真实指派），重放时**允许复写系统人员**——解决"兜底规则写了系统人员 → 后续固化不纠正"问题；无留痕的历史单保持保守守卫（只补处理人 ID 为空的纯邮箱兜底人，真实外部人员不动）；
+  - 重放条件里同样可用 `sourceSystem` 按来源分流；纯邮箱人（规则槽位只配邮箱）仍不覆盖；
+  - 复写生效时按分派通知链路 @ 变更后的当前处理人（受"分派通知"开关控制）。
 
 **与圈人规则的关系**：配置了本映射后，工单人员字段（含邮箱快照）就位，群推送消息的 @ 走工单字段兜底自然生效，**通常无需再配圈人规则**；圈人规则保留可用，覆盖"@ 一个不在任何角色上的人"等特殊场景。
 
@@ -628,7 +633,7 @@ ServiceNow 直连单（INC/SCTASK 号段）同步进系统时，部分工单解�
 
 **链路口径**：
 
-- **字段映射**：内置默认映射 + 可配置覆盖（OTRS 字段名 → 内部标准外部字段）：`Ticket No→ticketNo`、`Title→title`、`Email Content→description`、`Created→createTime`、`Customer Email→reporterEmail`、`Customer Name→reporterName/firstLineAssigneeName`、`Queue→ticketModle`、`Site→ticketVender`、`State→ticketStatus`；`Service` 的 P1-P4 经优先级映射（默认 P1→P0…P4→P3）成对补齐内部优先级；
+- **字段映射**：内置默认映射 + 可配置覆盖（OTRS 字段名 → 内部标准外部字段）：`Ticket No→ticketNo`、`Title→title`、`Email Content→description`、`Created→createTime`、`Customer Email→reporterEmail`、`Customer Name→reporterName/firstLineAssigneeName`、`Queue→ticketModle`、`Site→ticketVender`、`State→ticketStatus`、`Owner→currentAssigneeName`（**2026-12-13 起新增**：SG 工单有了处理人信号，此前 SG 单恒无处理人导致规则空判断全命中）、`Responsible→internalOwner`（内部责任组，组名文本与 SN assignment_group 同口径）；`Service` 的 P1-P4 经优先级映射（默认 P1→P0…P4→P3）成对补齐内部优先级；
 - **幂等与冲突**：入库前按工单号（权威）+ OTRS 内部 TicketID（辅助）双层查存量；快照哈希（映射后业务字段白名单）未变化跳过；存量单属多维表格拉取来源时默认让位跳过（可配覆盖）；
 - **附件**：邮件图片 URL 可匿名直连时存直连链接；否则二进制传飞书 im 文件（记录 mediaKey，详情页可换链查看）；可配"一律传飞书"；
 - **商家归属**：Site 原值经 `Site→ticketVender` 字段映射进公共项目映射链——在「项目映射」加 `{"keywords":["SGCS"],"matchType":"prefix","projectId":商家ID}` 即可按前缀归属（matchType 支持 exact 精确/prefix 开头为/contains 包含，缺省精确；项目/商家/模块映射均支持）；

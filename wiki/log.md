@@ -8,6 +8,17 @@ updated: 2026-12-12
 
 # 操作日志
 
+## [2026-12-13] IMPL×3 | 人员规则来源分流 + SG 补抓 Owner + 补模块后完整重求值（固化治理）
+
+- 背景（承接 12-12 POS 固化定案）：40 条 POS 单因"入库时模块空→当日兜底规则(伍宇薇 userId=5)命中→AI 补模块后旧 replay 守卫跳过 id>0"三链叠加固化三槽位 (5,5,5)；且 SG 单恒无处理人信号，"未指派改一线"类空判断规则无法区分来源。
+- **A 来源分流**：`_build_assignment_condition_fields` 注入 `sourceSystem` 键（extra_data.external_sync.system 快照，snow_pull/sg_pull/bitable_pull 区分度 100%；工单模型 source 列全库同值 external_sync 无区分度故不用）；replay 条件字段同步注入。规则可写 `not has(currentAssigneeName) and sourceSystem == 'snow_pull'`。
+- **B SG Owner 补抓**：真实抓取 OTRS 详情页实锤 Ticket Information 有 19 个 label（Owner/Responsible/Created by/Locked/Channel/Region/Vendor Name 等，此前只映射 10 项）；SG DEFAULT_FIELD_MAPPINGS 补 `("Owner","currentAssigneeName")`+`("Responsible","internalOwner")` 两对。抓取层零改动（label/value 解析自动收全 label）。⚠️探查脚本日志目录 root 属权 PermissionError → cwd 切 /tmp 绕过。
+- **C 完整重求值**：`replay_assignment_after_module_fill` 从"只补 currentAssignee 空ID"扩展为三槽位+状态槽位全部按规则重求值复写；新增规则留痕（主链路命中复写时写 `extra_data.assignment_rule_mark={rule,appliedAt}`，重放复写后刷新）——留痕存在=当前人员是规则兜底写入，守卫放宽允许复写系统人员（解决固化）；无留痕历史单保守守卫不变。纯邮箱人(person_id<=0)不覆盖口径保留（重写时曾丢失，测试拦截补回）。
+- 数据事实：40 条固化单三槽位全 (5,5,5)；SG 60 条 currentAssigneeName 快照 0 有值（现有处理人值全是规则补位 appliedEmails 产物，邮箱与 sys_user 吻合实锤）；sys_job 表阿里云为空（任务登记方式待确认，回填服务配置已开但未跑）。
+- 交付：`replay_pos_assignment_20261213.py`（server/scripts，git 忽略；--dry-run/--apply 两段式，目标=伍宇薇名下 POS 单 40 条，复用服务端 resolve_ticket_assignment 同口径求值）；未执行（待服务端部署 5b7c2c2e 后上云先 dry-run）。bitable 回填 replayAssignment=True 已配置，新口径下回填后自动三槽位+状态重放。
+- 验证：新增 6 测试（sourceSystem 注入×1/SG Owner 映射×2/留痕放宽/状态+三槽位/replay sourceSystem 条件）+1 修复测试桩（extra_data 缺失），人员规则域 81 过；全量 964 过 +1 存量失败（feishu_event_dispatch_engine，stash 对照干净 HEAD 同样失败，与本次无关）；ruff 改动文件全净。
+- 部署欠账：服务端重启（阿里云+prod）；部署后 ①dry-run 重放脚本 ②用户按新口径调整规则配置（SG 空判断加 sourceSystem 限定）③SG 新拉的单开始带 Owner。存量 40 条不自动纠正（无留痕守卫拦截），必须跑重放脚本。
+
 ## [2026-12-12] FIX | AI 分析成功结果写回撞 1020（长事务横跨 Agent 执行 + MariaDB RR 行版本冲突）
 
 - 现象：阿里云 12-11 两单 AI 分析（2081309859175424 13:57 / 2081365856201728 17:42）Agent 执行成功后写回报 `(1020, "Record has changed since last read in table 'ticket'")`，任务置 failed，`ticket.ai_analysis` 为 NULL，本次模型消耗浪费。
