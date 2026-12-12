@@ -174,6 +174,7 @@ class TicketSyncService:
             detected,
             current_user,
             sync_scene=sync_scene,
+            sync_config=config,
         )
         if external_classification_match:
             payload["classification_source"] = "external_mapping"

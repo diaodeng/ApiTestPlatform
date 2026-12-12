@@ -580,6 +580,94 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
         source_snapshot = payload["extra_data"][TicketSyncPayloadService.META_KEY]["source"]
         self.assertEqual(source_snapshot["moduleName"], "POS - 客户端")
 
+    def test_module_miss_keep_raw_on_miss_false_leaves_module_name_empty(self):
+        """moduleNameKeepRawOnMiss=false：映射未命中时 module_name 留空，不写原始文本。"""
+        sync_object = self._module_miss_sync_object()
+        payload, _meta, _revision = TicketSyncPayloadService.build_upsert_payload(
+            db=SimpleNamespace(query=lambda *_args, **_kwargs: _EmptyQuery()),
+            ticket=None,
+            sync_object=sync_object,
+            detected={"moduleId": None, "moduleName": "CSSVDR Dmall Support"},
+            current_user=SimpleNamespace(user=SimpleNamespace(user_id=1, user_name="tester", nick_name="")),
+            sync_scene="external_sync",
+            sync_config={"moduleNameKeepRawOnMiss": False},
+        )
+        self.assertIsNone(payload["module_id"])
+        self.assertEqual(payload["module_name"], "")
+        # 原始文本不进 meta.source 兜底，但仍可从 external_field_mapping 快照追溯
+        self.assertNotEqual(
+            payload["extra_data"][TicketSyncPayloadService.META_KEY].get("source", {}).get("moduleName"),
+            "CSSVDR Dmall Support",
+        )
+
+    def test_module_miss_keep_raw_on_miss_default_true_keeps_text(self):
+        """moduleNameKeepRawOnMiss 缺省（None）：保持现状行为，module_name 落原始文本。"""
+        sync_object = self._module_miss_sync_object()
+        payload, _meta, _revision = TicketSyncPayloadService.build_upsert_payload(
+            db=SimpleNamespace(query=lambda *_args, **_kwargs: _EmptyQuery()),
+            ticket=None,
+            sync_object=sync_object,
+            detected={"moduleId": None, "moduleName": "CSSVDR Dmall Support"},
+            current_user=SimpleNamespace(user=SimpleNamespace(user_id=1, user_name="tester", nick_name="")),
+            sync_scene="external_sync",
+            sync_config=None,
+        )
+        self.assertIsNone(payload["module_id"])
+        self.assertEqual(payload["module_name"], "CSSVDR Dmall Support")
+        source_snapshot = payload["extra_data"][TicketSyncPayloadService.META_KEY]["source"]
+        self.assertEqual(source_snapshot["moduleName"], "CSSVDR Dmall Support")
+
+    def test_module_miss_keep_raw_on_miss_config_normalization(self):
+        """配置归一化：键缺失回落 true，非法值按布尔强转（bool("no")=True 非预期场景由前端枚举约束）。"""
+        normalized = TicketSyncConfigService.normalize_sync_config({})
+        self.assertIs(normalized["moduleNameKeepRawOnMiss"], True)
+        normalized = TicketSyncConfigService.normalize_sync_config({"moduleNameKeepRawOnMiss": False})
+        self.assertIs(normalized["moduleNameKeepRawOnMiss"], False)
+
+    def _module_miss_sync_object(self) -> SimpleNamespace:
+        """构造模块映射未命中场景的最小同步入参桩。"""
+        return SimpleNamespace(
+            source=SimpleNamespace(system="external", record_id="EXT-MISS", record_url="", pushed_at=None),
+            extra_data={},
+            raw_payload={"ticketModle": "CSSVDR Dmall Support"},
+            ticket_no="EXT-MISS",
+            ticket_url=None,
+            title="模块未命中工单",
+            description="外部描述",
+            customer_priority="P3",
+            internal_priority="P2",
+            severity="",
+            reporter_id=None,
+            reporter_name="外部报告人",
+            current_assignee_id=None,
+            current_assignee_name="",
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            status="processing",
+            submit_time=None,
+            affected_version_id=None,
+            planned_fix_version_id=None,
+            fixed_version_id=None,
+            released_version_id=None,
+            processed_at=None,
+            released_at=None,
+            verified_at=None,
+            root_cause=None,
+            solution=None,
+            tags=None,
+            project_id=None,
+            project_name="",
+            merchant_name="",
+            module_id=None,
+            module_name="",
+            version_key="",
+            detected_version_key="",
+            log_pull_config={},
+            create_time=None,
+        )
+
     def test_external_upsert_overwrites_old_project_module_when_mapping_misses(self):
         """已有工单再次同步时，外部项目/模块变化应覆盖旧ID并保留本次外部文本。"""
         sync_object = SimpleNamespace(

@@ -252,6 +252,7 @@ class TicketSyncPayloadService:
         detected: dict[str, Any] | None,
         current_user: CurrentUserModel,
         sync_scene: str = "external_sync",
+        sync_config: dict[str, Any] | None = None,
     ) -> tuple[dict[str, Any], dict[str, Any], int]:
         """
         构造 Ticket 创建或更新使用的 payload。
@@ -261,6 +262,8 @@ class TicketSyncPayloadService:
         :param detected: 字段识别结果。
         :param current_user: 当前用户。
         :param sync_scene: 同步场景，支持 external_sync/remote_pull。
+        :param sync_config: 同步全局配置（模块未命中留空开关 moduleNameKeepRawOnMiss 等）；
+            空时按默认口径（true 保留原始文本）处理，兼容既有调用与测试桩。
         :return: (payload, meta, revision)。
         """
         now = datetime.now()
@@ -513,7 +516,12 @@ class TicketSyncPayloadService:
             incoming_module_value = TicketSyncFieldMappingService.has_incoming_module_value(sync_object, detected)
             if is_remote_pull and not incoming_module_name:
                 incoming_module_value = False
-            if not module_id and incoming_module_value:
+            # 模块映射未命中是否保留原始文本开关（moduleNameKeepRawOnMiss，默认 true 现状行为）：
+            # false 时不把未命中的外部模块文本写入 module_name/module_code（留空由人工/回填任务补），
+            # 原始文本仍留存 extra_data.external_field_mapping 快照与 meta.source.moduleName 可追溯。
+            keep_raw_on_miss = (sync_config or {}).get("moduleNameKeepRawOnMiss")
+            keep_raw_on_miss = True if keep_raw_on_miss is None else bool(keep_raw_on_miss)
+            if not module_id and incoming_module_value and keep_raw_on_miss:
                 payload["module_id"] = None
                 payload["module_code"] = ""
                 payload["module_name"] = incoming_module_name
@@ -522,15 +530,16 @@ class TicketSyncPayloadService:
                 payload["module_code"] = str(getattr(ticket, "module_code", "") or "").strip()
                 payload["module_name"] = ticket.module_name
             elif not module_id:
+                payload["module_id"] = None
                 payload["module_code"] = ""
                 payload["module_name"] = (
                     sync_object.module_name
                     or str((detected or {}).get("moduleName") or "").strip()
                     or ""
-                )
+                ) if keep_raw_on_miss else ""
             if not str(payload.get("module_name") or "").strip():
-                payload["module_name"] = module_name_fallback
-            if module_name_fallback:
+                payload["module_name"] = module_name_fallback if keep_raw_on_miss else ""
+            if module_name_fallback and keep_raw_on_miss:
                 meta_source = meta.get("source") if isinstance(meta.get("source"), dict) else {}
                 meta_source["moduleName"] = module_name_fallback
                 meta["source"] = meta_source

@@ -3,10 +3,35 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-11
+updated: 2026-12-12
 ---
 
 # 操作日志
+
+## [2026-12-12] IMPL×2 | 回写人员嵌套回退 + 模块未命中留空开关（用户拍板实施）
+
+- 承接同日 ANALYSIS 条目：两项修复方向获用户拍板，本条为实施记录。
+- **回写人员嵌套回退**：`TicketSnowBitableWritebackService._read_ticket_field_value` 增加第三层回退（extra_data 顶层 → `external_field_mapping` 嵌套层），SN/SG 单的 `currentAssigneeEmail`/`firstLineAssigneeEmail` 快照 100% 在嵌套层，此前读取器只查 ORM 列+顶层导致邮箱路永远失败（169 次解析跳过的根因）；人员列回写将恢复写 `[{"id": open_id}]` 结构（邮箱→飞书 batch_get_id 解析 open_id，姓名兜底仍查群成员缓存）。ORM 列优先级不变，lookup 反查（ticket_no）与字段映射读取同函数受益。测试 +6 例（三层优先级/脏数据安全/空名）。
+- **模块未命中留空开关**：新配置键 `moduleNameKeepRawOnMiss`（顶层，默认 true=现状行为）；false 时映射未命中的工单 `module_id`/`module_code`/`module_name` 全留空（原始文本仍在 `external_field_mapping` 快照与 raw_payload 可追溯），留空后回写"系统模块"列跳过、人工补填→模块回填任务反查闭环。实现：config_service 默认值+布尔归一；payload_service `build_upsert_payload` 未命中分支三分支按开关收敛（含 `sync_config` 新参数，缺省 None 兼容既有测试桩口径）；前端映射配置弹窗「模块映射」区块加 checkbox（form 默认/加载回显/保存归一三处同步）。测试 +3 例（false 留空/缺省保文本/归一化回落）。
+- 验证：mapping_boundary 72 + writeback 32 + ai_finalize_scene 21 + SN 拉取/回填/契约等共 197 过；ruff 新增零问题（config_service 15 处 E501 为 HEAD 存量，与 HEAD 版本计数一致）；web build:prod 过。
+- 部署欠账：服务端重启 + Web 重建 dist；开关生效需在配置页保存一次（新键随保存 payload 下发，默认 true 无需动作）。
+- 注意：开关只影响**之后**的同步；存量 20 条 SG 伪模块名（CSSVDR Dmall Support）不会被自动清掉（同步/回填均只补空不覆盖），要不要清理由用户定。
+
+## [2026-12-12] FIX×2 | SG 场景解析漏登记 + match_mapping_by_type 重复装饰器
+
+- 背景：SG/OTRS 拉取上线后全链路只读体检（SN/SG 拉取→流转→回写→模块回补）发现四处代码问题，用户拍板修复其中两处（缺陷三为配置辅助 UI 问题不改、缺陷二口径不动）。
+- 缺陷1：`resolve_sync_scene_from_meta`（ticket_sync_group_push_service.py）场景白名单与 source_system 推断均漏 `sg_pull` → AI 分析/分类完成后补发群推送时 SG 单降级判成 external_sync，`sendAfterSgPull` 开关在该路径失效（按 sendAfterExternalSync 判定）；与 `ticket_sync_owner_service.SOURCE_SYSTEM_SCENE_MAP` 已登记 sg_pull 不一致。修复：白名单集合 + 推断分支补 `sg_pull`，docstring 同步；测试补 2 例（持久化透传/来源推断）。
+- 缺陷2（笔误）：`ticket_sync_field_mapping_service.match_mapping_by_type` 连续两个 `@classmethod`（Py3.10 下可正常运行，纯笔误）；删除重复行。
+- 验证：test_ticket_sync_ai_finalize_scene.py 21 过（含新增 2 例）+ SN 拉取/模块回填回归 55 过 + ruff 三文件清零。
+- 未提交未部署：本地工作区改动，待用户确认后提交，部署=服务端重启。
+- 教训：新场景接入时"场景枚举白名单"散落多处（owner map / 群推送场景解析 / 状态守卫 / 后处理门控 / AI 场景 map），新增场景要全量 grep 枚举点逐一登记；设计文档声称"场景 map 全部补键"须对代码逐点核实，本次 `resolve_sync_scene_from_meta` 就是文档声称已补而实际漏的点。
+
+## [2026-12-12] ANALYSIS | SN/SG 链路只读体检三定案（ackWrite 403 / 人员解析 / 模块兜底）
+
+- **ackWrite 403 定案**（脚本 probe_ack_403_compare_20261212.py + probe_ack_403_sn_20261212.py，全只读）：日志收集 19 个被拒 sys_id 全部反查到工单号；SN 侧只读 GET 复查 12/19 现在 SN 已有指派人（RTA SUPPORT (RTA)×10、DFSG IT Helpdesk×2），7/19 至今为空（3 On Hold + 3 In Progress + 1 SCTASK New）。"人员已存在导致失败"不成立——代码在 PATCH 前就跳过 SN 侧已有指派人的单（skippedAssignToNotEmpty，日志 skipped=1 即此类），403 单在拉取时刻 assigned_to 确为空（候选前置条件）。最可能时序=拉取到 PATCH 的秒级窗口内被人工/旧链路抢先指派，集成账号对"已被他人认领"的单写 assigned_to 被 SN 记录级 ACL 拒绝（读探测通过、工单级拒绝与日志吻合）；至今为空的单疑似状态相关 ACL（On Hold）。终态：12 单期望终态已达成无需处理，7 单由用户在 SN 侧核对是否手工指派。
+- **人员 open_id 解析失败根因定案**（probe_person_resolution_20261212.py + probe_person2，全只读）：两层断裂叠加。①回写字段读取器 `_read_ticket_field_value` 只查 ORM 列 + extra_data 顶层键，而 SN/SG 单的 currentAssigneeEmail/firstLineAssigneeEmail 100% 有值但全部存在 `extra_data.external_field_mapping` 嵌套层（SN 93/93、SG 56/56），顶层恒空 → 邮箱路永远查不到（日志 169 次 `email=-` 即此）。②邮箱失败后姓名兜底查工单群成员缓存表 `ticket_feishu_group_member`，该表 0 行（群成员同步未跑/未登记），姓名路也必然失败。sys_user 确有此人（伍宇薇 user_id=5、CHRIS JAN BEBOSO user_id=9，均带邮箱），但兜底链路设计上不查 sys_user。修复方向（待拍板）：`_read_ticket_field_value` 增加第三层回退读 `extra_data.external_field_mapping[field_name]`（约 3 行，SN/SG 同时受益，邮箱在嵌套层全量存在），群成员同步为补充项。
+- **模块映射未命中兜底空定案**：现行为=映射未命中时 module_id 置空、module_name 兜底写原始文本（ticket_sync_payload_service.py 未命中分支，SG 20 条 `CSSVDR Dmall Support` 即此）；无任何配置开关可改为留空（fieldMappings 成对替换语义只能替换/追加默认映射、不能删除 `Queue→ticketModle`）。要实现"未命中留空"需小改代码：加配置键（如 `moduleMappings.keepRawNameOnMiss`，默认 true 兼容存量），false 时未命中 module_name 置空——原始 Queue 文本本就留存在 extra_data.external_field_mapping 快照不丢信息；留空后回写"系统模块"列跳过、表格列保持空，人工在表格补填后由模块回填任务反查回填，正好闭环期望工作流。
+- **缺陷三澄清（不改）**：`ticket_snow_writeback_option_service.FEISHU_TYPE_TO_VALUE_TYPE` 以字符串键（SingleSelect/User）匹配飞书字段元数据的 type，但飞书 API 返回数字型 type（3=单选/11=人员）→ 回写配置页"写入类型建议"永远落 text 兜底。仅影响配置页自动建议（UX），不影响真实回写正确性（实际转换按用户手选 valueType）。
 
 ## [2026-12-11] FIX | 分派通知只发人名不圈人（query_feishu_user_by_email 返回键驼峰/下划线不匹配）
 

@@ -205,6 +205,58 @@ class TestValueConverters:
         assert TicketSnowBitableWritebackService._convert_date("not-a-date") is None
 
 
+class TestReadTicketFieldValue:
+    """工单字段读取三层回退（ORM 列 → extra_data 顶层 → external_field_mapping 嵌套层）测试。"""
+
+    def test_orm_column_takes_priority(self):
+        """ORM 列存在时直接返回列值，不查 extra_data。"""
+        ticket = _ticket(current_assignee_name="张三")
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(
+            ticket, "current_assignee_name"
+        ) == "张三"
+
+    def test_extra_data_top_level_key(self):
+        """非 ORM 字段回退 extra_data 顶层键。"""
+        ticket = _ticket(extra_data={"l1Response": "10min"})
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(
+            ticket, "l1Response"
+        ) == "10min"
+
+    def test_external_field_mapping_nested_fallback(self):
+        """顶层无该键时穿透 external_field_mapping 嵌套层（SN/SG 邮箱快照实际存储位置）。"""
+        ticket = _ticket(
+            extra_data={
+                "external_field_mapping": {
+                    "currentAssigneeEmail": "yuwei.wu@dmall.com",
+                    "firstLineAssigneeEmail": "yuwei.wu@dmall.com",
+                }
+            }
+        )
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(
+            ticket, "currentAssigneeEmail"
+        ) == "yuwei.wu@dmall.com"
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(
+            ticket, "firstLineAssigneeEmail"
+        ) == "yuwei.wu@dmall.com"
+
+    def test_nested_mapping_not_dict_is_ignored(self):
+        """嵌套层非 dict（脏数据）时安全返回 None 不抛错。"""
+        ticket = _ticket(extra_data={"external_field_mapping": "corrupted"})
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(
+            ticket, "currentAssigneeEmail"
+        ) is None
+
+    def test_missing_everywhere_returns_none(self):
+        """三层都无值返回 None（调用方跳过该字段）。"""
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(
+            _ticket(), "notExistField"
+        ) is None
+
+    def test_empty_field_name_returns_none(self):
+        """空字段名直接返回 None。"""
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(_ticket(), "") is None
+
+
 class TestDiffAndEquality:
     """diff 防环与现值比较测试。"""
 

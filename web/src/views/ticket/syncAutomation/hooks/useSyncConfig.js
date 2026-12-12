@@ -438,6 +438,8 @@ export function useSyncConfig(proxy) {
       },
       projectMappings: [],
       moduleMappings: [],
+      // 模块映射未命中时保留原始文本（默认 true=现状行为；false 留空待人工/回填补齐）
+      moduleNameKeepRawOnMiss: true,
       vendorMappings: [],
       storeMappings: [],
       statusMappings: [],
@@ -1547,6 +1549,8 @@ export function useSyncConfig(proxy) {
 
     form.projectMappings = normalizeArray(payload.projectMappings)
     form.moduleMappings = normalizeArray(payload.moduleMappings)
+    // 模块未命中保留原始文本开关：后端缺省 true，显式 false 才关闭
+    form.moduleNameKeepRawOnMiss = payload.moduleNameKeepRawOnMiss !== false
     form.vendorMappings = normalizeArray(payload.vendorMappings)
     form.storeMappings = normalizeArray(payload.storeMappings)
     form.statusMappings = normalizeArray(payload.statusMappings)
@@ -1660,6 +1664,8 @@ export function useSyncConfig(proxy) {
       payload.posPatterns = parseJsonArray(posPatternsText.value)
       payload.scoPatterns = parseJsonArray(scoPatternsText.value)
       payload.versionPatterns = parseJsonArray(versionPatternsText.value)
+      // 模块未命中保留原始文本开关：布尔归一（undefined 按默认 true 提交，与后端归一化同口径）
+      payload.moduleNameKeepRawOnMiss = payload.moduleNameKeepRawOnMiss !== false
 
       payload.feishuAuth = {
         appId: String(payload.feishuAuth?.appId || '').trim(),

@@ -60,6 +60,22 @@ class TestResolveSyncSceneFromMeta(unittest.TestCase):
         """空元数据默认 external_sync，不抛异常。"""
         self.assertEqual(TicketSyncGroupPushService.resolve_sync_scene_from_meta({}), "external_sync")
 
+    def test_sg_pull_persisted_scene_passthrough(self):
+        """入库时持久化的 sg_pull 场景透传，不再降级为 external_sync。"""
+        meta = {
+            "sourceSystem": "sg_pull",
+            "sync_state": {"sync_scene": "sg_pull"},
+        }
+        self.assertEqual(TicketSyncGroupPushService.resolve_sync_scene_from_meta(meta), "sg_pull")
+
+    def test_sg_pull_source_system_inferred(self):
+        """历史工单无 sync_scene 时，sg_pull 来源推断为 sg_pull。"""
+        meta = {
+            "sourceSystem": "sg_pull",
+            "sync_state": {},
+        }
+        self.assertEqual(TicketSyncGroupPushService.resolve_sync_scene_from_meta(meta), "sg_pull")
+
 
 class TestBuildMetaSyncScenePassthrough(unittest.TestCase):
     """两处 build_meta 白名单重建后必须保留 sync_scene 字段。"""

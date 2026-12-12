@@ -83,6 +83,12 @@
             :rows="item.rows"
             placeholder='请输入 JSON 数组，例如 [{"source":"A","target":"B"}]'
           />
+          <!-- 模块映射专属：未命中是否保留原始文本开关（默认开启=现状行为，关闭后留空待人工/回填补齐） -->
+          <div v-if="item.key === 'moduleMappings'" class="mapping-switch-row">
+            <el-checkbox v-model="form.moduleNameKeepRawOnMiss">
+              映射未命中时保留原始文本（关闭后未命中工单的模块名称留空，等待人工/回填任务补齐；原始文本仍保存在工单扩展字段快照中可追溯）
+            </el-checkbox>
+          </div>
         </div>
       </div>
       <template #footer>
@@ -3101,6 +3107,17 @@
     color: var(--el-text-color-secondary);
     margin-bottom: 10px;
     line-height: 1.5;
+  }
+
+  .mapping-switch-row {
+    margin-top: 8px;
+
+    :deep(.el-checkbox__label) {
+      font-size: 12px;
+      color: var(--el-text-color-secondary);
+      line-height: 1.5;
+      white-space: normal;
+    }
   }
 
   .switch-inline-desc {

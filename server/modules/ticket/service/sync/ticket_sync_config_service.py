@@ -195,7 +195,10 @@ class TicketSyncConfigService:
             "automationScope": TicketAutomationScopeService.default_config(),
             "externalSyncRequiredFields": list(cls.DEFAULT_EXTERNAL_SYNC_REQUIRED_FIELDS),
             "projectMappings": [],
-            "moduleMappings": [],
+            # 模块映射未命中时是否保留原始文本写入 module_name：
+            # true=现状行为（module_name 落外部原文、module_id 空）；false=未命中 module_name 也留空，
+            # 避免误导性的伪模块名（原始文本仍留存 extra_data.external_field_mapping 快照不丢信息）。
+            "moduleNameKeepRawOnMiss": True,
             "vendorMappings": [],
             "storeMappings": [],
             "statusMappings": [],
@@ -3072,6 +3075,8 @@ class TicketSyncConfigService:
             merged["projectMappings"] = []
         if not isinstance(merged.get("moduleMappings"), list):
             merged["moduleMappings"] = []
+        # 模块未命中留空开关：布尔归一（缺失/非法值回落 true 保持现状行为）
+        merged["moduleNameKeepRawOnMiss"] = bool(merged.get("moduleNameKeepRawOnMiss", True))
         if not isinstance(merged.get("vendorMappings"), list):
             merged["vendorMappings"] = []
         if not isinstance(merged.get("storeMappings"), list):

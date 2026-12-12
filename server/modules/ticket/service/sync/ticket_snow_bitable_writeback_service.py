@@ -642,7 +642,11 @@ class TicketSnowBitableWritebackService:
     @classmethod
     def _read_ticket_field_value(cls, ticket: Ticket, field_name: str) -> Any:
         """
-        读内部工单字段值：优先 ORM 列名，其次 extra_data 顶层键（如 snow_pull 内的来源字段）。
+        读内部工单字段值：ORM 列名 → extra_data 顶层键 → extra_data.external_field_mapping 嵌套键。
+
+        第三层回退依据：SN/SG 拉取把 currentAssigneeEmail/firstLineAssigneeEmail 等映射快照
+        统一存在 external_field_mapping 嵌套层（实测 SN/SG 单 100% 有值而顶层恒空），
+        回写 emailField 指向这些键时必须穿透嵌套层才能取到邮箱，否则人员解析必失败。
         """
         field_name = str(field_name or "").strip()
         if not field_name:
@@ -652,6 +656,9 @@ class TicketSnowBitableWritebackService:
         extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
         if field_name in extra_data:
             return extra_data.get(field_name)
+        external_mapping = extra_data.get("external_field_mapping")
+        if isinstance(external_mapping, dict) and field_name in external_mapping:
+            return external_mapping.get(field_name)
         return None
 
     @classmethod

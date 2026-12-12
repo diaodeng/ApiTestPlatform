@@ -388,7 +388,6 @@ class TicketSyncFieldMappingService:
         )
 
     @classmethod
-    @classmethod
     def match_mapping_by_type(cls, field_value: str, mappings: Any) -> dict[str, Any] | None:
         """
         按条目 matchType 匹配映射配置（exact 精确 / prefix 开头为 / contains 包含）。
