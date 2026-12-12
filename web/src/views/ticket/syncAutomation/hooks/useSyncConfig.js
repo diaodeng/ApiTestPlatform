@@ -341,6 +341,8 @@ export function useSyncConfig(proxy) {
       bitableWriteback: {
         enabled: false,
         dryRun: true,
+        appId: '',
+        appSecret: '',
         appToken: '',
         tableId: '',
         condition: '',
@@ -384,6 +386,8 @@ export function useSyncConfig(proxy) {
         bitableWriteback: {
           enabled: false,
           dryRun: true,
+          appId: '',
+          appSecret: '',
           appToken: '',
           tableId: '',
           condition: '',
@@ -954,6 +958,8 @@ export function useSyncConfig(proxy) {
       bitableWriteback: {
         enabled: Boolean(snowPull.bitableWriteback?.enabled),
         dryRun: snowPull.bitableWriteback?.dryRun !== false,
+        appId: String(snowPull.bitableWriteback?.appId || ''),
+        appSecret: String(snowPull.bitableWriteback?.appSecret || ''),
         appToken: String(snowPull.bitableWriteback?.appToken || ''),
         tableId: String(snowPull.bitableWriteback?.tableId || ''),
         condition: String(snowPull.bitableWriteback?.condition || ''),
@@ -1044,6 +1050,8 @@ export function useSyncConfig(proxy) {
       bitableWriteback: {
         enabled: Boolean(sgPull.bitableWriteback?.enabled),
         dryRun: sgPull.bitableWriteback?.dryRun !== false,
+        appId: String(sgPull.bitableWriteback?.appId || ''),
+        appSecret: String(sgPull.bitableWriteback?.appSecret || ''),
         appToken: String(sgPull.bitableWriteback?.appToken || ''),
         tableId: String(sgPull.bitableWriteback?.tableId || ''),
         condition: String(sgPull.bitableWriteback?.condition || ''),
@@ -1953,6 +1961,8 @@ export function useSyncConfig(proxy) {
         bitableWriteback: {
           enabled: Boolean(payload.snowPull?.bitableWriteback?.enabled),
           dryRun: payload.snowPull?.bitableWriteback?.dryRun !== false,
+          appId: String(payload.snowPull?.bitableWriteback?.appId || '').trim(),
+          appSecret: String(payload.snowPull?.bitableWriteback?.appSecret || '').trim(),
           appToken: String(payload.snowPull?.bitableWriteback?.appToken || '').trim(),
           tableId: String(payload.snowPull?.bitableWriteback?.tableId || '').trim(),
           condition: String(payload.snowPull?.bitableWriteback?.condition || '').trim(),
@@ -2034,6 +2044,8 @@ export function useSyncConfig(proxy) {
         bitableWriteback: {
           enabled: Boolean(payload.sgPull?.bitableWriteback?.enabled),
           dryRun: payload.sgPull?.bitableWriteback?.dryRun !== false,
+          appId: String(payload.sgPull?.bitableWriteback?.appId || '').trim(),
+          appSecret: String(payload.sgPull?.bitableWriteback?.appSecret || '').trim(),
           appToken: String(payload.sgPull?.bitableWriteback?.appToken || '').trim(),
           tableId: String(payload.sgPull?.bitableWriteback?.tableId || '').trim(),
           condition: String(payload.sgPull?.bitableWriteback?.condition || '').trim(),

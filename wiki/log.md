@@ -3,10 +3,21 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # 操作日志
+
+## [2026-12-13] IMPL×2 | bitableCommon 恢复凭证入口 + SN/SG 回写独立飞书应用凭证
+
+- 背景与实测：SN 回写阿里云实测 GET（token/反查/字段元数据）全通、POST/PUT 报飞书 91403 Forbidden——公共凭证 `cli_a9523b9e7f389cb0` 对调试表只读；而 bitableCommon 设置弹窗只有 appToken/tableId/viewId/pageSize/filterFormula 五个字段，数据模型（useSyncConfig.js 回显 ：817/保存 ：1675）有 appId/appSecret 键但 UI 未渲染，换应用只能 SQL，用户拍板恢复入口并把凭证统一收敛到 feishuAuth。
+- 改动①（bitableCommon 恢复凭证入口，TabSourcePull.vue）：设置弹窗顶部新增 appId/appSecret 两个输入框（appSecret 密码框 show-password，占位写明留空回退统一凭证），弹窗说明补兜底链口径；纯前端恢复——后端 normalize_bitable_common_config/save payload/回显链路本就支持这两键，UI 清空保存即真实置空。
+- 改动②（SN/SG 回写独立凭证）：后端 default/normalize_service_now_bitable_writeback_config 增加 appId/appSecret（strip 归一化，两处同段同形注意 replace_all 坑——writeback 与 moduleBackfill 归一化前四行相同须带 condition 行锚定）；前端 SN/SG 两段 form 默认值/保存 payload/回显解析六处同步 + TabSourcePull.vue 回写卡新增「独立飞书应用/独立应用 appSecret」输入框（disabled 联动 enabled）。
+- 兜底链验证（运行时实测非静态）：`resolve_bitable_runtime_config` 与 `resolve_writeback_runtime_config` 均验证 bitableCommon 凭证置空后 appId/appSecret 正确兜到 feishuAuth（pull 段与回写段两条脚本断言全过）——apply_bitable_common_defaults 只兜空键，归一化空串不会被误填。
+- 口径：凭证解析统一为「业务段独立 → bitableCommon → feishuAuth」；用户计划把 bitableCommon 凭证置空，全站多维表格链路（拉取/统计取数/回写兜底/邮箱补全）统一走 feishuAuth 应用，切换后须给该应用逐一授权各表（回写目标表要**可编辑**）。
+- 验证：回写+选项 42 单测 + sync_config 9 单测全过；ruff 15 个 E501 逐行比对均为存量非本次引入；build:prod 两次（两轮改动各一次）过。SG 回写段同构一并支持（writeback_for_ticket_async 的 sg_pull 分支同走 resolve_writeback_runtime_config）。
+- 部署欠账：服务端重启 + dist；用户置空 bitableCommon 凭证前须确认 feishuAuth 应用已授权全部在用表格，否则拉取/统计取数会从"可读"变"无权限"。阿里云侧调试表授权与新应用凭证待用户提供后配置。
+- 勘误链：此前记忆称 bitableCommon 有 appId/appSecret 配置处，用户实测指正为"只配表格不配应用"——本次数据模型有键但 UI 未渲染属实，纠正记忆口径。
 
 ## [2026-12-13] IMPL×3 | 人员规则来源分流 + SG 补抓 Owner + 补模块后完整重求值（固化治理）
 

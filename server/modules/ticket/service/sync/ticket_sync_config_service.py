@@ -675,6 +675,9 @@ class TicketSyncConfigService:
             "enabled": False,
             # 演练模式：true 只计算差异不真写（前端可看"将写入什么"），验证后再关
             "dryRun": True,
+            # 独立飞书应用凭证（可选）；留空时按 bitableCommon → feishuAuth 顺序兜底合并
+            "appId": "",
+            "appSecret": "",
             # 目标表 appToken/tableId；留空时按独立配置优先、bitableCommon/feishuAuth 兜底合并
             "appToken": "",
             "tableId": "",
@@ -708,6 +711,9 @@ class TicketSyncConfigService:
         merged = {**cls.default_service_now_bitable_writeback_config(), **source}
         merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
         merged["dryRun"] = SyncUtil.to_bool(merged.get("dryRun"), True)
+        # 独立飞书应用凭证归一化（与 appToken/tableId 同口径：strip 后留空走兜底链）
+        merged["appId"] = str(merged.get("appId") or "").strip()
+        merged["appSecret"] = str(merged.get("appSecret") or "").strip()
         merged["appToken"] = str(merged.get("appToken") or "").strip()
         merged["tableId"] = str(merged.get("tableId") or "").strip()
         merged["condition"] = str(merged.get("condition") or "").strip()

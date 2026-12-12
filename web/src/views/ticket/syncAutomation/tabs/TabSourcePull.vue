@@ -85,6 +85,24 @@
             <el-form :model="form.bitableCommon" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
+                  <el-form-item label="appId">
+                    <el-input
+                      v-model="form.bitableCommon.appId"
+                      placeholder="可选，留空回退「统一凭证」"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="appSecret">
+                    <el-input
+                      v-model="form.bitableCommon.appSecret"
+                      type="password"
+                      show-password
+                      placeholder="与 appId 成对填写，留空回退「统一凭证」"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
                   <el-form-item label="默认 appToken">
                     <el-input
                       v-model="form.bitableCommon.appToken"
@@ -128,7 +146,8 @@
                 <el-col :span="24">
                   <div class="mapping-desc">
                     工单汇总统计、按人催办、群消息补全、外部推送邮箱补全、主动拉取默认继承这里的多维配置；
-                    各自模块填了同名字段时，以模块自身配置为准。
+                    各自模块填了同名字段时，以模块自身配置为准。appId/appSecret 留空时凭证按「多维表格公共配置 → 统一凭证」顺序兜底：
+                    全部置空即全站走统一凭证。
                   </div>
                 </el-col>
               </el-row>
@@ -1317,6 +1336,26 @@
                     <div class="switch-inline-desc__text">
                       开启时只计算差异不真写（日志透出"将写入什么"），验证字段映射与选项值无误后再关
                     </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="独立飞书应用">
+                    <el-input
+                      v-model="form.snowPull.bitableWriteback.appId"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      placeholder="留空回退多维表格公共配置 → 统一凭证"
+                    />
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item label="独立应用 appSecret">
+                    <el-input
+                      v-model="form.snowPull.bitableWriteback.appSecret"
+                      :disabled="!form.snowPull.bitableWriteback.enabled"
+                      type="password"
+                      show-password
+                      placeholder="独立应用的 appSecret，与 appId 成对填写"
+                    />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">

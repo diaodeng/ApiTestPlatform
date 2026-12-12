@@ -285,7 +285,17 @@ SN 同步产生的工单变更反向回写目标飞书多维表格：按自定�
 
 ### 14.4 前端配置
 
-同步配置页「来源拉取 → ServiceNow」分组新增"SN 回写多维表格"配置块（启用/演练/目标表/查找模式/反查字段/对应内部字段/查不到新增/触发条件表达式/回写字段映射表）。查找字段值读取口径：内部工单字段名（ORM 列名优先，extra_data 顶层键次之）。映射行 valueMap 前端以 `内部值=选项文本` 逗号分隔文本编辑，保存时解析为对象；回填时反向生成。
+同步配置页「来源拉取 → ServiceNow」分组新增"SN 回写多维表格"配置块（启用/演练/独立飞书应用凭证/目标表/查找模式/反查字段/对应内部字段/查不到新增/触发条件表达式/回写字段映射表）。查找字段值读取口径：内部工单字段名（ORM 列名优先，extra_data 顶层键次之）。映射行 valueMap 前端以 `内部值=选项文本` 逗号分隔文本编辑，保存时解析为对象；回填时反向生成。
+
+### 14.6 独立飞书应用凭证（2026-12-13 追加）
+
+- **动机**：回写需要目标表**可编辑**权限，而拉取/统计等链路的公共凭证（bitableCommon）通常只有只读——12-13 阿里云实测 `cli_a9523b9e7f389cb0` 对调试表 GET 全通、POST/PUT 报 91403 Forbidden，且页面没有 bitableCommon 的 appId/appSecret 输入框（数据模型有键、UI 未渲染），换应用只能 SQL。故给回写段补独立凭证，页面可直接为回写单独指定应用，不动公共凭证影响其他链路。
+- **改动**：`default_service_now_bitable_writeback_config` + `normalize_service_now_bitable_writeback_config` 增加 `appId/appSecret` 两键（strip 归一化）；`resolve_writeback_runtime_config` 无需改（writeback 段本身就在其解析链第一位，键出现即生效）。前端 `useSyncConfig.js` SN/SG 两段默认对象/保存 payload/回显解析三处同步，`TabSourcePull.vue` 回写卡新增「独立飞书应用 / 独立应用 appSecret」输入框（disabled 联动 enabled，占位文案说明兜底链）。SG 复用同构回写段一并支持。
+- **凭证解析优先级（不变）**：`writeback.appId/appSecret` → `bitableCommon` → `feishuAuth`。
+
+### 14.7 验证（14.6 追加）
+
+回写+选项 42 单测过 + sync_config 相关 9 过 + ruff 无新增问题（该文件 15 个 E501 均为存量）+ build:prod 过。部署 = 服务端重启 + dist，无 SQL。
 
 ### 14.5 验证
 
