@@ -8,6 +8,16 @@ updated: 2026-12-12
 
 # 操作日志
 
+## [2026-12-12] FIX | AI 分析成功结果写回撞 1020（长事务横跨 Agent 执行 + MariaDB RR 行版本冲突）
+
+- 现象：阿里云 12-11 两单 AI 分析（2081309859175424 13:57 / 2081365856201728 17:42）Agent 执行成功后写回报 `(1020, "Record has changed since last read in table 'ticket'")`，任务置 failed，`ticket.ai_analysis` 为 NULL，本次模型消耗浪费。
+- 根因：`_process_task` 在标记 RUNNING 的 commit 之后，`transform_result(ticket)`/`get_timeline_sync`（SessionLocal expire_on_commit=True，commit 后访问过期 ORM 对象）重开读事务且读集含 ticket 行；该事务横跨 `_send_agent_request_via_gateway` 全程（本单约 20 分钟）无 commit。执行期间 snow_pull 外部同步链路提交对同一 ticket 行的 UPDATE（两单窗口内均有 TICKET_UPDATED 外部同步事件：13:40:01 / 17:30:01），MariaDB REPEATABLE-READ 下 UPDATE 检测到"行最新版本比本事务快照新"直接抛 1020（MySQL 同场景静默按最新版本更新，故只在阿里云 MariaDB 11.8.9 爆发）。服务器一次性探针表实验复现同款 1020，机制实锤；wsrep 已确认关闭，排除 Galera 认证冲突。
+- 改法（ticket_ai_analysis_service.py 四处 + 两辅助）：①根因修复——payload 构建完成后、派发 Agent 前显式 `db.commit()` 切断读事务（Agent 执行期间会话无活跃事务）；Agent 返回成功路径在 schema 校验后重读 ticket（`get_ticket_by_id_sync`，被删则置 AI_TICKET_NOT_FOUND 失败）再写回，读集窗口压到写回瞬间；②失败路径三处（HTTP 失败/结构化失败/结果解析失败/Schema 校验失败）raise 前先 commit 关闭取消检查开启的读事务，避免置败 UPDATE 叠在旧读集上；③断连 pending_recovery 分支进入前 commit；④兜底——`_persist_success_result` 调用处精确捕获 OperationalError，新增 `_is_row_conflict_error`（errno 1020/1213 + 文本兜底匹配）判定后 rollback、重读 ticket、幂等重跑一次写回（内部对 ticket 行写点仅 update_ticket_sync 一处，消息/RCA/快照/事件写子表，重试语义安全）；二次失败上抛走通用失败终态。
+- 坑：SessionLocal 同步工厂未显式传 expire_on_commit（异步工厂传了 False），同步会话 commit 后 ORM 对象过期是长事务的隐蔽起点——凡"commit 后继续用 ORM 对象触发属性访问"都会静默重开事务。
+- 验证：AI 恢复/锁相关回归 26 passed；全量测试套通过（详见提交信息）；ruff 清零。
+- 部署欠账：服务端重启（阿里云 + prod）；重试 2081365856201728 可命中 Agent 缓存免重复消耗。
+- 注意：本修复消除撞行主因，但理论上写回瞬间仍可能撞行（兜底重试覆盖）；`_process_recovered_success` 恢复链路本身是短事务（读缓存后直接写回），不需要同款处理。
+
 ## [2026-12-12] IMPL×2 | 回写人员嵌套回退 + 模块未命中留空开关（用户拍板实施）
 
 - 承接同日 ANALYSIS 条目：两项修复方向获用户拍板，本条为实施记录。

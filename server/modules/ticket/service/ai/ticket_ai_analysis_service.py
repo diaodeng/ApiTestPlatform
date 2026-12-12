@@ -20,7 +20,7 @@ import httpx
 from dotenv import dotenv_values
 from sqlalchemy import func, select, update
 from sqlalchemy import inspect as sqlalchemy_inspect
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
@@ -407,6 +407,25 @@ class TicketAiAnalysisService:
             logger.info(f"AI分析任务[{task_id}] {stage}: {message} | {context}")
         else:
             logger.info(f"AI分析任务[{task_id}] {stage}: {message}")
+
+    @staticmethod
+    def _is_row_conflict_error(exc: OperationalError) -> bool:
+        """
+        判断数据库异常是否为可重试的行冲突/死锁类错误。
+        覆盖两类场景（12-11 两单 AI 分析 1020 复盘）：
+        - 1020: MariaDB REPEATABLE-READ 下 UPDATE 撞"Record has changed since last
+          read"（行最新版本比本事务快照新，丢失更新防护拒绝写入）；
+        - 1213: InnoDB 死锁回滚。
+        :param exc: SQLAlchemy 包装的数据库异常
+        :return: 是则 True（调用方 rollback 后幂等重试一次）
+        """
+        orig = getattr(exc, "orig", None)
+        code = getattr(orig, "args", (None,))[0] if orig is not None else None
+        if code in (1020, 1213):
+            return True
+        # 兜底按错误文本匹配（不同驱动包装层不一定保留 errno）
+        text = str(exc)
+        return "Record has changed since last read" in text or "Deadlock found" in text
 
     @staticmethod
     def _truncate_snapshot_owner(value: Any) -> str:
@@ -6018,6 +6037,13 @@ class TicketAiAnalysisService:
         timeline_payload = cls._json_safe_value(
             CamelCaseUtil.transform_result(TicketDao.get_timeline_sync(db, ticket.ticket_id))
         )
+        # 派发 Agent 前切断事务（1020 根因修复）：上面 transform_result/get_timeline_sync
+        # 在本会话开启了新事务（读集含 ticket 行）。若不提交，事务将横跨整个 Agent 执行期
+        # （可达 1 小时），期间 snow_pull 等同步链路提交对同一 ticket 行的 UPDATE 后，
+        # MariaDB REPEATABLE-READ 下写回 UPDATE 会撞"Record has changed since last read"
+        # （错误码 1020），成功结果写回整体回滚、任务误置失败。
+        # 此处显式提交，让读事务只覆盖 payload 构建这几秒；Agent 执行期间会话无活跃事务。
+        db.commit()
         raw_stdout = ""
         raw_stderr = ""
         result_text = ""
@@ -6105,8 +6131,12 @@ class TicketAiAnalysisService:
                 response_error_message=getattr(response_object, "error_message", None),
                 response_result_preview=response_result_preview,
             )
-            # 回传后重读任务状态：任务在等待 Agent 执行期间被用户取消时，
-            # 丢弃结果不做写回（不覆盖取消态），仅把已发生的真实 token 消耗补进审计。
+            # 回传后重读任务状态与工单（1020 根因修复配套）：派发前事务已切断，
+            # ticket 对象是派发前的旧快照；结果写回会更新 ticket 行并插入消息/RCA/
+            # 快照/事件，必须基于最新行执行。这里在新事务里重读，读集只覆盖写回
+            # 短暂窗口，与同步链路撞行的概率趋近于零。
+            # 任务在等待 Agent 执行期间被用户取消时，丢弃结果不做写回（不覆盖取消态），
+            # 仅把已发生的真实 token 消耗补进审计。
             refreshed_task = TicketAiDao.get_task_by_id(db, task_id)
             if refreshed_task and refreshed_task.status == TicketAiAnalysisStatus.CANCELED.value:
                 canceled_token_usage = cls._extract_token_usage_payload(response_dump, response_object)
@@ -6133,6 +6163,10 @@ class TicketAiAnalysisService:
             # Agent 连接中途断开：区别于真实执行失败，任务进入 pending_recovery
             # 等待 Agent 重连后补交结果自动写回，恢复扫描任务负责超期置败兜底。
             if getattr(agent_response, "status_code", None) == AgentResponseEnum.AGENT_CONNECTION_LOST.value:
+                # 断连分支用派发前的旧 task 对象进入恢复流程（_enter_pending_recovery 只写
+                # 任务表，不触碰 ticket 行）；先 commit 关闭当前读事务再进入，避免恢复
+                # 写入又叠在旧读集上（与 1020 同类问题）。
+                db.commit()
                 cls._enter_pending_recovery(
                     db,
                     task,
@@ -6152,6 +6186,9 @@ class TicketAiAnalysisService:
                 )
                 response_payload = response_dump
                 cls._log_task_step(task_id, "FAIL", "Agent HTTP 请求失败", error=failure_message)
+                # 失败终态写前先提交，关闭上面的取消检查开启的读事务（读集含 ticket 行），
+                # 避免置败 UPDATE 叠在旧读集上撞 1020。
+                db.commit()
                 raise ValueError(failure_message)
 
             # Agent 业务失败与网关传输成功是两个独立状态。失败时不再尝试从
@@ -6182,6 +6219,9 @@ class TicketAiAnalysisService:
                     worker_exit_code=getattr(response_object, "worker_exit_code", None),
                     diagnostics=getattr(response_object, "diagnostics", None),
                 )
+                # 失败终态写前先提交，关闭取消检查开启的读事务（读集含 ticket 行），
+                # 避免置败 UPDATE 叠在旧读集上撞 1020。
+                db.commit()
                 raise ValueError(failure_message)
 
             response_payload = cls._extract_agent_response_result(response_object)
@@ -6219,6 +6259,9 @@ class TicketAiAnalysisService:
                     failure_message,
                     error_code=error_code,
                 )
+                # 失败终态写前先提交，关闭取消检查开启的读事务（读集含 ticket 行），
+                # 避免置败 UPDATE 叠在旧读集上撞 1020。
+                db.commit()
                 raise ValueError(failure_message)
             token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump, response_object)
             # 候选仓刷新摘要：Agent 回传每仓分支/提交/刷新状态（fresh/stale），落
@@ -6306,7 +6349,26 @@ class TicketAiAnalysisService:
                     error_code=error_code,
                     violations=schema_violations,
                 )
+                # 失败终态写前先提交，关闭取消检查开启的读事务（读集含 ticket 行），
+                # 避免置败 UPDATE 叠在旧读集上撞 1020。
+                db.commit()
                 raise ValueError(failure_message)
+
+            # 结果写回前基于最新数据重读工单（1020 根因修复核心）：派发前事务已切断，
+            # 内存里的 ticket 是派发前快照；写回链路（update_ticket_sync + 消息/RCA/
+            # 快照/事件）会 UPDATE ticket 行，若沿旧快照的读集写回，Agent 执行期间
+            # snow_pull 等同步链路对该行的提交会让 MariaDB RR 下 UPDATE 撞 1020
+            # "Record has changed since last read"。重读后本事务读集只覆盖写回
+            # 短暂窗口，与同步链路撞行的概率趋近于零；兜底重试见 _persist_success_result
+            # 调用处的 except 段。
+            fresh_ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id)
+            if fresh_ticket is None:
+                error_code = "AI_TICKET_NOT_FOUND"
+                failure_message = "工单在分析执行期间被删除，结果无法写回"
+                cls._log_task_step(task_id, "FAIL", failure_message, error_code=error_code)
+                db.commit()
+                raise ValueError(failure_message)
+            ticket = fresh_ticket
 
             # 先用成功指纹占位，再执行消息、RCA、快照和事件写回，确保并发重复任务只有
             # 一个事务可以进入成功写回流程。唯一约束冲突时，当前任务直接取消。
@@ -6332,14 +6394,39 @@ class TicketAiAnalysisService:
             # 或 Codex --json 的 JSONL 事件流，完整内容以工作区 result.json /
             # 分析结果结构化字段为准，Token 用量经 token_usage 字段单独入库。
             # 写回创建者归属任务提交人（执行线程无登录态，用提交人占位）。
-            cls._persist_success_result(
-                db,
-                task,
-                ticket,
-                normalized,
-                result_text or raw_stdout,
-                cls._submission_user_placeholder(task),
-            )
+            # 1020/1213 兜底重试（12-11 两单 1020 复盘）：重读 ticket 已把读集窗口压到
+            # 最短，但理论上写回瞬间仍可能与同步链路撞行（MariaDB 1020）或撞死锁
+            # （1213）。这里精确捕获这两类 OperationalError，rollback 后重跑一次
+            # （_persist_success_result 按主键幂等 upsert/插入，重跑前 ticket 对象
+            # 会再次重读），失败直接上抛走通用失败终态。
+            try:
+                cls._persist_success_result(
+                    db,
+                    task,
+                    ticket,
+                    normalized,
+                    result_text or raw_stdout,
+                    cls._submission_user_placeholder(task),
+                )
+            except OperationalError as persist_exc:
+                if not cls._is_row_conflict_error(persist_exc):
+                    raise
+                logger.warning(
+                    f"AI分析任务[{task_id}] 结果写回撞行冲突（1020/1213），回滚后重试一次: {persist_exc}"
+                )
+                db.rollback()
+                retried_ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id)
+                if retried_ticket is None:
+                    raise
+                ticket = retried_ticket
+                cls._persist_success_result(
+                    db,
+                    task,
+                    ticket,
+                    normalized,
+                    result_text or raw_stdout,
+                    cls._submission_user_placeholder(task),
+                )
             finished_at = datetime.now()
             # 缓存命中时状态描述明确提示"复用 Agent 缓存结果"，让用户知道本次没有重新跑模型。
             cache_status_desc = "复用 Agent 缓存结果" if cache_hit else "分析成功"
