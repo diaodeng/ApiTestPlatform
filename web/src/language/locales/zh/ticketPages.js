@@ -903,7 +903,7 @@ export default {
         maxTextChars: '单条文本最大长度',
         maxTextCharsTip: '超出部分将被截断后再送入嵌入模型',
         requestParams: '请求参数（JSON）',
-        requestParamsPlaceholder: '如 {"temperature": 0}',
+        requestParamsPlaceholder: '如 {\'{\'}"temperature": 0{\'}\'}',
         tip: '仅 OpenAI 兼容接口需要配置请求参数',
       },
       localHash: {

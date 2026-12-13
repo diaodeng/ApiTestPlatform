@@ -489,8 +489,8 @@ export default {
     // 评论区
     comments: {
       composerTitle: '发表评论',
-      composerCaption: '支持图片、文件与 @ 提及',
-      editorPlaceholder: '输入评论内容，支持 @ 提及、图片与文件',
+      composerCaption: '支持图片、文件与 {\'@\'} 提及',
+      editorPlaceholder: '输入评论内容，支持 {\'@\'} 提及、图片与文件',
       submitComment: '发表评论',
       ticketAttachments: '工单附件',
       commentRecords: '评论记录',

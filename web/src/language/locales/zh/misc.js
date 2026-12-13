@@ -286,7 +286,7 @@ export default {
       copyTaskTitle: '把本任务的 SQL 与目标行数填入「发起导出」页签，改完即可创建新任务',
       applySql: '回填 SQL',
       pollHint: '{n} 个任务进行中，本窗口打开期间每 5 秒自动刷新进度，完成后可直接下载',
-      feishuHint: '「飞书」标记为话题 @机器人 统计发起的任务（供核对执行记录），此处只读；下载与取消请在飞书话题内操作或联系发起人。',
+      feishuHint: '「飞书」标记为话题 {\'@\'}机器人 统计发起的任务（供核对执行记录），此处只读；下载与取消请在飞书话题内操作或联系发起人。',
       emptyTasks: '暂无导出任务',
       detailTitle: '导出任务详情',
       detailTask: '任务',
@@ -1149,7 +1149,7 @@ export default {
       listItem: '列表项',
       orderedList: '有序列表',
       table: '表格',
-      tableTemplate: '\n| 列1 | 列2 |\n| --- | --- |\n| 值1 | 值2 |\n',
+      tableTemplate: '\n{\'|\'} 列1 {\'|\'} 列2 {\'|\'}\n{\'|\'} --- {\'|\'} --- {\'|\'}\n{\'|\'} 值1 {\'|\'} 值2 {\'|\'}\n',
       link: '链接',
       linkPlaceholder: '链接文字',
     },
@@ -1157,7 +1157,7 @@ export default {
   utilsMsg: {
     // utils/unidataSqlVariables.js
     sqlVariables: {
-      emptyPlaceholder: '存在空的变量占位符（${}），请补变量名或删除该占位符',
+      emptyPlaceholder: '存在空的变量占位符（${\'{\'}{\'}\'}），请补变量名或删除该占位符',
     },
     // utils/unidataSqlGuard.js
     sqlGuard: {

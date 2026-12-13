@@ -281,7 +281,7 @@ export default {
       copyTaskTitle: 'Fill this task\'s SQL and target rows into the "Create Export" tab, then create a new task',
       applySql: 'Fill SQL',
       pollHint: '{n} tasks running; progress auto refreshes every 5s while this window stays open, download when done',
-      feishuHint: 'Tasks tagged "Feishu" were started via topic @bot mentions (for record checking); read-only here; download or cancel in the Feishu topic or contact the initiator.',
+      feishuHint: 'Tasks tagged "Feishu" were started via topic {\'@\'}bot mentions (for record checking); read-only here; download or cancel in the Feishu topic or contact the initiator.',
       emptyTasks: 'No export tasks',
       detailTitle: 'Export Task Detail',
       detailTask: 'Task',
@@ -1116,14 +1116,14 @@ export default {
       listItem: 'List item',
       orderedList: 'Numbered list',
       table: 'Table',
-      tableTemplate: '\n| Column 1 | Column 2 |\n| --- | --- |\n| Value 1 | Value 2 |\n',
+      tableTemplate: '\n{\'|\'} Column 1 {\'|\'} Column 2 {\'|\'}\n{\'|\'} --- {\'|\'} --- {\'|\'}\n{\'|\'} Value 1 {\'|\'} Value 2 {\'|\'}\n',
       link: 'Link',
       linkPlaceholder: 'Link text',
     },
   },
   utilsMsg: {
     sqlVariables: {
-      emptyPlaceholder: 'Empty variable placeholder (${}) found; fill in a variable name or remove the placeholder',
+      emptyPlaceholder: 'Empty variable placeholder (${\'{\'}{\'}\'}) found; fill in a variable name or remove the placeholder',
     },
     sqlGuard: {
       emptySql: 'SQL cannot be empty',

@@ -487,8 +487,8 @@ export default {
     // Comments
     comments: {
       composerTitle: 'Post Comment',
-      composerCaption: 'Supports images, files and @mentions',
-      editorPlaceholder: 'Enter comment, supports @mentions, images and files',
+      composerCaption: 'Supports images, files and {\'@\'}mentions',
+      editorPlaceholder: 'Enter comment, supports {\'@\'}mentions, images and files',
       submitComment: 'Post Comment',
       ticketAttachments: 'Ticket Attachments',
       commentRecords: 'Comments',

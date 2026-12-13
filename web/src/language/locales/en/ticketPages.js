@@ -905,7 +905,7 @@ export default {
         maxTextChars: 'Max Text Length',
         maxTextCharsTip: 'Text beyond the limit is truncated before being sent to the embedding model',
         requestParams: 'Request Parameters (JSON)',
-        requestParamsPlaceholder: 'e.g. {"temperature": 0}',
+        requestParamsPlaceholder: 'e.g. {\'{\'}"temperature": 0{\'}\'}',
         tip: 'Request parameters only apply to the OpenAI-compatible API',
       },
       localHash: {

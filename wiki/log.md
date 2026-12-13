@@ -8,6 +8,15 @@ updated: 2026-12-13
 
 # 操作日志
 
+## [2026-12-13] FIX | 语言包 118 条值含 intlify 特殊字符致运行时 SyntaxError（评论 tab 空白）
+
+- 现象：进入工单详情页评论 tab 空白，控制台 `SyntaxError: 10`（vue-i18n 运行时消息编译器 tokenizer 错误码）。
+- 根因：主体改造时仅 ticketSyncInbound 子任务做了特殊字符转义自检，其余 15 包未检测——118 条值含裸 `@`（提及/@Bot/@PreAuthorize）、字面量 `{...}`（JSON 示例/占位符）、markdown 表格 `|`（被解析为复数分隔符 code=11），运行时现场编译抛错；`ticketMain.comments.composerCaption/editorPlaceholder`（"支持 @ 提及"）正是评论 tab 首屏渲染值，编译失败中断整个组件树。
+- 修复：写 `server/scripts/check_i18n_compile.mjs`（@intlify/message-compiler baseCompile 全量 18208 条编译检测）+ `fix_i18n_escape_20261213.mjs`（按失败清单逐字符转义：`{`→`{'{'}`、`@`→`{'@'}`、`|`→`{'|'}`）；唯一例外 `sysAdmin.credentialDialog.variableNameInvalid` 的 `{location}`/`{expression}` 是真插值占位符须保留（消费方 CredentialDialog.vue:1673 带参调用）；顺带补 en 侧 4 条漏翻译残留中文值。
+- 教训：①编译期检测必须全量覆盖，单包子任务自检挡不住其余包漏网；②含转义引号（`\'`）的长值行自动匹配易漏网（本次 4 条），修复后必须复检闭环；③code=11（Plural must have messages）是管道符特征、code=10 是 tokenizer 非法 token、code=2/7/8 是占位符解析，按错误码可快速定位字符类型。
+- 验证：编译复检 18208 条 0 失败 + 死键 0 + `npm run build:prod` 通过。
+- 部署欠账：Web 重建 dist（与双语主体同一动作）。
+
 ## [2026-12-13] IMPL | Web 全站中英双语 i18n 改造（vue-i18n 全站接入）
 
 - 背景：英语伙伴需要使用平台，Web 界面此前全站硬编码中文（266 vue + 151 js 约 3.3 万处）。方案先只读分析后拍板：纯展示层改造，不动接口/权限/数据；中文为默认语言（老用户零感知）。
