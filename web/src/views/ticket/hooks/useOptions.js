@@ -9,6 +9,7 @@ import { ref } from 'vue';
 import { listAiProviderOptions } from '@/api/system/aiprovider';
 import { listAiPromptTemplateOptions } from '@/api/system/aiprompt';
 import { allPushConfig as listAllPushConfig } from '@/api/hrm/push';
+import i18n from '@/language/i18n';
 import {
   getTicketLogPullVendorStoreOptions,
   listTicketLogPullProjectVendorMapOptions,
@@ -18,6 +19,9 @@ import {
 } from '@/api/ticket/ticket';
 import { listTicketVersionOptions } from '@/api/ticket/version';
 // 分类选项从 API 动态加载（loadStatClassificationOptions），不使用静态枚举
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key) => i18n.global.t(key);
 
 export function useOptions() {
   // === 选项数据 refs ===
@@ -188,7 +192,7 @@ export function useOptions() {
     return listTicketVersionOptions(projectId, true).then((response) => {
       detailVersionOptions.value = (response.data || []).map((item) => {
         const status = String(item.lifecycleStatus || '').trim();
-        const statusLabel = status === 'discovered' ? '待确认' : status === 'deprecated' ? '已废弃' : '';
+        const statusLabel = status === 'discovered' ? gt('ticketPages.options.version.discovered') : status === 'deprecated' ? gt('ticketPages.options.version.deprecated') : '';
         return {
           value: item.versionId,
           label: [item.versionName || item.versionKey, statusLabel ? `(${statusLabel})` : ''].filter(Boolean).join(' '),
@@ -308,7 +312,7 @@ export function useOptions() {
     return listTicketVersionOptions(projectId, true).then((response) => {
       formVersionOptions.value = (response.data || []).map((item) => {
         const status = String(item.lifecycleStatus || '').trim();
-        const statusLabel = status === 'discovered' ? '待确认' : status === 'deprecated' ? '已废弃' : '';
+        const statusLabel = status === 'discovered' ? gt('ticketPages.options.version.discovered') : status === 'deprecated' ? gt('ticketPages.options.version.deprecated') : '';
         return {
           value: item.versionId,
           label: [item.versionName || item.versionKey, statusLabel ? `(${statusLabel})` : ''].filter(Boolean).join(' '),
@@ -331,8 +335,8 @@ export function useOptions() {
   }
 
   function formatProblemFlag(value) {
-    if (value === true) return '真实问题';
-    if (value === false) return '非问题';
+    if (value === true) return gt('ticketPages.options.problemFlag.true');
+    if (value === false) return gt('ticketPages.options.problemFlag.false');
     return '-';
   }
 

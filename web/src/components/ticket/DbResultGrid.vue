@@ -2,17 +2,17 @@
   <div class="db-result-grid">
     <div class="db-result-toolbar">
       <span class="db-result-meta">{{ metaText }}</span>
-      <el-tag v-if="truncated" size="small" type="warning">结果已截断</el-tag>
+      <el-tag v-if="truncated" size="small" type="warning">{{ $t('ticketMain.dbViewer.resultTruncated') }}</el-tag>
       <div class="db-result-actions">
-        <el-tooltip content="复制全部行（TSV，可直接粘贴到 Excel）" placement="top">
-          <el-button link size="small" icon="CopyDocument" :disabled="!rows.length" @click="copyAll">复制</el-button>
+        <el-tooltip :content="$t('ticketMain.dbViewer.copyAllTooltip')" placement="top">
+          <el-button link size="small" icon="CopyDocument" :disabled="!rows.length" @click="copyAll">{{ $t('ticketMain.common.copy') }}</el-button>
         </el-tooltip>
         <el-dropdown trigger="click" :disabled="!rows.length" @command="handleExport">
-          <el-button link size="small" icon="Download" :disabled="!rows.length">导出</el-button>
+          <el-button link size="small" icon="Download" :disabled="!rows.length">{{ $t('ticketMain.common.export') }}</el-button>
           <template #dropdown>
             <el-dropdown-menu>
-              <el-dropdown-item command="xlsx">导出 Excel（xlsx）</el-dropdown-item>
-              <el-dropdown-item command="csv">导出 CSV</el-dropdown-item>
+              <el-dropdown-item command="xlsx">{{ $t('ticketMain.dbViewer.exportXlsx') }}</el-dropdown-item>
+              <el-dropdown-item command="csv">{{ $t('ticketMain.dbViewer.exportCsv') }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
@@ -25,7 +25,7 @@
       size="small"
       height="100%"
       class="db-result-table"
-      empty-text="暂无数据，双击左侧表名或执行 SQL"
+      :empty-text="$t('ticketMain.dbViewer.emptyTable')"
       @sort-change="handleSortChange"
       @cell-dblclick="handleCellDblClick"
     >
@@ -62,14 +62,14 @@
     >
       <div class="db-cell-toolbar">
         <el-radio-group v-if="cellIsJson" v-model="cellViewMode" size="small">
-          <el-radio-button value="pretty">格式化 JSON</el-radio-button>
-          <el-radio-button value="raw">原始文本</el-radio-button>
+          <el-radio-button value="pretty">{{ $t('ticketMain.dbViewer.prettyJson') }}</el-radio-button>
+          <el-radio-button value="raw">{{ $t('ticketMain.dbViewer.rawText') }}</el-radio-button>
         </el-radio-group>
         <span class="db-cell-meta">{{ cellMetaText }}</span>
         <div class="db-cell-actions">
-          <el-button size="small" icon="CopyDocument" @click="copyCell">复制</el-button>
+          <el-button size="small" icon="CopyDocument" @click="copyCell">{{ $t('ticketMain.common.copy') }}</el-button>
           <el-button size="small" :icon="cellWrap ? 'Rows' : 'Sort'" @click="cellWrap = !cellWrap">
-            {{ cellWrap ? '不换行' : '自动换行' }}
+            {{ cellWrap ? $t('ticketMain.dbViewer.noWrap') : $t('ticketMain.dbViewer.autoWrap') }}
           </el-button>
         </div>
       </div>
@@ -88,7 +88,10 @@
 
 <script setup name="DbResultGrid">
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import { fetchTicketDbCell } from '@/api/ticket/ticketDb'
+
+const { t } = useI18n()
 
 /**
  * 工单 DB 查看器通用结果表格。
@@ -131,7 +134,7 @@ const cellWrap = ref(true)
 // 后端截断标记：normalize_cell 超长时追加的后缀
 const TRUNCATED_MARK = '…（已截断，原长度'
 
-const cellDialogTitle = computed(() => (cellColumn.value ? `单元格内容 · ${cellColumn.value}` : '单元格内容'))
+const cellDialogTitle = computed(() => (cellColumn.value ? `${t('ticketMain.dbViewer.cellContent')} · ${cellColumn.value}` : t('ticketMain.dbViewer.cellContent')))
 
 const cellDialogRaw = computed(() => String(cellRawText.value ?? ''))
 
@@ -156,10 +159,10 @@ const cellDisplayText = computed(() => {
 })
 
 const cellMetaText = computed(() => {
-  if (cellLoading.value) return '正在读取完整内容…'
-  const parts = [`${cellLength.value} 字符`]
-  if (cellTruncated.value) parts.push('已截断展示')
-  if (cellIsJson.value) parts.push('JSON 可格式化')
+  if (cellLoading.value) return t('ticketMain.dbViewer.loadingFullCell')
+  const parts = [t('ticketMain.dbViewer.charCount', { n: cellLength.value })]
+  if (cellTruncated.value) parts.push(t('ticketMain.dbViewer.truncatedDisplay'))
+  if (cellIsJson.value) parts.push(t('ticketMain.dbViewer.jsonFormattable'))
   return parts.join(' · ')
 })
 
@@ -224,11 +227,11 @@ async function loadFullCell(row, columnName) {
   const rowIdKey = String(context.rowIdKey || '')
   const rowId = rowIdKey ? row?.[rowIdKey] : null
   if (!context.table) {
-    cellDialogError.value = 'SQL 查询结果不支持按行补全，如需完整值请在 SQL 中单独查询该字段'
+    cellDialogError.value = t('ticketMain.dbViewer.msgSqlNoCellFetch')
     return
   }
   if (!rowIdKey || rowId === null || rowId === undefined) {
-    cellDialogError.value = '当前表/视图不支持按行定位（无 rowid），完整内容请在 SQL 查询中单独查看'
+    cellDialogError.value = t('ticketMain.dbViewer.msgNoRowId')
     return
   }
   cellLoading.value = true
@@ -249,7 +252,7 @@ async function loadFullCell(row, columnName) {
       cellTruncated.value = Boolean(data.truncated)
     }
   } catch (error) {
-    cellDialogError.value = error?.message || '读取完整内容失败，当前展示的是列表中的截断值'
+    cellDialogError.value = error?.message || t('ticketMain.dbViewer.msgLoadFullCellFailed')
   } finally {
     cellLoading.value = false
   }
@@ -262,8 +265,8 @@ async function loadFullCell(row, columnName) {
 function copyCell() {
   navigator.clipboard
     .writeText(cellDisplayText.value)
-    .then(() => ElMessage.success('已复制单元格内容'))
-    .catch(() => ElMessage.error('复制失败，请手动选择复制'))
+    .then(() => ElMessage.success(t('ticketMain.dbViewer.msgCellCopied')))
+    .catch(() => ElMessage.error(t('ticketMain.dbViewer.msgCopyFailed')))
 }
 
 /**
@@ -277,8 +280,8 @@ function copyAll() {
   })
   navigator.clipboard
     .writeText(lines.join('\n'))
-    .then(() => ElMessage.success(`已复制 ${props.rows.length} 行`))
-    .catch(() => ElMessage.error('复制失败，请手动选择复制'))
+    .then(() => ElMessage.success(t('ticketMain.dbViewer.msgRowsCopied', { n: props.rows.length })))
+    .catch(() => ElMessage.error(t('ticketMain.dbViewer.msgCopyFailed')))
 }
 
 /**

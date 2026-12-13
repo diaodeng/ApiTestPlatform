@@ -1,44 +1,44 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="任务名称" prop="taskName">
+      <el-form-item :label="$t('qtr.job.taskName')" prop="taskName">
         <el-input
           v-model="queryParams.taskName"
-          placeholder="请输入任务名称"
+          :placeholder="$t('qtr.job.taskNamePlaceholder')"
           clearable
           style="width: 220px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="调度类型" prop="scheduleType">
-        <el-select v-model="queryParams.scheduleType" clearable placeholder="请选择" style="width: 160px">
+      <el-form-item :label="$t('qtr.job.scheduleType')" prop="scheduleType">
+        <el-select v-model="queryParams.scheduleType" clearable :placeholder="$t('qtr.job.selectPlaceholder')" style="width: 160px">
           <el-option v-for="item in scheduleTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="执行方式" prop="executionMode">
-        <el-select v-model="queryParams.executionMode" clearable placeholder="请选择" style="width: 160px">
+      <el-form-item :label="$t('qtr.job.executionMode')" prop="executionMode">
+        <el-select v-model="queryParams.executionMode" clearable :placeholder="$t('qtr.job.selectPlaceholder')" style="width: 160px">
           <el-option v-for="item in executionModeOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="启用状态" prop="enabled">
-        <el-select v-model="queryParams.enabled" clearable placeholder="请选择" style="width: 160px">
-          <el-option label="启用" :value="true" />
-          <el-option label="停用" :value="false" />
+      <el-form-item :label="$t('qtr.job.enabledStatus')" prop="enabled">
+        <el-select v-model="queryParams.enabled" clearable :placeholder="$t('qtr.job.selectPlaceholder')" style="width: 160px">
+          <el-option :label="$t('qtr.job.enabled')" :value="true" />
+          <el-option :label="$t('qtr.job.disabled')" :value="false" />
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('qtr.job.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('qtr.job.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
-        <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['qtr:job:add']">新增</el-button>
+        <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['qtr:job:add']">{{ $t('qtr.job.add') }}</el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="success" plain icon="Edit" :disabled="single" @click="handleUpdate" v-hasPermi="['qtr:job:edit']">
-          修改
+          {{ $t('qtr.job.edit') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
@@ -50,18 +50,18 @@
           @click="handleDelete"
           v-hasPermi="['qtr:job:remove']"
         >
-          删除
+          {{ $t('qtr.job.delete') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="warning" plain icon="Download" @click="handleExport" v-hasPermi="['qtr:job:export']">导出</el-button>
+        <el-button type="warning" plain icon="Download" @click="handleExport" v-hasPermi="['qtr:job:export']">{{ $t('qtr.job.export') }}</el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="info" plain icon="Operation" @click="handleJobLog" v-hasPermi="['qtr:job:query']">日志</el-button>
+        <el-button type="info" plain icon="Operation" @click="handleJobLog" v-hasPermi="['qtr:job:query']">{{ $t('qtr.job.viewLog') }}</el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="primary" plain icon="VideoPlay" @click="handleOpenRunningJobs" v-hasPermi="['qtr:job:query']">
-          执行中
+          {{ $t('qtr.job.running') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
@@ -69,50 +69,50 @@
 
     <el-table v-loading="loading" :data="jobList" @selection-change="handleSelectionChange">
       <el-table-column type="selection" width="55" align="center" />
-      <el-table-column label="任务ID" width="110" align="center" prop="taskId" />
-      <el-table-column label="任务名称" align="center" prop="taskName" :show-overflow-tooltip="true" />
-      <el-table-column label="执行方式" align="center" width="100">
+      <el-table-column :label="$t('qtr.job.colTaskId')" width="110" align="center" prop="taskId" />
+      <el-table-column :label="$t('qtr.job.colTaskName')" align="center" prop="taskName" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('qtr.job.executionMode')" align="center" width="100">
         <template #default="scope">
           {{ executionModeLabel(scope.row.executionMode) }}
         </template>
       </el-table-column>
-      <el-table-column label="调度类型" align="center" width="110">
+      <el-table-column :label="$t('qtr.job.scheduleType')" align="center" width="110">
         <template #default="scope">
           {{ scheduleTypeLabel(scope.row.scheduleType) }}
         </template>
       </el-table-column>
-      <el-table-column label="调度表达式" align="center" min-width="220" :show-overflow-tooltip="true">
+      <el-table-column :label="$t('qtr.job.colScheduleExpression')" align="center" min-width="220" :show-overflow-tooltip="true">
         <template #default="scope">
           {{ scheduleDisplay(scope.row) }}
         </template>
       </el-table-column>
-      <el-table-column label="最近状态" align="center" width="100">
+      <el-table-column :label="$t('qtr.job.colLastStatus')" align="center" width="100">
         <template #default="scope">
           <el-tag :type="statusTagType(scope.row.lastStatus)">
-            {{ scope.row.lastStatus || "未执行" }}
+            {{ scope.row.lastStatus || $t("qtr.job.notRunYet") }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="启用" align="center" width="90">
+      <el-table-column :label="$t('qtr.job.colEnabled')" align="center" width="90">
         <template #default="scope">
           <el-switch v-model="scope.row.enabled" @change="handleStatusChange(scope.row)" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" width="270" class-name="small-padding fixed-width">
+      <el-table-column :label="$t('qtr.job.colAction')" align="center" width="270" class-name="small-padding fixed-width">
         <template #default="scope">
-          <el-tooltip content="修改" placement="top">
+          <el-tooltip :content="$t('qtr.job.tooltipEdit')" placement="top">
             <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['qtr:job:edit']" />
           </el-tooltip>
-          <el-tooltip content="删除" placement="top">
+          <el-tooltip :content="$t('qtr.job.tooltipDelete')" placement="top">
             <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['qtr:job:remove']" />
           </el-tooltip>
-          <el-tooltip content="执行一次" placement="top">
+          <el-tooltip :content="$t('qtr.job.tooltipRunOnce')" placement="top">
             <el-button link type="primary" icon="CaretRight" @click="handleRun(scope.row)" v-hasPermi="['qtr:job:run']" />
           </el-tooltip>
-          <el-tooltip content="任务详细" placement="top">
+          <el-tooltip :content="$t('qtr.job.tooltipDetail')" placement="top">
             <el-button link type="primary" icon="View" @click="handleView(scope.row)" v-hasPermi="['qtr:job:query']" />
           </el-tooltip>
-          <el-tooltip content="查看日志" placement="top">
+          <el-tooltip :content="$t('qtr.job.tooltipViewLog')" placement="top">
             <el-button link type="primary" icon="Operation" @click="handleJobLog(scope.row)" v-hasPermi="['qtr:job:query']" />
           </el-tooltip>
         </template>
@@ -131,14 +131,14 @@
       <el-form ref="jobRef" :model="form" :rules="rules" label-width="120px">
         <el-row>
           <el-col :span="24">
-            <el-form-item label="任务名称" prop="taskName">
-              <el-input v-model="form.taskName" placeholder="请输入任务名称" />
+            <el-form-item :label="$t('qtr.job.taskName')" prop="taskName">
+              <el-input v-model="form.taskName" :placeholder="$t('qtr.job.taskNamePlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="测试数据" prop="testData">
+            <el-form-item :label="$t('qtr.job.testData')" prop="testData">
               <template #label>
-                测试数据
+                {{ $t('qtr.job.testData') }}
                 <JobDocHelp :task-key="QTR_TASK_KEY" owner="qtr" @fill-example="handleFillExample" />
               </template>
               <RunDataConfig v-model:run-ids="runIds" v-model:run-type="runType"></RunDataConfig>
@@ -148,14 +148,14 @@
             <RunConfig label-width="120px" v-model:config-data="runConfigDataRef" @update="updateRunConfigData"></RunConfig>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="执行方式" prop="executionMode">
-              <el-select v-model="form.executionMode" placeholder="请选择">
+            <el-form-item :label="$t('qtr.job.executionMode')" prop="executionMode">
+              <el-select v-model="form.executionMode" :placeholder="$t('qtr.job.selectPlaceholder')">
                 <el-option v-for="item in executionModeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
             <el-alert
               v-if="form.executionMode === 'process' && processWorkerAvailable === false"
-              title="未检测到进程模式 Worker（qtr_process 队列），该任务将无法被执行，请先启动 Worker 或切换为线程模式"
+              :title="$t('qtr.job.processWorkerMissing')"
               type="warning"
               :closable="false"
               show-icon
@@ -163,60 +163,60 @@
             />
           </el-col>
           <el-col :span="12">
-            <el-form-item label="调度类型" prop="scheduleType">
-              <el-select v-model="form.scheduleType" placeholder="请选择">
+            <el-form-item :label="$t('qtr.job.scheduleType')" prop="scheduleType">
+              <el-select v-model="form.scheduleType" :placeholder="$t('qtr.job.selectPlaceholder')">
                 <el-option v-for="item in scheduleTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="24" v-if="form.scheduleType === 'crontab'">
-            <el-form-item label="Cron表达式" prop="cronExpression">
-              <el-input v-model="form.cronExpression" placeholder="请输入 Celery 兼容 5 位 Cron（分 时 日 月 周）">
+            <el-form-item :label="$t('qtr.job.cronExpression')" prop="cronExpression">
+              <el-input v-model="form.cronExpression" :placeholder="$t('qtr.job.cronPlaceholder')">
                 <template #append>
-                  <el-button type="primary" @click="handleShowCron">生成表达式</el-button>
+                  <el-button type="primary" @click="handleShowCron">{{ $t('qtr.job.generateExpression') }}</el-button>
                 </template>
               </el-input>
             </el-form-item>
           </el-col>
           <el-col :span="12" v-if="form.scheduleType === 'interval'">
-            <el-form-item label="间隔步长" prop="intervalEvery">
+            <el-form-item :label="$t('qtr.job.intervalEvery')" prop="intervalEvery">
               <el-input-number v-model="form.intervalEvery" :min="1" controls-position="right" />
             </el-form-item>
           </el-col>
           <el-col :span="12" v-if="form.scheduleType === 'interval'">
-            <el-form-item label="间隔单位" prop="intervalPeriod">
-              <el-select v-model="form.intervalPeriod" placeholder="请选择">
+            <el-form-item :label="$t('qtr.job.intervalPeriod')" prop="intervalPeriod">
+              <el-select v-model="form.intervalPeriod" :placeholder="$t('qtr.job.selectPlaceholder')">
                 <el-option v-for="item in intervalPeriodOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="24" v-if="form.scheduleType === 'once'">
-            <el-form-item label="触发时间" prop="oneOffEta">
+            <el-form-item :label="$t('qtr.job.triggerTime')" prop="oneOffEta">
               <el-date-picker
                 v-model="form.oneOffEta"
                 type="datetime"
                 value-format="YYYY-MM-DD HH:mm:ss"
-                placeholder="请选择单次执行时间"
+                :placeholder="$t('qtr.job.triggerTimePlaceholder')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="允许并发" prop="allowConcurrent">
+            <el-form-item :label="$t('qtr.job.allowConcurrent')" prop="allowConcurrent">
               <el-switch v-model="form.allowConcurrent" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="锁超时(秒)" prop="lockTtlSeconds">
+            <el-form-item :label="$t('qtr.job.lockTtl')" prop="lockTtlSeconds">
               <el-input-number v-model="form.lockTtlSeconds" :min="30" controls-position="right" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="启用状态" prop="enabled">
+            <el-form-item :label="$t('qtr.job.enabledStatus')" prop="enabled">
               <el-switch v-model="form.enabled" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="备注" prop="remark">
+            <el-form-item :label="$t('qtr.job.remark')" prop="remark">
               <el-input v-model="form.remark" type="textarea" :rows="2" />
             </el-form-item>
           </el-col>
@@ -224,72 +224,72 @@
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitForm">确 定</el-button>
-          <el-button @click="cancel">取 消</el-button>
+          <el-button type="primary" @click="submitForm">{{ $t('qtr.job.confirm') }}</el-button>
+          <el-button @click="cancel">{{ $t('qtr.job.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="Cron表达式生成器" v-model="openCron" append-to-body destroy-on-close>
+    <el-dialog :title="$t('qtr.job.cronDialogTitle')" v-model="openCron" append-to-body destroy-on-close>
       <crontab ref="crontabRef" @hide="openCron = false" @fill="crontabFill" :expression="expression" />
     </el-dialog>
 
-    <el-dialog title="执行中任务" v-model="runningOpen" width="980px" append-to-body>
+    <el-dialog :title="$t('qtr.job.runningDialogTitle')" v-model="runningOpen" width="980px" append-to-body>
       <el-button type="primary" plain icon="Refresh" @click="getRunningJobs" :loading="runningLoading" style="margin-bottom: 12px">
-        刷新
+        {{ $t('qtr.job.refresh') }}
       </el-button>
       <el-table :data="runningTasks" v-loading="runningLoading" max-height="460">
-        <el-table-column label="Celery任务ID" prop="celeryTaskId" min-width="260" :show-overflow-tooltip="true" />
-        <el-table-column label="任务ID" prop="taskId" width="90" />
-        <el-table-column label="任务名称" prop="taskName" min-width="160" :show-overflow-tooltip="true" />
-        <el-table-column label="执行方式" width="100">
+        <el-table-column :label="$t('qtr.job.colCeleryTaskId')" prop="celeryTaskId" min-width="260" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('qtr.job.colTaskId')" prop="taskId" width="90" />
+        <el-table-column :label="$t('qtr.job.colTaskName')" prop="taskName" min-width="160" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('qtr.job.executionMode')" width="100">
           <template #default="scope">
             {{ executionModeLabel(scope.row.executionMode) }}
           </template>
         </el-table-column>
-        <el-table-column label="队列" prop="queueName" min-width="120" :show-overflow-tooltip="true" />
-        <el-table-column label="状态" prop="runtimeStateLabel" width="100" />
-        <el-table-column label="Worker" prop="worker" min-width="170" :show-overflow-tooltip="true" />
-        <el-table-column label="开始时间" prop="startedAt" min-width="150" />
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column :label="$t('qtr.job.colQueue')" prop="queueName" min-width="120" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('qtr.job.colStatus')" prop="runtimeStateLabel" width="100" />
+        <el-table-column :label="$t('qtr.job.colWorker')" prop="worker" min-width="170" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('qtr.job.colStartTime')" prop="startedAt" min-width="150" />
+        <el-table-column :label="$t('qtr.job.colAction')" width="170" fixed="right">
           <template #default="scope">
             <el-button link type="warning" @click="handleCancelRunningJob(scope.row)" v-hasPermi="['qtr:job:run']">
-              取消
+              {{ $t('qtr.job.cancelAction') }}
             </el-button>
             <el-button link type="danger" @click="handleTerminateRunningJob(scope.row)" v-hasPermi="['qtr:job:run']">
-              终止
+              {{ $t('qtr.job.terminateAction') }}
             </el-button>
           </template>
         </el-table-column>
       </el-table>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="runningOpen = false">关 闭</el-button>
+          <el-button @click="runningOpen = false">{{ $t('qtr.job.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="任务详细" v-model="openView" width="760px" append-to-body>
+    <el-dialog :title="$t('qtr.job.detailDialogTitle')" v-model="openView" width="760px" append-to-body>
       <el-descriptions :column="2" border>
-        <el-descriptions-item label="任务ID">{{ form.taskId }}</el-descriptions-item>
-        <el-descriptions-item label="任务名称">
+        <el-descriptions-item :label="$t('qtr.job.colTaskId')">{{ form.taskId }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.colTaskName')">
           {{ form.taskName }}
           <JobDocHelp :task-key="form.taskKey || QTR_TASK_KEY" owner="qtr" />
         </el-descriptions-item>
-        <el-descriptions-item label="执行方式">{{ executionModeLabel(form.executionMode) }}</el-descriptions-item>
-        <el-descriptions-item label="队列">{{ form.queueName }}</el-descriptions-item>
-        <el-descriptions-item label="调度类型">{{ scheduleTypeLabel(form.scheduleType) }}</el-descriptions-item>
-        <el-descriptions-item label="调度表达式">{{ scheduleDisplay(form) }}</el-descriptions-item>
-        <el-descriptions-item label="最近状态">{{ form.lastStatus || "未执行" }}</el-descriptions-item>
-        <el-descriptions-item label="最近执行">{{ parseTime(form.lastRunAt) }}</el-descriptions-item>
-        <el-descriptions-item label="累计执行次数">{{ form.runCount }}</el-descriptions-item>
-        <el-descriptions-item label="是否启用">{{ form.enabled ? "启用" : "停用" }}</el-descriptions-item>
-        <el-descriptions-item label="允许并发">{{ form.allowConcurrent ? "是" : "否" }}</el-descriptions-item>
-        <el-descriptions-item label="锁超时(秒)">{{ form.lockTtlSeconds }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.executionMode')">{{ executionModeLabel(form.executionMode) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.colQueue')">{{ form.queueName }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.scheduleType')">{{ scheduleTypeLabel(form.scheduleType) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.colScheduleExpression')">{{ scheduleDisplay(form) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.colLastStatus')">{{ form.lastStatus || $t("qtr.job.notRunYet") }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.detailLastRun')">{{ parseTime(form.lastRunAt) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.detailRunCount')">{{ form.runCount }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.detailEnabled')">{{ form.enabled ? $t("qtr.job.enabled") : $t("qtr.job.disabled") }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.detailConcurrent')">{{ form.allowConcurrent ? $t("qtr.job.yes") : $t("qtr.job.no") }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('qtr.job.lockTtl')">{{ form.lockTtlSeconds }}</el-descriptions-item>
       </el-descriptions>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="openView = false">关 闭</el-button>
+          <el-button @click="openView = false">{{ $t('qtr.job.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -297,6 +297,7 @@
 </template>
 
 <script setup name="QtrJob">
+import { useI18n } from "vue-i18n";
 import RunConfig from "@/components/hrm/common/run/run-config.vue";
 import RunDataConfig from "@/components/hrm/common/run/run-data-config.vue";
 import JobDocHelp from "@/components/hrm/common/job-doc-help.vue";
@@ -318,6 +319,7 @@ import Crontab from "@/components/Crontab/index.vue";
 
 const router = useRouter();
 const { proxy } = getCurrentInstance();
+const { t } = useI18n();
 
 const QTR_TASK_KEY = "module_task.scheduler_qtr.job_run_test";
 const QTR_QUEUE = "qtr";
@@ -338,21 +340,21 @@ const runningOpen = ref(false);
 const runningLoading = ref(false);
 const runningTasks = ref([]);
 
-const scheduleTypeOptions = [
-  { label: "Cron", value: "crontab" },
-  { label: "间隔", value: "interval" },
-  { label: "单次", value: "once" },
-];
-const executionModeOptions = [
-  { label: "线程", value: "thread" },
-  { label: "进程", value: "process" },
-];
-const intervalPeriodOptions = [
-  { label: "秒", value: "seconds" },
-  { label: "分", value: "minutes" },
-  { label: "小时", value: "hours" },
-  { label: "天", value: "days" },
-];
+const scheduleTypeOptions = computed(() => [
+  { label: t("qtr.job.scheduleCron"), value: "crontab" },
+  { label: t("qtr.job.scheduleInterval"), value: "interval" },
+  { label: t("qtr.job.scheduleOnce"), value: "once" },
+]);
+const executionModeOptions = computed(() => [
+  { label: t("qtr.job.modeThread"), value: "thread" },
+  { label: t("qtr.job.modeProcess"), value: "process" },
+]);
+const intervalPeriodOptions = computed(() => [
+  { label: t("qtr.job.periodSeconds"), value: "seconds" },
+  { label: t("qtr.job.periodMinutes"), value: "minutes" },
+  { label: t("qtr.job.periodHours"), value: "hours" },
+  { label: t("qtr.job.periodDays"), value: "days" },
+]);
 
 function deepCopyInitRunConfig() {
   return JSON.parse(JSON.stringify(initRunConfig));
@@ -409,7 +411,7 @@ const runIds = computed({
 
 const validateTestData = (rule, value, callback) => {
   if (!runType.value || !runIds.value || runIds.value.length <= 0) {
-    callback(new Error("请选择测试数据"));
+    callback(new Error(t("qtr.job.ruleTestData")));
     return;
   }
   callback();
@@ -417,19 +419,19 @@ const validateTestData = (rule, value, callback) => {
 
 const validateSchedule = (rule, value, callback) => {
   if (form.value.scheduleType === "crontab" && !form.value.cronExpression) {
-    callback(new Error("Cron 表达式不能为空"));
+    callback(new Error(t("qtr.job.ruleCronEmpty")));
     return;
   }
   if (form.value.scheduleType === "interval" && !form.value.intervalEvery) {
-    callback(new Error("间隔步长不能为空"));
+    callback(new Error(t("qtr.job.ruleIntervalEveryEmpty")));
     return;
   }
   if (form.value.scheduleType === "interval" && !form.value.intervalPeriod) {
-    callback(new Error("间隔单位不能为空"));
+    callback(new Error(t("qtr.job.ruleIntervalPeriodEmpty")));
     return;
   }
   if (form.value.scheduleType === "once" && !form.value.oneOffEta) {
-    callback(new Error("触发时间不能为空"));
+    callback(new Error(t("qtr.job.ruleTriggerTimeEmpty")));
     return;
   }
   callback();
@@ -446,10 +448,10 @@ const data = reactive({
     enabled: undefined,
   },
   rules: {
-    taskName: [{ required: true, message: "任务名称不能为空", trigger: "blur" }],
-    testData: [{ required: true, message: "测试数据不能为空", trigger: "change", validator: validateTestData }],
-    executionMode: [{ required: true, message: "执行方式不能为空", trigger: "change" }],
-    scheduleType: [{ required: true, message: "调度类型不能为空", trigger: "change" }],
+    taskName: [{ required: true, message: t("qtr.job.ruleTaskName"), trigger: "blur" }],
+    testData: [{ required: true, message: t("qtr.job.ruleTestDataEmpty"), trigger: "change", validator: validateTestData }],
+    executionMode: [{ required: true, message: t("qtr.job.ruleExecutionMode"), trigger: "change" }],
+    scheduleType: [{ required: true, message: t("qtr.job.ruleScheduleType"), trigger: "change" }],
     cronExpression: [{ validator: validateSchedule, trigger: "blur" }],
     intervalEvery: [{ validator: validateSchedule, trigger: "change" }],
     intervalPeriod: [{ validator: validateSchedule, trigger: "change" }],
@@ -594,12 +596,13 @@ function handleSelectionChange(selection) {
 }
 
 function handleStatusChange(row) {
-  const text = row.enabled ? "启用" : "停用";
+  const enableConfirmKey = row.enabled ? "qtr.job.enableConfirm" : "qtr.job.disableConfirm";
+  const enableSuccessKey = row.enabled ? "qtr.job.enableSuccess" : "qtr.job.disableSuccess";
   proxy.$modal
-    .confirm(`确认要${text}任务"${row.taskName}"吗?`)
+    .confirm(t(enableConfirmKey, { name: row.taskName }))
     .then(() => changeJobStatus(row.taskId, row.enabled))
     .then(() => {
-      proxy.$modal.msgSuccess(`${text}成功`);
+      proxy.$modal.msgSuccess(t(enableSuccessKey));
     })
     .catch(() => {
       row.enabled = !row.enabled;
@@ -608,10 +611,10 @@ function handleStatusChange(row) {
 
 function handleRun(row) {
   proxy.$modal
-    .confirm(`确认要立即执行一次"${row.taskName}"任务吗?`)
+    .confirm(t("qtr.job.runConfirm", { name: row.taskName }))
     .then(() => runJob(row.taskId))
     .then(() => {
-      proxy.$modal.msgSuccess("任务已提交执行");
+      proxy.$modal.msgSuccess(t("qtr.job.runSubmitted"));
     })
     .catch(() => {});
 }
@@ -660,10 +663,10 @@ function getRunningJobs() {
 function handleCancelRunningJob(row) {
   if (!row?.celeryTaskId) return;
   proxy.$modal
-    .confirm(`确认要取消任务 "${row.taskName || row.taskId || row.celeryTaskId}" 吗?`)
+    .confirm(t("qtr.job.cancelConfirm", { name: row.taskName || row.taskId || row.celeryTaskId }))
     .then(() => cancelRunningJob(row.celeryTaskId))
     .then(() => {
-      proxy.$modal.msgSuccess("已发送取消指令");
+      proxy.$modal.msgSuccess(t("qtr.job.cancelSent"));
       getRunningJobs();
     })
     .catch(() => {});
@@ -672,10 +675,10 @@ function handleCancelRunningJob(row) {
 function handleTerminateRunningJob(row) {
   if (!row?.celeryTaskId) return;
   proxy.$modal
-    .confirm(`确认要终止任务 "${row.taskName || row.taskId || row.celeryTaskId}" 吗?`)
+    .confirm(t("qtr.job.terminateConfirm", { name: row.taskName || row.taskId || row.celeryTaskId }))
     .then(() => terminateRunningJob(row.celeryTaskId))
     .then(() => {
-      proxy.$modal.msgSuccess("已发送终止指令");
+      proxy.$modal.msgSuccess(t("qtr.job.terminateSent"));
       getRunningJobs();
     })
     .catch(() => {});
@@ -684,7 +687,7 @@ function handleTerminateRunningJob(row) {
 function handleAdd() {
   reset();
   open.value = true;
-  title.value = "添加任务";
+  title.value = t("qtr.job.addTitle");
 }
 
 function handleUpdate(row) {
@@ -693,7 +696,7 @@ function handleUpdate(row) {
   getJob(taskId).then((response) => {
     form.value = normalizeFormData(response.data);
     open.value = true;
-    title.value = "修改任务";
+    title.value = t("qtr.job.updateTitle");
   });
 }
 
@@ -716,13 +719,13 @@ function submitForm() {
 
       if (payload.taskId !== undefined) {
         updateJob(payload).then(() => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t("qtr.job.updateSuccess"));
           open.value = false;
           getList();
         });
       } else {
         addJob(payload).then(() => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t("qtr.job.addSuccess"));
           open.value = false;
           getList();
         });
@@ -733,9 +736,9 @@ function submitForm() {
     if (form.value.executionMode === "process" && processWorkerAvailable.value === false) {
       proxy.$modal
         .confirm(
-          "未检测到进程模式 Celery Worker（qtr_process 队列），该任务将无法被执行。<br/>是否仍要保存？",
-          "进程 Worker 缺失",
-          { confirmButtonText: "仍要保存", cancelButtonText: "取消", type: "warning", dangerouslyUseHTMLString: true }
+          t("qtr.job.workerMissingConfirm"),
+          t("qtr.job.workerMissingTitle"),
+          { confirmButtonText: t("qtr.job.workerMissingConfirmOk"), cancelButtonText: t("qtr.job.cancel"), type: "warning", dangerouslyUseHTMLString: true }
         )
         .then(() => {
           doSave();
@@ -751,11 +754,11 @@ function submitForm() {
 function handleDelete(row) {
   const taskIds = row?.taskId || ids.value.join(",");
   proxy.$modal
-    .confirm(`是否确认删除任务编号为"${taskIds}"的数据项?`)
+    .confirm(t("qtr.job.deleteConfirm", { ids: taskIds }))
     .then(() => delJob(taskIds))
     .then(() => {
       getList();
-      proxy.$modal.msgSuccess("删除成功");
+      proxy.$modal.msgSuccess(t("qtr.job.deleteSuccess"));
     })
     .catch(() => {});
 }

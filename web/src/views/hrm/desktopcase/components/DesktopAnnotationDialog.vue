@@ -1,16 +1,16 @@
 <template>
-  <el-dialog v-model="visible" :title="title" width="1180px" destroy-on-close append-to-body>
+  <el-dialog v-model="visible" :title="title || $t('hrmViews.desktopAnnotation.title')" width="1180px" destroy-on-close append-to-body>
     <div class="annotation-layout">
       <div class="annotation-main">
         <div class="annotation-toolbar">
           <span>{{ helpText }}</span>
           <div class="annotation-toolbar-actions">
-            <el-button v-if="isSingleMode" size="small" plain @click="resetToFullImage">整图选中</el-button>
-            <el-button size="small" plain @click="clearRects">清空</el-button>
+            <el-button v-if="isSingleMode" size="small" plain @click="resetToFullImage">{{ $t('hrmViews.desktopAnnotation.selectFullImage') }}</el-button>
+            <el-button size="small" plain @click="clearRects">{{ $t('hrmViews.desktopAnnotation.clear') }}</el-button>
           </div>
         </div>
         <div class="annotation-stage-wrap">
-          <div v-if="!sourceSrc" class="annotation-empty">当前没有可用于标注的图片</div>
+          <div v-if="!sourceSrc" class="annotation-empty">{{ $t('hrmViews.desktopAnnotation.noImage') }}</div>
           <div v-else class="annotation-stage">
             <img ref="imageRef" :src="sourceSrc" class="annotation-image" @load="handleImageLoad" />
             <svg
@@ -45,13 +45,13 @@
       <div class="annotation-sidebar">
         <el-alert :title="modeLabel" type="info" :closable="false" show-icon class="mb12" />
         <div class="annotation-meta mb12">
-          <div>原图尺寸：{{ display.naturalWidth || '-' }} x {{ display.naturalHeight || '-' }}</div>
-          <div>基准偏移：{{ baseOffset.x }}, {{ baseOffset.y }}</div>
-          <div>当前区域数：{{ rects.length }}</div>
+          <div>{{ $t('hrmViews.desktopAnnotation.originalSize') }}{{ display.naturalWidth || '-' }} x {{ display.naturalHeight || '-' }}</div>
+          <div>{{ $t('hrmViews.desktopAnnotation.baseOffset') }}{{ baseOffset.x }}, {{ baseOffset.y }}</div>
+          <div>{{ $t('hrmViews.desktopAnnotation.regionCount') }}{{ rects.length }}</div>
         </div>
 
         <template v-if="isSingleMode">
-          <el-empty v-if="activeIndex < 0" description="在图片上拖拽框选区域" :image-size="80" />
+          <el-empty v-if="activeIndex < 0" :description="$t('hrmViews.desktopAnnotation.dragToSelect')" :image-size="80" />
           <el-form v-else label-width="72px" size="small">
             <el-form-item label="X">
               <el-input-number v-model="rects[activeIndex].x" :min="0" :max="display.naturalWidth" controls-position="right" style="width: 100%" />
@@ -59,10 +59,10 @@
             <el-form-item label="Y">
               <el-input-number v-model="rects[activeIndex].y" :min="0" :max="display.naturalHeight" controls-position="right" style="width: 100%" />
             </el-form-item>
-            <el-form-item label="宽度">
+            <el-form-item :label="$t('hrmViews.desktopAnnotation.width')">
               <el-input-number v-model="rects[activeIndex].width" :min="1" :max="display.naturalWidth" controls-position="right" style="width: 100%" />
             </el-form-item>
-            <el-form-item label="高度">
+            <el-form-item :label="$t('hrmViews.desktopAnnotation.height')">
               <el-input-number v-model="rects[activeIndex].height" :min="1" :max="display.naturalHeight" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-form>
@@ -70,8 +70,8 @@
 
         <template v-else>
           <div class="mask-list-toolbar">
-            <span>忽略区域</span>
-            <el-button size="small" plain @click="appendDefaultMask">加一条</el-button>
+            <span>{{ $t('hrmViews.desktopAnnotation.maskRegions') }}</span>
+            <el-button size="small" plain @click="appendDefaultMask">{{ $t('hrmViews.desktopAnnotation.addOne') }}</el-button>
           </div>
           <el-table
             :data="rects"
@@ -84,23 +84,23 @@
             <el-table-column label="#" width="54">
               <template #default="scope">{{ scope.$index + 1 }}</template>
             </el-table-column>
-            <el-table-column label="名称" min-width="120">
+            <el-table-column :label="$t('hrmViews.desktopAnnotation.name')" min-width="120">
               <template #default="scope">
                 <el-input v-model="scope.row.name" size="small" />
               </template>
             </el-table-column>
-            <el-table-column label="类型" width="90">
+            <el-table-column :label="$t('hrmViews.desktopAnnotation.type')" width="90">
               <template #default="scope">
-                <el-switch v-model="scope.row.exclude" active-text="忽略" inactive-text="保留" inline-prompt />
+                <el-switch v-model="scope.row.exclude" :active-text="$t('hrmViews.desktopAnnotation.ignore')" :inactive-text="$t('hrmViews.desktopAnnotation.keep')" inline-prompt />
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="80" fixed="right">
+            <el-table-column :label="$t('hrmViews.common.operate')" width="80" fixed="right">
               <template #default="scope">
-                <el-button link type="danger" @click="removeRect(scope.$index)">删除</el-button>
+                <el-button link type="danger" @click="removeRect(scope.$index)">{{ $t('hrmViews.common.delete') }}</el-button>
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-if="activeIndex < 0" description="在图片上拖拽新增忽略区域，或在表格中新增后微调" :image-size="80" class="mt12" />
+          <el-empty v-if="activeIndex < 0" :description="$t('hrmViews.desktopAnnotation.dragToAddMask')" :image-size="80" class="mt12" />
           <el-form v-else label-width="72px" size="small" class="mt12">
             <el-form-item label="X">
               <el-input-number v-model="rects[activeIndex].x" :min="0" :max="display.naturalWidth" controls-position="right" style="width: 100%" />
@@ -108,10 +108,10 @@
             <el-form-item label="Y">
               <el-input-number v-model="rects[activeIndex].y" :min="0" :max="display.naturalHeight" controls-position="right" style="width: 100%" />
             </el-form-item>
-            <el-form-item label="宽度">
+            <el-form-item :label="$t('hrmViews.desktopAnnotation.width')">
               <el-input-number v-model="rects[activeIndex].width" :min="1" :max="display.naturalWidth" controls-position="right" style="width: 100%" />
             </el-form-item>
-            <el-form-item label="高度">
+            <el-form-item :label="$t('hrmViews.desktopAnnotation.height')">
               <el-input-number v-model="rects[activeIndex].height" :min="1" :max="display.naturalHeight" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-form>
@@ -119,8 +119,8 @@
       </div>
     </div>
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" @click="submit">应用</el-button>
+      <el-button @click="visible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+      <el-button type="primary" @click="submit">{{ $t('hrmViews.desktopAnnotation.apply') }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -128,10 +128,13 @@
 <script setup>
 import { computed, nextTick, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 const props = defineProps({
   modelValue: { type: Boolean, default: false },
-  title: { type: String, default: '图像标注' },
+  title: { type: String, default: '' },
   mode: { type: String, default: 'mask' },
   sourceAsset: { type: Object, default: null },
   sourceSrc: { type: String, default: '' },
@@ -156,14 +159,14 @@ const visible = computed({
 const isSingleMode = computed(() => props.mode === 'target' || props.mode === 'baseline')
 
 const modeLabel = computed(() => {
-  if (props.mode === 'target') return '目标图裁剪'
-  if (props.mode === 'baseline') return '基准图裁剪'
-  return '忽略区域标注'
+  if (props.mode === 'target') return t('hrmViews.desktopAnnotation.modeTargetCrop')
+  if (props.mode === 'baseline') return t('hrmViews.desktopAnnotation.modeBaselineCrop')
+  return t('hrmViews.desktopAnnotation.modeMask')
 })
 
 const helpText = computed(() => {
-  if (isSingleMode.value) return '在图片上拖拽框选区域，可在右侧微调数值后应用。'
-  return '在图片上拖拽新增忽略区域，右侧可编辑名称、类型和坐标。'
+  if (isSingleMode.value) return t('hrmViews.desktopAnnotation.helpSingle')
+  return t('hrmViews.desktopAnnotation.helpMask')
 })
 
 const baseOffset = computed(() => {
@@ -210,7 +213,7 @@ function resetState() {
   }
   rects.value = (props.initialRegions || []).map((item, index) => ({
     ...toLocalRect(item),
-    name: item?.name || `忽略区域${index + 1}`,
+    name: item?.name || t('hrmViews.desktopAnnotation.defaultMaskName', { index: index + 1 }),
     exclude: item?.exclude !== false
   })).filter(Boolean)
   activeIndex.value = rects.value.length ? 0 : -1
@@ -315,7 +318,7 @@ function handlePointerDown(event) {
     y: point.y,
     width: 0,
     height: 0,
-    name: isSingleMode.value ? '' : `忽略区域${rects.value.length + 1}`,
+    name: isSingleMode.value ? '' : t('hrmViews.desktopAnnotation.defaultMaskName', { index: rects.value.length + 1 }),
     exclude: true
   }
   detachPointerListeners()
@@ -374,7 +377,7 @@ function clearRects() {
 
 function appendDefaultMask() {
   rects.value.push({
-    name: `忽略区域${rects.value.length + 1}`,
+    name: t('hrmViews.desktopAnnotation.defaultMaskName', { index: rects.value.length + 1 }),
     x: Math.round(display.naturalWidth * 0.2),
     y: Math.round(display.naturalHeight * 0.2),
     width: Math.round(display.naturalWidth * 0.2) || 32,
@@ -451,17 +454,17 @@ function cropToAsset(rect) {
 function submit() {
   if (isSingleMode.value) {
     if (!rects.value.length) {
-      ElMessage.error('请先框选一个区域')
+      ElMessage.error(t('hrmViews.desktopAnnotation.selectFirst'))
       return
     }
     const rect = rects.value[activeIndex.value >= 0 ? activeIndex.value : 0]
     if (!rect) {
-      ElMessage.error('请先框选一个区域')
+      ElMessage.error(t('hrmViews.desktopAnnotation.selectFirst'))
       return
     }
     const asset = cropToAsset(rect)
     if (!asset) {
-      ElMessage.error('裁剪图片失败')
+      ElMessage.error(t('hrmViews.desktopAnnotation.cropFailed'))
       return
     }
     emit('confirm', { asset, cropRect: toAbsoluteRect(rect) })

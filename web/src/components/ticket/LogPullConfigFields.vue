@@ -1,10 +1,10 @@
 <template>
   <template v-if="model">
     <el-col v-if="showEnvironment && environmentOptions.length" :span="24">
-      <el-form-item label="环境" :prop="getProp('environment')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldEnvironment')" :prop="getProp('environment')">
         <el-select
           :model-value="model.environment"
-          placeholder="选择环境"
+          :placeholder="$t('ticketMain.logPullFields.placeholderSelectEnvironment')"
           style="width: 100%"
           @update:model-value="handleEnvironmentChange"
         >
@@ -22,11 +22,11 @@
       <el-form-item label="" :prop="getProp('resolvedItemKey')">
         <div v-if="envResolveLoading" class="env-resolve-loading">
           <el-icon class="is-loading"><Loading /></el-icon>
-          <span>正在匹配子环境...</span>
+          <span>{{ $t('ticketMain.logPullFields.resolvingEnv') }}</span>
         </div>
         <template v-else-if="envResolveMatchItems.length === 0">
           <el-alert
-            title="该商家在当前环境下未匹配到任何子环境配置"
+            :title="$t('ticketMain.logPullFields.envNoMatch')"
             type="warning"
             :closable="false"
             show-icon
@@ -34,7 +34,7 @@
         </template>
         <template v-else-if="envResolveMatchItems.length === 1">
           <el-alert
-            :title="`已匹配：${envResolveMatchItems[0].groupLabel} / ${envResolveMatchItems[0].itemLabel}`"
+            :title="$t('ticketMain.logPullFields.envMatched', { group: envResolveMatchItems[0].groupLabel, item: envResolveMatchItems[0].itemLabel })"
             type="success"
             :closable="false"
             show-icon
@@ -42,7 +42,7 @@
         </template>
         <template v-else>
           <div class="env-resolve-multi">
-            <span class="env-resolve-label">多个子环境匹配，请选择：</span>
+            <span class="env-resolve-label">{{ $t('ticketMain.logPullFields.envMultiMatch') }}</span>
             <el-radio-group v-model="selectedEnvItemKey" @change="handleEnvItemSelect">
               <el-radio
                 v-for="item in envResolveMatchItems"
@@ -57,10 +57,10 @@
       </el-form-item>
     </el-col>
     <el-col :span="24">
-      <el-form-item label="商家" :prop="getProp('vendorId')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldVendor')" :prop="getProp('vendorId')">
         <el-select
           v-model="model.vendorId"
-          placeholder="选择商家"
+          :placeholder="$t('ticketMain.logPullFields.placeholderSelectVendor')"
           clearable
           filterable
           allow-create
@@ -78,7 +78,7 @@
       </el-form-item>
     </el-col>
     <el-col :span="24">
-      <el-form-item label="门店" :prop="getProp('storeId')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldStore')" :prop="getProp('storeId')">
         <el-select
           v-model="model.storeId"
           :placeholder="storePlaceholder"
@@ -116,8 +116,8 @@
       </el-form-item>
     </el-col>
     <el-col :span="12">
-      <el-form-item label="数据类型" :prop="getProp('commandDataType')">
-        <el-select v-model="model.commandDataType" placeholder="请选择" style="width: 100%">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldDataType')" :prop="getProp('commandDataType')">
+        <el-select v-model="model.commandDataType" :placeholder="$t('ticketMain.logPullFields.placeholderSelect')" style="width: 100%">
           <el-option
             v-for="item in dataTypeOptions"
             :key="item.value"
@@ -128,10 +128,10 @@
       </el-form-item>
     </el-col>
     <el-col :span="12">
-      <el-form-item label="拉取方式">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldPullMethod')">
         <el-radio-group v-model="model.pullMethod">
-          <el-radio value="time">时间</el-radio>
-          <el-radio value="path">路径</el-radio>
+          <el-radio value="time">{{ $t('ticketMain.logPullFields.pullMethodTime') }}</el-radio>
+          <el-radio value="path">{{ $t('ticketMain.logPullFields.pullMethodPath') }}</el-radio>
         </el-radio-group>
       </el-form-item>
     </el-col>
@@ -141,7 +141,7 @@
           v-model="model.modifyTime"
           type="date"
           value-format="YYYY-MM-DD"
-          placeholder="按日期拉取"
+          :placeholder="$t('ticketMain.logPullFields.placeholderModifyTime')"
           clearable
           style="width: 100%"
         />
@@ -149,14 +149,14 @@
     </el-col>
     <el-col v-if="model.pullMethod === 'path'" :span="24">
       <el-form-item label="path" :prop="getProp('path')">
-        <el-input v-model="model.path" placeholder="可选，按路径拉取" clearable />
+        <el-input v-model="model.path" :placeholder="$t('ticketMain.logPullFields.placeholderPath')" clearable />
       </el-form-item>
     </el-col>
     <el-col v-if="model.pullMethod === 'path' && parameterExampleOptions.length" :span="24">
-      <el-form-item label="参数示例">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldParameterExample')">
         <el-select
           v-model="selectedParameterExample"
-          placeholder="选择示例填入当前参数"
+          :placeholder="$t('ticketMain.logPullFields.placeholderParameterExample')"
           clearable
           filterable
           style="width: 100%"
@@ -172,18 +172,18 @@
       </el-form-item>
     </el-col>
     <el-col :span="12">
-      <el-form-item label="单文件上限" :prop="getProp('fileMaxSize')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldFileMaxSize')" :prop="getProp('fileMaxSize')">
         <el-input-number v-model="model.fileMaxSize" :min="1" controls-position="right" style="width: 100%" />
       </el-form-item>
     </el-col>
     <el-col :span="12">
-      <el-form-item label="压缩包上限" :prop="getProp('zipMaxSize')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldZipMaxSize')" :prop="getProp('zipMaxSize')">
         <el-input-number v-model="model.zipMaxSize" :min="1" controls-position="right" style="width: 100%" />
       </el-form-item>
     </el-col>
     <el-col :span="12">
-      <el-form-item label="保存方式" :prop="getProp('storageMode')">
-        <el-select v-model="model.storageMode" placeholder="请选择" style="width: 100%">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldStorageMode')" :prop="getProp('storageMode')">
+        <el-select v-model="model.storageMode" :placeholder="$t('ticketMain.logPullFields.placeholderSelect')" style="width: 100%">
           <el-option
             v-for="item in storageModeOptions"
             :key="item.value"
@@ -194,25 +194,25 @@
       </el-form-item>
     </el-col>
     <el-col v-if="showAutoAi" :span="12">
-      <el-form-item label="自动AI" :prop="getProp('autoAiEnabled')">
-        <el-switch v-model="model.autoAiEnabled" inline-prompt active-text="是" inactive-text="否" />
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldAutoAi')" :prop="getProp('autoAiEnabled')">
+        <el-switch v-model="model.autoAiEnabled" inline-prompt :active-text="$t('ticketMain.common.yes')" :inactive-text="$t('ticketMain.common.no')" />
       </el-form-item>
     </el-col>
     <el-col v-if="model.autoAiEnabled" :span="12">
-      <el-form-item label="AI Agent" :prop="getProp('aiAgentCode')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldAiAgent')" :prop="getProp('aiAgentCode')">
         <AgentSelect
           v-model="model.aiAgentCode"
           value-type="agentCode"
-          placeholder="请选择Agent"
+          :placeholder="$t('ticketMain.logPullFields.placeholderSelectAgent')"
           clearable
         />
       </el-form-item>
     </el-col>
     <el-col v-if="model.autoAiEnabled" :span="12">
-      <el-form-item label="AI Provider" :prop="getProp('aiProviderCode')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldAiProvider')" :prop="getProp('aiProviderCode')">
         <el-select
           v-model="model.aiProviderCode"
-          placeholder="请选择Provider"
+          :placeholder="$t('ticketMain.logPullFields.placeholderSelectProvider')"
           filterable
           clearable
           style="width: 100%"
@@ -228,46 +228,46 @@
       </el-form-item>
     </el-col>
     <el-col v-if="model.autoAiEnabled" :span="12">
-      <el-form-item label="MCP 自助取证" :prop="getProp('aiMcpEnabled')">
-        <el-switch v-model="model.aiMcpEnabled" inline-prompt active-text="是" inactive-text="否" />
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldMcp')" :prop="getProp('aiMcpEnabled')">
+        <el-switch v-model="model.aiMcpEnabled" inline-prompt :active-text="$t('ticketMain.common.yes')" :inactive-text="$t('ticketMain.common.no')" />
         <div class="form-help-text">
-          自动 AI 分析允许通过 MCP 工具自助拉取日志、检索知识与查询授权数据库
+          {{ $t('ticketMain.logPullFields.mcpHelpText') }}
         </div>
       </el-form-item>
     </el-col>
     <el-col :span="24">
-      <el-form-item label="切割日志" :prop="getProp('cutLogEnabled')">
-        <el-switch v-model="model.cutLogEnabled" inline-prompt active-text="是" inactive-text="否" />
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldCutLog')" :prop="getProp('cutLogEnabled')">
+        <el-switch v-model="model.cutLogEnabled" inline-prompt :active-text="$t('ticketMain.common.yes')" :inactive-text="$t('ticketMain.common.no')" />
       </el-form-item>
     </el-col>
     <el-col v-if="model.cutLogEnabled" :span="24">
-      <el-form-item label="时间方式" :prop="getProp('timeRangeMode')">
+      <el-form-item :label="$t('ticketMain.logPullFields.fieldTimeMode')" :prop="getProp('timeRangeMode')">
         <el-radio-group v-model="model.timeRangeMode">
-          <el-radio value="between">开始 + 结束</el-radio>
-          <el-radio value="point">时间点 + 前后范围</el-radio>
+          <el-radio value="between">{{ $t('ticketMain.logPullFields.timeModeBetween') }}</el-radio>
+          <el-radio value="point">{{ $t('ticketMain.logPullFields.timeModePoint') }}</el-radio>
         </el-radio-group>
       </el-form-item>
     </el-col>
     <template v-if="model.cutLogEnabled && model.timeRangeMode === 'between'">
       <el-col :span="12">
-        <el-form-item label="开始时间" :prop="getProp('logBeginTime')">
+        <el-form-item :label="$t('ticketMain.aiAnalysis.fieldBeginTime')" :prop="getProp('logBeginTime')">
           <el-date-picker
             v-model="model.logBeginTime"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            placeholder="可选，筛选日志开始时间"
+            :placeholder="$t('ticketMain.logPullFields.placeholderBeginTime')"
             clearable
             style="width: 100%"
           />
         </el-form-item>
       </el-col>
       <el-col :span="12">
-        <el-form-item label="结束时间" :prop="getProp('logEndTime')">
+        <el-form-item :label="$t('ticketMain.aiAnalysis.fieldEndTime')" :prop="getProp('logEndTime')">
           <el-date-picker
             v-model="model.logEndTime"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            placeholder="可选，筛选日志结束时间"
+            :placeholder="$t('ticketMain.logPullFields.placeholderEndTime')"
             clearable
             style="width: 100%"
           />
@@ -276,25 +276,25 @@
     </template>
     <template v-else-if="model.cutLogEnabled">
       <el-col :span="12">
-        <el-form-item label="时间点" :prop="getProp('logPointTime')">
+        <el-form-item :label="$t('ticketMain.logPullFields.fieldPointTime')" :prop="getProp('logPointTime')">
           <el-date-picker
             v-model="model.logPointTime"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            placeholder="可选，基准时间点"
+            :placeholder="$t('ticketMain.logPullFields.placeholderPointTime')"
             clearable
             style="width: 100%"
           />
         </el-form-item>
       </el-col>
       <el-col :span="12">
-        <el-form-item label="前后范围" :prop="getProp('rangeBeforeMinutes')">
+        <el-form-item :label="$t('ticketMain.logPullFields.fieldRangeAround')" :prop="getProp('rangeBeforeMinutes')">
           <div class="time-range-inline">
-            <span>前</span>
+            <span>{{ $t('ticketMain.aiAnalysis.beforeSuffix') }}</span>
             <el-input-number v-model="model.rangeBeforeMinutes" :min="0" controls-position="right" />
-            <span>分钟，后</span>
+            <span>{{ $t('ticketMain.logPullFields.minutesThenAfter') }}</span>
             <el-input-number v-model="model.rangeAfterMinutes" :min="0" controls-position="right" />
-            <span>分钟</span>
+            <span>{{ $t('ticketMain.logPullFields.minutesUnit') }}</span>
           </div>
         </el-form-item>
       </el-col>
@@ -303,8 +303,11 @@
 </template>
 
 <script setup>
+import { useI18n } from 'vue-i18n'
 import { getTicketLogPullVendorStoreOptions, resolveLogPullEnvItem } from '@/api/ticket/ticket'
 import AgentSelect from '@/components/common/AgentSelect.vue'
+
+const { t } = useI18n()
 
 const props = defineProps({
   dataTypeOptions: {
@@ -445,12 +448,12 @@ const storeHintMessage = computed(() => {
     )
     if (!storeId) {
       if (!resolvedStoreOptions.value.length) {
-        return `工单门店编码 "${sourceCode}" 暂无法匹配（门店配置未加载），请手动输入正确的 org_no`
+        return t('ticketMain.logPullFields.storeHintSourceNoOptions', { code: sourceCode })
       }
       if (sourceMatches.length === 1) {
-        return `工单门店编码 ${sourceCode} → 已匹配 org_no ${sourceMatches[0].storeId}`
+        return t('ticketMain.logPullFields.storeHintSourceMatched', { code: sourceCode, orgNo: sourceMatches[0].storeId })
       }
-      return `工单门店编码 "${sourceCode}" 未匹配到门店，请手动输入正确的 org_no`
+      return t('ticketMain.logPullFields.storeHintSourceUnmatched', { code: sourceCode })
     }
     const matchedStore = resolvedStoreOptions.value.find(
       item =>
@@ -460,17 +463,17 @@ const storeHintMessage = computed(() => {
     if (matchedStore) {
       const matchedSap = String(matchedStore.sapOrgNo || '').trim()
       if (matchedSap === sourceCode) {
-        return `工单门店编码 ${sourceCode} → 已匹配门店 ${matchedStore.storeName || matchedStore.storeId}（org_no=${matchedStore.storeId}）`
+        return t('ticketMain.logPullFields.storeHintSourceStoreMatched', { code: sourceCode, store: matchedStore.storeName || matchedStore.storeId, orgNo: matchedStore.storeId })
       }
-      return `工单门店编码 ${sourceCode} 与当前所选门店（sap_org_no=${matchedSap || '无'}）不一致，请确认是否选错门店`
+      return t('ticketMain.logPullFields.storeHintSourceStoreMismatch', { code: sourceCode, sap: matchedSap || t('ticketMain.common.none') })
     }
-    return `输入的门店 "${storeId}" 未在配置中找到，请确认 org_no 是否正确`
+    return t('ticketMain.logPullFields.storeHintInputNotFound', { store: storeId })
   }
   // 商家已选但门店列表为空（当前商家下无匹配门店）
   if (!resolvedStoreOptions.value.length) {
     return storeId
-      ? `当前商家下未找到匹配门店，输入的 "${storeId}" 可能无效，请确认 org_no 是否正确`
-      : '当前商家下未找到匹配门店，请手动输入正确的 org_no'
+      ? t('ticketMain.logPullFields.storeHintNoMatchInvalid', { store: storeId })
+      : t('ticketMain.logPullFields.storeHintNoMatchManual')
   }
   // 门店列表不为空，但用户输入的值不在列表中
   if (storeId) {
@@ -480,7 +483,7 @@ const storeHintMessage = computed(() => {
         String(item.storeCode || '').trim() === storeId
     )
     if (!matched) {
-      return `输入的门店 "${storeId}" 未在配置中找到，请确认 org_no 是否正确`
+      return t('ticketMain.logPullFields.storeHintInputNotFound', { store: storeId })
     }
   }
   return null
@@ -488,16 +491,16 @@ const storeHintMessage = computed(() => {
 
 const storeHintType = computed(() => {
   const message = storeHintMessage.value || ''
-  return message.includes('已匹配') && !message.includes('不一致') ? 'info' : 'warning'
+  return message.includes(t('ticketMain.logPullFields.matchedKeyword')) && !message.includes(t('ticketMain.logPullFields.mismatchKeyword')) ? 'info' : 'warning'
 })
 
 /**
  * 门店选择器 placeholder：根据是否有匹配门店动态调整。
  */
 const storePlaceholder = computed(() => {
-  if (!model.value?.vendorId) return '先选择商家'
-  if (!resolvedStoreOptions.value.length) return '当前商家无匹配门店，请手动输入 org_no'
-  return '请选择门店'
+  if (!model.value?.vendorId) return t('ticketMain.logPullFields.placeholderStoreNoVendor')
+  if (!resolvedStoreOptions.value.length) return t('ticketMain.logPullFields.placeholderStoreNoMatch')
+  return t('ticketMain.logPullFields.placeholderSelectStore')
 })
 
 function getProp(name) {

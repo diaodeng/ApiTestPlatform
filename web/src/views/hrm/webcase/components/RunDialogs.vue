@@ -1,7 +1,7 @@
 <template>
         <el-dialog
             v-model="showRunDialog"
-            title="执行 Web 用例"
+            :title="$t('hrmViews.runDialog.title')"
             width="80%"
             destroy-on-close
             append-to-body
@@ -9,7 +9,7 @@
             :close-on-press-escape="false"
         >
             <el-form :model="runForm" label-width="120px">
-                <el-form-item label="目标用例">
+                <el-form-item :label="$t('hrmViews.runDialog.targetCases')">
                     <el-input
                         :model-value="runTargetLabel"
                         type="textarea"
@@ -17,14 +17,14 @@
                         readonly
                     />
                 </el-form-item>
-                <el-form-item label="执行 Agent">
+                <el-form-item :label="$t('hrmViews.recordingAction.runAgent')">
                     <AgentSelect
                         v-model="runForm.agentId"
                         value-type="agentId"
-                        placeholder="请选择 Agent"
+                        :placeholder="$t('hrmViews.recordingAction.agentPlaceholder')"
                     />
                 </el-form-item>
-                <el-form-item label="浏览器">
+                <el-form-item :label="$t('hrmViews.webcase.browser')">
                     <el-select
                         v-model="runForm.browserName"
                         style="width: 100%"
@@ -39,30 +39,30 @@
                 </el-form-item>
                 <el-row>
                     <el-col :span="12">
-                        <el-form-item label="无头模式">
+                        <el-form-item :label="$t('hrmViews.webcase.headless')">
                             <el-switch v-model="runForm.headless" />
                         </el-form-item>
                     </el-col>
                     <el-col :span="12">
                         <el-form-item
                             class="label-nowrap"
-                            label="每条后重启浏览器"
+                            :label="$t('hrmViews.runDialog.restartBrowserEach')"
                         >
                             <el-switch v-model="runForm.closeBrowserOnFinish" />
                         </el-form-item>
                     </el-col>
                 </el-row>
 
-                <el-form-item label="凭证绑定">
-                    <el-select v-model="runForm.credentialBindingId" clearable filterable style="width: 100%" placeholder="可选：选择 Web 浏览器凭证绑定">
+                <el-form-item :label="$t('hrmViews.recordingAction.credentialBinding')">
+                    <el-select v-model="runForm.credentialBindingId" clearable filterable style="width: 100%" :placeholder="$t('hrmViews.recordingAction.credentialPlaceholder')">
                         <el-option v-for="item in webCredentialBindingOptions" :key="item.bindingId" :label="`${item.bindingName} / ${item.credentialName}`" :value="item.bindingId" />
                     </el-select>
-                    <div class="form-tip">仅显示 web_case + playwright_storage 绑定。普通执行只读取凭证快照。</div>
+                    <div class="form-tip">{{ $t('hrmViews.runDialog.credentialTip') }}</div>
                 </el-form-item>
                 <el-row v-if="runForm.credentialBindingId">
                     <el-col :span="12">
                         <el-form-item
-                            label="本地浏览器缓存"
+                            :label="$t('hrmViews.recordingAction.localBrowserCache')"
                             v-hasPermi="['hrm:webCase:persistContext']"
                         >
                             <el-switch
@@ -72,17 +72,17 @@
                     </el-col>
                 </el-row>
                 <el-collapse v-model="runAdvancedPanels" class="mb12">
-                    <el-collapse-item title="高级设置" name="advanced">
+                    <el-collapse-item :title="$t('hrmViews.runDialog.advanced')" name="advanced">
                         <el-row :gutter="12">
                             <el-col :span="12">
-                                <el-form-item label="手动登录闸门">
+                                <el-form-item :label="$t('hrmViews.runDialog.manualLoginGate')">
                                     <el-switch
                                         v-model="runForm.manualLoginEnabled"
                                     />
                                 </el-form-item>
                             </el-col>
                             <el-col :span="12">
-                                <el-form-item label="登录等待(秒)">
+                                <el-form-item :label="$t('hrmViews.recordingDialog.loginWait')">
                                     <el-input-number
                                         v-model="runForm.manualLoginWaitSec"
                                         :min="0"
@@ -98,26 +98,26 @@
                                 </el-form-item>
                             </el-col>
                         </el-row>
-                        <el-form-item label="登录后确认继续">
+                        <el-form-item :label="$t('hrmViews.runDialog.confirmAfterLogin')">
                             <el-switch
                                 v-model="runForm.manualLoginRequireConfirm"
                                 :disabled="!runForm.manualLoginEnabled"
                                 inline-prompt
-                                active-text="开启"
-                                inactive-text="关闭"
+                                :active-text="$t('hrmViews.common.enabled')"
+                                :inactive-text="$t('hrmViews.common.disabled')"
                             />
                         </el-form-item>
-                        <el-form-item label="多匹配直接按Nth">
+                        <el-form-item :label="$t('hrmViews.recordingAction.immediateLocatorIndex')">
                             <el-switch
                                 v-model="runForm.immediateLocatorIndexMode"
                                 inline-prompt
-                                active-text="开启"
-                                inactive-text="学习"
+                                :active-text="$t('hrmViews.recordingAction.switchOn')"
+                                :inactive-text="$t('hrmViews.recordingAction.switchLearn')"
                             />
                         </el-form-item>
                         <el-form-item>
                             <span class="step-detail-tip">
-                                开启“登录后确认继续”后，会先启动浏览器等待你手动登录，确认后才继续；批量执行仅首条触发确认。关闭“每条后重启浏览器”可在批量执行中复用同一浏览器会话。
+                                {{ $t('hrmViews.runDialog.confirmAfterLoginTip') }}
                             </span>
                         </el-form-item>
                     </el-collapse-item>
@@ -126,7 +126,7 @@
                     <el-col :span="12">
                         <el-form-item
                             class="label-nowrap"
-                            label="单步超时覆盖(ms)"
+                            :label="$t('hrmViews.runDialog.stepTimeoutOverride')"
                         >
                             <el-input-number
                                 v-model="runForm.stepTimeoutMs"
@@ -140,7 +140,7 @@
                     <el-col :span="12">
                         <el-form-item
                             class="label-nowrap"
-                            label="步骤思考时间(ms)"
+                            :label="$t('hrmViews.runDialog.stepThinkTime')"
                         >
                             <el-input-number
                                 v-model="runForm.stepThinkTimeMs"
@@ -154,12 +154,12 @@
                 </el-row>
             </el-form>
             <template #footer>
-                <el-button @click="showRunDialog = false">取消</el-button>
+                <el-button @click="showRunDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
                 <el-button
                     type="primary"
                     :loading="loading.run"
                     @click="submitRun"
-                    >执行</el-button
+                    >{{ $t('hrmViews.common.run') }}</el-button
                 >
             </template>
         </el-dialog>
@@ -176,10 +176,10 @@
         >
             <template v-if="runDetail">
                 <el-descriptions :column="4" border class="mb16">
-                    <el-descriptions-item label="执行记录ID">{{
+                    <el-descriptions-item :label="$t('hrmViews.runDialog.runId')">{{
                         runDetail.webCaseRunId
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="所属用例">{{
+                    <el-descriptions-item :label="$t('hrmViews.runDialog.belongCase')">{{
                         runDetail.caseName ||
                         getCaseName(runDetail.webCaseId) ||
                         runDetail.webCaseId
@@ -187,7 +187,7 @@
                     <el-descriptions-item label="Agent">{{
                         runDetail.agentCode || "-"
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="状态">
+                    <el-descriptions-item :label="$t('hrmViews.common.status')">
                         <el-tag
                             :type="getRunStatusMeta(runDetail.status).type"
                             >{{
@@ -195,16 +195,16 @@
                             }}</el-tag
                         >
                     </el-descriptions-item>
-                    <el-descriptions-item label="开始时间">{{
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.startTime')">{{
                         formatTime(runDetail.startedAt)
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="结束时间">{{
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.endTime')">{{
                         formatTime(runDetail.endedAt)
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="耗时">{{
+                    <el-descriptions-item :label="$t('hrmViews.recordingAction.duration')">{{
                         formatDuration(runDetail.durationMs)
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="触发方式">{{
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.triggerType')">{{
                         runDetail.triggerType || "-"
                     }}</el-descriptions-item>
                 </el-descriptions>
@@ -227,14 +227,14 @@
                 />
 
                 <div class="recording-toolbar">
-                    <el-button @click="refreshRunDetail">刷新详情</el-button>
+                    <el-button @click="refreshRunDetail">{{ $t('hrmViews.runDialog.refreshDetail') }}</el-button>
                     <el-button
                         v-if="canStopRun(runDetail)"
                         type="warning"
                         @click="handleStopRun(runDetail)"
                         v-hasPermi="['hrm:webCase:run']"
                     >
-                        停止执行
+                        {{ $t('hrmViews.report.stopRun') }}
                     </el-button>
                     <el-button
                         v-if="canCancelPreparedRun(runDetail)"
@@ -243,19 +243,19 @@
                         @click="handleCancelPreparedRun(runDetail)"
                         v-hasPermi="['hrm:webCase:run']"
                     >
-                        取消准备
+                        {{ $t('hrmViews.runDialog.cancelPrepare') }}
                     </el-button>
                     <el-button
                         type="danger"
                         plain
                         @click="handleDeleteRunRecords(runDetail)"
                         v-hasPermi="['hrm:webCase:remove']"
-                        >删除记录</el-button
+                        >{{ $t('hrmViews.runDialog.deleteRecords') }}</el-button
                     >
                 </div>
 
                 <el-tabs v-model="runDetailTab">
-                    <el-tab-pane label="步骤列表" name="steps">
+                    <el-tab-pane :label="$t('hrmViews.runDialog.stepList')" name="steps">
                         <el-table
                             :data="runStepResults"
                             border
@@ -263,11 +263,11 @@
                             class="mb16"
                         >
                             <el-table-column
-                                label="步骤"
+                                :label="$t('hrmViews.recordingAction.step')"
                                 prop="stepName"
                                 min-width="220"
                             />
-                            <el-table-column label="状态" width="110">
+                            <el-table-column :label="$t('hrmViews.common.status')" width="110">
                                 <template #default="scope">
                                     <el-tag
                                         :type="
@@ -279,19 +279,19 @@
                                     >
                                 </template>
                             </el-table-column>
-                            <el-table-column label="耗时" width="110">
+                            <el-table-column :label="$t('hrmViews.recordingAction.duration')" width="110">
                                 <template #default="scope">{{
                                     formatDuration(scope.row.durationMs)
                                 }}</template>
                             </el-table-column>
                             <el-table-column
-                                label="页面"
+                                :label="$t('hrmViews.recordingAction.page')"
                                 prop="pageUrl"
                                 min-width="220"
                                 show-overflow-tooltip
                             />
                             <el-table-column
-                                label="失败原因"
+                                :label="$t('hrmViews.recordingAction.failureReason')"
                                 min-width="260"
                                 show-overflow-tooltip
                             >
@@ -301,7 +301,7 @@
                             </el-table-column>
                         </el-table>
                     </el-tab-pane>
-                    <el-tab-pane label="步骤JSON" name="stepsJson">
+                    <el-tab-pane :label="$t('hrmViews.runDialog.stepsJson')" name="stepsJson">
                         <AceEditor
                             :content="runStepsJsonText"
                             lang="json"

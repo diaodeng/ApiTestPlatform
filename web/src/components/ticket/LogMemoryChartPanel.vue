@@ -9,13 +9,13 @@
     />
     <template v-else>
       <div class="log-memory-summary">
-        <el-tag type="info">数据点 {{ metrics.total }}</el-tag>
-        <el-tag v-if="metrics.truncated" type="warning">已降采样</el-tag>
-        <el-tag v-if="metrics.skippedLineCount" type="danger">跳过解析失败 {{ metrics.skippedLineCount }} 行</el-tag>
-        <el-tag>时间 {{ formatTime(metrics.startTime) }} ~ {{ formatTime(metrics.endTime) }}</el-tag>
-        <el-tag type="primary">内存 {{ metrics.memMbMin }} ~ {{ metrics.memMbMax }} Mb</el-tag>
-        <el-tag type="warning">CPU {{ metrics.cpuPercentMin }}% ~ {{ metrics.cpuPercentMax }}%</el-tag>
-        <el-tag type="success">线程 {{ metrics.threadsActiveMin }} ~ {{ metrics.threadsActiveMax }}</el-tag>
+        <el-tag type="info">{{ $t('ticketMain.memoryChart.pointsCount', { n: metrics.total }) }}</el-tag>
+        <el-tag v-if="metrics.truncated" type="warning">{{ $t('ticketMain.memoryChart.downsampled') }}</el-tag>
+        <el-tag v-if="metrics.skippedLineCount" type="danger">{{ $t('ticketMain.memoryChart.skippedLines', { n: metrics.skippedLineCount }) }}</el-tag>
+        <el-tag>{{ $t('ticketMain.memoryChart.timeRange', { start: formatTime(metrics.startTime), end: formatTime(metrics.endTime) }) }}</el-tag>
+        <el-tag type="primary">{{ $t('ticketMain.memoryChart.memoryRange', { min: metrics.memMbMin, max: metrics.memMbMax }) }}</el-tag>
+        <el-tag type="warning">{{ $t('ticketMain.memoryChart.cpuRange', { min: metrics.cpuPercentMin, max: metrics.cpuPercentMax }) }}</el-tag>
+        <el-tag type="success">{{ $t('ticketMain.memoryChart.threadsRange', { min: metrics.threadsActiveMin, max: metrics.threadsActiveMax }) }}</el-tag>
       </div>
       <div ref="memoryChartRef" class="log-memory-chart-canvas" />
       <div ref="cpuChartRef" class="log-memory-chart-canvas" />
@@ -40,13 +40,16 @@
  * - 暴露 highlightTime(epochMs)，父组件点击日志行时在曲线上按时间就近画标记线。
  */
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import * as echarts from 'echarts'
+
+const { t } = useI18n()
 
 const props = defineProps({
   /** 内存分析结果数据，包含 points 数据点与汇总信息 */
   metrics: { type: Object, default: null },
   /** 无数据时的提示文案 */
-  emptyText: { type: String, default: '暂无内存监控数据' },
+  emptyText: { type: String, default: '' },
 })
 
 const emit = defineEmits(['point-click'])
@@ -138,7 +141,7 @@ function highlightTime(epochMs) {
     silent: true,
     lineStyle: { color: '#F56C6C', type: 'dashed', width: 1.5 },
     label: {
-      formatter: `行 ${points[index].line || '-'} · ${formatTime(highlightEpochMs)}`,
+      formatter: t('ticketMain.memoryChart.markLineLabel', { line: points[index].line || '-', time: formatTime(highlightEpochMs) }),
       position: 'insideEndTop',
     },
     // time 轴的 markLine 直接用毫秒值定位，不依赖 category 索引
@@ -235,7 +238,7 @@ function renderCharts() {
       memoryChart.setOption({
         ...buildOption([
           {
-            name: '内存 (Mb)',
+            name: t('ticketMain.memoryChart.seriesMemoryMb'),
             type: 'line',
             showSymbol: false,
             sampling: 'lttb',
@@ -244,7 +247,7 @@ function renderCharts() {
             areaStyle: { opacity: 0.12, color: '#2196F3' },
           },
           {
-            name: '内存 (%)',
+            name: t('ticketMain.memoryChart.seriesMemoryPercent'),
             type: 'line',
             showSymbol: false,
             sampling: 'lttb',
@@ -266,7 +269,7 @@ function renderCharts() {
       cpuChart = cpuChart || echarts.init(cpuChartRef.value)
       cpuChart.setOption(buildOption([
         {
-          name: 'CPU (%)',
+          name: t('ticketMain.memoryChart.seriesCpuPercent'),
           type: 'line',
           showSymbol: false,
           sampling: 'lttb',
@@ -282,7 +285,7 @@ function renderCharts() {
       threadsChart = threadsChart || echarts.init(threadsChartRef.value)
       threadsChart.setOption(buildOption([
         {
-          name: '活跃线程',
+          name: t('ticketMain.memoryChart.seriesThreadsActive'),
           type: 'line',
           showSymbol: false,
           sampling: 'lttb',
@@ -290,7 +293,7 @@ function renderCharts() {
           lineStyle: { width: 1.5, color: '#4CAF50' },
         },
         {
-          name: '线程上限',
+          name: t('ticketMain.memoryChart.seriesThreadsMax'),
           type: 'line',
           showSymbol: false,
           sampling: 'lttb',

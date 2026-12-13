@@ -6,7 +6,7 @@
         <div class="head-container">
           <el-input
             v-model="deptName"
-            placeholder="请输入部门名称"
+            :placeholder="$t('sysAdmin.user.deptNamePlaceholder')"
             clearable
             :prefix-icon="Search"
             style="margin-bottom: 20px"
@@ -35,28 +35,28 @@
           v-show="showSearch"
           label-width="68px"
         >
-          <el-form-item label="用户名称" prop="userName">
+          <el-form-item :label="$t('sysAdmin.user.userName')" prop="userName">
             <el-input
               v-model="queryParams.userName"
-              placeholder="请输入用户名称"
+              :placeholder="$t('sysAdmin.user.userNamePlaceholder')"
               clearable
               style="width: 240px"
               @keyup.enter="handleQuery"
             />
           </el-form-item>
-          <el-form-item label="手机号码" prop="phonenumber">
+          <el-form-item :label="$t('sysAdmin.user.phone')" prop="phonenumber">
             <el-input
               v-model="queryParams.phonenumber"
-              placeholder="请输入手机号码"
+              :placeholder="$t('sysAdmin.user.phonePlaceholder')"
               clearable
               style="width: 240px"
               @keyup.enter="handleQuery"
             />
           </el-form-item>
-          <el-form-item label="状态" prop="status">
+          <el-form-item :label="$t('sysAdmin.common.status')" prop="status">
             <el-select
               v-model="queryParams.status"
-              placeholder="用户状态"
+              :placeholder="$t('sysAdmin.user.statusPlaceholder')"
               clearable
               style="width: 240px"
             >
@@ -68,19 +68,19 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item label="创建时间" style="width: 308px">
+          <el-form-item :label="$t('sysAdmin.common.createTime')" style="width: 308px">
             <el-date-picker
               v-model="dateRange"
               value-format="YYYY-MM-DD"
               type="daterange"
               range-separator="-"
-              start-placeholder="开始日期"
-              end-placeholder="结束日期"
+              :start-placeholder="$t('sysAdmin.common.startDate')"
+              :end-placeholder="$t('sysAdmin.common.endDate')"
             ></el-date-picker>
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-            <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+            <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('sysAdmin.common.search') }}</el-button>
+            <el-button icon="Refresh" @click="resetQuery">{{ $t('sysAdmin.common.reset') }}</el-button>
           </el-form-item>
         </el-form>
 
@@ -92,7 +92,7 @@
               icon="Plus"
               @click="handleAdd"
               v-hasPermi="['system:user:add']"
-              >新增</el-button
+              >{{ $t('sysAdmin.common.add') }}</el-button
             >
           </el-col>
           <el-col :span="1.5">
@@ -103,7 +103,7 @@
               :disabled="single"
               @click="handleUpdate"
               v-hasPermi="['system:user:edit']"
-              >修改</el-button
+              >{{ $t('sysAdmin.common.edit') }}</el-button
             >
           </el-col>
           <el-col :span="1.5">
@@ -114,7 +114,7 @@
               :disabled="multiple"
               @click="handleDelete"
               v-hasPermi="['system:user:remove']"
-              >删除</el-button
+              >{{ $t('sysAdmin.common.delete') }}</el-button
             >
           </el-col>
           <el-col :span="1.5">
@@ -124,7 +124,7 @@
               icon="Upload"
               @click="handleImport"
               v-hasPermi="['system:user:import']"
-              >导入</el-button
+              >{{ $t('sysAdmin.user.import') }}</el-button
             >
           </el-col>
           <el-col :span="1.5">
@@ -134,7 +134,7 @@
               icon="Download"
               @click="handleExport"
               v-hasPermi="['system:user:export']"
-              >导出</el-button
+              >{{ $t('sysAdmin.common.export') }}</el-button
             >
           </el-col>
           <right-toolbar
@@ -147,14 +147,14 @@
         <el-table v-loading="loading" :data="userList" @selection-change="handleSelectionChange">
           <el-table-column type="selection" width="50" align="center" />
           <el-table-column
-            label="用户编号"
+            :label="$t('sysAdmin.user.userId')"
             align="center"
             key="userId"
             prop="userId"
             v-if="columns[0].visible"
           />
           <el-table-column
-            label="用户名称"
+            :label="$t('sysAdmin.user.userName')"
             align="center"
             key="userName"
             prop="userName"
@@ -162,7 +162,7 @@
             :show-overflow-tooltip="true"
           />
           <el-table-column
-            label="用户昵称"
+            :label="$t('sysAdmin.user.nickname')"
             align="center"
             key="nickName"
             prop="nickName"
@@ -170,7 +170,7 @@
             :show-overflow-tooltip="true"
           />
           <el-table-column
-            label="部门"
+            :label="$t('sysAdmin.user.deptName')"
             align="center"
             key="deptName"
             prop="dept.deptName"
@@ -178,14 +178,14 @@
             :show-overflow-tooltip="true"
           />
           <el-table-column
-            label="手机号码"
+            :label="$t('sysAdmin.user.phone')"
             align="center"
             key="phonenumber"
             prop="phonenumber"
             v-if="columns[4].visible"
             width="120"
           />
-          <el-table-column label="状态" align="center" key="status" v-if="columns[5].visible">
+          <el-table-column :label="$t('sysAdmin.common.status')" align="center" key="status" v-if="columns[5].visible">
             <template #default="scope">
               <el-switch
                 v-model="scope.row.status"
@@ -196,7 +196,7 @@
             </template>
           </el-table-column>
           <el-table-column
-            label="创建时间"
+            :label="$t('sysAdmin.common.createTime')"
             align="center"
             prop="createTime"
             v-if="columns[6].visible"
@@ -207,13 +207,13 @@
             </template>
           </el-table-column>
           <el-table-column
-            label="操作"
+            :label="$t('sysAdmin.common.operation')"
             align="center"
             width="150"
             class-name="small-padding fixed-width"
           >
             <template #default="scope">
-              <el-tooltip content="修改" placement="top" v-if="scope.row.userId !== 1">
+              <el-tooltip :content="$t('sysAdmin.common.edit')" placement="top" v-if="scope.row.userId !== 1">
                 <el-button
                   link
                   type="primary"
@@ -222,7 +222,7 @@
                   v-hasPermi="['system:user:edit']"
                 ></el-button>
               </el-tooltip>
-              <el-tooltip content="删除" placement="top" v-if="scope.row.userId !== 1">
+              <el-tooltip :content="$t('sysAdmin.common.delete')" placement="top" v-if="scope.row.userId !== 1">
                 <el-button
                   link
                   type="primary"
@@ -231,7 +231,7 @@
                   v-hasPermi="['system:user:remove']"
                 ></el-button>
               </el-tooltip>
-              <el-tooltip content="重置密码" placement="top" v-if="scope.row.userId !== 1">
+              <el-tooltip :content="$t('sysAdmin.user.resetPwd')" placement="top" v-if="scope.row.userId !== 1">
                 <el-button
                   link
                   type="primary"
@@ -240,7 +240,7 @@
                   v-hasPermi="['system:user:resetPwd']"
                 ></el-button>
               </el-tooltip>
-              <el-tooltip content="分配角色" placement="top" v-if="scope.row.userId !== 1">
+              <el-tooltip :content="$t('sysAdmin.roleAuth.assignUser')" placement="top" v-if="scope.row.userId !== 1">
                 <el-button
                   link
                   type="primary"
@@ -249,7 +249,7 @@
                   v-hasPermi="['system:user:edit']"
                 ></el-button>
               </el-tooltip>
-              <el-tooltip :content="scope.row.admin ? '取消管理员' : '设为管理员'" placement="top" v-if="scope.row.userId !== 1">
+              <el-tooltip :content="scope.row.admin ? $t('sysAdmin.user.removeAdmin') : $t('sysAdmin.user.makeAdmin')" placement="top" v-if="scope.row.userId !== 1">
                 <el-button
                   link
                   :type="scope.row.admin ? 'warning' : 'success'"
@@ -276,18 +276,18 @@
       <el-form :model="form" :rules="rules" ref="userRef" label-width="80px">
         <el-row>
           <el-col :span="12">
-            <el-form-item label="用户昵称" prop="nickName">
-              <el-input v-model="form.nickName" placeholder="请输入用户昵称" maxlength="30" />
+            <el-form-item :label="$t('sysAdmin.user.nickname')" prop="nickName">
+              <el-input v-model="form.nickName" :placeholder="$t('sysAdmin.user.nicknamePlaceholder')" maxlength="30" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="归属部门" prop="deptId">
+            <el-form-item :label="$t('sysAdmin.user.ownDept')" prop="deptId">
               <el-tree-select
                 v-model="form.deptId"
                 :data="deptOptions"
                 :props="{ value: 'id', label: 'label', children: 'children' }"
                 value-key="id"
-                placeholder="请选择归属部门"
+                :placeholder="$t('sysAdmin.user.ownDeptPlaceholder')"
                 check-strictly
               />
             </el-form-item>
@@ -295,27 +295,27 @@
         </el-row>
         <el-row>
           <el-col :span="12">
-            <el-form-item label="手机号码" prop="phonenumber">
-              <el-input v-model="form.phonenumber" placeholder="请输入手机号码" maxlength="11" />
+            <el-form-item :label="$t('sysAdmin.user.phone')" prop="phonenumber">
+              <el-input v-model="form.phonenumber" :placeholder="$t('sysAdmin.user.phonePlaceholder')" maxlength="11" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="邮箱" prop="email">
-              <el-input v-model="form.email" placeholder="请输入邮箱" maxlength="50" />
+            <el-form-item :label="$t('sysAdmin.user.email')" prop="email">
+              <el-input v-model="form.email" :placeholder="$t('sysAdmin.user.emailPlaceholder')" maxlength="50" />
             </el-form-item>
           </el-col>
         </el-row>
         <el-row>
           <el-col :span="12">
-            <el-form-item v-if="form.userId == undefined" label="用户名称" prop="userName">
-              <el-input v-model="form.userName" placeholder="请输入用户名称" maxlength="30" />
+            <el-form-item v-if="form.userId == undefined" :label="$t('sysAdmin.user.userName')" prop="userName">
+              <el-input v-model="form.userName" :placeholder="$t('sysAdmin.user.userNamePlaceholder')" maxlength="30" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item v-if="form.userId == undefined" label="用户密码" prop="password">
+            <el-form-item v-if="form.userId == undefined" :label="$t('sysAdmin.user.password')" prop="password">
               <el-input
                 v-model="form.password"
-                placeholder="请输入用户密码"
+                :placeholder="$t('sysAdmin.user.passwordPlaceholder')"
                 type="password"
                 maxlength="20"
                 show-password
@@ -325,8 +325,8 @@
         </el-row>
         <el-row>
           <el-col :span="12">
-            <el-form-item label="用户性别">
-              <el-select v-model="form.sex" placeholder="请选择">
+            <el-form-item :label="$t('sysAdmin.user.sex')">
+              <el-select v-model="form.sex" :placeholder="$t('sysAdmin.common.pleaseSelect')">
                 <el-option
                   v-for="dict in sys_user_sex"
                   :key="dict.value"
@@ -337,7 +337,7 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="状态">
+            <el-form-item :label="$t('sysAdmin.common.status')">
               <el-radio-group v-model="form.status">
                 <el-radio
                   v-for="dict in sys_normal_disable"
@@ -351,8 +351,8 @@
         </el-row>
         <el-row>
           <el-col :span="12">
-            <el-form-item label="岗位">
-              <el-select v-model="form.postIds" multiple placeholder="请选择">
+            <el-form-item :label="$t('sysAdmin.user.post')">
+              <el-select v-model="form.postIds" multiple :placeholder="$t('sysAdmin.common.pleaseSelect')">
                 <el-option
                   v-for="item in postOptions"
                   :key="item.postId"
@@ -364,8 +364,8 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="角色">
-              <el-select v-model="form.roleIds" multiple placeholder="请选择">
+            <el-form-item :label="$t('sysAdmin.user.role')">
+              <el-select v-model="form.roleIds" multiple :placeholder="$t('sysAdmin.common.pleaseSelect')">
                 <el-option
                   v-for="item in roleOptions"
                   :key="item.roleId"
@@ -379,16 +379,16 @@
         </el-row>
         <el-row>
           <el-col :span="24">
-            <el-form-item label="备注">
-              <el-input v-model="form.remark" type="textarea" placeholder="请输入内容"></el-input>
+            <el-form-item :label="$t('sysAdmin.common.remark')">
+              <el-input v-model="form.remark" type="textarea" :placeholder="$t('sysAdmin.common.inputPlaceholder')"></el-input>
             </el-form-item>
           </el-col>
         </el-row>
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitForm">确 定</el-button>
-          <el-button @click="cancel">取 消</el-button>
+          <el-button type="primary" @click="submitForm">{{ $t('sysAdmin.common.confirm') }}</el-button>
+          <el-button @click="cancel">{{ $t('sysAdmin.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -408,27 +408,27 @@
         drag
       >
         <el-icon class="el-icon--upload"><upload-filled /></el-icon>
-        <div class="el-upload__text">将文件拖到此处，或<em>点击上传</em></div>
+        <div class="el-upload__text">{{ $t('sysAdmin.user.dragUploadTip') }}</div>
         <template #tip>
           <div class="el-upload__tip text-center">
             <div class="el-upload__tip">
-              <el-checkbox v-model="upload.updateSupport" />是否更新已经存在的用户数据
+              <el-checkbox v-model="upload.updateSupport" />{{ $t('sysAdmin.user.updateExistingTip') }}
             </div>
-            <span>仅允许导入xls、xlsx格式文件。</span>
+            <span>{{ $t('sysAdmin.user.xlsOnlyTip') }}</span>
             <el-link
               type="primary"
               underline="never"
               style="font-size: 12px; vertical-align: baseline"
               @click="importTemplate"
-              >下载模板</el-link
+              >{{ $t('sysAdmin.user.downloadTemplate') }}</el-link
             >
           </div>
         </template>
       </el-upload>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitFileForm">确 定</el-button>
-          <el-button @click="upload.open = false">取 消</el-button>
+          <el-button type="primary" @click="submitFileForm">{{ $t('sysAdmin.common.confirm') }}</el-button>
+          <el-button @click="upload.open = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -449,7 +449,9 @@
     addUser,
     deptTreeSelect,
   } from '@/api/system/user';
+  import { useI18n } from 'vue-i18n';
 
+  const { t } = useI18n();
   const router = useRouter();
   const { proxy } = getCurrentInstance();
   const { sys_normal_disable, sys_user_sex } = proxy.useDict('sys_normal_disable', 'sys_user_sex');
@@ -484,15 +486,15 @@
     // 上传的地址
     url: window.BASE_API + '/system/user/importData',
   });
-  // 列显隐信息
+  // 列显隐信息（label 为展示文案走 i18n）
   const columns = ref([
-    { key: 0, label: `用户编号`, visible: true },
-    { key: 1, label: `用户名称`, visible: true },
-    { key: 2, label: `用户昵称`, visible: true },
-    { key: 3, label: `部门`, visible: true },
-    { key: 4, label: `手机号码`, visible: true },
-    { key: 5, label: `状态`, visible: true },
-    { key: 6, label: `创建时间`, visible: true },
+    { key: 0, label: t('sysAdmin.user.userId'), visible: true },
+    { key: 1, label: t('sysAdmin.user.userName'), visible: true },
+    { key: 2, label: t('sysAdmin.user.nickname'), visible: true },
+    { key: 3, label: t('sysAdmin.user.deptName'), visible: true },
+    { key: 4, label: t('sysAdmin.user.phone'), visible: true },
+    { key: 5, label: t('sysAdmin.common.status'), visible: true },
+    { key: 6, label: t('sysAdmin.common.createTime'), visible: true },
   ]);
 
   const data = reactive({
@@ -507,19 +509,19 @@
     },
     rules: {
       userName: [
-        { required: true, message: '用户名称不能为空', trigger: 'blur' },
-        { min: 2, max: 20, message: '用户名称长度必须介于 2 和 20 之间', trigger: 'blur' },
+        { required: true, message: t('sysAdmin.user.userNameRequired'), trigger: 'blur' },
+        { min: 2, max: 20, message: t('sysAdmin.user.userNameLengthLimit'), trigger: 'blur' },
       ],
-      nickName: [{ required: true, message: '用户昵称不能为空', trigger: 'blur' }],
+      nickName: [{ required: true, message: t('sysAdmin.user.nicknameRequired'), trigger: 'blur' }],
       password: [
-        { required: true, message: '用户密码不能为空', trigger: 'blur' },
-        { min: 5, max: 20, message: '用户密码长度必须介于 5 和 20 之间', trigger: 'blur' },
+        { required: true, message: t('sysAdmin.user.passwordRequired'), trigger: 'blur' },
+        { min: 5, max: 20, message: t('sysAdmin.user.pwdLengthLimit'), trigger: 'blur' },
       ],
-      email: [{ type: 'email', message: '请输入正确的邮箱地址', trigger: ['blur', 'change'] }],
+      email: [{ type: 'email', message: t('sysAdmin.user.emailInvalid'), trigger: ['blur', 'change'] }],
       phonenumber: [
         {
           pattern: /^1[3|4|5|6|7|8|9][0-9]\d{8}$/,
-          message: '请输入正确的手机号码',
+          message: t('sysAdmin.user.phoneInvalid'),
           trigger: 'blur',
         },
       ],
@@ -574,13 +576,13 @@
   function handleDelete(row) {
     const userIds = row.userId || ids.value;
     proxy.$modal
-      .confirm('是否确认删除用户编号为"' + userIds + '"的数据项？')
+      .confirm(t('sysAdmin.user.deleteConfirm', { id: userIds }))
       .then(function () {
         return delUser(userIds);
       })
       .then(() => {
         getList();
-        proxy.$modal.msgSuccess('删除成功');
+        proxy.$modal.msgSuccess(t('sysAdmin.common.deleteSuccess'));
       })
       .catch(() => {});
   }
@@ -596,14 +598,14 @@
   }
   /** 用户状态修改  */
   function handleStatusChange(row) {
-    let text = row.status === '0' ? '启用' : '停用';
+    let text = row.status === '0' ? t('sysAdmin.common.enable') : t('sysAdmin.common.disable');
     proxy.$modal
-      .confirm('确认要"' + text + '""' + row.userName + '"用户吗?')
+      .confirm(t('sysAdmin.user.statusChangeConfirm', { text: text, name: row.userName }))
       .then(function () {
         return changeUserStatus(row.userId, row.status);
       })
       .then(() => {
-        proxy.$modal.msgSuccess(text + '成功');
+        proxy.$modal.msgSuccess(t('sysAdmin.user.statusChangeSuccess', { text: text }));
       })
       .catch(function () {
         row.status = row.status === '0' ? '1' : '0';
@@ -630,16 +632,16 @@
   /** 设为/取消管理员快捷操作（本质绑定/解绑超管角色，后端有最后一个超管防呆） */
   function handleToggleAdmin(row) {
     const makeAdmin = !row.admin;
-    const action = makeAdmin ? '设为管理员' : '取消管理员';
+    const action = makeAdmin ? t('sysAdmin.user.makeAdmin') : t('sysAdmin.user.removeAdmin');
     const tip = makeAdmin
-      ? '确认将用户"' + row.userName + '"设为管理员？该用户将拥有系统全部权限。'
-      : '确认取消用户"' + row.userName + '"的管理员角色？系统必须保留至少一个启用状态的管理员。';
+      ? t('sysAdmin.user.makeAdminConfirm', { name: row.userName })
+      : t('sysAdmin.user.removeAdminConfirm', { name: row.userName });
     proxy.$modal.confirm(tip).then(() => {
       return makeAdmin
         ? authUserSelectAll({ roleId: 1, userIds: row.userId })
         : authUserCancel({ roleId: 1, userIds: row.userId });
     }).then(() => {
-      proxy.$modal.msgSuccess(action + '成功');
+      proxy.$modal.msgSuccess(t('sysAdmin.user.adminChangeSuccess', { text: action }));
       getList();
     }).catch(error => {
       if (error && error !== 'cancel' && error !== 'close' && error.msg) {
@@ -650,16 +652,16 @@
   /** 重置密码按钮操作 */
   function handleResetPwd(row) {
     proxy
-      .$prompt('请输入"' + row.userName + '"的新密码', '提示', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
+      .$prompt(t('sysAdmin.user.resetPwdPrompt', { name: row.userName }), t('sysAdmin.common.tip'), {
+        confirmButtonText: t('sysAdmin.common.confirm'),
+        cancelButtonText: t('sysAdmin.common.cancel'),
         closeOnClickModal: false,
         inputPattern: /^.{5,20}$/,
-        inputErrorMessage: '用户密码长度必须介于 5 和 20 之间',
+        inputErrorMessage: t('sysAdmin.user.pwdLengthLimit'),
       })
       .then(({ value }) => {
         resetUserPwd(row.userId, value).then((response) => {
-          proxy.$modal.msgSuccess('修改成功，新密码是：' + value);
+          proxy.$modal.msgSuccess(t('sysAdmin.user.resetPwdSuccess', { password: value }));
         });
       })
       .catch(() => {});
@@ -672,7 +674,7 @@
   }
   /** 导入按钮操作 */
   function handleImport() {
-    upload.title = '用户导入';
+    upload.title = t('sysAdmin.user.importTitle');
     upload.open = true;
   }
   /** 下载模板操作 */
@@ -692,7 +694,7 @@
       "<div style='overflow: auto;overflow-x: hidden;max-height: 70vh;padding: 10px 20px 0;'>" +
         response.msg +
         '</div>',
-      '导入结果',
+      t('sysAdmin.user.importResultTitle'),
       { dangerouslyUseHTMLString: true }
     );
     getList();
@@ -731,7 +733,7 @@
       postOptions.value = response.posts;
       roleOptions.value = response.roles;
       open.value = true;
-      title.value = '添加用户';
+      title.value = t('sysAdmin.user.addTitle');
       form.value.password = initPassword.value;
     });
   }
@@ -746,7 +748,7 @@
       form.value.postIds = response.postIds;
       form.value.roleIds = response.roleIds;
       open.value = true;
-      title.value = '修改用户';
+      title.value = t('sysAdmin.user.editTitle');
       form.password = '';
     });
   }
@@ -756,13 +758,13 @@
       if (valid) {
         if (form.value.userId != undefined) {
           updateUser(form.value).then((response) => {
-            proxy.$modal.msgSuccess('修改成功');
+            proxy.$modal.msgSuccess(t('sysAdmin.common.modifySuccess'));
             open.value = false;
             getList();
           });
         } else {
           addUser(form.value).then((response) => {
-            proxy.$modal.msgSuccess('新增成功');
+            proxy.$modal.msgSuccess(t('sysAdmin.common.addSuccess'));
             open.value = false;
             getList();
           });

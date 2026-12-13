@@ -19,18 +19,18 @@
 <template>
   <div class="resource-detail">
     <el-descriptions :column="1" border>
-      <el-descriptions-item label="标题">{{ row.title }}</el-descriptions-item>
-      <el-descriptions-item label="资源类型">{{ row.resourceType }}</el-descriptions-item>
-      <el-descriptions-item label="资源键">{{ row.resourceKey || row.title }}</el-descriptions-item>
+      <el-descriptions-item :label="$t('diagConfig.entryForm.title')">{{ row.title }}</el-descriptions-item>
+      <el-descriptions-item :label="$t('diagConfig.table.resourceType')">{{ row.resourceType }}</el-descriptions-item>
+      <el-descriptions-item :label="$t('diagConfig.resourceFields.resourceKey')">{{ row.resourceKey || row.title }}</el-descriptions-item>
     </el-descriptions>
-    <el-alert v-if="!parsed" type="error" show-icon :closable="false" title="资源内容格式错误：禁止通过表单编辑，原始内容如下" style="margin-top: 12px" />
-    <el-alert v-if="unsupported.length" type="info" show-icon :closable="false" :title="`表单未支持字段：${unsupported.join('、')}；编辑时将原样保留，请保存前核对。`" style="margin-top: 12px" />
+    <el-alert v-if="!parsed" type="error" show-icon :closable="false" :title="$t('diagConfig.detail.invalidContentAlert')" style="margin-top: 12px" />
+    <el-alert v-if="unsupported.length" type="info" show-icon :closable="false" :title="$t('diagConfig.detail.unsupportedFieldsAlert', { fields: unsupported.join($t('diagConfig.msg.listSeparator')) })" style="margin-top: 12px" />
     <template v-if="parsed && row.resourceType === 'playbook'">
-      <h4>排查步骤（共 {{ steps.length }} 步；AI 提示词展示前 10 步）</h4>
-      <ol><li v-for="(step, index) in steps" :key="index"><strong>{{ step.title }}</strong><span v-if="step.detail">：{{ step.detail }}</span><span v-if="hints(step).length"> [手段：{{ hints(step).join('、') }}]</span></li></ol>
-      <div v-if="!steps.length">暂无有效步骤标题</div>
+      <h4>{{ $t('diagConfig.detail.stepsHeading', { count: steps.length }) }}</h4>
+      <ol><li v-for="(step, index) in steps" :key="index"><strong>{{ step.title }}</strong><span v-if="step.detail">：{{ step.detail }}</span><span v-if="hints(step).length"> [{{ $t('diagConfig.detail.toolHintsLabel', { hints: hints(step).join($t('diagConfig.msg.listSeparator')) }) }}]</span></li></ol>
+      <div v-if="!steps.length">{{ $t('diagConfig.detail.noSteps') }}</div>
     </template>
-    <h4>原始 JSON</h4>
+    <h4>{{ $t('diagConfig.detail.rawJson') }}</h4>
     <pre>{{ raw }}</pre>
   </div>
 </template>

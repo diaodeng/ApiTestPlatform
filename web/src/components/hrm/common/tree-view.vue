@@ -10,8 +10,11 @@ import EditLabelText from "@/components/hrm/common/edit-label-text.vue";
 import ContextMenu from "@/components/hrm/common/context-menu.vue";
 import {HrmDataTypeEnum, CaseStepTypeEnum} from "@/components/hrm/enum";
 import {ElMessage, ElMessageBox} from "element-plus";
+import {useI18n} from "vue-i18n";
 import {delApi} from "@/api/hrm/api.js";
 import {randomNumber, randomString} from "@/utils/tools.js";
+
+const {t} = useI18n();
 
 
 const dataSource = defineModel("dataSource");
@@ -24,18 +27,18 @@ const contextMenu = reactive({
   y: 0,
   data: [
     {
-      title: '新增文件夹',
+      title: t('hrmWidgets.contextMenu.addFolder'),
       apiType: CaseStepTypeEnum.folder,
       icon: 'Menu'
     },
     {
-      title: '新增http请求',
+      title: t('hrmWidgets.contextMenu.addHttpRequest'),
       apiType: CaseStepTypeEnum.http,
       icon: 'Menu',
       divided: true
     },
     {
-      title: '新增websocket请求',
+      title: t('hrmWidgets.contextMenu.addWebsocketRequest'),
       apiType: CaseStepTypeEnum.websocket,
       icon: 'Menu',
       divided: true
@@ -187,7 +190,7 @@ const defaultProps = {
 
 const append = (data: Tree, type) => {
   if (!data.isParent) {
-    ElMessage.warning("只能在文件夹中新增节点");
+    ElMessage.warning(t('hrmWidgets.contextMenu.onlyInFolder'));
     return;
   }
 
@@ -200,9 +203,9 @@ const append = (data: Tree, type) => {
 }
 
 const remove = (event, node: Node, data: Tree) => {
-  ElMessageBox.confirm("确定删除吗？\n对应目录下的所有内容都将被删除", "提示", {
-    confirmButtonText: "确定",
-    cancelButtonText: "取消",
+  ElMessageBox.confirm(t('hrmWidgets.contextMenu.deleteTreeConfirm'), t('hrmWidgets.common.notice'), {
+    confirmButtonText: t('hrmWidgets.common.confirm'),
+    cancelButtonText: t('hrmWidgets.common.cancel'),
     type: "warning"
   }).then(() => {
     console.log(data)
@@ -213,7 +216,7 @@ const remove = (event, node: Node, data: Tree) => {
       const index = children.findIndex((d) => d.apiId === data.apiId);
       children.splice(index, 1);
       // dataSource.value = [...dataSource.value]
-      ElMessage.success("删除成功");
+      ElMessage.success(t('hrmWidgets.common.deleteSuccess'));
       emit('delNode', data);
     }).catch(() => {
     });

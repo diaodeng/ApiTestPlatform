@@ -1,10 +1,13 @@
 <script setup name="TicketDetailHistoryTab">
   import { computed, ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import { addTicketEvent, getTicketTimeline, saveTicketRca } from '@/api/ticket/ticket';
   import { eventTypeOptions, getOptionLabel } from '../../constants';
   import { useOptions } from '../../hooks/useOptions';
   import { useWorkflow } from '../../hooks/useWorkflow';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     ticketId: {
@@ -42,7 +45,7 @@
       items.push({
         key: `status-${item.id}`,
         time: item.startedAt,
-        title: `状态流转：${getOptionLabel(ticketStatusOptions.value, item.fromStatus)} -> ${getOptionLabel(ticketStatusOptions.value, item.toStatus)}`,
+        title: `${t('ticketMain.history.transitionPrefix')}${getOptionLabel(ticketStatusOptions.value, item.fromStatus)} -> ${getOptionLabel(ticketStatusOptions.value, item.toStatus)}`,
         content: item.comment,
       });
     });
@@ -50,7 +53,7 @@
       items.push({
         key: `assign-${item.id}`,
         time: item.assignedAt,
-        title: `指派：${item.fromUserName || '未指派'} -> ${item.toUserName || '-'}`,
+        title: `${t('ticketMain.history.assignPrefix')}${item.fromUserName || t('ticketMain.history.notAssigned')} -> ${item.toUserName || '-'}`,
         content: item.reason,
       });
     });
@@ -58,7 +61,7 @@
       items.push({
         key: `event-${item.id}`,
         time: item.createTime,
-        title: `事件：${item.eventType}`,
+        title: `${t('ticketMain.history.eventPrefix')}${item.eventType}`,
         content: item.content,
       });
     });
@@ -110,12 +113,12 @@
       try {
         eventData = JSON.parse(eventDataText.value);
       } catch (error) {
-        proxy.$modal.msgError('结构化数据必须是合法 JSON');
+        proxy.$modal.msgError(t('ticketMain.history.msgInvalidJson'));
         return;
       }
     }
     addTicketEvent(props.ticketId, { ...eventForm.value, eventData }).then(() => {
-      proxy.$modal.msgSuccess('事件记录成功');
+      proxy.$modal.msgSuccess(t('ticketMain.history.msgEventSaved'));
       eventForm.value = { eventType: 'ANALYSIS', content: '' };
       eventDataText.value = '';
       refreshTimeline();
@@ -129,7 +132,7 @@
    */
   function submitRca() {
     saveTicketRca(props.ticketId, rcaForm.value).then(() => {
-      proxy.$modal.msgSuccess('RCA保存成功');
+      proxy.$modal.msgSuccess(t('ticketMain.history.msgRcaSaved'));
       refreshTimeline();
       emit('changed');
     });
@@ -177,7 +180,7 @@
 
 <template>
   <el-tabs v-model="historyActiveTab" class="history-entry-tabs" @tab-click="handleHistoryTabClick">
-    <el-tab-pane label="时间线" name="timeline" lazy>
+    <el-tab-pane :label="$t('ticketMain.history.tabTimeline')" name="timeline" lazy>
       <el-timeline>
         <el-timeline-item
           v-for="item in timelineItems"
@@ -192,10 +195,10 @@
         </el-timeline-item>
       </el-timeline>
     </el-tab-pane>
-    <el-tab-pane label="排查事件" name="events" lazy>
+    <el-tab-pane :label="$t('ticketMain.history.tabEvents')" name="events" lazy>
       <el-form :model="eventForm" label-width="90px" class="mb16">
-        <el-form-item label="事件类型">
-          <el-select v-model="eventForm.eventType" placeholder="请选择">
+        <el-form-item :label="$t('ticketMain.history.eventType')">
+          <el-select v-model="eventForm.eventType" :placeholder="$t('ticketMain.index.pleaseSelect')">
             <el-option
               v-for="item in eventTypeOptions"
               :key="item.value"
@@ -204,29 +207,29 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="事件说明">
+        <el-form-item :label="$t('ticketMain.history.eventContent')">
           <el-input
             v-model="eventForm.content"
             type="textarea"
             :rows="3"
-            placeholder="记录查了什么、结论是什么"
+            :placeholder="$t('ticketMain.history.eventContentPlaceholder')"
           />
         </el-form-item>
-        <el-form-item label="结构化数据">
+        <el-form-item :label="$t('ticketMain.history.eventData')">
           <el-input
             v-model="eventDataText"
             type="textarea"
             :rows="4"
-            placeholder='JSON，如 {"traceIds":["abc"],"checkedServices":["order-api"]}'
+            :placeholder="$t('ticketMain.history.eventDataPlaceholder')"
           />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="submitEvent" v-hasPermi="['ticket:event:add']"
-            >提交事件</el-button
+            >{{ $t('ticketMain.history.submitEvent') }}</el-button
           >
         </el-form-item>
       </el-form>
-      <el-empty v-if="!timeline.events?.length" description="暂无事件" />
+      <el-empty v-if="!timeline.events?.length" :description="$t('ticketMain.history.noEvents')" />
       <el-card v-for="item in timeline.events" :key="item.id" shadow="never" class="mb8">
         <div class="record-head">
           <span>{{ item.eventType }}</span>
@@ -237,24 +240,24 @@
         <pre v-if="item.eventData" class="json-block">{{ formatJson(item.eventData) }}</pre>
       </el-card>
     </el-tab-pane>
-    <el-tab-pane label="RCA" name="rca" lazy>
+    <el-tab-pane :label="$t('ticketMain.history.tabRca')" name="rca" lazy>
       <el-form ref="rcaRef" :model="rcaForm" label-width="100px">
-        <el-form-item label="问题现象">
+        <el-form-item :label="$t('ticketMain.history.symptom')">
           <el-input v-model="rcaForm.symptom" type="textarea" :rows="2" />
         </el-form-item>
-        <el-form-item label="影响范围">
+        <el-form-item :label="$t('ticketMain.history.impactScope')">
           <el-input v-model="rcaForm.impactScope" type="textarea" :rows="2" />
         </el-form-item>
-        <el-form-item label="复现步骤">
+        <el-form-item :label="$t('ticketMain.history.reproduceSteps')">
           <el-input v-model="rcaForm.reproduceSteps" type="textarea" :rows="3" />
         </el-form-item>
-        <el-form-item label="排查过程">
+        <el-form-item :label="$t('ticketMain.history.investigation')">
           <el-input v-model="rcaForm.investigationProcess" type="textarea" :rows="4" />
         </el-form-item>
-        <el-form-item label="根因分类">
+        <el-form-item :label="$t('ticketMain.index.rootCauseType')">
           <el-select
             v-model="rcaForm.rootCauseCategory"
-            placeholder="请选择根因分类"
+            :placeholder="$t('ticketMain.index.selectRootCauseType')"
             clearable
             filterable
           >
@@ -266,21 +269,21 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="根因详情">
+        <el-form-item :label="$t('ticketMain.history.rootCauseDetail')">
           <el-input v-model="rcaForm.rootCauseDetail" type="textarea" :rows="3" />
         </el-form-item>
-        <el-form-item label="修复方案">
+        <el-form-item :label="$t('ticketMain.history.fixSolution')">
           <el-input v-model="rcaForm.fixSolution" type="textarea" :rows="3" />
         </el-form-item>
-        <el-form-item label="验证方式">
+        <el-form-item :label="$t('ticketMain.history.verifyMethod')">
           <el-input v-model="rcaForm.verifyMethod" type="textarea" :rows="2" />
         </el-form-item>
-        <el-form-item label="长期预防">
+        <el-form-item :label="$t('ticketMain.history.prevention')">
           <el-input v-model="rcaForm.preventionSolution" type="textarea" :rows="3" />
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="submitRca" v-hasPermi="['ticket:rca:edit']"
-            >保存RCA</el-button
+            >{{ $t('ticketMain.history.saveRca') }}</el-button
           >
         </el-form-item>
       </el-form>

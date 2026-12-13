@@ -1,8 +1,8 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="所属项目" prop="projectId" v-if="false">
-        <el-select v-model="queryParams.projectId" placeholder="请选择" @change="resetModule" clearable filterable
+      <el-form-item :label="t('hrmWidgets.dataTable.belongProjectLabel')" prop="projectId" v-if="false">
+        <el-select v-model="queryParams.projectId" :placeholder="t('hrmWidgets.common.selectPlaceholder')" @change="resetModule" clearable filterable
                    style="width: 150px">
           <el-option
               v-for="option in projectOptions"
@@ -12,8 +12,8 @@
           </el-option>
         </el-select>
       </el-form-item>
-      <el-form-item label="所属模块" prop="moduleId" v-if="false">
-        <el-select v-model="queryParams.moduleId" placeholder="请选择" clearable filterable style="width: 150px">
+      <el-form-item :label="t('hrmWidgets.dataTable.belongModuleLabel')" prop="moduleId" v-if="false">
+        <el-select v-model="queryParams.moduleId" :placeholder="t('hrmWidgets.common.selectPlaceholder')" clearable filterable style="width: 150px">
           <el-option
               v-for="option in moduleOptions"
               :key="option.moduleId"
@@ -22,10 +22,10 @@
           </el-option>
         </el-select>
       </el-form-item>
-      <el-form-item :label="dataName+'ID'" prop="ruleId">
+      <el-form-item :label="t('hrmWidgets.dataTable.idLabel', {name: dataName})" prop="ruleId">
         <el-input
             v-model="queryParams.ruleId"
-            :placeholder="'请输入'+dataName+'ID'"
+            :placeholder="t('hrmWidgets.dataTable.idPlaceholder', {name: dataName})"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
@@ -34,23 +34,23 @@
       <el-form-item label="path" prop="path">
         <el-input
             v-model="queryParams.path"
-            placeholder="请输入path"
+            :placeholder="t('hrmWidgets.dataTable.pathPlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item :label="dataName+'名称'" prop="name">
+      <el-form-item :label="t('hrmWidgets.dataTable.nameLabel', {name: dataName})" prop="name">
         <el-input
             v-model="queryParams.name"
-            :placeholder="'请输入'+dataName+'名称'"
+            :placeholder="t('hrmWidgets.dataTable.namePlaceholder', {name: dataName})"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" :placeholder="dataName+'状态'" clearable style="width: 100px">
+      <el-form-item :label="t('hrmWidgets.common.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="t('hrmWidgets.dataTable.statusLabel', {name: dataName})" clearable style="width: 100px">
           <el-option
               v-for="dict in qtr_data_status"
               :key="dict.value * 1"
@@ -60,13 +60,13 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-checkbox v-model="onlySelf" @change="handleQuery">仅自己的数据</el-checkbox>
+        <el-checkbox v-model="onlySelf" @change="handleQuery">{{ t('hrmWidgets.common.onlySelf') }}</el-checkbox>
       </el-form-item>
       <el-form-item>
         <el-button type="primary" icon="Search" @click="handleQuery" :loading="loading.page" :disabled="loading.page">
-          搜索
+          {{ t('hrmWidgets.common.search') }}
         </el-button>
-        <el-button type="default" icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="default" icon="Refresh" @click="resetQuery">{{ t('hrmWidgets.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -86,48 +86,48 @@
               max-height="calc(100vh - 280px)"
     >
       <el-table-column type="selection" width="55" align="center"/>
-      <el-table-column :label="dataName+'ID'" prop="ruleId" width="150px"/>
-      <el-table-column :label="dataName+'名称'" prop="name" width="auto" min-width="200px"/>
-      <el-table-column :label="dataName+'路径'" prop="path" width="auto" min-width="200px"/>
-      <el-table-column label="优先级" prop="priority" width="auto" min-width="50px">
+      <el-table-column :label="t('hrmWidgets.dataTable.idLabel', {name: dataName})" prop="ruleId" width="150px"/>
+      <el-table-column :label="t('hrmWidgets.dataTable.nameLabel', {name: dataName})" prop="name" width="auto" min-width="200px"/>
+      <el-table-column :label="t('hrmWidgets.dataTable.pathLabel', {name: dataName})" prop="path" width="auto" min-width="200px"/>
+      <el-table-column :label="t('hrmWidgets.common.priority')" prop="priority" width="auto" min-width="50px">
         <template #default="scope">
           <slot name="rulePriority" :scope="scope">
             <el-input v-model="scope.row.priority" type="number" max="999" step="1" min="1" />
           </slot>
         </template>
       </el-table-column>
-      <el-table-column label="所属项目" prop="projectName" v-if="false">
+      <el-table-column :label="t('hrmWidgets.dataTable.belongProjectLabel')" prop="projectName" v-if="false">
         <template #default="scope">
           <span>{{ nameOrGlob(scope.row.projectName) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="所属模块" prop="moduleName" v-if="false">
+      <el-table-column :label="t('hrmWidgets.dataTable.belongModuleLabel')" prop="moduleName" v-if="false">
         <template #default="scope">
           <span>{{ nameOrGlob(scope.row.moduleName) }}</span>
         </template>
       </el-table-column>
       <!--         <el-table-column label="用例排序" align="center" prop="sort" />-->
-      <el-table-column label="状态" align="center" prop="status" width="120px">
+      <el-table-column :label="t('hrmWidgets.common.status')" align="center" prop="status" width="120px">
         <template #default="scope">
           <slot name="ruleStatus" :scope="scope">
             <DictTag :options="qtr_data_status" :value="scope.row.status"></DictTag>
           </slot>
         </template>
       </el-table-column>
-      <el-table-column label="创建人" align="center" prop="createBy" width="80px"></el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="t('hrmWidgets.common.creator')" align="center" prop="createBy" width="80px"></el-table-column>
+      <el-table-column :label="t('hrmWidgets.common.createTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="t('hrmWidgets.common.updateTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.updateTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="170" align="center" class-name="small-padding fixed-width" fixed="right"
+      <el-table-column :label="t('hrmWidgets.common.operate')" width="170" align="center" class-name="small-padding fixed-width" fixed="right"
                        v-if="$slots.tableOperate">
         <template #default="scope">
           <slot name="tableOperate" :scope="scope"></slot>
@@ -150,11 +150,13 @@
 import {listMockRule} from "@/api/hrm/mock";
 import {selectModulList} from "@/api/hrm/module";
 import {listProject} from "@/api/hrm/project";
+import {useI18n} from "vue-i18n";
 import {HrmDataTypeEnum} from "@/components/hrm/enum.js";
 import DictTag from "@/components/DictTag/index.vue";
 // import JsonEditorVue from "json-editor-vue3";
 
 const {proxy} = getCurrentInstance();
+const {t} = useI18n();
 const {qtr_data_status} = proxy.useDict("qtr_data_status");
 
 const props = defineProps({
@@ -171,7 +173,7 @@ defineExpose({handleQuery, getSelectedIds});
 * 区分用例还是配置
 * */
 const dataName = computed(() => {
-  return "mock规则";
+  return t("hrmWidgets.dataTable.mockRuleName");
 });
 
 const tableRef = ref(null);
@@ -213,7 +215,7 @@ const loading = ref({
 * 显示真实名称还是“全局”，没有设置项目和模块的显示未全局
 * */
 function nameOrGlob(val) {
-  return val ? val : "全局";
+  return val ? val : t("hrmWidgets.common.global");
 }
 
 /** 查询用例列表 */

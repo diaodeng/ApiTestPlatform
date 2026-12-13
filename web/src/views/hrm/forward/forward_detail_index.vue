@@ -1,35 +1,35 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryDetailRef" :inline="true" v-show="showSearch">
-      <el-form-item label="转发规则名称" prop="ruleName">
+      <el-form-item :label="$t('hrmViews.forward.ruleName')" prop="ruleName">
         <el-input
             v-model="queryParams.ruleDetailName"
-            placeholder="请输入转发规则名称"
+            :placeholder="$t('hrmViews.forward.ruleNamePlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="源地址" prop="ruleName">
+      <el-form-item :label="$t('hrmViews.forward.sourceUrl')" prop="ruleName">
         <el-input
             v-model="queryParams.originUrl"
-            placeholder="请输入转发规则源地址"
+            :placeholder="$t('hrmViews.forward.sourceUrlPlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="转发规则目标地址" prop="ruleName">
+      <el-form-item :label="$t('hrmViews.forward.targetUrl')" prop="ruleName">
         <el-input
             v-model="queryParams.targetUrl"
-            placeholder="请输入转发规则目标地址"
+            :placeholder="$t('hrmViews.forward.targetUrlPlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" placeholder="转发规则状态" clearable style="width: 100px">
+      <el-form-item :label="$t('hrmViews.common.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="$t('hrmViews.forward.statusPlaceholder')" clearable style="width: 100px">
           <el-option
               v-for="dict in StatusNewEnum"
               :key="dict.value"
@@ -40,9 +40,9 @@
       </el-form-item>
       <el-form-item>
         <el-button type="primary" icon="Search" @click="handleQuery" :loading="loading.page" :disabled="loading.page">
-          搜索
+          {{ $t('hrmViews.common.search') }}
         </el-button>
-        <el-button type="default" icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="default" icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -54,7 +54,7 @@
             icon="Plus"
             @click="handleAdd"
             v-hasPermi="['qtr:forwardRules:add']"
-        >新增
+        >{{ $t('hrmViews.common.add') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
@@ -65,7 +65,7 @@
             :disabled="multiple"
             @click="handleDelete"
             v-hasPermi="['qtr:forwardRules:remove']"
-        >删除
+        >{{ $t('hrmViews.common.delete') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
@@ -78,18 +78,18 @@
               max-height="calc(100vh - 280px)"
     >
       <el-table-column type="selection" width="55" align="center"/>
-      <el-table-column label="转发规则ID" prop="ruleId" width="150px"/>
-      <el-table-column label="转发规则详情ID" prop="ruleDetailId" width="150px"/>
-      <el-table-column label="转发规则详情名称" prop="ruleDetailName" width="auto" min-width="200px"/>
-      <el-table-column label="匹配模式" align="center" prop="matchType" width="155px" min-width="200px">
+      <el-table-column :label="$t('hrmViews.forward.ruleId')" prop="ruleId" width="150px"/>
+      <el-table-column :label="$t('hrmViews.forward.ruleDetailId')" prop="ruleDetailId" width="150px"/>
+      <el-table-column :label="$t('hrmViews.forward.ruleDetailName')" prop="ruleDetailName" width="auto" min-width="200px"/>
+      <el-table-column :label="$t('hrmViews.forward.matchType')" align="center" prop="matchType" width="155px" min-width="200px">
         <template #default="scope">
           <TagEnum :options="Object.values(ForwardRuleMatchTypeEnum)" :value="[scope.row.matchType]"/>
         </template>
 
       </el-table-column>
-      <el-table-column label="源地址" prop="originUrl" width="auto" min-width="200px"/>
-      <el-table-column label="目标地址" prop="targetUrl" width="auto" min-width="200px"/>
-      <el-table-column label="状态" align="center" prop="status" width="110px" min-width="100px">
+      <el-table-column :label="$t('hrmViews.forward.sourceUrl')" prop="originUrl" width="auto" min-width="200px"/>
+      <el-table-column :label="$t('hrmViews.forward.targetUrl')" prop="targetUrl" width="auto" min-width="200px"/>
+      <el-table-column :label="$t('hrmViews.common.status')" align="center" prop="status" width="110px" min-width="100px">
         <template #default="scope">
           <TagSelector v-model:selected-value="scope.row.status"
                        :options="Object.values(StatusNewEnum)"
@@ -99,30 +99,30 @@
           ></TagSelector>
         </template>
       </el-table-column>
-      <el-table-column label="创建人" align="center" prop="createBy" width="80px"></el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.common.creator')" align="center" prop="createBy" width="80px"></el-table-column>
+      <el-table-column :label="$t('hrmViews.common.createTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.common.updateTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.updateTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="170" align="center" class-name="small-padding fixed-width" fixed="right">
+      <el-table-column :label="$t('hrmViews.common.operate')" width="170" align="center" class-name="small-padding fixed-width" fixed="right">
         <template #default="scope">
 
           <el-button link type="warning" icon="Edit" :loading="loading.edite" @click="handleUpdate(scope.row)"
-                     v-hasPermi="['qtr:forwardRules:edit']" title="编辑">
+                     v-hasPermi="['qtr:forwardRules:edit']" :title="$t('hrmViews.common.edit')">
           </el-button>
           <el-button link type="warning" icon="CopyDocument" :loading="loading.copy" @click="showCopyDialog(scope.row)"
-                     v-hasPermi="['qtr:forwardRules:copy']" title="复制">
+                     v-hasPermi="['qtr:forwardRules:copy']" :title="$t('hrmViews.common.copy')">
           </el-button>
           <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)"
-                     v-hasPermi="['qtr:forwardRules:remove']" title="删除">
+                     v-hasPermi="['qtr:forwardRules:remove']" :title="$t('hrmViews.common.delete')">
           </el-button>
         </template>
       </el-table-column>
@@ -143,37 +143,37 @@
         <el-main style="max-height: calc(100vh - 95px);">
 
           <el-form>
-            <el-form-item label="规则名称：">
+            <el-form-item :label="$t('hrmViews.forward.ruleNameLabel')">
               <el-input v-model="form.ruleDetailName"></el-input>
             </el-form-item>
-            <el-form-item label="匹配模式：">
+            <el-form-item :label="$t('hrmViews.forward.matchType')">
               <TagSelector v-model:selected-value="form.matchType"
                            :options="Object.values(ForwardRuleMatchTypeEnum)"
                            selector-width="130px"
               ></TagSelector>
             </el-form-item>
 
-            <el-form-item label="待转地址：">
+            <el-form-item :label="$t('hrmViews.forward.sourceUrlLabel')">
               <el-input v-model="form.originUrl"></el-input>
             </el-form-item>
-            <el-form-item label="替换内容：">
+            <el-form-item :label="$t('hrmViews.forward.replaceContent')">
               <TagSelector v-model:selected-value="form.replaceContent"
                            :options="Object.values(ForwardReplaceContentEnum)"
                            selector-width="130px"
               ></TagSelector>
             </el-form-item>
-            <el-form-item label="目标地址：">
+            <el-form-item :label="$t('hrmViews.forward.targetUrl')">
               <el-input v-model="form.targetUrl"></el-input>
             </el-form-item>
-            <el-form-item label="简要描述：">
+            <el-form-item :label="$t('hrmViews.project.simpleDescLabel')">
               <el-input v-model="form.simpleDesc"></el-input>
             </el-form-item>
           </el-form>
         </el-main>
         <el-footer>
           <div class="dialog-footer">
-            <el-button @click="showDetailDialog = false">取消</el-button>
-            <el-button type="primary" @click="saveForwardRules">保存</el-button>
+            <el-button @click="showDetailDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+            <el-button type="primary" @click="saveForwardRules">{{ $t('hrmViews.common.save') }}</el-button>
           </div>
 
         </el-footer>
@@ -184,9 +184,9 @@
     <el-dialog :title="copyRulesInfo?.ruleDetailName" v-model="copyDialog" append-to-body destroy-on-close>
       <el-container style="height: 100%">
         <el-main style="max-height: calc(100vh - 95px);">
-          <el-input placeholder="请输入转发规则名称" v-model="copyRulesInfo.ruleDetailName">
+          <el-input :placeholder="$t('hrmViews.forward.ruleNamePlaceholder')" v-model="copyRulesInfo.ruleDetailName">
             <template #suffix>
-              <el-button @click="copyRulesHandle">保存</el-button>
+              <el-button @click="copyRulesHandle">{{ $t('hrmViews.common.save') }}</el-button>
             </template>
           </el-input>
         </el-main>
@@ -205,6 +205,9 @@ import {Remove} from "@element-plus/icons-vue";
 import {ForwardReplaceContentEnum, ForwardRuleMatchTypeEnum, StatusNewEnum} from "@/components/hrm/enum.js";
 import DictTag from "@/components/DictTag/index.vue";
 import TagEnum from "@/components/hrm/common/tag-enum.vue"
+import { useI18n } from "vue-i18n";
+
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 
@@ -267,7 +270,7 @@ function copyRulesHandle() {
     ruleDetailName: copyRulesInfo.value.ruleDetailName,
   }
   forwardDetailApi.copyRules(data).then(response => {
-    ElMessage.success("复制成功");
+    ElMessage.success(t("hrmViews.mock.copySuccess"));
   }).finally(() => {
     copyDialog.value = false;
   });
@@ -312,7 +315,7 @@ function handleSelectionChange(selection) {
 /** 新增按钮操作 */
 function handleAdd() {
 
-  title.value = "添加转发规则";
+  title.value = t("hrmViews.forward.addTitle");
   form.value = JSON.parse(JSON.stringify(initForwardRulesDetailFormData));
   showDetailDialog.value = true;
 }
@@ -323,12 +326,12 @@ function handleUpdate(row) {
   const ruleId = row.ruleDetailId || checkedIds.value;
   forwardDetailApi.getDetail(ruleId).then(response => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      ElMessage.warning("未查到对应数据！");
+      ElMessage.warning(t("hrmViews.common.notFound"));
       return;
     }
     form.value = response.data;
 
-    title.value = "修改转发规则";
+    title.value = t("hrmViews.forward.editTitle");
     showDetailDialog.value = true;
   }).finally(() => {
     loading.value.edite = false;
@@ -342,20 +345,20 @@ function changeStatus(row) {
   return
 
   forwardDetailApi.changeRulesStatus({ruleDetailId: row.ruleDetailId, status: row.status}).then((response) => {
-    ElMessage.success("修改成功");
+    ElMessage.success(t("hrmViews.common.updateSuccess"));
   }).catch(() => {
-    ElMessage.error("修改失败");
+    ElMessage.error(t("hrmViews.common.updateFailed"));
   });
 }
 
 /** 删除按钮操作 */
 function handleDelete(row) {
   const ruleIds = row.ruleDetailId ? [row.ruleDetailId] : checkedIds.value;
-  proxy.$modal.confirm('是否确认删除ID为"' + ruleIds + '"的数据项？').then(function () {
+  proxy.$modal.confirm(t("hrmViews.mock.deleteConfirm", { ids: ruleIds })).then(function () {
     return forwardDetailApi.delRules({"ruleDetailId": ruleIds});
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }
@@ -371,7 +374,7 @@ function saveForwardRules() {
       ElMessage.success(response.msg);
       showDetailDialog.value = false;
     }).catch((e) => {
-      ElMessage.error("操作失败：" + e);
+      ElMessage.error(t("hrmViews.agent.operateFailed", { error: e }));
     }).finally(() => {
       loading.value.edite = false;
     });
@@ -380,7 +383,7 @@ function saveForwardRules() {
       ElMessage.success(response.msg);
       showDetailDialog.value = false;
     }).catch((e) => {
-      ElMessage.error("操作失败：" + e);
+      ElMessage.error(t("hrmViews.agent.operateFailed", { error: e }));
     }).finally(() => {
       loading.value.edite = false;
     });

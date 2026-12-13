@@ -7,6 +7,9 @@ import {CaseRunStatusEnum} from "@/components/hrm/enum.js";
 import {useResizeObserver} from "@vueuse/core";
 import Sortable from "sortablejs";
 import SplitWindow from "@/components/hrm/common/split-window.vue";
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 const testStepsData = defineModel('testStepsData', {required: true});
 const props = defineProps(["stepsHeight"]);
@@ -60,7 +63,7 @@ function editTabs(action, paneName, tapType, initTabData) {
     const currentTabIndex = paneName !== undefined ? paneName : activeTestStepName.value;
     const currentTabData = JSON.parse(JSON.stringify(toRaw(testStepsData.value[currentTabIndex])));
     currentTabData.step_id = randomString(10);
-    currentTabData.name = currentTabData.name + "-副本";
+    currentTabData.name = currentTabData.name + t("hrmCase.step.copySuffix");
 
     const newTabName = currentTabIndex + 1;
 
@@ -199,7 +202,7 @@ watch(() => testStepsData.value, (newValue) => {
                           :tabs-height="stepsHeight"
                           v-model:loading="loading.switchStep"
               ></StepDetail>
-              <template #fallback>加载中。。。</template>
+              <template #fallback>{{ $t('hrmCase.common.loading') }}</template>
             </Suspense>
           </div>
         </template>

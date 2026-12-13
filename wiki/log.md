@@ -8,6 +8,19 @@ updated: 2026-12-13
 
 # 操作日志
 
+## [2026-12-13] IMPL | Web 全站中英双语 i18n 改造（vue-i18n 全站接入）
+
+- 背景：英语伙伴需要使用平台，Web 界面此前全站硬编码中文（266 vue + 151 js 约 3.3 万处）。方案先只读分析后拍板：纯展示层改造，不动接口/权限/数据；中文为默认语言（老用户零感知）。
+- **基建（主会话）**：`language/` 重构为 `locales/zh|en/` 按域拆分 + `glossary.md` 术语表（7 类含易错词辨析，翻译一致性唯一口径）+ `routeTitles.js` 中文标题→key 映射；Navbar 语言切换器（替换上游隐藏 select，修复写 `lang` 读 `language` 键名不一致）；`el-config-provider` 联动 EP 组件文案；app store `language` 状态 + `setLanguage` action（store action 内不能用 useI18n 组合式 API，须直接 `i18n.global.locale.value`）；菜单标题翻译在渲染点接入（SidebarItem/TopNav/Breadcrumb/TagsView/HeaderSearch 五处），**TagsView 标题缓存在 store，必须渲染时翻译而非存储时**；未登记菜单优雅降级显示原文。
+- **公共层**：login 全量（rules 的 message 用函数式 `() => t(...)` 保证响应式）；`request.js`/`download.js`/`modal.js`（组件上下文之外用 `i18n.global.t`，勿用 useI18n）；`errorCode.js` 改 Proxy getter 动态取值（消费方 `errorCode[code]` 用法不变）；通用组件 8 个（FileUpload/ImageUpload/RightToolbar/SizeSelect/IconSelect/Editor/AiCallChainDialog/Settings 抽屉）；AiCallChainDialog 的 MCP 工具名映射改语言包动态取（未登记工具名回退原值）。
+- **业务域（9 个并行子任务，文件集互不重叠+语言包独立前缀防冲突）**：ticket×4（ticketMain 1254/ticketPages 970/ticketSyncInbound 718/ticketSyncPanels 799 key）、hrm×3（hrmViews 1444/hrmCase 464/hrmWidgets 433）、sysAdmin+monitor 1691、misc 杂项 1088；加公共层 common/menu/login/settings/request/widgets 共 **16 包 9104 键/侧**。
+- **全站通用规则沉淀**：①只译展示侧，逻辑值（===比较值/枚举 value/配置键/权限串）原样；②静态属性转绑定加冒号；③变量文案用 `{n}` 插值；④vue-i18n 特殊字符 `@`/`{}`/`${}` 在语言包值中须 `{'@'}` 字面量转义；⑤`defineProps` 的 default 内禁止引用 `t()`（会被提升到 setup 外编译报错），校验规则改 computed；⑥选项数组要随语言切换须改 computed（模块级常量只求值一次）。
+- **集成期修复三处子任务遗留**：qtr.job.log 键名撞车（同对象内字符串被子对象分组覆盖——同层级 key 命名查重）；monitor/job 弹窗 `<el-row>` 开标签被误删+taskName/taskKey 两个表单项丢失（对照 git HEAD prop 序列补回，并补语言包 taskKey 两键）；statistics 表格属性多余引号。
+- **验证**：死键检测脚本（server/scripts/check_i18n_keys.mjs，ESM 真实 import 语言包+括号配平提取内嵌包）8318 静态引用/9104 键**死键 0**、en 包缺失 0；6 个动态 key 模式人工核对全有定义；`npm run build:prod` 全量通过。各子任务自查：zh/en 同构零差异、插值占位符一致、SFC/babel 编译通过。
+- 已知边界（写入 ui-language.md 用户说明）：后端 service 下发的中文错误文案、字典数据值、业务数据不翻译；少数页面列配置进页面时求值，切换语言后需重进页面。
+- 长期约定：新增 UI 必须用 `$t` 并同步补 zh/en 两包（后续入 AGENTS.md）。
+- 部署欠账：Web 重建 dist（纯前端改动，无服务端动作）。
+
 ## [2026-12-13] IMPL×2 | bitableCommon 恢复凭证入口 + SN/SG 回写独立飞书应用凭证
 
 - 背景与实测：SN 回写阿里云实测 GET（token/反查/字段元数据）全通、POST/PUT 报飞书 91403 Forbidden——公共凭证 `cli_a9523b9e7f389cb0` 对调试表只读；而 bitableCommon 设置弹窗只有 appToken/tableId/viewId/pageSize/filterFormula 五个字段，数据模型（useSyncConfig.js 回显 ：817/保存 ：1675）有 appId/appSecret 键但 UI 未渲染，换应用只能 SQL，用户拍板恢复入口并把凭证统一收敛到 feishuAuth。

@@ -1,61 +1,61 @@
 <template>
-  <el-dialog v-model="visible" title="常用 SQL" width="72%" top="7vh" append-to-body class="snippet-dialog">
+  <el-dialog v-model="visible" :title="$t('unidata.snippet.title')" width="72%" top="7vh" append-to-body class="snippet-dialog">
     <div class="snippet-toolbar">
       <div class="snippet-toolbar-left">
         <el-radio-group v-model="scope" size="small" @change="loadList">
-          <el-radio-button value="mine">仅我的</el-radio-button>
-          <el-radio-button value="all">全部用户</el-radio-button>
+          <el-radio-button value="mine">{{ $t('unidata.snippet.scopeMine') }}</el-radio-button>
+          <el-radio-button value="all">{{ $t('unidata.snippet.scopeAll') }}</el-radio-button>
         </el-radio-group>
         <el-input
           v-model="keyword"
           size="small"
           clearable
           prefix-icon="Search"
-          placeholder="搜索名称 / 备注 / SQL"
+          :placeholder="$t('unidata.snippet.searchPlaceholder')"
           class="snippet-search"
         />
       </div>
       <div class="snippet-toolbar-right">
-        <el-tooltip content="刷新列表" placement="top">
+        <el-tooltip :content="$t('unidata.snippet.refreshTooltip')" placement="top">
           <el-button size="small" icon="Refresh" @click="loadList" />
         </el-tooltip>
-        <el-button type="primary" size="small" icon="Plus" @click="openCreate()">新增</el-button>
+        <el-button type="primary" size="small" icon="Plus" @click="openCreate()">{{ $t('unidata.snippet.add') }}</el-button>
       </div>
     </div>
     <el-table v-loading="loading" :data="filteredList" size="small" border max-height="56vh" class="snippet-table">
-      <el-table-column prop="snippetName" label="名称" width="150" show-overflow-tooltip />
-      <el-table-column prop="remark" label="备注" width="160" show-overflow-tooltip>
+      <el-table-column prop="snippetName" :label="$t('unidata.snippet.colName')" width="150" show-overflow-tooltip />
+      <el-table-column prop="remark" :label="$t('unidata.snippet.colRemark')" width="160" show-overflow-tooltip>
         <template #default="{ row }">{{ row.remark || '-' }}</template>
       </el-table-column>
-      <el-table-column prop="sql" label="SQL" min-width="260" show-overflow-tooltip>
+      <el-table-column prop="sql" :label="$t('unidata.snippet.colSql')" min-width="260" show-overflow-tooltip>
         <template #default="{ row }"><span class="snippet-sql">{{ row.sql }}</span></template>
       </el-table-column>
-      <el-table-column v-if="scope === 'all'" prop="creator" label="创建人" width="100" />
-      <el-table-column prop="createTime" label="保存时间" width="150" />
-      <el-table-column label="操作" width="160" fixed="right">
+      <el-table-column v-if="scope === 'all'" prop="creator" :label="$t('unidata.snippet.colCreator')" width="100" />
+      <el-table-column prop="createTime" :label="$t('unidata.snippet.colCreateTime')" width="150" />
+      <el-table-column :label="$t('unidata.snippet.colAction')" width="160" fixed="right">
         <template #default="{ row }">
-          <el-button link type="primary" size="small" @click="apply(row)">使用</el-button>
-          <el-button v-if="row.owner" link type="primary" size="small" @click="openEdit(row)">编辑</el-button>
-          <el-button v-if="row.owner" link type="danger" size="small" @click="remove(row)">删除</el-button>
+          <el-button link type="primary" size="small" @click="apply(row)">{{ $t('unidata.snippet.use') }}</el-button>
+          <el-button v-if="row.owner" link type="primary" size="small" @click="openEdit(row)">{{ $t('unidata.snippet.edit') }}</el-button>
+          <el-button v-if="row.owner" link type="danger" size="small" @click="remove(row)">{{ $t('unidata.snippet.delete') }}</el-button>
         </template>
       </el-table-column>
     </el-table>
     <el-empty v-if="!loading && !filteredList.length" :description="emptyText" :image-size="70" />
 
-    <el-dialog v-model="formVisible" :title="form.snippetId ? '编辑常用 SQL' : '新增常用 SQL'" width="58%" top="8vh" append-to-body>
+    <el-dialog v-model="formVisible" :title="form.snippetId ? $t('unidata.snippet.editFormTitle') : $t('unidata.snippet.createFormTitle')" width="58%" top="8vh" append-to-body>
       <el-form label-width="64px">
-        <el-form-item label="名称" required>
-          <el-input v-model="form.snippetName" maxlength="64" show-word-limit placeholder="例如：订单量日趋势" />
+        <el-form-item :label="$t('unidata.snippet.name')" required>
+          <el-input v-model="form.snippetName" maxlength="64" show-word-limit :placeholder="$t('unidata.snippet.namePlaceholder')" />
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="form.remark" maxlength="256" show-word-limit placeholder="用途说明（可选）" />
+        <el-form-item :label="$t('unidata.snippet.remark')">
+          <el-input v-model="form.remark" maxlength="256" show-word-limit :placeholder="$t('unidata.snippet.remarkPlaceholder')" />
         </el-form-item>
-        <el-form-item label="SQL" required>
+        <el-form-item :label="$t('unidata.snippet.colSql')" required>
           <SqlAceEditor
             v-model="form.sql"
             height="34vh"
             :show-save="false"
-            placeholder="只读 SQL；可写 ${变量名} 占位符，保存为模板后「使用」写回编辑器再填值执行"
+            :placeholder="$t('unidata.snippet.sqlPlaceholder')"
             class="snippet-form-sql"
             @format="formatSql"
             @execute="saveForm"
@@ -63,12 +63,12 @@
         </el-form-item>
         <!-- 变量提示：常用 SQL 原样保存模板，这里只做识别展示，填值仍发生在主编辑器执行时 -->
         <div v-if="formVariableNames.length" class="snippet-vars-hint">
-          识别到 {{ formVariableNames.length }} 个变量：{{ formVariableNames.join('、') }}——模板原样保存，「使用」写回编辑器后会自动出现变量填值框
+          {{ $t('unidata.snippet.varsHint', { n: formVariableNames.length, names: formVariableNames.join('、') }) }}
         </div>
       </el-form>
       <template #footer>
-        <el-button @click="formVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveForm">保存</el-button>
+        <el-button @click="formVisible = false">{{ $t('unidata.snippet.cancel') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="saveForm">{{ $t('unidata.snippet.save') }}</el-button>
       </template>
     </el-dialog>
   </el-dialog>
@@ -77,6 +77,7 @@
 <script setup name="SqlSnippetDialog">
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { format } from 'sql-formatter'
+import { useI18n } from 'vue-i18n'
 import { createUnidataSqlSnippet, listUnidataSqlSnippets, removeUnidataSqlSnippet, updateUnidataSqlSnippet } from '@/api/unidata'
 import { extractSqlVariables, validateSqlTemplate } from '@/utils/unidataSqlVariables'
 import SqlAceEditor from './SqlAceEditor.vue'
@@ -87,6 +88,7 @@ const props = defineProps({
   formatLanguage: { type: String, default: 'spark' },
 })
 const emit = defineEmits(['update:modelValue', 'apply'])
+const { t } = useI18n()
 
 const visible = computed({
   get: () => props.modelValue,
@@ -106,11 +108,11 @@ const formVariableNames = computed(() => extractSqlVariables(form.value.sql))
 
 /* 格式化 SQL：方言跟随页面当前数据源；解析失败只提示、不改内容（与主编辑器一致）。 */
 function formatSql() {
-  if (!form.value.sql.trim()) return ElMessage.warning('请输入 SQL')
+  if (!form.value.sql.trim()) return ElMessage.warning(t('unidata.snippet.formatNeedSql'))
   try {
     form.value.sql = format(form.value.sql, { language: props.formatLanguage || 'spark', keywordCase: 'upper', tabWidth: 2, linesBetweenQueries: 2 })
   } catch (error) {
-    ElMessage.error(`格式化失败：${error?.message || '语法无法解析'}`)
+    ElMessage.error(t('unidata.snippet.formatFailed', { reason: error?.message || t('unidata.snippet.formatFailedUnknown') }))
   }
 }
 
@@ -122,14 +124,14 @@ const filteredList = computed(() => {
     [row.snippetName, row.remark, row.sql, row.creator].some(value => String(value || '').toLowerCase().includes(kw))
   )
 })
-const emptyText = computed(() => (keyword.value.trim() ? '没有匹配的常用 SQL' : '暂无常用 SQL，点「新增」或把编辑器里的 SQL 保存为常用'))
+const emptyText = computed(() => (keyword.value.trim() ? t('unidata.snippet.emptyWithKeyword') : t('unidata.snippet.emptyDefault')))
 
 /* 拉取常用 SQL 列表；scope 切换或弹窗打开时都会触发。 */
 function loadList() {
   loading.value = true
   listUnidataSqlSnippets(scope.value)
     .then(response => { list.value = response.data || [] })
-    .catch(error => { ElMessage.error(error?.message || '加载常用 SQL 失败') })
+    .catch(error => { ElMessage.error(error?.message || t('unidata.snippet.loadFailed')) })
     .finally(() => { loading.value = false })
 }
 
@@ -155,8 +157,8 @@ function openEdit(row) {
 /* 保存表单：有 snippetId 走编辑，否则新增；成功后刷新列表。
    只校验模板合法性（空占位符 ${}），不强校验只读/语法——片段是待复用模板，执行时才在主编辑器校验。 */
 function saveForm() {
-  if (!form.value.snippetName.trim()) return ElMessage.warning('请填写名称')
-  if (!form.value.sql.trim()) return ElMessage.warning('SQL 不能为空')
+  if (!form.value.snippetName.trim()) return ElMessage.warning(t('unidata.snippet.needName'))
+  if (!form.value.sql.trim()) return ElMessage.warning(t('unidata.snippet.needSql'))
   const templateError = validateSqlTemplate(form.value.sql)
   if (templateError) return ElMessage.error(templateError)
   saving.value = true
@@ -166,11 +168,11 @@ function saveForm() {
     : createUnidataSqlSnippet(payload)
   requestPromise
     .then(() => {
-      ElMessage.success('保存成功')
+      ElMessage.success(t('unidata.snippet.saveSuccess'))
       formVisible.value = false
       loadList()
     })
-    .catch(error => { ElMessage.error(error?.message || '保存失败') })
+    .catch(error => { ElMessage.error(error?.message || t('unidata.snippet.saveFailed')) })
     .finally(() => { saving.value = false })
 }
 
@@ -182,10 +184,10 @@ function apply(row) {
 
 /* 删除（仅创建人可见入口），二次确认后软删。 */
 function remove(row) {
-  ElMessageBox.confirm(`确定删除常用 SQL「${row.snippetName}」？`, '提示', { type: 'warning' })
+  ElMessageBox.confirm(t('unidata.snippet.deleteConfirm', { name: row.snippetName }), t('unidata.snippet.confirmTitle'), { type: 'warning' })
     .then(() => removeUnidataSqlSnippet(row.snippetId))
     .then(() => {
-      ElMessage.success('删除成功')
+      ElMessage.success(t('unidata.snippet.deleteSuccess'))
       loadList()
     })
     .catch(error => {

@@ -3,7 +3,10 @@
 import AceEditor from "@/components/hrm/common/ace-editor.vue";
 import {Json, decompressText} from "@/utils/tools.js";
 import {useResizeObserver} from "@vueuse/core";
+import {useI18n} from "vue-i18n";
 import LogView from "@/components/hrm/common/logVewComponent.vue";
+
+const {t} = useI18n();
 
 
 const activeTab = defineModel("activeTab", {required: true, default: "response"})
@@ -106,11 +109,11 @@ onMounted(() => {
   <div :style="{height: tabHeight + 'px'}" ref="debugContainerRef">
 <!--    <div v-if="!calcResponse">{{ calcResponse }}</div>-->
     <el-tabs v-model="activeTab" class="request-detail">
-      <el-tab-pane label="响应" name="response" key="tab_response" lazy>
+      <el-tab-pane :label="t('hrmWidgets.debug.tabResponse')" name="response" key="tab_response" lazy>
         <AceEditor v-model:content="calcResponse" :can-set="true" :can-search="true"
                    :height="responseEditHeight" key="edit_response"></AceEditor>
       </el-tab-pane>
-      <el-tab-pane label="日志" name="logs" key="tab_logs" lazy>
+      <el-tab-pane :label="t('hrmWidgets.debug.tabLogs')" name="logs" key="tab_logs" lazy>
         <LogView :logs="calcLogs"
                  :highlightKeywords=[]
                  :auto-scroll="false"
@@ -128,7 +131,7 @@ onMounted(() => {
                    v-if="false"
         ></AceEditor>
       </el-tab-pane>
-      <el-tab-pane label="异常" name="errorLogs" key="tab_errorLogs" lazy>
+      <el-tab-pane :label="t('hrmWidgets.debug.tabErrors')" name="errorLogs" key="tab_errorLogs" lazy>
         <LogView :logs="calcErrorLogs"
                  :auto-scroll="false"
                  style="overflow: auto;min-height: 0"

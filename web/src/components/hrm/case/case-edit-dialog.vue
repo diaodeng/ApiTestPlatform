@@ -11,6 +11,9 @@ import {allConfig} from "@/api/hrm/config.js";
 import {useResizeObserver} from "@vueuse/core";
 import DebugComponent from "@/components/hrm/common/debug_component.vue";
 import SharedScriptEditorDialog from "@/components/hrm/common/ace-editor-plug/SharedScriptEditorDialog.vue";
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 
 const {proxy} = getCurrentInstance();
@@ -22,7 +25,7 @@ const props = defineProps({
   },
   formDatas: {type: Object, default: initCaseFormData},
   openCaseEditDialog: {type: Boolean, default: false},
-  title: {type: String, default: "编辑页面"}
+  title: {type: String, default: ""}
 });
 
 
@@ -47,7 +50,7 @@ const caseMainRef = ref();
 const caseMainHeight = ref(0);
 
 const dataName = computed(() => {
-  return props.dataType === HrmDataTypeEnum.case ? "用例" : "配置";
+  return props.dataType === HrmDataTypeEnum.case ? t("hrmCase.common.testCase") : t("hrmCase.common.config");
 });
 
 
@@ -81,7 +84,7 @@ function submitForm(closeDialog) {
       }
       if (caseData.caseId !== undefined) {
         updateCase(caseData).then(response => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t("hrmCase.dialog.saveSuccess"));
           openCaseEditDialog.value = closeDialog;
           dataChange.value = false;
           // getList();
@@ -90,7 +93,7 @@ function submitForm(closeDialog) {
         });
       } else {
         addCase(caseData).then(response => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t("hrmCase.dialog.addSuccess"));
           formData.value.caseId = response.data.caseId;
           openCaseEditDialog.value = closeDialog;
           dataChange.value = false;
@@ -213,10 +216,10 @@ function beforeCloseDialog(done) {
     return;
   }
 
-  ElMessageBox.confirm("退出前请保存数据", "确认退出", {
+  ElMessageBox.confirm(t("hrmCase.common.exitConfirmMessage"), t("hrmCase.common.exitConfirmTitle"), {
     type: "warning",
-    cancelButtonText: "返回保存",
-    confirmButtonText: "继续退出"
+    cancelButtonText: t("hrmCase.common.backToSave"),
+    confirmButtonText: t("hrmCase.common.continueExit")
   }).then(() => {
     done();
   }).catch(() => {
@@ -255,14 +258,14 @@ useResizeObserver(caseMainRef, (entries) => {
                          v-hasPermi="['hrm:case:edit']"
                          v-if="dataType !== HrmDataTypeEnum.run_detail"
                          :loading="loading.save"
-              >保存
+              >{{ $t('hrmCase.common.save') }}
               </el-button>
               <el-button type="primary"
                          @click="submitForm(false)"
                          v-hasPermi="['hrm:case:edit']"
                          v-if="dataType !== HrmDataTypeEnum.run_detail"
                          :loading="loading.save"
-              >保存并返回
+              >{{ $t('hrmCase.common.saveAndBack') }}
               </el-button>
               <DebugComponent :case-data="formData"
                               :run-type="RunTypeEnum.case_debug"

@@ -1,3 +1,8 @@
+import i18n from '@/language/i18n';
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params);
+
 function hasText(value) {
   return String(value ?? '').trim() !== '';
 }
@@ -99,12 +104,12 @@ export function getOptionalLogPullTimeRangeError(form) {
 
   if (hasBegin || hasEnd) {
     if (!hasBegin || !hasEnd) {
-      return '开始时间和结束时间需要同时填写';
+      return gt('ticketPages.logPull.timeRangeError.beginEndRequired');
     }
     const begin = parseDateTime(form.logBeginTime);
     const end = parseDateTime(form.logEndTime);
     if (begin && end && begin > end) {
-      return '开始时间不能晚于结束时间';
+      return gt('ticketPages.logPull.timeRangeError.beginAfterEnd');
     }
     return '';
   }
@@ -113,10 +118,10 @@ export function getOptionalLogPullTimeRangeError(form) {
     const beforeMinutes = Number(form?.rangeBeforeMinutes ?? 0);
     const afterMinutes = Number(form?.rangeAfterMinutes ?? 0);
     if (beforeMinutes < 0 || afterMinutes < 0) {
-      return '时间点前后范围不能为负数';
+      return gt('ticketPages.logPull.timeRangeError.negativeRange');
     }
     if (!beforeMinutes && !afterMinutes) {
-      return '时间点前后范围至少需要一侧大于 0';
+      return gt('ticketPages.logPull.timeRangeError.zeroRange');
     }
   }
 
@@ -206,10 +211,10 @@ export function formatLogPullParameter(row) {
   const pullMethod = row?.pullMethod || (String(row?.path || '').trim() ? 'path' : 'time');
   if (pullMethod === 'path') {
     const path = String(row?.path || '').trim();
-    return path ? `路径：${path}` : '-';
+    return path ? `${gt('ticketPages.logPull.param.path')}${path}` : '-';
   }
   const modifyTime = String(row?.modifyTime || '').trim();
-  return modifyTime ? `时间：${modifyTime}` : '-';
+  return modifyTime ? `${gt('ticketPages.logPull.param.time')}${modifyTime}` : '-';
 }
 
 /**

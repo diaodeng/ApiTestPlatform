@@ -4,11 +4,13 @@
     errorSummary as fetchErrorSummary,
   } from '@/api/hrm/report.js';
   import * as ApiRunDetail from '@/api/hrm/run_detail.js';
+  import { useI18n } from 'vue-i18n';
   import CaseEditDialog from '@/components/hrm/case/case-edit-dialog.vue';
   import { HrmDataTypeEnum } from '@/components/hrm/enum.js';
   import { initCaseFormData } from '@/components/hrm/data-template.js';
   import { ElMessage } from 'element-plus';
 
+  const { t } = useI18n();
   const props = defineProps(['runId', 'reportId']);
   const openErrorSummaryDialog = defineModel('openErrorSummaryDialog');
 
@@ -89,10 +91,10 @@
 
   function formatErrorTypeLabel(type) {
     if (type === 'assert_fail') {
-      return '断言失败';
+      return t('hrmWidgets.errorReport.assertFail');
     }
     if (type === 'exception') {
-      return '执行异常';
+      return t('hrmWidgets.errorReport.exception');
     }
     return type || '-';
   }
@@ -107,7 +109,7 @@
    */
   function openCaseDetail(row) {
     if (!row || !row.detailId) {
-      ElMessage.warning('该错误记录缺少执行明细ID，无法查看详情');
+      ElMessage.warning(t('hrmWidgets.errorReport.missingDetailId'));
       return;
     }
     loading.value.caseDetail = true;
@@ -199,30 +201,30 @@
     >
       <template #header>
         <div class="error-summary-header">
-          <span>失败原因统计</span>
+          <span>{{ t('hrmWidgets.errorReport.summaryTitle') }}</span>
           <el-button type="default" :loading="loading.summary" @click="loadReportErrorSummary">
-            刷新
+            {{ t('hrmWidgets.common.refresh') }}
           </el-button>
-          <el-button link type="primary" @click="openErrorDrawer()">查看全部错误</el-button>
+          <el-button link type="primary" @click="openErrorDrawer()">{{ t('hrmWidgets.errorReport.viewAllErrors') }}</el-button>
         </div>
       </template>
 
       <el-row :gutter="12" class="error-metric-row">
         <el-col :xs="24" :sm="8">
           <div class="error-metric error-metric--total">
-            <div class="error-metric__label">用例总数</div>
+            <div class="error-metric__label">{{ t('hrmWidgets.errorReport.totalCases') }}</div>
             <div class="error-metric__value">{{ reportErrorSummary.caseTotalCount || 0 }}</div>
           </div>
         </el-col>
         <el-col :xs="24" :sm="8">
           <div class="error-metric error-metric--success">
-            <div class="error-metric__label">成功用例数</div>
+            <div class="error-metric__label">{{ t('hrmWidgets.errorReport.successCaseCount') }}</div>
             <div class="error-metric__value">{{ reportErrorSummary.successCaseCount || 0 }}</div>
           </div>
         </el-col>
         <el-col :xs="24" :sm="8">
           <div class="error-metric error-metric--fail">
-            <div class="error-metric__label">失败用例数</div>
+            <div class="error-metric__label">{{ t('hrmWidgets.errorReport.failedCaseCount') }}</div>
             <div class="error-metric__value">{{ reportErrorSummary.failCaseCount || 0 }}</div>
           </div>
         </el-col>
@@ -231,25 +233,25 @@
       <el-row :gutter="12" class="error-metric-row">
         <el-col :xs="24" :sm="8">
           <div class="error-metric error-metric--all">
-            <div class="error-metric__label">错误总数</div>
+            <div class="error-metric__label">{{ t('hrmWidgets.errorReport.totalErrors') }}</div>
             <div class="error-metric__value">{{ reportErrorSummary.totalCount || 0 }}</div>
           </div>
         </el-col>
         <el-col :xs="24" :sm="8">
           <div class="error-metric error-metric--assert">
-            <div class="error-metric__label">断言失败</div>
+            <div class="error-metric__label">{{ t('hrmWidgets.errorReport.assertFail') }}</div>
             <div class="error-metric__value">{{ reportErrorSummary.assertFailCount || 0 }}</div>
             <el-button link type="danger" @click="openErrorDrawer({ errorType: 'assert_fail' })"
-              >查看明细</el-button
+              >{{ t('hrmWidgets.errorReport.viewDetail') }}</el-button
             >
           </div>
         </el-col>
         <el-col :xs="24" :sm="8">
           <div class="error-metric error-metric--exception">
-            <div class="error-metric__label">执行异常</div>
+            <div class="error-metric__label">{{ t('hrmWidgets.errorReport.exception') }}</div>
             <div class="error-metric__value">{{ reportErrorSummary.exceptionCount || 0 }}</div>
             <el-button link type="warning" @click="openErrorDrawer({ errorType: 'exception' })"
-              >查看明细</el-button
+              >{{ t('hrmWidgets.errorReport.viewDetail') }}</el-button
             >
           </div>
         </el-col>
@@ -275,22 +277,22 @@
         max-height="260"
       >
         <el-table-column
-          label="断言失败原因"
+          :label="t('hrmWidgets.errorReport.assertReason')"
           prop="errorTemplate"
           min-width="260"
           show-overflow-tooltip
         />
-        <el-table-column label="断言方法" prop="assertName" width="140" />
-        <el-table-column label="检查项" prop="checkKey" min-width="180" show-overflow-tooltip />
-        <el-table-column label="失败次数" prop="count" width="100" />
-        <el-table-column label="影响用例数" prop="caseCount" width="110" />
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column :label="t('hrmWidgets.errorReport.assertMethod')" prop="assertName" width="140" />
+        <el-table-column :label="t('hrmWidgets.errorReport.checkItem')" prop="checkKey" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="t('hrmWidgets.errorReport.failCount')" prop="count" width="100" />
+        <el-table-column :label="t('hrmWidgets.errorReport.affectedCases')" prop="caseCount" width="110" />
+        <el-table-column :label="t('hrmWidgets.common.operate')" width="90" fixed="right">
           <template #default="scope">
-            <el-button link type="primary" @click="openErrorDrawer(scope.row)">详情</el-button>
+            <el-button link type="primary" @click="openErrorDrawer(scope.row)">{{ t('hrmWidgets.common.detail') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
-      <el-empty v-else description="当前报告没有结构化失败数据" :image-size="72" />
+      <el-empty v-else :description="t('hrmWidgets.errorReport.noStructuredData')" :image-size="72" />
     </el-card>
 
     <el-drawer
@@ -298,21 +300,21 @@
       size="100%"
       append-to-body
       destroy-on-close
-      title="失败明细"
+      :title="t('hrmWidgets.errorReport.drawerTitle')"
     >
       <div class="error-drawer-toolbar">
         <div class="error-drawer-toolbar__filters">
           <el-select
             v-model="errorRecordQuery.errorType"
             clearable
-            placeholder="错误类型"
+            :placeholder="t('hrmWidgets.errorReport.errorType')"
             style="width: 140px"
             @change="handleErrorRecordQuery"
           >
-            <el-option label="断言失败" value="assert_fail" />
-            <el-option label="执行异常" value="exception" />
+            <el-option :label="t('hrmWidgets.errorReport.assertFail')" value="assert_fail" />
+            <el-option :label="t('hrmWidgets.errorReport.exception')" value="exception" />
           </el-select>
-          <el-button @click="resetErrorRecordQuery">重置</el-button>
+          <el-button @click="resetErrorRecordQuery">{{ t('hrmWidgets.common.reset') }}</el-button>
         </div>
         <el-tag v-if="currentReasonLabel" type="info" effect="plain">
           {{ currentReasonLabel }}
@@ -325,37 +327,37 @@
         border
         table-layout="fixed"
       >
-        <el-table-column label="用例" prop="runName" min-width="180" show-overflow-tooltip />
-        <el-table-column label="步骤" prop="stepName" min-width="160" show-overflow-tooltip />
-        <el-table-column label="类型" prop="errorType" width="90">
+        <el-table-column :label="t('hrmWidgets.errorReport.caseLabel')" prop="runName" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="t('hrmWidgets.errorReport.stepLabel')" prop="stepName" min-width="160" show-overflow-tooltip />
+        <el-table-column :label="t('hrmWidgets.errorReport.typeLabel')" prop="errorType" width="90">
           <template #default="scope">
             <span>{{ formatErrorTypeLabel(scope.row.errorType) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="来源" prop="errorSource" width="120" />
-        <el-table-column label="断言方法" prop="assertName" width="120" />
-        <el-table-column label="检查项" prop="checkKey" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="t('hrmWidgets.errorReport.sourceLabel')" prop="errorSource" width="120" />
+        <el-table-column :label="t('hrmWidgets.errorReport.assertMethod')" prop="assertName" width="120" />
+        <el-table-column :label="t('hrmWidgets.errorReport.checkItem')" prop="checkKey" min-width="180" show-overflow-tooltip />
         <el-table-column
-          label="期望值"
+          :label="t('hrmWidgets.errorReport.expectedLabel')"
           prop="expectedValue"
           min-width="180"
           show-overflow-tooltip
         />
-        <el-table-column label="实际值" prop="actualValue" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="t('hrmWidgets.errorReport.actualLabel')" prop="actualValue" min-width="180" show-overflow-tooltip />
         <el-table-column
-          label="错误信息"
+          :label="t('hrmWidgets.errorReport.errorMessageLabel')"
           prop="errorMessage"
           min-width="260"
           show-overflow-tooltip
         />
-        <el-table-column label="时间" prop="createTime" width="170">
+        <el-table-column :label="t('hrmWidgets.common.time')" prop="createTime" width="170">
           <template #default="scope">
             <span>{{ parseTime(scope.row.createTime) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column :label="t('hrmWidgets.common.operate')" width="90" fixed="right">
           <template #default="scope">
-            <el-button link type="primary" :loading="loading.caseDetail" @click="openCaseDetail(scope.row)">详情</el-button>
+            <el-button link type="primary" :loading="loading.caseDetail" @click="openCaseDetail(scope.row)">{{ t('hrmWidgets.common.detail') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -374,7 +376,7 @@
       v-model:open-case-edit-dialog="showCaseEdit"
       :form-datas="caseDetailData"
       :data-type="HrmDataTypeEnum.run_detail"
-      :title="'执行详情【' + caseDetailData.caseId + '>>' + caseDetailData.caseName + '】'"
+      :title="t('hrmWidgets.runDetail.detailTitle', {id: caseDetailData.caseId, name: caseDetailData.caseName})"
     ></CaseEditDialog>
   </el-dialog>
 </template>

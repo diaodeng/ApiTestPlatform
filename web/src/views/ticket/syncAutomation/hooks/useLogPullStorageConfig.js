@@ -3,6 +3,8 @@ import {
   getTicketLogPullStorageConfig,
   saveTicketLogPullStorageConfig,
 } from '@/api/ticket/logPull';
+// i18n：本文件为纯 js composable，统一走 i18n.global.t 取当前语言文案
+import i18n from '@/language/i18n';
 
 /**
  * 日志拉取存储与资源限制配置管理 composable。
@@ -125,12 +127,12 @@ export function useLogPullStorageConfig(proxy) {
     try {
       const parsed = JSON.parse(rawText);
       if (!Array.isArray(parsed)) {
-        proxy?.$modal?.msgError?.('版本提取正则必须是 JSON 数组，例如 ["正则1", "正则2"]');
+        proxy?.$modal?.msgError?.(i18n.global.t('ticketSyncPanels.logPull.versionPatternsNotArray'));
         return null;
       }
       return parsed.map(item => String(item || '').trim()).filter(Boolean);
     } catch (err) {
-      proxy?.$modal?.msgError?.('版本提取正则不是合法的 JSON 数组: ' + (err?.message || err));
+      proxy?.$modal?.msgError?.(i18n.global.t('ticketSyncPanels.logPull.versionPatternsInvalid') + ': ' + (err?.message || err));
       return null;
     }
   }
@@ -189,7 +191,7 @@ export function useLogPullStorageConfig(proxy) {
       })
       .catch(err => {
         console.error('加载日志拉取存储配置失败:', err);
-        proxy?.$modal?.msgError?.('加载日志拉取存储配置失败: ' + (err?.msg || err?.message || '未知错误'));
+        proxy?.$modal?.msgError?.(i18n.global.t('ticketSyncPanels.logPull.loadStorageFailed') + ': ' + (err?.msg || err?.message || i18n.global.t('ticketSyncPanels.common.unknownError')));
       })
       .finally(() => {
         loading.value = false;
@@ -203,15 +205,15 @@ export function useLogPullStorageConfig(proxy) {
   function handleSave() {
     const payload = buildSavePayload();
     if (!payload) {
-      return Promise.reject(new Error('版本提取正则格式非法'));
+      return Promise.reject(new Error(i18n.global.t('ticketSyncPanels.logPull.versionPatternsInvalidShort')));
     }
     saving.value = true;
     return saveTicketLogPullStorageConfig(payload)
       .then(() => {
-        proxy?.$modal?.msgSuccess?.('日志拉取存储与资源限制配置已保存');
+        proxy?.$modal?.msgSuccess?.(i18n.global.t('ticketSyncPanels.logPull.storageConfigSaved'));
       })
       .catch(err => {
-        proxy?.$modal?.msgError?.('保存失败: ' + (err?.msg || err?.message || '未知错误'));
+        proxy?.$modal?.msgError?.(i18n.global.t('ticketSyncPanels.common.saveFailedShort') + ': ' + (err?.msg || err?.message || i18n.global.t('ticketSyncPanels.common.unknownError')));
         return Promise.reject(err);
       })
       .finally(() => {

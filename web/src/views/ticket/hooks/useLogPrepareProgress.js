@@ -5,6 +5,10 @@
  */
 import { ref } from 'vue';
 import { getTicketLogPrepareProgress } from '@/api/ticket/ticket';
+import i18n from '@/language/i18n';
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key) => i18n.global.t(key);
 
 const downloadProgressByRecord = ref({});
 const requestByRecord = new Map();
@@ -160,7 +164,7 @@ export function useLogPrepareProgress() {
       stage: progress.stage || 'idle',
       downloading: Boolean(progress.downloading),
       percentage: Number(progress.percentage || 0),
-      message: progress.message || '正在准备日志',
+      message: progress.message || gt('ticketPages.logViewer.preparingLog'),
     };
     if (normalizedProgress.downloading || normalizedProgress.stage === 'preparing') {
       downloadProgressByRecord.value = {
@@ -199,7 +203,7 @@ export function useLogPrepareProgress() {
               return;
             }
             if (progress.stage === 'failed') {
-              reject(new Error(progress.message || '日志准备失败'));
+              reject(new Error(progress.message || gt('ticketPages.logViewer.prepareFailed')));
               return;
             }
             resolve({ data: { prepared: true, message: progress.message || '' } });

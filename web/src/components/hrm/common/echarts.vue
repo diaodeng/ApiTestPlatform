@@ -1,7 +1,10 @@
 <script setup>
 import * as echarts from 'echarts'
 import {countInfo} from "@/api/hrm/report.js"
+import {useI18n} from "vue-i18n";
 import {Pear} from "@element-plus/icons-vue";
+
+const {t} = useI18n();
 
 const echartsRef = ref(null);
 let echartInstance = null;
@@ -26,7 +29,7 @@ const options = ref({
     }
   },
   legend: {
-    data: ['失败用例', '成功用例', '通过率']
+    data: [t('hrmWidgets.dashboard.failedCases'), t('hrmWidgets.dashboard.successCases'), t('hrmWidgets.dashboard.passRate')]
   },
   xAxis: [
     {
@@ -40,7 +43,7 @@ const options = ref({
   yAxis: [
     {
       type: 'value',
-      name: '个数',
+      name: t('hrmWidgets.dashboard.count'),
       min: 0,
       max: 100,
       interval: 10,
@@ -50,7 +53,7 @@ const options = ref({
     },
     {
       type: 'value',
-      name: '成功率',
+      name: t('hrmWidgets.dashboard.successRate'),
       min: 0,
       max: 100,
       interval: 10,
@@ -61,18 +64,18 @@ const options = ref({
   ],
   series: [
     {
-      name: '失败用例',
+      name: t('hrmWidgets.dashboard.failedCases'),
       type: 'bar',
       data: [0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     },
     {
-      name: '通过率',
+      name: t('hrmWidgets.dashboard.passRate'),
       type: 'line',
       yAxisIndex: 1,
       data: [0, 0, 90, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     },
     {
-      name: '成功用例',
+      name: t('hrmWidgets.dashboard.successCases'),
       type: 'bar',
       data: [0, 0, 10, 0, 0, 0, 0, 0, 0, 0, 0, 0]
     }
@@ -194,10 +197,10 @@ onUnmounted(() => {
             <el-statistic :value="responseData.projectCount">
               <template #title>
                 <div style="display: inline-flex; align-items: center">
-                  项目
+                  {{ t('hrmWidgets.dashboard.project') }}
                   <el-tooltip
                       effect="dark"
-                      content="项目总数"
+                      :content="t('hrmWidgets.dashboard.projectTotal')"
                       placement="top"
                   >
                     <el-icon style="margin-left: 4px" :size="12">
@@ -221,10 +224,10 @@ onUnmounted(() => {
             <el-statistic :value="responseData.moduleCount">
               <template #title>
                 <div style="display: inline-flex; align-items: center">
-                  模块
+                  {{ t('hrmWidgets.dashboard.module') }}
                   <el-tooltip
                       effect="dark"
-                      content="模块总数"
+                      :content="t('hrmWidgets.dashboard.moduleTotal')"
                       placement="top"
                   >
                     <el-icon style="margin-left: 4px" :size="12">
@@ -248,10 +251,10 @@ onUnmounted(() => {
             <el-statistic :value="responseData.caseCount">
               <template #title>
                 <div style="display: inline-flex; align-items: center">
-                  用例
+                  {{ t('hrmWidgets.dashboard.case') }}
                   <el-tooltip
                       effect="dark"
-                      content="用例总数"
+                      :content="t('hrmWidgets.dashboard.caseTotal')"
                       placement="top"
                   >
                     <el-icon style="margin-left: 4px" :size="12">
@@ -276,10 +279,10 @@ onUnmounted(() => {
             <el-statistic :value="responseData.suiteCount">
               <template #title>
                 <div style="display: inline-flex; align-items: center">
-                  套件
+                  {{ t('hrmWidgets.dashboard.suite') }}
                   <el-tooltip
                       effect="dark"
-                      content="套件总数"
+                      :content="t('hrmWidgets.dashboard.suiteTotal')"
                       placement="top"
                   >
                     <el-icon style="margin-left: 4px" :size="12">

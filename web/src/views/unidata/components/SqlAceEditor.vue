@@ -2,15 +2,15 @@
   <div class="sql-ace-shell" :class="{ 'is-fullscreen': isFullscreen }" :style="shellStyle">
     <!-- 标题栏：格式化/保存/全屏只作用于编辑器本身，按操作分组放在编辑器右上角 -->
     <div class="sql-ace-header">
-      <span class="sql-ace-title">SQL 编辑器</span>
+      <span class="sql-ace-title">{{ $t('unidata.sqlEditor.title') }}</span>
       <span class="sql-ace-header-actions">
-        <el-tooltip content="格式化 SQL" placement="top">
+        <el-tooltip :content="$t('unidata.sqlEditor.formatTooltip')" placement="top">
           <el-button link size="small" icon="MagicStick" @click="emit('format')" />
         </el-tooltip>
-        <el-tooltip v-if="showSave" content="保存为常用 SQL" placement="top">
+        <el-tooltip v-if="showSave" :content="$t('unidata.sqlEditor.saveTooltip')" placement="top">
           <el-button link size="small" icon="Star" @click="emit('save')" />
         </el-tooltip>
-        <el-tooltip :content="isFullscreen ? '退出全屏' : '编辑器全屏'" placement="top">
+        <el-tooltip :content="isFullscreen ? $t('unidata.sqlEditor.exitFullscreen') : $t('unidata.sqlEditor.fullscreen')" placement="top">
           <el-button link size="small" :icon="isFullscreen ? 'Close' : 'FullScreen'" @click="toggleFullscreen" />
         </el-tooltip>
       </span>
@@ -36,6 +36,7 @@ import 'ace-builds/src-noconflict/theme-github'
 import 'ace-builds/src-noconflict/ext-language_tools'
 import 'ace-builds/src-noconflict/snippets/sql'
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
   placeholder: { type: String, default: '' },
@@ -46,6 +47,7 @@ const props = defineProps({
   showSave: { type: Boolean, default: true },
 })
 const emit = defineEmits(['execute', 'format', 'save'])
+const { t } = useI18n()
 
 // 与查询契约一致：单条 SQL 上限 20000 字符（替代原 textarea 的 maxlength 行为）
 const MAX_SQL_LENGTH = 20000
@@ -99,13 +101,13 @@ function onInit(editor) {
         const wordItems = (props.words || []).map(item => ({
           caption: item.caption,
           value: item.value,
-          meta: item.meta || '对象',
+          meta: item.meta || t('unidata.sqlEditor.metaObject'),
           score: 600,
         }))
         const keywordItems = SQL_KEYWORDS.map(keyword => ({
           caption: keyword,
           value: keyword,
-          meta: '关键字',
+          meta: t('unidata.sqlEditor.metaKeyword'),
           score: 500,
         }))
         callback(null, [...wordItems, ...keywordItems])
@@ -147,7 +149,7 @@ watch(modelValue, value => {
   if (value && value.length > MAX_SQL_LENGTH) {
     modelValue.value = value.slice(0, MAX_SQL_LENGTH)
     if (!limitWarned) {
-      ElMessage.warning(`SQL 最多 ${MAX_SQL_LENGTH} 字符，超出部分已截断`)
+      ElMessage.warning(t('unidata.sqlEditor.truncatedWarning', { n: MAX_SQL_LENGTH }))
       limitWarned = true
     }
   } else {

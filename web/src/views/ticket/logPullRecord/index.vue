@@ -1,10 +1,10 @@
 <template>
   <div class="app-container list-page ticket-log-pull-record-page">
     <el-form ref="queryRef" :model="queryParams" :inline="true" v-show="showSearch" class="mb16">
-      <el-form-item label="关联工单" prop="ticketId">
+      <el-form-item :label="$t('ticketPages.logPullRecord.filter.ticket')" prop="ticketId">
         <el-select
           v-model="queryParams.ticketId"
-          placeholder="工单编号/标题"
+          :placeholder="$t('ticketPages.logPullRecord.filter.ticketPlaceholder')"
           clearable
           filterable
           remote
@@ -21,29 +21,29 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="环境" prop="environment">
-        <el-select v-model="queryParams.environment" placeholder="全部环境" clearable style="width: 160px" @change="handleQueryEnvironmentChange">
+      <el-form-item :label="$t('ticketPages.logPullRecord.filter.environment')" prop="environment">
+        <el-select v-model="queryParams.environment" :placeholder="$t('ticketPages.logPullRecord.filter.allEnvironments')" clearable style="width: 160px" @change="handleQueryEnvironmentChange">
           <el-option v-for="item in environmentOptions" :key="item.key" :label="item.label" :value="item.key" />
         </el-select>
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" placeholder="全部状态" clearable style="width: 160px">
+      <el-form-item :label="$t('ticketPages.logPullRecord.filter.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="$t('ticketPages.logPullRecord.filter.allStatus')" clearable style="width: 160px">
           <el-option v-for="item in logPullStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="关键字" prop="keyword">
+      <el-form-item :label="$t('ticketPages.logPullRecord.filter.keyword')" prop="keyword">
         <el-input
           v-model="queryParams.keyword"
-          placeholder="工单、异常、摘要、路径"
+          :placeholder="$t('ticketPages.logPullRecord.filter.keywordPlaceholder')"
           clearable
           style="width: 240px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="商家" prop="vendorId">
+      <el-form-item :label="$t('ticketPages.logPullRecord.filter.vendor')" prop="vendorId">
         <el-select
           v-model="queryParams.vendorId"
-          placeholder="选择商家"
+          :placeholder="$t('ticketPages.logPullRecord.filter.selectVendor')"
           clearable
           filterable
           allow-create
@@ -59,10 +59,10 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="门店" prop="storeId">
+      <el-form-item :label="$t('ticketPages.logPullRecord.filter.store')" prop="storeId">
         <el-select
           v-model="queryParams.storeId"
-          placeholder="先选择商家"
+          :placeholder="$t('ticketPages.logPullRecord.filter.selectVendorFirst')"
           clearable
           filterable
           allow-create
@@ -82,36 +82,36 @@
       <el-form-item label="POS" prop="posNo">
         <el-input-number v-model="queryParams.posNo" :min="1" controls-position="right" placeholder="posNo" style="width: 150px" />
       </el-form-item>
-      <el-form-item label="拉取日期" prop="modifyTime">
+      <el-form-item :label="$t('ticketPages.logPullRecord.filter.pullDate')" prop="modifyTime">
         <el-date-picker
           v-model="queryParams.modifyTime"
           type="date"
           value-format="YYYY-MM-DD"
-          placeholder="选择拉取日期"
+          :placeholder="$t('ticketPages.logPullRecord.filter.selectPullDate')"
           clearable
           style="width: 170px"
         />
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('common.button.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('common.button.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
         <el-button type="primary" plain icon="Plus" @click="openCreateDialog" v-hasPermi="['ticket:logpull:add']">
-          新增拉取
+          {{ $t('ticketPages.logPullRecord.action.newPull') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="success" plain icon="FolderOpened" @click="openStoreConfigDialog" v-hasPermi="['ticket:logpull:config']">
-          门店配置
+          {{ $t('ticketPages.logPullRecord.action.storeConfig') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="warning" plain icon="Tools" @click="openVendorConfigDialog" v-hasPermi="['ticket:logpull:config']">
-          拉取配置
+          {{ $t('ticketPages.logPullRecord.action.pullConfig') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
@@ -126,11 +126,11 @@
         scrollbar-always-on
         height="100%"
       >
-      <el-table-column label="记录ID" prop="id" width="180" show-overflow-tooltip />
-      <el-table-column label="环境" width="150" align="center" show-overflow-tooltip>
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.recordId')" prop="id" width="180" show-overflow-tooltip />
+      <el-table-column :label="$t('ticketPages.logPullRecord.filter.environment')" width="150" align="center" show-overflow-tooltip>
         <template #default="scope">{{ getEnvironmentLabel(scope.row.environment) }}</template>
       </el-table-column>
-      <el-table-column label="关联工单" min-width="220" show-overflow-tooltip>
+      <el-table-column :label="$t('ticketPages.logPullRecord.filter.ticket')" min-width="220" show-overflow-tooltip>
         <template #default="scope">
           <div v-if="scope.row.ticketId" class="ticket-link" @click="openTicketDetail(scope.row)">
             <div class="ticket-title">{{ scope.row.ticketNo || '-' }}</div>
@@ -139,26 +139,26 @@
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="120" align="center">
+      <el-table-column :label="$t('ticketPages.logPullRecord.filter.status')" width="120" align="center">
         <template #default="scope">
           <el-tag :type="getLogPullStatusTagType(scope.row.status)">
             {{ scope.row.statusDesc || getOptionLabel(logPullStatusOptions, scope.row.status) }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="拉取人" width="120" align="center" show-overflow-tooltip>
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.puller')" width="120" align="center" show-overflow-tooltip>
         <template #default="scope">
           <el-tooltip
             v-if="scope.row.pullSource === 'automation'"
-            :content="`自动拉取（场景：${getLogPullSourceSceneLabel(scope.row.pullSourceScene)}）`"
+            :content="$t('ticketPages.logPullRecord.table.autoPullTooltip', { scene: getLogPullSourceSceneLabel(scope.row.pullSourceScene) })"
             placement="top"
           >
-            <el-tag type="primary" effect="plain">自动</el-tag>
+            <el-tag type="primary" effect="plain">{{ $t('ticketPages.logPullRecord.table.autoPull') }}</el-tag>
           </el-tooltip>
           <span v-else>{{ scope.row.puller || scope.row.createBy || '-' }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="数据类型" width="90" align="center">
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.dataType')" width="90" align="center">
         <template #default="scope">{{ getOptionLabel(logPullDataTypeOptions, scope.row.commandDataType) }}</template>
       </el-table-column>
       <el-table-column label="vendor/store/pos" width="150" show-overflow-tooltip>
@@ -166,13 +166,13 @@
           {{ scope.row.vendorId || '-' }}/{{ scope.row.storeId || '-' }}/{{ scope.row.posNo || '-' }}
         </template>
       </el-table-column>
-      <el-table-column label="保存方式" width="100" align="center">
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.storageMode')" width="100" align="center">
         <template #default="scope">{{ getOptionLabel(logPullStorageModeOptions, scope.row.storageMode) }}</template>
       </el-table-column>
-      <el-table-column label="拉取参数" min-width="180" show-overflow-tooltip>
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.pullParams')" min-width="180" show-overflow-tooltip>
         <template #default="scope">{{ formatLogPullParameter(scope.row) }}</template>
       </el-table-column>
-      <el-table-column label="归档地址" min-width="180" show-overflow-tooltip>
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.archiveUrl')" min-width="180" show-overflow-tooltip>
         <template #default="scope">
           <el-link
             v-if="getLogPullArchiveDownloadUrl(scope.row)"
@@ -187,7 +187,7 @@
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="原始压缩包" min-width="180" show-overflow-tooltip>
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.originalArchive')" min-width="180" show-overflow-tooltip>
         <template #default="scope">
           <el-link
             v-if="getLogPullOriginalDownloadUrl(scope.row)"
@@ -202,13 +202,13 @@
           <span v-else>-</span>
         </template>
       </el-table-column>
-      <el-table-column label="摘要/异常" min-width="240" prop="contentSummary" show-overflow-tooltip>
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.summaryOrError')" min-width="240" prop="contentSummary" show-overflow-tooltip>
         <template #default="scope">{{ scope.row.errorMessage || scope.row.contentSummary || '-' }}</template>
       </el-table-column>
-      <el-table-column label="创建时间" width="170">
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.createTime')" width="170">
         <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="270" align="center" fixed="right">
+      <el-table-column :label="$t('ticketPages.logPullRecord.table.actions')" width="270" align="center" fixed="right">
         <template #default="scope">
           <div class="log-pull-row-actions">
             <!-- 下载中显示进度环，替代查看入口 -->
@@ -231,8 +231,8 @@
               link
               type="primary"
               icon="Coin"
-              title="在线查看 DB"
-              aria-label="在线查看 DB"
+              :title="$t('ticketPages.logPullRecord.action.viewDb')"
+              :aria-label="$t('ticketPages.logPullRecord.action.viewDb')"
               @click="openDbViewer(scope.row)"
               v-hasPermi="['ticket:logpull:query']"
             >DB</el-button>
@@ -242,35 +242,35 @@
               link
               type="primary"
               icon="View"
-              title="查看日志"
-              aria-label="查看日志"
+              :title="$t('ticketPages.logPullRecord.action.viewLog')"
+              :aria-label="$t('ticketPages.logPullRecord.action.viewLog')"
               @click="openLogViewer(scope.row)"
               v-hasPermi="['ticket:logpull:query']"
-            >查看</el-button>
+            >{{ $t('ticketPages.logPullRecord.action.view') }}</el-button>
             <!-- 中频操作：资源曲线，保持常显，点击打开全局资源监控曲线 -->
             <el-button
               v-hasPermi="['ticket:logpull:query']"
               link
               type="success"
               icon="TrendCharts"
-              title="资源曲线"
-              aria-label="资源曲线"
+              :title="$t('ticketPages.logPullRecord.action.resourceCurve')"
+              :aria-label="$t('ticketPages.logPullRecord.action.resourceCurve')"
               @click="openResourceCurve(scope.row)"
-            >曲线</el-button>
+            >{{ $t('ticketPages.logPullRecord.action.curve') }}</el-button>
             <!-- 高频主操作：重新拉取，保持常显 -->
             <el-button
               v-hasPermi="['ticket:logpull:add']"
               link
               type="warning"
               icon="Refresh"
-              title="重新拉取"
-              aria-label="重新拉取"
+              :title="$t('ticketPages.logPullRecord.action.retry')"
+              :aria-label="$t('ticketPages.logPullRecord.action.retry')"
               :disabled="actionLoading"
               @click="retryLogPull(scope.row)"
-            >重试</el-button>
+            >{{ $t('ticketPages.logPullRecord.action.retryBtn') }}</el-button>
             <!-- 其余低频操作统一收纳到「更多」下拉，常显保证可达性 -->
             <el-dropdown trigger="click" @command="(command) => handleRowCommand(command, scope.row)">
-              <el-button link type="primary" icon="MoreFilled" title="更多操作" aria-label="更多操作" />
+              <el-button link type="primary" icon="MoreFilled" :title="$t('ticketPages.logPullRecord.action.moreActions')" :aria-label="$t('ticketPages.logPullRecord.action.moreActions')" />
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item
@@ -278,28 +278,28 @@
                     :disabled="actionLoading || activeLogPullStatuses.includes(scope.row.status)"
                     v-hasPermi="['ticket:logpull:add']"
                   >
-                    <el-icon><CopyDocument /></el-icon>复制新建
+                    <el-icon><CopyDocument /></el-icon>{{ $t('ticketPages.logPullRecord.action.copyNew') }}
                   </el-dropdown-item>
                   <el-dropdown-item
                     command="stop"
                     :disabled="actionLoading || !activeLogPullStatuses.includes(scope.row.status)"
                     v-hasPermi="['ticket:logpull:remove']"
                   >
-                    <el-icon><VideoPause /></el-icon>停止任务
+                    <el-icon><VideoPause /></el-icon>{{ $t('ticketPages.logPullRecord.action.stopTask') }}
                   </el-dropdown-item>
                   <el-dropdown-item
                     command="retry"
                     :disabled="actionLoading"
                     v-hasPermi="['ticket:logpull:add']"
                   >
-                    <el-icon><Refresh /></el-icon>重新拉取
+                    <el-icon><Refresh /></el-icon>{{ $t('ticketPages.logPullRecord.action.retry') }}
                   </el-dropdown-item>
                   <el-dropdown-item
                     command="redownload"
                     :disabled="actionLoading || (!scope.row.commandResultUrl && !scope.row.storagePath)"
                     v-hasPermi="['ticket:logpull:add']"
                   >
-                    <el-icon><Download /></el-icon>重新下载
+                    <el-icon><Download /></el-icon>{{ $t('ticketPages.logPullRecord.action.redownload') }}
                   </el-dropdown-item>
                   <!-- 危险操作隔离：分隔线 + 标红置底 -->
                   <el-dropdown-item
@@ -309,7 +309,7 @@
                     :disabled="actionLoading"
                     v-hasPermi="['ticket:logpull:remove']"
                   >
-                    <el-icon><Delete /></el-icon>删除
+                    <el-icon><Delete /></el-icon>{{ $t('common.button.delete') }}
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -332,27 +332,27 @@
 
     <el-dialog
       v-model="createOpen"
-      title="新增日志拉取记录"
+      :title="$t('ticketPages.logPullRecord.create.title')"
       width="860px"
       append-to-body
       destroy-on-close
       :close-on-click-modal="false"
       @closed="resetCreateForm"
     >
-      <el-form ref="createRef" :model="createForm" :rules="createRules" label-width="110px">
+      <el-form ref="createRef" :model="createForm" :rules="createRules" :label-width="labelWidth">
         <el-alert
           type="info"
           :closable="false"
           show-icon
-          title="可选择关联工单，也可以不选择。未关联工单时仅创建独立日志拉取记录，不能启用自动AI分析。"
+          :title="$t('ticketPages.logPullRecord.create.alert')"
           class="mb16"
         />
         <el-row :gutter="16">
           <el-col :span="12">
-            <el-form-item label="关联工单">
+            <el-form-item :label="$t('ticketPages.logPullRecord.filter.ticket')">
               <el-select
                 v-model="createForm.ticketId"
-                placeholder="可选，关联工单"
+                :placeholder="$t('ticketPages.logPullRecord.create.ticketPlaceholder')"
                 clearable
                 filterable
                 remote
@@ -372,26 +372,26 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="自动AI">
+            <el-form-item :label="$t('ticketPages.logPullRecord.create.autoAi')">
               <el-switch
                 v-model="createForm.autoAiEnabled"
                 inline-prompt
-                active-text="是"
-                inactive-text="否"
+                :active-text="$t('ticketPages.common.yes')"
+                :inactive-text="$t('ticketPages.common.no')"
                 :disabled="!createForm.ticketId"
               />
             </el-form-item>
           </el-col>
           <el-col v-if="createForm.autoAiEnabled" :span="12">
-            <el-form-item label="MCP 自助取证">
+            <el-form-item :label="$t('ticketPages.logPullRecord.create.mcpSelfService')">
               <el-switch
                 v-model="createForm.aiMcpEnabled"
                 inline-prompt
-                active-text="是"
-                inactive-text="否"
+                :active-text="$t('ticketPages.common.yes')"
+                :inactive-text="$t('ticketPages.common.no')"
               />
               <div class="form-help-text">
-                自动 AI 分析允许通过 MCP 工具自助拉取日志、检索知识与查询授权数据库
+                {{ $t('ticketPages.logPullRecord.create.mcpHelp') }}
               </div>
             </el-form-item>
           </el-col>
@@ -413,8 +413,8 @@
         </el-row>
       </el-form>
       <template #footer>
-        <el-button @click="createOpen = false">取消</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitCreateForm">提交拉取</el-button>
+        <el-button @click="createOpen = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="submitting" @click="submitCreateForm">{{ $t('ticketPages.logPullRecord.create.submitPull') }}</el-button>
       </template>
     </el-dialog>
 
@@ -425,7 +425,7 @@
 
     <el-dialog
       v-model="storeConfigOpen"
-      title="门店配置"
+      :title="$t('ticketPages.logPullRecord.action.storeConfig')"
       width="88%"
       top="5vh"
       append-to-body
@@ -434,51 +434,51 @@
       @closed="resetStoreConfigQuery"
     >
       <el-form :model="storeConfigQuery" :inline="true" class="mb16">
-        <el-form-item label="环境">
-          <el-select v-model="storeConfigQuery.environment" placeholder="全部环境" clearable style="width: 160px" @change="handleStoreConfigQuery">
+        <el-form-item :label="$t('ticketPages.logPullRecord.filter.environment')">
+          <el-select v-model="storeConfigQuery.environment" :placeholder="$t('ticketPages.logPullRecord.filter.allEnvironments')" clearable style="width: 160px" @change="handleStoreConfigQuery">
             <el-option v-for="item in environmentOptions" :key="item.key" :label="item.label" :value="item.key" />
           </el-select>
         </el-form-item>
-        <el-form-item label="集团编号">
+        <el-form-item :label="$t('ticketPages.logPullRecord.storeConfig.groupNo')">
           <el-input v-model="storeConfigQuery.groupNo" placeholder="group_no" clearable style="width: 180px" @keyup.enter="handleStoreConfigQuery" />
         </el-form-item>
-        <el-form-item label="商户编号">
+        <el-form-item :label="$t('ticketPages.logPullRecord.storeConfig.venderNo')">
           <el-input v-model="storeConfigQuery.venderNo" placeholder="vender_no" clearable style="width: 180px" @keyup.enter="handleStoreConfigQuery" />
         </el-form-item>
-        <el-form-item label="机构编号">
+        <el-form-item :label="$t('ticketPages.logPullRecord.storeConfig.orgNo')">
           <el-input v-model="storeConfigQuery.orgNo" placeholder="org_no" clearable style="width: 180px" @keyup.enter="handleStoreConfigQuery" />
         </el-form-item>
-        <el-form-item label="SAP机构编号">
+        <el-form-item :label="$t('ticketPages.logPullRecord.storeConfig.sapOrgNo')">
           <el-input v-model="storeConfigQuery.sapOrgNo" placeholder="sap_org_no" clearable style="width: 180px" @keyup.enter="handleStoreConfigQuery" />
         </el-form-item>
-        <el-form-item label="关键字">
-          <el-input v-model="storeConfigQuery.keyword" placeholder="门店名称/编号" clearable style="width: 220px" @keyup.enter="handleStoreConfigQuery" />
+        <el-form-item :label="$t('ticketPages.logPullRecord.filter.keyword')">
+          <el-input v-model="storeConfigQuery.keyword" :placeholder="$t('ticketPages.logPullRecord.storeConfig.keywordPlaceholder')" clearable style="width: 220px" @keyup.enter="handleStoreConfigQuery" />
         </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleStoreConfigQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetStoreConfigQuery">重置</el-button>
-        <el-button type="success" plain icon="Download" @click="downloadStoreConfigTemplate">下载模板</el-button>
-        <el-button type="warning" plain icon="Upload" @click="storeConfigImportOpen = true">导入配置</el-button>
-        <el-button type="primary" plain icon="RefreshRight" :loading="storeSyncing" @click="handleStoreSyncFromUnidata">从大数据同步</el-button>
-        <el-button plain icon="Setting" @click="storeSyncConfigVisible = true">同步配置</el-button>
+        <el-button type="primary" icon="Search" @click="handleStoreConfigQuery">{{ $t('common.button.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetStoreConfigQuery">{{ $t('common.button.reset') }}</el-button>
+        <el-button type="success" plain icon="Download" @click="downloadStoreConfigTemplate">{{ $t('ticketPages.logPullRecord.storeConfig.downloadTemplate') }}</el-button>
+        <el-button type="warning" plain icon="Upload" @click="storeConfigImportOpen = true">{{ $t('ticketPages.logPullRecord.storeConfig.importConfig') }}</el-button>
+        <el-button type="primary" plain icon="RefreshRight" :loading="storeSyncing" @click="handleStoreSyncFromUnidata">{{ $t('ticketPages.logPullRecord.storeConfig.syncFromUnidata') }}</el-button>
+        <el-button plain icon="Setting" @click="storeSyncConfigVisible = true">{{ $t('ticketPages.logPullRecord.storeConfig.syncConfig') }}</el-button>
       </el-form-item>
       </el-form>
 
       <el-table v-loading="storeConfigLoading" :data="storeConfigList" row-key="id">
         <el-table-column label="ID" prop="id" width="110" />
-        <el-table-column label="环境" width="110" align="center">
+        <el-table-column :label="$t('ticketPages.logPullRecord.filter.environment')" width="110" align="center">
           <template #default="scope">{{ getEnvironmentLabel(scope.row.environment) }}</template>
         </el-table-column>
-        <el-table-column label="集团编号" prop="groupNo" width="120" show-overflow-tooltip />
-        <el-table-column label="商户编号" prop="venderNo" width="140" show-overflow-tooltip />
-        <el-table-column label="区域编号" prop="regionNo" width="120" show-overflow-tooltip />
-        <el-table-column label="机构编号" prop="orgNo" width="140" show-overflow-tooltip />
-        <el-table-column label="SAP机构编号" prop="sapOrgNo" width="150" show-overflow-tooltip />
-        <el-table-column label="机构名称" prop="orgName" min-width="180" show-overflow-tooltip />
-        <el-table-column label="会员渠道" prop="platformNo" width="110" show-overflow-tooltip />
-        <el-table-column label="公司代码" prop="companyNo" width="120" show-overflow-tooltip />
-        <el-table-column label="状态" prop="status" width="90" align="center" />
-        <el-table-column label="修改时间" prop="modifid" width="170">
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.groupNo')" prop="groupNo" width="120" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.venderNo')" prop="venderNo" width="140" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.regionNo')" prop="regionNo" width="120" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.orgNo')" prop="orgNo" width="140" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.sapOrgNo')" prop="sapOrgNo" width="150" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.orgName')" prop="orgName" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.platformNo')" prop="platformNo" width="110" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.companyNo')" prop="companyNo" width="120" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.filter.status')" prop="status" width="90" align="center" />
+        <el-table-column :label="$t('ticketPages.logPullRecord.table.modifyTime')" prop="modifid" width="170">
           <template #default="scope">{{ parseTime(scope.row.modifid) }}</template>
         </el-table-column>
       </el-table>
@@ -494,7 +494,7 @@
 
     <el-dialog
       v-model="storeConfigImportOpen"
-      title="导入门店配置"
+      :title="$t('ticketPages.logPullRecord.import.title')"
       width="560px"
       append-to-body
       destroy-on-close
@@ -505,22 +505,22 @@
         type="info"
         :closable="false"
         show-icon
-        title="增量导入会按 环境 / vender_no / org_no / sap_org_no 匹配，存在则覆盖；覆盖导入会先清空所选环境旧数据再导入。"
+        :title="$t('ticketPages.logPullRecord.import.alert')"
         class="mb16"
       />
-      <el-form :model="storeConfigImportForm" label-width="100px">
-        <el-form-item label="环境" required>
-          <el-select v-model="storeConfigImportEnvironment" placeholder="选择导入到哪个环境" style="width: 100%">
+      <el-form :model="storeConfigImportForm" :label-width="labelWidth">
+        <el-form-item :label="$t('ticketPages.logPullRecord.filter.environment')" required>
+          <el-select v-model="storeConfigImportEnvironment" :placeholder="$t('ticketPages.logPullRecord.import.selectEnvironment')" style="width: 100%">
             <el-option v-for="item in environmentOptions" :key="item.key" :label="item.label" :value="item.key" />
           </el-select>
         </el-form-item>
-        <el-form-item label="导入方式">
+        <el-form-item :label="$t('ticketPages.logPullRecord.import.importMode')">
           <el-radio-group v-model="storeConfigImportMode">
-            <el-radio value="incremental">增量导入</el-radio>
-            <el-radio value="overwrite">覆盖导入</el-radio>
+            <el-radio value="incremental">{{ $t('ticketPages.logPullRecord.import.incremental') }}</el-radio>
+            <el-radio value="overwrite">{{ $t('ticketPages.logPullRecord.import.overwrite') }}</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="导入文件">
+        <el-form-item :label="$t('ticketPages.logPullRecord.import.importFile')">
           <el-upload
             ref="storeConfigUploadRef"
             :auto-upload="false"
@@ -530,7 +530,7 @@
             :on-change="handleStoreConfigUploadChange"
           >
             <template #trigger>
-              <el-button type="primary" plain icon="Upload">选择 xlsx 文件</el-button>
+              <el-button type="primary" plain icon="Upload">{{ $t('ticketPages.logPullRecord.import.selectFile') }}</el-button>
             </template>
           </el-upload>
         </el-form-item>
@@ -541,79 +541,79 @@
         :closable="false"
         show-icon
         class="mb16"
-        :title="`导入完成：新增 ${storeConfigImportResult.insertedCount || 0} 条，更新 ${storeConfigImportResult.updatedCount || 0} 条，失败 ${storeConfigImportResult.failedRows?.length || 0} 条。`"
+        :title="$t('ticketPages.logPullRecord.import.resultSummary', { inserted: storeConfigImportResult.insertedCount || 0, updated: storeConfigImportResult.updatedCount || 0, failed: storeConfigImportResult.failedRows?.length || 0 })"
       />
       <el-table v-if="storeConfigImportResult?.failedRows?.length" :data="storeConfigImportResult.failedRows" size="small" border>
-        <el-table-column label="行号" prop="row" width="90" />
-        <el-table-column label="失败原因" prop="reason" min-width="280" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.logPullRecord.import.rowNo')" prop="row" width="90" />
+        <el-table-column :label="$t('ticketPages.logPullRecord.import.failReason')" prop="reason" min-width="280" show-overflow-tooltip />
       </el-table>
       <template #footer>
-        <el-button @click="storeConfigImportOpen = false">取消</el-button>
-        <el-button type="primary" :loading="storeConfigImporting" @click="submitStoreConfigImport">开始导入</el-button>
+        <el-button @click="storeConfigImportOpen = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="storeConfigImporting" @click="submitStoreConfigImport">{{ $t('ticketPages.logPullRecord.import.startImport') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 拉取配置弹窗：商家清单（发起拉取的商家下拉来源）+ 参数示例（path/modifyTime 快捷输入） -->
-    <el-dialog title="拉取配置" v-model="vendorConfigDialogOpen" width="760px" destroy-on-close>
+    <el-dialog :title="$t('ticketPages.logPullRecord.action.pullConfig')" v-model="vendorConfigDialogOpen" width="760px" destroy-on-close>
       <el-alert
         type="info"
         :closable="false"
         show-icon
         style="margin-bottom: 12px"
-        title="商家清单是「发起拉取」弹窗里商家下拉的数据来源；项目与商家的归属映射在门店配置的项目映射中维护。保存后立即生效。"
+        :title="$t('ticketPages.logPullRecord.vendorConfig.alert')"
       />
       <el-tabs v-model="vendorConfigActiveTab">
         <!-- Tab1：商家清单 -->
-        <el-tab-pane label="商家清单" name="vendors">
+        <el-tab-pane :label="$t('ticketPages.logPullRecord.vendorConfig.vendorsTab')" name="vendors">
       <el-table :data="vendorConfigForm.vendors" size="small" border>
-        <el-table-column label="商户编号" min-width="160">
+        <el-table-column :label="$t('ticketPages.logPullRecord.storeConfig.venderNo')" min-width="160">
           <template #default="{ row }">
-            <el-input v-model="row.venderNo" placeholder="如 12345678" />
+            <el-input v-model="row.venderNo" :placeholder="$t('ticketPages.logPullRecord.vendorConfig.venderNoPlaceholder')" />
           </template>
         </el-table-column>
-        <el-table-column label="商家名称" min-width="200">
+        <el-table-column :label="$t('ticketPages.logPullRecord.vendorConfig.vendorName')" min-width="200">
           <template #default="{ row }">
-            <el-input v-model="row.vendorName" placeholder="商家名称" />
+            <el-input v-model="row.vendorName" :placeholder="$t('ticketPages.logPullRecord.vendorConfig.vendorNamePlaceholder')" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="70" align="center">
+        <el-table-column :label="$t('ticketPages.logPullRecord.table.actions')" width="70" align="center">
           <template #default="{ $index }">
-            <el-button link type="danger" @click="vendorConfigForm.vendors.splice($index, 1)">删除</el-button>
+            <el-button link type="danger" @click="vendorConfigForm.vendors.splice($index, 1)">{{ $t('common.button.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
       <el-button class="mt8" size="small" plain icon="Plus" @click="vendorConfigForm.vendors.push({ venderNo: '', vendorName: '' })">
-        添加商家
+        {{ $t('ticketPages.logPullRecord.vendorConfig.addVendor') }}
       </el-button>
         </el-tab-pane>
         <!-- Tab2：参数示例 -->
-        <el-tab-pane label="参数示例" name="examples">
+        <el-tab-pane :label="$t('ticketPages.logPullRecord.vendorConfig.examplesTab')" name="examples">
       <el-table :data="vendorConfigForm.parameterExamples" size="small" border>
-        <el-table-column label="示例名称" min-width="180">
+        <el-table-column :label="$t('ticketPages.logPullRecord.vendorConfig.exampleName')" min-width="180">
           <template #default="{ row }">
-            <el-input v-model="row.name" placeholder="如 modifyTime 日期示例" />
+            <el-input v-model="row.name" :placeholder="$t('ticketPages.logPullRecord.vendorConfig.exampleNamePlaceholder')" />
           </template>
         </el-table-column>
-        <el-table-column label="示例值" min-width="260">
+        <el-table-column :label="$t('ticketPages.logPullRecord.vendorConfig.exampleValue')" min-width="260">
           <template #default="{ row }">
-            <el-input v-model="row.value" placeholder="选中后填入 path/modifyTime 输入框" />
+            <el-input v-model="row.value" :placeholder="$t('ticketPages.logPullRecord.vendorConfig.exampleValuePlaceholder')" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="70" align="center">
+        <el-table-column :label="$t('ticketPages.logPullRecord.table.actions')" width="70" align="center">
           <template #default="{ $index }">
-            <el-button link type="danger" @click="vendorConfigForm.parameterExamples.splice($index, 1)">删除</el-button>
+            <el-button link type="danger" @click="vendorConfigForm.parameterExamples.splice($index, 1)">{{ $t('common.button.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
       <el-button class="mt8" size="small" plain icon="Plus" @click="vendorConfigForm.parameterExamples.push({ name: '', value: '' })">
-        添加示例
+        {{ $t('ticketPages.logPullRecord.vendorConfig.addExample') }}
       </el-button>
         </el-tab-pane>
       </el-tabs>
 
       <template #footer>
-        <el-button @click="vendorConfigDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="vendorConfigSaving" @click="saveVendorConfig">保存</el-button>
+        <el-button @click="vendorConfigDialogOpen = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="vendorConfigSaving" @click="saveVendorConfig">{{ $t('common.button.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -662,9 +662,13 @@ import {
 import { useLogPrepareProgress } from '../hooks/useLogPrepareProgress'
 import { blobValidate } from '@/utils/ruoyi'
 import { useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 
 const { proxy } = getCurrentInstance()
 const router = useRouter()
+const { t } = useI18n()
+// 表单标签宽度：中文较宽、英文较窄，按语言自适应（响应式跟随 locale 切换）
+const labelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '150px' : '110px'))
 const {
   prepareWithDownloadProgress,
   getDownloadProgress,
@@ -753,9 +757,9 @@ function handleCreateStoreMatchChange(state) {
 }
 
 const createRules = {
-  vendorId: [{ required: true, message: 'vendorId 不能为空', trigger: 'change' }],
-  storeId: [{ required: true, message: 'storeId 不能为空', trigger: 'change' }],
-  posNo: [{ required: true, message: 'posNo 不能为空', trigger: 'blur' }]
+  vendorId: [{ required: true, message: t('ticketPages.logPullRecord.rule.vendorId'), trigger: 'change' }],
+  storeId: [{ required: true, message: t('ticketPages.logPullRecord.rule.storeId'), trigger: 'change' }],
+  posNo: [{ required: true, message: t('ticketPages.logPullRecord.rule.posNo'), trigger: 'blur' }]
 }
 
 function createDefaultForm() {
@@ -811,7 +815,7 @@ function isDbPullRecord(row) {
  */
 function openDbViewer(row) {
   if (!row?.id) {
-    proxy.$modal.msgWarning('当前记录缺少记录ID，无法查看 DB')
+    proxy.$modal.msgWarning(t('ticketPages.logPullRecord.msg.noRecordIdForDb'))
     return
   }
   dbViewerRecord.value = row
@@ -987,15 +991,15 @@ function downloadStoreConfigTemplate() {
       try {
         const text = await blob.text()
         const payload = JSON.parse(text)
-        proxy.$modal.msgError(payload.msg || '模板下载失败')
+        proxy.$modal.msgError(payload.msg || t('ticketPages.logPullRecord.msg.templateDownloadFailed'))
       } catch (error) {
-        proxy.$modal.msgError('模板下载失败')
+        proxy.$modal.msgError(t('ticketPages.logPullRecord.msg.templateDownloadFailed'))
       }
       return
     }
-    saveAs(blob, '门店配置导入模板.xlsx')
+    saveAs(blob, t('ticketPages.logPullRecord.storeConfig.templateFileName'))
   }).catch(() => {
-    proxy.$modal.msgError('模板下载失败')
+    proxy.$modal.msgError(t('ticketPages.logPullRecord.msg.templateDownloadFailed'))
   })
 }
 
@@ -1005,7 +1009,7 @@ function handleStoreConfigUploadChange(uploadFile) {
     return
   }
   if (!rawFile.name?.toLowerCase().endsWith('.xlsx')) {
-    proxy.$modal.msgWarning('仅支持 xlsx 文件')
+    proxy.$modal.msgWarning(t('ticketPages.logPullRecord.msg.onlyXlsx'))
     return
   }
   storeConfigImportForm.value = {
@@ -1017,12 +1021,12 @@ function handleStoreConfigUploadChange(uploadFile) {
 function submitStoreConfigImport() {
   const rawFile = storeConfigImportForm.value?.file
   if (!rawFile) {
-    proxy.$modal.msgWarning('请先选择 xlsx 文件')
+    proxy.$modal.msgWarning(t('ticketPages.logPullRecord.msg.selectXlsxFirst'))
     return
   }
   const environment = String(storeConfigImportEnvironment.value || '').trim()
   if (!environment) {
-    proxy.$modal.msgWarning('请选择导入的环境')
+    proxy.$modal.msgWarning(t('ticketPages.logPullRecord.msg.selectEnvironmentFirst'))
     return
   }
   const formData = new FormData()
@@ -1032,10 +1036,10 @@ function submitStoreConfigImport() {
   storeConfigImporting.value = true
   importTicketLogPullStoreConfigs(formData).then(response => {
     storeConfigImportResult.value = response.data || null
-    proxy.$modal.msgSuccess('门店配置导入完成')
+    proxy.$modal.msgSuccess(t('ticketPages.logPullRecord.msg.importSuccess'))
     loadStoreConfigList()
   }).catch(() => {
-    proxy.$modal.msgError('门店配置导入失败')
+    proxy.$modal.msgError(t('ticketPages.logPullRecord.msg.importFailed'))
   }).finally(() => {
     storeConfigImporting.value = false
   })
@@ -1049,20 +1053,20 @@ function handleStoreSyncFromUnidata() {
     const targets = Array.isArray(result.targets) ? result.targets : []
     const detail = targets.map(item => {
       if (!item.success) {
-        return `${item.name}: 失败（${item.message || '未知原因'}）`
+        return `${item.name}: ${t('ticketPages.logPullRecord.sync.failedItem', { reason: item.message || t('ticketPages.logPullRecord.sync.unknownReason') })}`
       }
       const failedRows = (item.failedRows || [])
       const rowHint = failedRows.length
-        ? `；失败行示例：${failedRows.slice(0, 3).map(row => `第${row.row}行 ${row.reason}`).join('；')}`
+        ? `${t('ticketPages.logPullRecord.sync.failedRowsHint', { rows: failedRows.slice(0, 3).map(row => `${t('ticketPages.logPullRecord.sync.rowPrefix')}${row.row}${t('ticketPages.logPullRecord.sync.rowSuffix')} ${row.reason}`).join('；') })}`
         : ''
-      return `${item.name}: 新增 ${item.insertedCount ?? 0}、更新 ${item.updatedCount ?? 0}、移除 ${item.removedCount ?? 0}、失败 ${failedRows.length}${rowHint}`
+      return `${item.name}: ${t('ticketPages.logPullRecord.sync.itemSummary', { inserted: item.insertedCount ?? 0, updated: item.updatedCount ?? 0, removed: item.removedCount ?? 0, failed: failedRows.length })}${rowHint}`
     })
-    proxy.$modal.alert(detail.length ? detail.join('\n') : '同步完成，无链路结果')
+    proxy.$modal.alert(detail.length ? detail.join('\n') : t('ticketPages.logPullRecord.sync.doneNoResult'))
     loadStoreConfigList()
   }).catch(error => {
     // 拦截器已对 code 500/601 弹出后端返回的可读 msg，这里只在无 msg 时兜底，避免覆盖真实原因
     const reason = error && error.message ? error.message : ''
-    proxy.$modal.msgError(reason || '门店大数据同步失败，详情见后端日志')
+    proxy.$modal.msgError(reason || t('ticketPages.logPullRecord.sync.failed'))
   }).finally(() => {
     storeSyncing.value = false
   })
@@ -1146,7 +1150,7 @@ function saveVendorConfig() {
         vendors: (data.vendors || []).map(item => ({ venderNo: item.venderNo || '', vendorName: item.vendorName || '' })),
         parameterExamples: (data.parameterExamples || []).map(item => ({ name: item.name || '', value: item.value || '' }))
       }
-      proxy.$modal.msgSuccess('拉取配置已保存')
+      proxy.$modal.msgSuccess(t('ticketPages.logPullRecord.vendorConfig.saved'))
       loadVendorOptions()
     })
     .finally(() => {
@@ -1357,11 +1361,11 @@ function submitCreateForm() {
   proxy.$refs.createRef.validate(valid => {
     if (!valid) return
     if (createForm.value.pullMethod === 'path' && !createForm.value.path) {
-      proxy.$modal.msgWarning('拉取方式为路径时，path 不能为空')
+      proxy.$modal.msgWarning(t('ticketPages.logViewer.pathRequired'))
       return
     }
     if (createForm.value.pullMethod !== 'path' && !createForm.value.modifyTime) {
-      proxy.$modal.msgWarning('拉取方式为时间时，modifyTime 不能为空')
+      proxy.$modal.msgWarning(t('ticketPages.logViewer.modifyTimeRequired'))
       return
     }
     const timeRangeError = getOptionalLogPullTimeRangeError(createForm.value)
@@ -1370,7 +1374,7 @@ function submitCreateForm() {
       return
     }
     if (createForm.value.autoAiEnabled && !createForm.value.ticketId) {
-      proxy.$modal.msgWarning('未关联工单时不能启用自动AI分析')
+      proxy.$modal.msgWarning(t('ticketPages.logPullRecord.msg.autoAiNeedsTicket'))
       return
     }
     if (
@@ -1378,27 +1382,27 @@ function submitCreateForm() {
       && !String(createForm.value.aiAgentCode || '').trim()
       && !String(createForm.value.aiProviderCode || '').trim()
     ) {
-      proxy.$modal.msgWarning('启用自动AI分析时必须选择Provider或Agent')
+      proxy.$modal.msgWarning(t('ticketPages.logViewer.aiRequired'))
       return
     }
     // 校验环境匹配：有环境但未匹配到子环境时警告
     const envKey = String(createForm.value.environment || '').trim()
     const resolvedKey = String(createForm.value.resolvedItemKey || '').trim()
     if (envKey && createForm.value.vendorId && !resolvedKey) {
-      proxy.$modal.msgWarning('请先选择环境对应的子环境')
+      proxy.$modal.msgWarning(t('ticketPages.logViewer.subEnvRequired'))
       return
     }
     // 校验门店：不能为空
     const storeId = String(createForm.value.storeId || '').trim()
     if (!storeId) {
-      proxy.$modal.msgWarning('门店（storeId）不能为空，请输入正确的 org_no')
+      proxy.$modal.msgWarning(t('ticketPages.logViewer.storeIdRequired'))
       return
     }
     // 门店未匹配到当前商家配置时二次确认：放行手输新店 org_no 的合法场景，
     // 同时拦住误填/残留的来源门店编码（store_code）被当 org_no 提交
     if (createStoreMatchState.value === 'unmatched') {
       proxy.$modal
-        .confirm(`门店 "${storeId}" 未匹配到当前商家的门店配置，确认按 org_no 直接提交？`)
+        .confirm(t('ticketPages.logViewer.storeUnmatchedConfirm', { storeId }))
         .then(() => {
           doSubmitCreateForm()
         })
@@ -1453,7 +1457,7 @@ function doSubmitCreateForm() {
       payload.aiMcpEnabled = false
     }
     createTicketLogPullRecord(payload).then(() => {
-      proxy.$modal.msgSuccess('日志拉取任务已提交')
+      proxy.$modal.msgSuccess(t('ticketPages.logViewer.submitSuccess'))
       createOpen.value = false
       handleQuery()
     }).finally(() => {
@@ -1473,7 +1477,7 @@ function getContentDownloadProgress(row) {
 function handleCopyLogPull(row) {
   if (!row) return
   if (activeLogPullStatuses.includes(row.status)) {
-    proxy.$modal.msgWarning('当前日志拉取任务仍在执行中，不能复制')
+    proxy.$modal.msgWarning(t('ticketPages.logViewer.copyWhileRunning'))
     return
   }
   createForm.value = createDefaultForm()
@@ -1575,27 +1579,27 @@ async function copyResolvedLogPullUrl(link, emptyMessage) {
   try {
     const copied = await copyTextToClipboard(link.url)
     if (!copied) {
-      proxy.$modal.msgError('复制失败，请手动复制链接')
+      proxy.$modal.msgError(t('ticketPages.logViewer.copyFailed'))
       return
     }
-    proxy.$modal.msgSuccess(link.needLogin ? '下载链接已复制，访问时需要当前系统登录态' : '下载链接已复制')
+    proxy.$modal.msgSuccess(link.needLogin ? t('ticketPages.logViewer.copySuccessWithLogin') : t('ticketPages.logViewer.copySuccess'))
   } catch (error) {
     console.error(error)
-    proxy.$modal.msgError('复制失败，请手动复制链接')
+    proxy.$modal.msgError(t('ticketPages.logViewer.copyFailed'))
   }
 }
 
 function copyLogPullArchiveDownloadUrl(row) {
-  return copyResolvedLogPullUrl(resolveLogPullArchiveLink(row, 'service'), '当前记录缺少本服务归档地址')
+  return copyResolvedLogPullUrl(resolveLogPullArchiveLink(row, 'service'), t('ticketPages.logViewer.noServiceArchive'))
 }
 
 function copyLogPullOriginalDownloadUrl(row) {
-  return copyResolvedLogPullUrl(resolveLogPullOriginalLink(row), '当前记录缺少原始压缩包地址')
+  return copyResolvedLogPullUrl(resolveLogPullOriginalLink(row), t('ticketPages.logViewer.noOriginalUrl'))
 }
 
 function downloadLogPullArchive(row) {
   if (!row?.storagePath) {
-    proxy.$modal.msgWarning('当前记录缺少本服务归档地址')
+    proxy.$modal.msgWarning(t('ticketPages.logViewer.noServiceArchive'))
     return
   }
   if (isHttpDownloadUrl(row.storagePath)) {
@@ -1607,7 +1611,7 @@ function downloadLogPullArchive(row) {
 
 function downloadLogPullOriginal(row) {
   if (!row?.commandResultUrl) {
-    proxy.$modal.msgWarning('当前记录缺少原始压缩包地址')
+    proxy.$modal.msgWarning(t('ticketPages.logViewer.noOriginalUrl'))
     return
   }
   openBrowserDownload(row.commandResultUrl)
@@ -1618,7 +1622,7 @@ async function downloadLogPull(row) {
     return
   }
   if (!row.commandResultUrl && !row.storagePath) {
-    proxy.$modal.msgWarning('当前记录缺少可下载的归档文件')
+    proxy.$modal.msgWarning(t('ticketPages.logPullRecord.msg.noDownloadableArchive'))
     return
   }
   if (!row.storagePath && row.commandResultUrl) {
@@ -1636,16 +1640,16 @@ async function downloadLogPull(row) {
       try {
         const text = await blob.text()
         const payload = JSON.parse(text)
-        proxy.$modal.msgError(payload.msg || '下载失败')
+        proxy.$modal.msgError(payload.msg || t('ticketPages.logViewer.downloadFailed'))
       } catch (error) {
-        proxy.$modal.msgError('下载失败')
+        proxy.$modal.msgError(t('ticketPages.logViewer.downloadFailed'))
       }
       return
     }
     saveAs(blob, resolveDownloadFileName(row))
   } catch (error) {
     console.error(error)
-    proxy.$modal.msgError('下载失败')
+    proxy.$modal.msgError(t('ticketPages.logViewer.downloadFailed'))
   } finally {
     actionLoading.value = false
   }
@@ -1654,26 +1658,26 @@ async function downloadLogPull(row) {
 
 function stopLogPull(row) {
   if (!row?.id) return
-  proxy.$modal.confirm("是否确认停止日志拉取记录？停止后可重新拉取。").then(() => {
+  proxy.$modal.confirm(t('ticketPages.logPullRecord.msg.stopConfirm')).then(() => {
     actionLoading.value = true
     return stopTicketLogPull(row.id)
   }).then(() => {
-    proxy.$modal.msgSuccess("已请求停止任务")
+    proxy.$modal.msgSuccess(t('ticketPages.logViewer.stopSuccess'))
     return getList()
   }).catch(error => {
-    proxy.$modal.msgError(error?.msg || error?.message || "停止日志拉取任务失败")
+    proxy.$modal.msgError(error?.msg || error?.message || t('ticketPages.logPullRecord.msg.stopFailed'))
   }).finally(() => {
     actionLoading.value = false
   })
 }
 function retryLogPull(row) {
   if (!row?.id) return
-  runAction(retryTicketLogPull(row.id), '已重新提交拉取任务')
+  runAction(retryTicketLogPull(row.id), t('ticketPages.logViewer.retrySuccess'))
 }
 
 function redownloadLogPull(row) {
   if (!row?.id) return
-  runAction(redownloadTicketLogPull(row.id), '日志压缩包已重新下载')
+  runAction(redownloadTicketLogPull(row.id), t('ticketPages.logViewer.redownloadSuccess'))
 }
 
 /**
@@ -1708,11 +1712,11 @@ function deleteLogPull(row) {
   if (!row?.id) {
     return
   }
-  proxy.$modal.confirm(`是否确认删除日志拉取记录 #${row.id}？删除后会同步清理关联文件数据。`).then(() => {
+  proxy.$modal.confirm(t('ticketPages.logPullRecord.msg.deleteConfirm', { id: row.id })).then(() => {
     actionLoading.value = true
     return delTicketLogPull(row.id)
   }).then(() => {
-    proxy.$modal.msgSuccess('日志拉取记录已删除')
+    proxy.$modal.msgSuccess(t('ticketPages.logViewer.deleteSuccess'))
     if (selectedRecord.value?.id === row.id) {
       viewerVisible.value = false
       dbViewerVisible.value = false

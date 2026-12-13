@@ -1,10 +1,12 @@
 <script lang="ts" setup>
 import { computed, nextTick, onMounted, ref } from "vue";
+import { useI18n } from "vue-i18n";
 import { useRoute } from "vue-router";
 import { Loading, Search } from "@element-plus/icons-vue";
 import QtrDocsBack from "@/components/hrm/common/qtr-docs-back.vue";
 import { createDocsFullTextSearch } from "@/utils/docs-fulltext-search";
 
+const { t } = useI18n();
 const route = useRoute();
 
 interface HelpDocItem {
@@ -22,19 +24,20 @@ interface HelpDocIndex {
 }
 
 const DEFAULT_DOC_FILE = "home.md";
+// 旧版回退文档：标题/分类走 i18n key，展示时通过 t() 翻译
 const LEGACY_DOCS: HelpDocItem[] = [
     {
-        title: "首页",
+        title: "misc.about.legacyHomeTitle",
         file: "home.md",
-        category: "首页与入门",
+        category: "misc.about.legacyHomeCategory",
         date: "",
         updatedAt: "",
         pinned: true,
     },
     {
-        title: "简介",
+        title: "misc.about.legacyIntroTitle",
         file: "use_guide.md",
-        category: "首页与入门",
+        category: "misc.about.legacyHomeCategory",
         date: "",
         updatedAt: "",
         pinned: true,
@@ -59,7 +62,10 @@ function isMatchedKeyword(doc: HelpDocItem, keyword: string) {
     if (!keyword) {
         return true;
     }
-    return `${doc.title} ${doc.file} ${doc.category}`.toLowerCase().includes(keyword);
+    // 标题/分类可能存 i18n key（旧版回退文档），翻译后再参与匹配
+    const title = doc.title.startsWith("misc.") ? t(doc.title) : doc.title;
+    const category = doc.category.startsWith("misc.") ? t(doc.category) : doc.category;
+    return `${title} ${doc.file} ${category}`.toLowerCase().includes(keyword);
 }
 
 /**
@@ -85,13 +91,19 @@ async function runFullTextSearch() {
             docTitle: docs.value.find((doc) => doc.file === item.docFile)?.title || item.docFile,
             anchor: item.anchor,
             text: item.text
-        }));
-    } catch (error) {
+        }));    } catch (error) {
         console.error("全文检索失败", error);
         fullTextResults.value = [];
     } finally {
         fullTextSearching.value = false;
     }
+}
+
+// 展示标题：旧版回退文档存的是 i18n key，翻译后展示
+function docDisplayTitle(file: string, fallback: string) {
+    const doc = docs.value.find((item) => item.file === file);
+    const title = doc?.title || fallback;
+    return title.startsWith("misc.") ? t(title) : title;
 }
 
 /**
@@ -117,14 +129,20 @@ const filteredDocs = computed(() => {
 });
 const docsByCategory = computed(() => {
     return filteredDocs.value.reduce<Record<string, HelpDocItem[]>>((grouped, doc) => {
-        if (!grouped[doc.category]) {
-            grouped[doc.category] = [];
+        // 分组 key 需翻译展示（旧版回退文档存 i18n key），这里保留原始 key 供归组
+        const categoryKey = doc.category;
+        if (!grouped[categoryKey]) {
+            grouped[categoryKey] = [];
         }
-        grouped[doc.category].push(doc);
+        grouped[categoryKey].push(doc);
         return grouped;
     }, {});
 });
 const categoryNames = computed(() => Object.keys(docsByCategory.value));
+// 分类展示名：i18n key 翻译，普通文本原样返回
+function categoryDisplayName(category: string) {
+    return category.startsWith("misc.") ? t(category) : category;
+}
 const currentDoc = computed(() => docs.value.find((doc) => doc.file === activeFile.value));
 
 /**
@@ -143,7 +161,7 @@ async function loadDocsIndex() {
     } catch (error) {
         console.error("加载帮助文档索引失败", error);
         docs.value = LEGACY_DOCS;
-        loadError.value = "帮助文档索引加载失败，已回退到基础文档。";
+        loadError.value = t("misc.about.indexLoadFailed");
     }
 }
 
@@ -153,7 +171,7 @@ async function loadDocsIndex() {
  */
 async function loadSource(fileName: string) {
     if (!fileName || fileName.includes("..")) {
-        markdownSource.value = "文档路径不合法。";
+        markdownSource.value = t("misc.about.pathInvalid");
         return;
     }
 
@@ -165,13 +183,13 @@ async function loadSource(fileName: string) {
         if (response.ok) {
             markdownSource.value = await response.text();
         } else {
-            loadError.value = `文档加载失败：${fileName}`;
-            markdownSource.value = `# 文档加载失败\n\n未找到文档：${fileName}`;
+            loadError.value = t("misc.about.loadFailed", { file: fileName });
+            markdownSource.value = `# ${t("misc.about.loadFailedTitle")}\n\n${t("misc.about.loadFailedBody", { file: fileName })}`;
         }
     } catch (error) {
         console.error("加载帮助文档失败", error);
-        loadError.value = `文档加载异常：${fileName}`;
-        markdownSource.value = "# 文档加载异常\n\n请检查文档文件是否存在。";
+        loadError.value = t("misc.about.loadError", { file: fileName });
+        markdownSource.value = `# ${t("misc.about.loadErrorTitle")}\n\n${t("misc.about.loadErrorBody")}`;
     } finally {
         loading.value = false;
     }
@@ -222,14 +240,14 @@ onMounted(() => {
     <div class="help-page">
         <aside class="help-sidebar">
             <div class="help-sidebar__header">
-                <div class="help-sidebar__title">帮助文档</div>
-                <div class="help-sidebar__meta">自动收录 public/docs，按用户说明与更新记录分组</div>
+                <div class="help-sidebar__title">{{ $t("misc.about.sidebarTitle") }}</div>
+                <div class="help-sidebar__meta">{{ $t("misc.about.sidebarMeta") }}</div>
             </div>
             <el-input
                 v-model="searchKeyword"
                 :prefix-icon="Search"
                 clearable
-                placeholder="搜索标题、文件名、分类（回车搜全文）"
+                :placeholder="$t('misc.about.searchPlaceholder')"
                 class="help-search"
                 @keyup.enter="runFullTextSearch"
                 @clear="runFullTextSearch"
@@ -245,11 +263,11 @@ onMounted(() => {
             <el-scrollbar class="help-menu-scroll">
                 <div v-if="fullTextSearching" class="help-fulltext-status">
                     <el-icon class="is-loading"><Loading /></el-icon>
-                    <span>{{ fullTextReady ? "搜索中…" : "正在建立全文索引（首次搜索需几秒）…" }}</span>
+                    <span>{{ fullTextReady ? $t("misc.about.searching") : $t("misc.about.buildingIndex") }}</span>
                 </div>
                 <el-alert
                     v-if="!fullTextSearching && fullTextResults.length"
-                    :title="`正文命中 ${fullTextResults.length} 条，点击可跳转`"
+                    :title="$t('misc.about.fullTextHit', { n: fullTextResults.length })"
                     type="info"
                     :closable="false"
                     class="help-alert"
@@ -261,7 +279,7 @@ onMounted(() => {
                         class="help-fulltext-item"
                         @click="openFullTextResult(result)"
                     >
-                        <div class="help-fulltext-item__title">{{ result.docTitle }}</div>
+                        <div class="help-fulltext-item__title">{{ docDisplayTitle(result.docFile, result.docTitle) }}</div>
                         <div v-if="result.anchor" class="help-fulltext-item__anchor">{{ result.anchor }}</div>
                         <div class="help-fulltext-item__text">{{ result.text }}</div>
                     </div>
@@ -273,7 +291,7 @@ onMounted(() => {
                 >
                     <el-sub-menu v-if="pinnedDocs.length" index="pinned">
                         <template #title>
-                            <span>常用入口</span>
+                            <span>{{ $t("misc.about.pinnedTitle") }}</span>
                         </template>
                         <el-menu-item
                             v-for="doc in pinnedDocs"
@@ -281,7 +299,7 @@ onMounted(() => {
                             :index="doc.file"
                             @click="loadSource(doc.file)"
                         >
-                            <span class="help-menu__text">{{ doc.title }}</span>
+                            <span class="help-menu__text">{{ doc.title.startsWith('misc.') ? $t(doc.title) : doc.title }}</span>
                         </el-menu-item>
                     </el-sub-menu>
                     <el-sub-menu
@@ -290,7 +308,7 @@ onMounted(() => {
                         :index="category"
                     >
                         <template #title>
-                            <span>{{ category }}</span>
+                            <span>{{ categoryDisplayName(category) }}</span>
                         </template>
                         <el-menu-item
                             v-for="doc in docsByCategory[category]"
@@ -298,14 +316,14 @@ onMounted(() => {
                             :index="doc.file"
                             @click="loadSource(doc.file)"
                         >
-                            <span class="help-menu__text">{{ doc.title }}</span>
+                            <span class="help-menu__text">{{ doc.title.startsWith('misc.') ? $t(doc.title) : doc.title }}</span>
                             <span v-if="doc.date" class="help-menu__date">{{ doc.date }}</span>
                         </el-menu-item>
                     </el-sub-menu>
                 </el-menu>
                 <el-empty
                     v-if="!filteredDocs.length && !fullTextResults.length"
-                    description="没有匹配的文档"
+                    :description="$t('misc.about.noMatchDocs')"
                     :image-size="80"
                 />
             </el-scrollbar>
@@ -314,11 +332,11 @@ onMounted(() => {
             <div class="help-toolbar">
                 <div>
                     <div class="help-toolbar__title">
-                        {{ currentDoc?.title || "帮助文档" }}
+                        {{ currentDoc ? (currentDoc.title.startsWith('misc.') ? $t(currentDoc.title) : currentDoc.title) : $t("misc.about.defaultTitle") }}
                     </div>
                     <div class="help-toolbar__desc">
                         <span v-if="currentDoc">{{ currentDoc.file }}</span>
-                        <span v-if="indexGeneratedAt">索引生成：{{ indexGeneratedAt }}</span>
+                        <span v-if="indexGeneratedAt">{{ $t("misc.about.indexGeneratedAt", { time: indexGeneratedAt }) }}</span>
                     </div>
                 </div>
             </div>

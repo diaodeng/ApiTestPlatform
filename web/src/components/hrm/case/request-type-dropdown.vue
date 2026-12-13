@@ -39,10 +39,10 @@ const props = defineProps(["indexKey"]);
           <el-button size="small" type="info" disabled>webUI</el-button>
         </el-dropdown-item>
         <el-dropdown-item disabled>
-          <el-button size="small" type="info" disabled>import API</el-button>
+          <el-button size="small" type="info" disabled>{{ $t('hrmCase.common.import') }} API</el-button>
         </el-dropdown-item>
         <el-dropdown-item disabled>
-          <el-button size="small" type="info" disabled>import CASE</el-button>
+          <el-button size="small" type="info" disabled>{{ $t('hrmCase.common.import') }} CASE</el-button>
         </el-dropdown-item>
       </el-dropdown-menu>
     </template>

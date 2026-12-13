@@ -9,7 +9,7 @@
               icon="Plus"
               @click="handleAdd"
               v-hasPermi="['hrm:case:add']"
-          >新增
+          >{{ $t('hrmViews.common.add') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -20,7 +20,7 @@
               :disabled="single"
               @click="handleUpdate"
               v-hasPermi="['hrm:case:edit']"
-          >修改
+          >{{ $t('hrmViews.common.edit') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -31,7 +31,7 @@
               :disabled="multiple"
               @click="handleDelete"
               v-hasPermi="['hrm:case:remove']"
-          >删除
+          >{{ $t('hrmViews.common.delete') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -41,7 +41,7 @@
               icon="Download"
               @click="handleExport"
               v-hasPermi="['hrm:case:export']"
-          >导出
+          >{{ $t('hrmViews.common.export') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -49,11 +49,11 @@
                      icon="CaretRight"
                      @click="runTest"
                      v-hasPermi="['hrm:case:run']"
-                     title="运行"
+                     :title="$t('hrmViews.common.run')"
                      v-if="dataType === HrmDataTypeEnum.case"
                      :disabled="multiple"
           >
-            执行
+            {{ $t('hrmViews.common.run') }}
           </el-button>
         </el-col>
       </template>
@@ -68,19 +68,19 @@
       <template #tableOperate="{scope}">
         <el-button link type="primary" icon="Histogram" @click="showHistory(scope.row)"
                    v-hasPermi="['hrm:case:history']"
-                   title="执行历史" v-if="dataType === HrmDataTypeEnum.case">
+                   :title="$t('hrmViews.mock.runHistory')" v-if="dataType === HrmDataTypeEnum.case">
         </el-button>
         <el-button link type="warning" icon="Edit" :loading="loading.edite" @click="handleUpdate(scope.row)"
-                   v-hasPermi="['hrm:case:edit']" title="编辑">
+                   v-hasPermi="['hrm:case:edit']" :title="$t('hrmViews.common.edit')">
         </el-button>
         <el-button link type="warning" icon="CaretRight" :loading="loading.run" @click="runTest(scope.row)"
-                   v-hasPermi="['hrm:case:run']" title="运行" v-if="dataType === HrmDataTypeEnum.case">
+                   v-hasPermi="['hrm:case:run']" :title="$t('hrmViews.common.run')" v-if="dataType === HrmDataTypeEnum.case">
         </el-button>
         <el-button link type="warning" icon="CopyDocument" :loading="loading.copy" @click="showCopyDialog(scope.row)"
-                   v-hasPermi="['hrm:case:copy']" title="复制">
+                   v-hasPermi="['hrm:case:copy']" :title="$t('hrmViews.common.copy')">
         </el-button>
         <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)"
-                   v-hasPermi="['hrm:case:remove']" title="删除">
+                   v-hasPermi="['hrm:case:remove']" :title="$t('hrmViews.common.delete')">
         </el-button>
       </template>
     </CaseTableQuery>
@@ -88,7 +88,7 @@
     <!-- 添加或修改用例对话框 -->
     <CaseEditDialog :form-datas="form"
                     :data-type="dataType"
-                    :form-rules="formRules"
+                    :form-rules="mergedFormRules"
                     v-model:open-case-edit-dialog="open"
                     :title=caseEditDialogTitle
 
@@ -113,9 +113,9 @@
         <!--          <el-header height="20px" border="2px" style="border-bottom-color: #97a8be;text-align: right">-->
         <!--          </el-header>-->
         <el-main style="max-height: calc(100vh - 95px);">
-          <el-input placeholder="请输入用例名称" v-model="copyCaseInfo.caseName">
+          <el-input :placeholder="$t('hrmViews.case.namePlaceholder')" v-model="copyCaseInfo.caseName">
             <template #suffix>
-              <el-button @click="copyCaseHandle">保存</el-button>
+              <el-button @click="copyCaseHandle">{{ $t('hrmViews.common.save') }}</el-button>
             </template>
           </el-input>
         </el-main>
@@ -136,28 +136,41 @@ import RunDetail from '@/components/hrm/common/run/run-detail.vue';
 import RunDialog from '@/components/hrm/common/run/run_dialog.vue';
 import {HrmDataTypeEnum, runDetailViewTypeEnum, RunTypeEnum} from "@/components/hrm/enum.js";
 import {ElMessage, ElMessageBox} from "element-plus";
+import { useI18n } from "vue-i18n";
 import CaseTableQuery from "@/components/hrm/util-data-table/case-table-query.vue";
 // import JsonEditorVue from "json-editor-vue3";
+
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 const {sys_normal_disable} = proxy.useDict("sys_normal_disable");
 const {hrm_data_type} = proxy.useDict("hrm_data_type");
 const {qtr_case_status} = proxy.useDict("qtr_case_status");
 
+// 校验规则改为 computed：defineProps 的 default 不能引用本地声明的变量（t），
+// 因此 props.formRules 不再提供带文案的默认值，文案统一在下方 computed 中用 t() 生成。
 const props = defineProps({
   dataType: {type: Number, default: HrmDataTypeEnum.case},
   formRules: {
     type: Object,
-    default: {
-      caseName: [{required: true, message: "用例名称不能为空", trigger: "blur"}],
-      projectId: [{required: true, message: "所属项目不能为空", trigger: "blur"}],
-      moduleId: [{required: true, message: "所属模块不能为空", trigger: "blur"}]
-    }
+    default: () => ({})
   }
 });
 
+// 用例表单校验规则（响应式，语言切换时同步更新）。
+const caseFormRules = computed(() => ({
+  caseName: [{required: true, message: t("hrmViews.case.nameRequired"), trigger: "blur"}],
+  projectId: [{required: true, message: t("hrmViews.mock.projectRequired"), trigger: "blur"}],
+  moduleId: [{required: true, message: t("hrmViews.mock.moduleRequired"), trigger: "blur"}]
+}));
+
+// 对外暴露的规则：优先使用父组件传入的 formRules，否则回退到内置 computed 规则。
+const mergedFormRules = computed(() => {
+  return props.formRules && Object.keys(props.formRules).length ? props.formRules : caseFormRules.value;
+});
+
 const dataName = computed(() => {
-  return props.dataType === HrmDataTypeEnum.case ? "用例" : "配置";
+  return props.dataType === HrmDataTypeEnum.case ? t("hrmViews.case.caseName") : t("hrmViews.case.configName");
 });
 
 provide("hrm_data_type", hrm_data_type);
@@ -213,9 +226,9 @@ const caseEditDialogTitle = computed(() => {
 
 function lineStatusChange(selectValue, dataSource) {
   changeCaseStatus({caseId: dataSource.caseId, status: selectValue}).then((response) => {
-    ElMessage.success("修改成功");
+    ElMessage.success(t("hrmViews.common.updateSuccess"));
   }).catch(() => {
-    ElMessage.error("修改失败");
+    ElMessage.error(t("hrmViews.common.updateFailed"));
   });
 }
 
@@ -230,7 +243,7 @@ function runTest(row) {
   }
 
   if (!runIds.value || runIds.value.length === 0) {
-    ElMessageBox.alert('请选择要运行的用例', "提示！", {type: "warning"});
+    ElMessageBox.alert(t('hrmViews.case.selectToRun'), t('hrmViews.common.notice'), {type: "warning"});
     return;
   }
   runDialogShow.value = true;
@@ -254,7 +267,7 @@ function copyCaseHandle() {
     caseName: copyCaseInfo.value.caseName,
   }
   copyCase(data).then(response => {
-    ElMessage.success("复制成功");
+    ElMessage.success(t("hrmViews.mock.copySuccess"));
   }).finally(() => {
     copyDialog.value = false;
   });
@@ -262,7 +275,7 @@ function copyCaseHandle() {
 
 /** 新增按钮操作 */
 function handleAdd() {
-  title.value = "添加" + dataName.value;
+  title.value = t("hrmViews.mock.addTitle", { name: dataName.value });
   form.value = JSON.parse(JSON.stringify(initCaseFormData));
   open.value = true;
 }
@@ -273,12 +286,12 @@ function handleUpdate(row) {
   const caseId = row.caseId || selectIds.value;
   getCase(caseId).then((response) => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      ElMessage.warning("未查到对应数据！");
+      ElMessage.warning(t("hrmViews.common.notFound"));
       return;
     }
     form.value = response.data;
 
-    title.value = "修改" + dataName.value;
+    title.value = t("hrmViews.mock.editTitle", { name: dataName.value });
     open.value = true;
   }).finally(() => {
     loading.value.edite = false;
@@ -295,13 +308,13 @@ function showHistory(row) {
 /** 删除按钮操作 */
 function handleDelete(row) {
   const caseIds = row.caseId || selectIds.value;
-  proxy.$modal.confirm('是否确认删除ID为"' + caseIds + '"的数据项？').then(function () {
+  proxy.$modal.confirm(t("hrmViews.mock.deleteConfirm", { ids: caseIds })).then(function () {
     return delCase(caseIds);
   }).then(() => {
     if (caseQueryViewRef.value){
       caseQueryViewRef.value.handleQuery();
     }
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }

@@ -7,25 +7,25 @@
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>手动触发入口</span>
-                <el-tag effect="plain">输入工单号或用户信息后直接执行</el-tag>
+                <span>{{ $t('ticketSyncPanels.operations.cardManualTrigger') }}</span>
+                <el-tag effect="plain">{{ $t('ticketSyncPanels.operations.manualTriggerHint') }}</el-tag>
               </div>
             </template>
 
             <el-row :gutter="24">
               <el-col :xs="24" :lg="12">
                 <el-form :model="groupSendForm" label-width="110px">
-                  <el-form-item label="工单号">
+                  <el-form-item :label="$t('ticketSyncPanels.common.ticketNo')">
                     <el-input
                       v-model="groupSendForm.ticketNo"
-                      placeholder="输入工单号后发送群消息"
+                      :placeholder="$t('ticketSyncPanels.operations.ticketNoPlaceholder')"
                     />
                   </el-form-item>
-                  <el-form-item label="强制推送">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.forcePush')">
                     <el-switch
                       v-model="groupSendForm.forcePush"
-                      active-text="是（忽略已推送状态）"
-                      inactive-text="否（遵循已推送状态）"
+                      :active-text="$t('ticketSyncPanels.operations.forcePushYes')"
+                      :inactive-text="$t('ticketSyncPanels.operations.forcePushNo')"
                     />
                   </el-form-item>
                   <el-form-item>
@@ -34,46 +34,46 @@
                       :loading="groupSendLoading"
                       @click="handleSendGroupPushByTicket"
                     >
-                      发送工单群消息
+                      {{ $t('ticketSyncPanels.operations.sendGroupMessage') }}
                     </el-button>
                   </el-form-item>
-                  <el-divider content-position="left">自由消息</el-divider>
+                  <el-divider content-position="left">{{ $t('ticketSyncPanels.operations.freeMessage') }}</el-divider>
                   <el-form-item>
-                    <el-button @click="openGroupMessageDialog">发消息到工单群（支持 @ 人）</el-button>
+                    <el-button @click="openGroupMessageDialog">{{ $t('ticketSyncPanels.operations.sendMessageToGroup') }}</el-button>
                   </el-form-item>
                 </el-form>
               </el-col>
               <el-col :xs="24" :lg="12">
                 <el-form :model="personQueryForm" label-width="110px">
-                  <el-form-item label="用户ID">
-                    <el-input v-model="personQueryForm.userId" placeholder="可选，支持数字ID" />
+                  <el-form-item :label="$t('ticketSyncPanels.operations.userId')">
+                    <el-input v-model="personQueryForm.userId" :placeholder="$t('ticketSyncPanels.operations.userIdPlaceholder')" />
                   </el-form-item>
-                  <el-form-item label="邮箱">
-                    <el-input v-model="personQueryForm.email" placeholder="可选，支持邮箱" />
+                  <el-form-item :label="$t('ticketSyncPanels.common.email')">
+                    <el-input v-model="personQueryForm.email" :placeholder="$t('ticketSyncPanels.operations.emailPlaceholder')" />
                   </el-form-item>
                   <el-form-item>
                     <el-button :loading="personPreviewLoading" @click="handlePreviewPersonReminder"
-                      >统计该用户</el-button
+                      >{{ $t('ticketSyncPanels.operations.statUser') }}</el-button
                     >
                     <el-button
                       type="primary"
                       :loading="personRunLoading"
                       @click="handleRunPersonReminder"
                     >
-                      发送该用户催办
+                      {{ $t('ticketSyncPanels.operations.sendUserUrge') }}
                     </el-button>
                   </el-form-item>
-                  <el-divider content-position="left">汇总统计手动触发</el-divider>
-                  <el-form-item label="开始时间">
+                  <el-divider content-position="left">{{ $t('ticketSyncPanels.operations.summaryManualTrigger') }}</el-divider>
+                  <el-form-item :label="$t('ticketSyncPanels.common.startTime')">
                     <el-input
                       v-model="summaryRunForm.startTime"
-                      placeholder="可选，格式如 2026-06-10 09:00:00"
+                      :placeholder="$t('ticketSyncPanels.operations.timePlaceholderStart')"
                     />
                   </el-form-item>
-                  <el-form-item label="结束时间">
+                  <el-form-item :label="$t('ticketSyncPanels.common.endTime')">
                     <el-input
                       v-model="summaryRunForm.endTime"
-                      placeholder="可选，格式如 2026-06-10 18:00:00"
+                      :placeholder="$t('ticketSyncPanels.operations.timePlaceholderEnd')"
                     />
                   </el-form-item>
                   <el-form-item>
@@ -82,14 +82,14 @@
                       :loading="summaryRunLoading"
                       @click="handleRunSummaryReport"
                     >
-                      发送汇总统计
+                      {{ $t('ticketSyncPanels.operations.sendSummary') }}
                     </el-button>
                   </el-form-item>
-                  <el-divider content-position="left">版本登记对账手动执行</el-divider>
-                  <el-form-item label="执行方式">
+                  <el-divider content-position="left">{{ $t('ticketSyncPanels.operations.versionCheckManualRun') }}</el-divider>
+                  <el-form-item :label="$t('ticketSyncPanels.operations.runMode')">
                     <el-radio-group v-model="versionCheckRunForm.dryRun">
-                      <el-radio :value="true">试运行（只对比不发送）</el-radio>
-                      <el-radio :value="false">正式执行（发送通知）</el-radio>
+                      <el-radio :value="true">{{ $t('ticketSyncPanels.operations.dryRunMode') }}</el-radio>
+                      <el-radio :value="false">{{ $t('ticketSyncPanels.operations.formalRunMode') }}</el-radio>
                     </el-radio-group>
                   </el-form-item>
                   <el-form-item>
@@ -98,7 +98,7 @@
                       :loading="versionCheckRunLoading"
                       @click="handleRunVersionRegistrationCheck"
                     >
-                      执行版本登记对账
+                      {{ $t('ticketSyncPanels.operations.runVersionCheck') }}
                     </el-button>
                   </el-form-item>
                   <el-form-item v-if="versionCheckRunResult && !versionCheckRunResult.skipped">
@@ -107,22 +107,20 @@
                       :type="(versionCheckRunResult.missingCount || 0) > 0 || (versionCheckRunResult.mismatchCount || 0) > 0 ? 'warning' : 'success'"
                     >
                       <template #title>
-                        已登记 {{ versionCheckRunResult.registeredTicketNoCount || 0 }} 个工单号，
-                        未登记 {{ versionCheckRunResult.missingCount || 0 }} 条，
-                        版本不一致 {{ versionCheckRunResult.mismatchCount || 0 }} 条
-                        <template v-if="versionCheckRunResult.dryRun">（试运行未发送）</template>
+                        {{ $t('ticketSyncPanels.operations.versionCheckSummary', { registered: versionCheckRunResult.registeredTicketNoCount || 0, missing: versionCheckRunResult.missingCount || 0, mismatch: versionCheckRunResult.mismatchCount || 0 }) }}
+                        <template v-if="versionCheckRunResult.dryRun">{{ $t('ticketSyncPanels.operations.dryRunNotSent') }}</template>
                       </template>
                       <div
                         v-for="item in (versionCheckRunResult.missingTickets || []).slice(0, 20)"
                         :key="`m-${item.ticketNo}`"
                       >
-                        未登记：{{ item.ticketNo }}｜{{ item.versionName }}｜{{ item.title }}
+                        {{ $t('ticketSyncPanels.operations.unregistered') }}：{{ item.ticketNo }}｜{{ item.versionName }}｜{{ item.title }}
                       </div>
                       <div
                         v-for="item in (versionCheckRunResult.mismatchTickets || []).slice(0, 20)"
                         :key="`x-${item.ticketNo}`"
                       >
-                        版本不一致：{{ item.ticketNo }}｜预计 {{ item.versionName }}｜表格 {{ item.registeredVersion }}｜{{ item.title }}
+                        {{ $t('ticketSyncPanels.operations.versionMismatchLine', { ticketNo: item.ticketNo, expected: item.versionName, registered: item.registeredVersion, title: item.title }) }}
                       </div>
                       <div
                         v-if="
@@ -130,17 +128,17 @@
                           (versionCheckRunResult.mismatchTickets || []).length > 20
                         "
                       >
-                        ……其余明细见任务日志
+                        {{ $t('ticketSyncPanels.operations.restSeeJobLog') }}
                       </div>
                     </el-alert>
                   </el-form-item>
-                  <el-divider content-position="left">自定义统计手动执行</el-divider>
-                  <el-form-item label="统计方案">
+                  <el-divider content-position="left">{{ $t('ticketSyncPanels.operations.customStatsManualRun') }}</el-divider>
+                  <el-form-item :label="$t('ticketSyncPanels.operations.statProfile')">
                     <el-select
                       v-model="customStatisticsRunForm.profileCodes"
                       multiple
                       clearable
-                      placeholder="留空执行全部启用方案"
+                      :placeholder="$t('ticketSyncPanels.operations.statProfilePlaceholder')"
                       style="width: 100%"
                     >
                       <el-option
@@ -152,11 +150,11 @@
                       />
                     </el-select>
                   </el-form-item>
-                  <el-form-item label="发送通知">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.sendNotification')">
                     <el-switch
                       v-model="customStatisticsRunForm.send"
-                      active-text="按方案发送"
-                      inactive-text="仅预览"
+                      :active-text="$t('ticketSyncPanels.operations.sendByProfile')"
+                      :inactive-text="$t('ticketSyncPanels.operations.previewOnly')"
                     />
                   </el-form-item>
                   <el-form-item>
@@ -164,7 +162,7 @@
                       type="primary"
                       :loading="customStatisticsRunLoading"
                       @click="handleRunCustomStatistics"
-                      >执行自定义统计</el-button
+                      >{{ $t('ticketSyncPanels.operations.runCustomStats') }}</el-button
                     >
                   </el-form-item>
                 </el-form>
@@ -176,7 +174,7 @@
               type="info"
               show-icon
               :closable="false"
-              :title="`统计结果：命中 ${personPreviewResult.personCount || 0} 人，超时记录 ${personPreviewResult.overdueRecordCount || 0} 条`"
+              :title="$t('ticketSyncPanels.operations.personPreviewResult', { personCount: personPreviewResult.personCount || 0, overdueCount: personPreviewResult.overdueRecordCount || 0 })"
             />
             <el-alert
               v-for="item in customStatisticsRunResult"
@@ -185,39 +183,39 @@
               type="info"
               show-icon
               :closable="false"
-              :title="`${item.profileLabel}：工单 ${item.totalCount || 0} 条，${(item.groups || []).map((group) => `${group.label} ${group.count}`).join('；') || '无分组数据'}`"
+              :title="$t('ticketSyncPanels.operations.customStatsResult', { profileLabel: item.profileLabel, totalCount: item.totalCount || 0, groupSummary: (item.groups || []).map((group) => `${group.label} ${group.count}`).join('；') || $t('ticketSyncPanels.operations.noGroupData') })"
             />
           </el-card>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>指定工单手动自动化</span>
-                <el-tag effect="plain">按工单号补跑多维表格拉取或数据库快照自动化</el-tag>
+                <span>{{ $t('ticketSyncPanels.operations.manualAutomationCard') }}</span>
+                <el-tag effect="plain">{{ $t('ticketSyncPanels.operations.manualAutomationHint') }}</el-tag>
                 <HelpTip :width="460">
-                  <p>可在关闭定时主动拉取时补跑指定工单。</p>
-                  <p>查询多维表格模式仅按工单号查询，忽略主动拉取开关、常规过滤条件和时间窗口；</p>
-                  <p>数据库快照模式不覆盖工单字段，只重新执行后处理自动化。</p>
+                  <p>{{ $t('ticketSyncPanels.operations.manualAutomationTip1') }}</p>
+                  <p>{{ $t('ticketSyncPanels.operations.manualAutomationTip2') }}</p>
+                  <p>{{ $t('ticketSyncPanels.operations.manualAutomationTip3') }}</p>
                 </HelpTip>
               </div>
             </template>
             <el-form :model="manualAutomationForm" label-width="150px" style="margin-top: 16px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="10">
-                  <el-form-item label="工单号" required>
+                  <el-form-item :label="$t('ticketSyncPanels.common.ticketNo')" required>
                     <el-input
                       v-model="manualAutomationForm.ticketNo"
                       clearable
-                      placeholder="输入要补跑的精确工单号"
+                      :placeholder="$t('ticketSyncPanels.operations.manualTicketNoPlaceholder')"
                       @keyup.enter="handleRunManualAutomation"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="10">
-                  <el-form-item label="数据来源">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.dataSource')">
                     <el-radio-group v-model="manualAutomationForm.source">
-                      <el-radio value="bitable">查询多维表格</el-radio>
-                      <el-radio value="database">使用数据库快照</el-radio>
+                      <el-radio value="bitable">{{ $t('ticketSyncPanels.operations.sourceBitable') }}</el-radio>
+                      <el-radio value="database">{{ $t('ticketSyncPanels.operations.sourceDatabase') }}</el-radio>
                     </el-radio-group>
                   </el-form-item>
                 </el-col>
@@ -229,7 +227,7 @@
                       v-hasPermi="['ticket:sync:config:edit']"
                       @click="handleRunManualAutomation"
                     >
-                      执行自动化
+                      {{ $t('ticketSyncPanels.operations.runAutomation') }}
                     </el-button>
                   </el-form-item>
                 </el-col>
@@ -240,26 +238,26 @@
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>自动分类管理</span>
-                <el-tag effect="plain">支持未归类统计与批量重归类</el-tag>
+                <span>{{ $t('ticketSyncPanels.operations.autoCategoryCard') }}</span>
+                <el-tag effect="plain">{{ $t('ticketSyncPanels.operations.autoCategoryHint') }}</el-tag>
               </div>
             </template>
             <el-form :model="autoCategoryForm" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="归类策略">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.classifyStrategy')">
                     <el-select v-model="autoCategoryForm.strategy" style="width: 100%">
-                      <el-option label="AI归类" value="ai" />
-                      <el-option label="正则归类" value="regex" />
-                      <el-option label="映射归类" value="external_mapping" />
+                      <el-option :label="$t('ticketSyncPanels.operations.strategyAi')" value="ai" />
+                      <el-option :label="$t('ticketSyncPanels.operations.strategyRegex')" value="regex" />
+                      <el-option :label="$t('ticketSyncPanels.operations.strategyMapping')" value="external_mapping" />
                     </el-select>
                   </el-form-item>
                 </el-col>
                 <el-col v-if="autoCategoryForm.strategy === 'ai'" :xs="24" :md="12">
-                  <el-form-item label="AI提示词编码">
+                  <el-form-item :label="$t('ticketSyncPanels.common.aiPromptCode')">
                     <el-select
                       v-model="autoCategoryForm.aiPromptCode"
-                      placeholder="可选，留空走当前分类配置"
+                      :placeholder="$t('ticketSyncPanels.operations.aiPromptPlaceholder')"
                       filterable
                       clearable
                       style="width: 100%"
@@ -274,45 +272,45 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="8">
-                  <el-form-item label="仅未归类">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.onlyUncategorized')">
                     <el-switch
                       v-model="autoCategoryForm.onlyUncategorized"
                       inline-prompt
-                      active-text="是"
-                      inactive-text="否"
+                      :active-text="$t('ticketSyncPanels.common.yes')"
+                      :inactive-text="$t('ticketSyncPanels.common.no')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="8">
-                  <el-form-item label="全量扫描">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.fullScan')">
                     <el-switch
                       v-model="autoCategoryForm.allTickets"
                       inline-prompt
-                      active-text="是"
-                      inactive-text="否"
+                      :active-text="$t('ticketSyncPanels.common.yes')"
+                      :inactive-text="$t('ticketSyncPanels.common.no')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="8">
-                  <el-form-item label="强制覆盖已有分类">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.forceReclassify')">
                     <el-switch
                       v-model="autoCategoryForm.forceReclassify"
                       inline-prompt
-                      active-text="是"
-                      inactive-text="否"
+                      :active-text="$t('ticketSyncPanels.common.yes')"
+                      :inactive-text="$t('ticketSyncPanels.common.no')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="指定工单号">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.specifyTicketNos')">
                     <el-input
                       v-model="autoCategoryForm.ticketIdsText"
-                      placeholder="可选，多个 ticketNo 用逗号、空格或换行分隔；填写后优先按指定工单执行"
+                      :placeholder="$t('ticketSyncPanels.operations.specifyTicketNosPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-if="!autoCategoryForm.allTickets" :xs="24" :md="12">
-                  <el-form-item label="分页页码">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.pageNum')">
                     <el-input-number
                       v-model="autoCategoryForm.pageNum"
                       :min="1"
@@ -322,7 +320,7 @@
                   </el-form-item>
                 </el-col>
                 <el-col v-if="!autoCategoryForm.allTickets" :xs="24" :md="12">
-                  <el-form-item label="分页大小">
+                  <el-form-item :label="$t('ticketSyncPanels.common.pageSize')">
                     <el-input-number
                       v-model="autoCategoryForm.pageSize"
                       :min="1"
@@ -332,20 +330,20 @@
                   </el-form-item>
                 </el-col>
                 <el-col v-if="autoCategoryForm.strategy === 'regex'" :span="24">
-                  <el-form-item label="正则规则(JSON数组)">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.regexRulesJson')">
                     <el-input
                       v-model="autoCategoryRegexText"
                       type="textarea"
                       :rows="6"
-                      placeholder='示例：[{"pattern":"支付|扣款","category":"支付问题","flags":"i"}]'
+                      :placeholder="$t('ticketSyncPanels.operations.regexRulesPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-if="autoCategoryForm.strategy === 'external_mapping'" :span="24">
-                  <el-form-item label="映射归类说明">
+                  <el-form-item :label="$t('ticketSyncPanels.operations.mappingStrategyDesc')">
                     <HelpTip :width="460">
-                      <p>映射归类会根据工单已保存的原始外部字段与“系统字段”中的工单类型映射规则重新匹配；不会调用 AI。</p>
-                      <p>人工确认的工单类型默认不会被覆盖。</p>
+                      <p>{{ $t('ticketSyncPanels.operations.mappingStrategyTip1') }}</p>
+                      <p>{{ $t('ticketSyncPanels.operations.mappingStrategyTip2') }}</p>
                     </HelpTip>
                   </el-form-item>
                 </el-col>
@@ -353,20 +351,20 @@
             </el-form>
             <el-space wrap>
               <el-button :loading="autoCategoryStatsLoading" @click="handleLoadAutoCategoryStats"
-                >统计未归类工单</el-button
+                >{{ $t('ticketSyncPanels.operations.statUncategorized') }}</el-button
               >
               <el-button
                 type="primary"
                 :loading="autoCategoryRunLoading"
                 @click="handleBatchReclassifyByConfig"
-                >按当前配置重归类</el-button
+                >{{ $t('ticketSyncPanels.operations.reclassifyByConfig') }}</el-button
               >
               <el-button
                 type="danger"
                 plain
                 :loading="autoCategoryRunLoading"
                 @click="handleForceReclassifyAll"
-                >强制重归类全部</el-button
+                >{{ $t('ticketSyncPanels.operations.forceReclassifyAll') }}</el-button
               >
             </el-space>
             <el-alert
@@ -375,7 +373,7 @@
               type="info"
               show-icon
               :closable="false"
-              :title="`工单总数 ${autoCategoryStats.totalCount || 0}，已归类 ${autoCategoryStats.categorizedCount || 0}，未归类 ${autoCategoryStats.uncategorizedCount || 0}（${autoCategoryStats.uncategorizedRatio || 0}%）`"
+              :title="$t('ticketSyncPanels.operations.autoCategoryStats', { total: autoCategoryStats.totalCount || 0, categorized: autoCategoryStats.categorizedCount || 0, uncategorized: autoCategoryStats.uncategorizedCount || 0, ratio: autoCategoryStats.uncategorizedRatio || 0 })"
             />
           </el-card>
 </template>

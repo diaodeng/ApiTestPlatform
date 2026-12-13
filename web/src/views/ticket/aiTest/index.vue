@@ -3,17 +3,17 @@
     <el-card shadow="never" class="test-card">
       <template #header>
         <div class="card-header">
-          <span>轻量AI测试工作台</span>
-          <span class="header-tip">试运行信息提取、分类统计、翻译、标题总结和知识提炼；不回写工单数据，审计任务类型带 _test 后缀</span>
+          <span>{{ $t('ticketPages.aiTest.title') }}</span>
+          <span class="header-tip">{{ $t('ticketPages.aiTest.headerTip') }}</span>
         </div>
       </template>
 
-      <el-form :model="form" label-width="110px" v-loading="loading">
+      <el-form :model="form" :label-width="labelWidth" v-loading="loading">
         <el-row :gutter="16">
           <el-col :span="8">
-            <el-form-item label="任务类型" required>
-              <el-select v-model="form.taskType" placeholder="请选择任务类型" style="width: 100%" @change="handleTaskTypeChange">
-                <el-option v-for="item in options.taskTypes" :key="item.value" :label="item.label" :value="item.value">
+            <el-form-item :label="$t('ticketPages.aiTest.taskType')" required>
+              <el-select v-model="form.taskType" :placeholder="$t('ticketPages.aiTest.taskTypePlaceholder')" style="width: 100%" @change="handleTaskTypeChange">
+                <el-option v-for="item in taskTypeOptions" :key="item.value" :label="item.label" :value="item.value">
                   <span>{{ item.label }}</span>
                   <span class="option-desc">{{ item.description }}</span>
                 </el-option>
@@ -21,10 +21,10 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="工单" required>
+            <el-form-item :label="$t('ticketPages.aiTest.ticket')" required>
               <el-select
                 v-model="form.ticketNo"
-                placeholder="输入工单号或标题关键字搜索"
+                :placeholder="$t('ticketPages.aiTest.ticketPlaceholder')"
                 filterable
                 remote
                 :remote-method="searchTickets"
@@ -45,7 +45,7 @@
             <el-form-item label="Provider" required>
               <el-select
                 v-model="form.providerCode"
-                placeholder="请选择 Provider"
+                :placeholder="$t('ticketPages.aiTest.providerPlaceholder')"
                 filterable
                 style="width: 100%"
                 @change="handleProviderChange"
@@ -63,10 +63,10 @@
 
         <el-row :gutter="16">
           <el-col :span="8">
-            <el-form-item label="模型">
+            <el-form-item :label="$t('ticketPages.aiTest.model')">
               <el-select
                 v-model="form.modelName"
-                placeholder="留空使用 Provider 默认模型"
+                :placeholder="$t('ticketPages.aiTest.modelPlaceholder')"
                 filterable
                 clearable
                 style="width: 100%"
@@ -82,52 +82,52 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="提示词模板">
-              <el-select v-model="form.promptCode" placeholder="按任务类型自动匹配" filterable style="width: 100%" @change="handlePromptChange">
+            <el-form-item :label="$t('ticketPages.aiTest.promptTemplate')">
+              <el-select v-model="form.promptCode" :placeholder="$t('ticketPages.aiTest.promptTemplatePlaceholder')" filterable style="width: 100%" @change="handlePromptChange">
                 <el-option
                   v-for="item in filteredPromptTemplates"
                   :key="item.templateCode"
-                  :label="`${item.templateName} [${item.templateCode}]${item.isDefault ? ' 默认' : ''}`"
+                  :label="`${item.templateName} [${item.templateCode}]${item.isDefault ? ' ' + $t('ticketPages.aiTest.defaultSuffix') : ''}`"
                   :value="item.templateCode"
                 />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col v-if="form.taskType === 'sync_extract'" :span="8">
-            <el-form-item label="提取输入">
+            <el-form-item :label="$t('ticketPages.aiTest.extractInput')">
               <el-radio-group v-model="form.useTicketDescriptionOnly">
-                <el-radio :value="false">含原始入参</el-radio>
-                <el-radio :value="true">仅标题+描述</el-radio>
+                <el-radio :value="false">{{ $t('ticketPages.aiTest.withRawPayload') }}</el-radio>
+                <el-radio :value="true">{{ $t('ticketPages.aiTest.titleDescriptionOnly') }}</el-radio>
               </el-radio-group>
             </el-form-item>
           </el-col>
         </el-row>
 
-        <el-form-item label="提示词">
+        <el-form-item :label="$t('ticketPages.aiTest.prompt')">
           <div class="prompt-editor-wrapper">
             <el-input
               v-model="form.promptOverride"
               type="textarea"
               :rows="12"
-              placeholder="选择提示词模板后自动回填，可在此临时编辑；留空时使用模板原文。编辑内容仅本次测试生效，不会保存到模板。"
+              :placeholder="$t('ticketPages.aiTest.promptOverridePlaceholder')"
             />
             <div class="prompt-editor-toolbar">
-              <el-button size="small" :disabled="!form.promptCode" @click="fillPromptTemplate">回填模板原文</el-button>
-              <el-button size="small" :disabled="!form.promptOverride" @click="form.promptOverride = ''">清空编辑（用模板原文）</el-button>
+              <el-button size="small" :disabled="!form.promptCode" @click="fillPromptTemplate">{{ $t('ticketPages.aiTest.refillTemplate') }}</el-button>
+              <el-button size="small" :disabled="!form.promptOverride" @click="form.promptOverride = ''">{{ $t('ticketPages.aiTest.clearEditing') }}</el-button>
               <span class="prompt-source-tip">{{ promptSourceTip }}</span>
             </div>
           </div>
         </el-form-item>
 
-        <el-form-item v-if="ticketContext.title || ticketContext.description" label="工单内容">
+        <el-form-item v-if="ticketContext.title || ticketContext.description" :label="$t('ticketPages.aiTest.ticketContent')">
           <el-collapse class="context-collapse">
-            <el-collapse-item :title="`标题与描述（标题 ${ticketContext.title.length} 字 / 描述 ${ticketContext.description.length} 字）`">
+            <el-collapse-item :title="$t('ticketPages.aiTest.titleDescHeading', { titleLen: ticketContext.title.length, descLen: ticketContext.description.length })">
               <div class="context-block">
-                <div class="context-label">工单标题</div>
+                <div class="context-label">{{ $t('ticketPages.aiTest.ticketTitle') }}</div>
                 <div class="context-text">{{ ticketContext.title || '-' }}</div>
-                <div class="context-label">工单描述</div>
+                <div class="context-label">{{ $t('ticketPages.aiTest.ticketDescription') }}</div>
                 <pre class="context-pre">{{ ticketContext.description || '-' }}</pre>
-                <div v-if="ticketContext.rawPayload" class="context-label">原始入参（信息提取测试将随请求发送）</div>
+                <div v-if="ticketContext.rawPayload" class="context-label">{{ $t('ticketPages.aiTest.rawPayloadLabel') }}</div>
                 <pre v-if="ticketContext.rawPayload" class="context-pre">{{ formatJson(ticketContext.rawPayload) }}</pre>
               </div>
             </el-collapse-item>
@@ -136,10 +136,10 @@
 
         <el-form-item>
           <el-button type="primary" :loading="running" :disabled="!canRun" @click="handleRun">
-            {{ running ? '执行中…' : '执行测试' }}
+            {{ running ? $t('ticketPages.aiTest.running') : $t('ticketPages.aiTest.runTest') }}
           </el-button>
           <span v-if="result" class="run-meta">
-            耗时 {{ result.elapsedMs }}ms
+            {{ $t('ticketPages.aiTest.elapsed', { ms: result.elapsedMs }) }}
             <template v-if="tokenSummary"> · Token {{ tokenSummary }}</template>
           </span>
         </el-form-item>
@@ -149,15 +149,15 @@
     <el-card v-if="result" shadow="never" class="test-card">
       <template #header>
         <div class="card-header">
-          <span>测试结果</span>
+          <span>{{ $t('ticketPages.aiTest.resultTitle') }}</span>
           <el-tag :type="result.success ? 'success' : 'danger'" size="small">
-            {{ result.success ? '成功' : '失败' }}
+            {{ result.success ? $t('ticketPages.common.enabled') : $t('ticketPages.aiTest.failedTag') }}
           </el-tag>
-          <span class="header-tip">{{ result.providerCode }} / {{ result.modelName }} · 提示词：{{ promptSourceText(result) }}</span>
+          <span class="header-tip">{{ result.providerCode }} / {{ result.modelName }} · {{ $t('ticketPages.aiTest.promptLabel', { source: promptSourceText(result) }) }}</span>
         </div>
       </template>
 
-      <el-alert v-if="!result.success" :title="`执行失败：${result.errorMessage}`" type="error" :closable="false" show-icon class="result-alert" />
+      <el-alert v-if="!result.success" :title="$t('ticketPages.aiTest.runFailed', { message: result.errorMessage })" type="error" :closable="false" show-icon class="result-alert" />
       <el-alert
         v-for="(warning, index) in allWarnings"
         :key="`w-${index}`"
@@ -169,20 +169,20 @@
       />
 
       <el-tabs>
-        <el-tab-pane label="归一化结果" v-if="hasNormalized">
+        <el-tab-pane :label="$t('ticketPages.aiTest.tab.normalized')" v-if="hasNormalized">
           <pre class="result-pre">{{ formatJson(result.normalized) }}</pre>
         </el-tab-pane>
-        <el-tab-pane label="解析 JSON" v-if="result.parsed && Object.keys(result.parsed).length">
+        <el-tab-pane :label="$t('ticketPages.aiTest.tab.parsedJson')" v-if="result.parsed && Object.keys(result.parsed).length">
           <pre class="result-pre">{{ formatJson(result.parsed) }}</pre>
         </el-tab-pane>
-        <el-tab-pane label="模型原始输出" v-if="result.rawText">
+        <el-tab-pane :label="$t('ticketPages.aiTest.tab.rawOutput')" v-if="result.rawText">
           <pre class="result-pre">{{ result.rawText }}</pre>
         </el-tab-pane>
-        <el-tab-pane label="实际请求提示词">
+        <el-tab-pane :label="$t('ticketPages.aiTest.tab.actualPrompts')">
           <div class="context-block">
-            <div class="context-label">系统提示词</div>
+            <div class="context-label">{{ $t('ticketPages.aiTest.systemPrompt') }}</div>
             <pre class="context-pre">{{ result.systemPrompt || '-' }}</pre>
-            <div class="context-label">用户提示词</div>
+            <div class="context-label">{{ $t('ticketPages.aiTest.userPrompt') }}</div>
             <pre class="context-pre">{{ result.userPrompt || '-' }}</pre>
           </div>
         </el-tab-pane>
@@ -193,6 +193,7 @@
 
 <script setup name="TicketAiTest">
 import { computed, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { ElMessage } from 'element-plus';
 import {
   getTicketAiTestOptions,
@@ -201,6 +202,11 @@ import {
   runTicketAiTest,
   searchTicketAiTestTickets,
 } from '@/api/ticket/aiTest';
+
+const { proxy } = getCurrentInstance();
+const { t, te } = useI18n();
+// 表单 label 宽度：英文文案比中文长，按当前语言动态调整
+const labelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '150px' : '110px'));
 
 // 任务类型默认提示词映射，与后端 TASK_DEFAULT_PROMPT_CODES 保持一致
 const TASK_DEFAULT_PROMPTS = {
@@ -229,6 +235,13 @@ const form = reactive({
   useTicketDescriptionOnly: false,
 });
 
+// 任务类型下拉：value 为逻辑值保持后端枚举，label/描述用 getter 实时翻译（后端返回的 name/description 为英文兜底）
+const taskTypeOptions = computed(() => (options.taskTypes || []).map((item) => ({
+  value: item.value,
+  get label() { return te(`ticketPages.aiTest.taskTypes.${item.value}`) ? t(`ticketPages.aiTest.taskTypes.${item.value}`) : item.name || item.value; },
+  get description() { return te(`ticketPages.aiTest.taskTypes.${item.value}Desc`) ? t(`ticketPages.aiTest.taskTypes.${item.value}Desc`) : item.description || ''; },
+})));
+
 const canRun = computed(() => form.taskType && form.ticketNo && form.providerCode);
 const providerModels = computed(() => options.providerModels[form.providerCode] || []);
 const filteredPromptTemplates = computed(() => {
@@ -245,14 +258,14 @@ const tokenSummary = computed(() => {
   if (!result.value || !result.value.tokenUsage) return '';
   const usage = result.value.tokenUsage;
   const parts = [];
-  if (usage.input_tokens != null) parts.push(`输入 ${usage.input_tokens}`);
-  if (usage.output_tokens != null) parts.push(`输出 ${usage.output_tokens}`);
-  if (usage.total_tokens != null) parts.push(`总计 ${usage.total_tokens}`);
+  if (usage.input_tokens != null) parts.push(t('ticketPages.aiTest.tokenInput', { count: usage.input_tokens }));
+  if (usage.output_tokens != null) parts.push(t('ticketPages.aiTest.tokenOutput', { count: usage.output_tokens }));
+  if (usage.total_tokens != null) parts.push(t('ticketPages.aiTest.tokenTotal', { count: usage.total_tokens }));
   return parts.join(' / ');
 });
 const promptSourceTip = computed(() => {
-  if (!form.promptOverride || !form.promptOverride.trim()) return '当前将使用模板原文';
-  return '当前将使用临时编辑内容（仅本次测试生效）';
+  if (!form.promptOverride || !form.promptOverride.trim()) return t('ticketPages.aiTest.willUseTemplate');
+  return t('ticketPages.aiTest.willUseOverride');
 });
 
 function formatProviderLabel(item) {
@@ -265,7 +278,7 @@ function formatProviderLabel(item) {
 function promptSourceText(runResult) {
   if (!runResult) return '';
   const code = runResult.promptCode || '-';
-  return runResult.promptSource === 'override' ? `${code}（临时编辑）` : `${code}（模板原文）`;
+  return runResult.promptSource === 'override' ? t('ticketPages.aiTest.promptSourceOverride', { code }) : t('ticketPages.aiTest.promptSourceTemplate', { code });
 }
 
 function formatJson(value) {
@@ -320,7 +333,7 @@ async function handleTicketChange(ticketNo) {
     ticketContext.rawPayload = data.rawPayload || null;
   } catch (e) {
     console.error('加载工单上下文失败', e);
-    ElMessage.error('加载工单上下文失败');
+    ElMessage.error(t('ticketPages.aiTest.msg.loadContextFailed'));
   } finally {
     loading.value = false;
   }
@@ -340,7 +353,7 @@ function fillPromptTemplate() {
   if (!form.promptCode) return;
   const template = options.promptTemplates.find((item) => item.templateCode === form.promptCode);
   if (!template) {
-    ElMessage.warning('未找到模板内容，请刷新选项');
+    ElMessage.warning(t('ticketPages.aiTest.msg.templateNotFound'));
     return;
   }
   loadTemplateContent(form.promptCode);
@@ -353,7 +366,7 @@ async function loadTemplateContent(templateCode) {
     form.promptOverride = (res.data && res.data.promptContent) || '';
   } catch (e) {
     console.error('回填提示词模板失败', e);
-    ElMessage.error('回填提示词模板失败');
+    ElMessage.error(t('ticketPages.aiTest.msg.refillFailed'));
   } finally {
     loading.value = false;
   }
@@ -369,7 +382,7 @@ async function handlePromptChange() {
 
 async function handleRun() {
   if (!canRun.value) {
-    ElMessage.warning('请先选择任务类型、工单和 Provider');
+    ElMessage.warning(t('ticketPages.aiTest.msg.selectionRequired'));
     return;
   }
   running.value = true;
@@ -384,10 +397,10 @@ async function handleRun() {
       promptOverride: form.promptOverride || '',
       useTicketDescriptionOnly: form.useTicketDescriptionOnly,
     });
-    result.value = res.data || { success: false, errorMessage: '空响应' };
+    result.value = res.data || { success: false, errorMessage: t('ticketPages.aiTest.msg.emptyResponse') };
   } catch (e) {
     console.error('执行测试失败', e);
-    ElMessage.error(e.msg || '执行测试失败');
+    ElMessage.error(e.msg || t('ticketPages.aiTest.msg.runFailed'));
   } finally {
     running.value = false;
   }
@@ -395,78 +408,3 @@ async function handleRun() {
 
 loadOptions();
 </script>
-
-<style scoped>
-/* 对齐项目其他长页面：覆盖全局 .app-container 的 flex 列布局，
-   让内容按文档流自然撑开，超出部分由 app-main 滚动。 */
-.ticket-ai-test-page {
-  display: block;
-  width: 100%;
-  align-self: stretch;
-  box-sizing: border-box;
-}
-
-.test-card {
-  margin-bottom: 16px;
-}
-.card-header {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-.header-tip {
-  font-size: 12px;
-  color: #909399;
-}
-.option-desc {
-  float: right;
-  margin-left: 12px;
-  font-size: 12px;
-  color: #909399;
-}
-.prompt-editor-wrapper {
-  width: 100%;
-}
-.prompt-editor-toolbar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 8px;
-}
-.prompt-source-tip {
-  font-size: 12px;
-  color: #909399;
-}
-.context-collapse {
-  width: 100%;
-}
-.context-block {
-  width: 100%;
-}
-.context-label {
-  margin: 8px 0 4px;
-  font-weight: 600;
-  color: #606266;
-}
-.context-pre,
-.result-pre {
-  margin: 0;
-  padding: 12px;
-  max-height: 420px;
-  overflow: auto;
-  background: #f5f7fa;
-  border-radius: 4px;
-  font-size: 12px;
-  line-height: 1.6;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-.result-alert {
-  margin-bottom: 8px;
-}
-.run-meta {
-  margin-left: 12px;
-  font-size: 12px;
-  color: #909399;
-}
-</style>

@@ -1,18 +1,18 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true">
-      <el-form-item label="提交时间范围">
+      <el-form-item :label="$t('ticketPages.statistics.filter.submitTimeRange')">
         <el-date-picker
           v-model="dateRange"
           value-format="YYYY-MM-DD HH:mm:ss"
           type="datetimerange"
           range-separator="-"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
+          :start-placeholder="$t('ticketPages.statistics.filter.startDate')"
+          :end-placeholder="$t('ticketPages.statistics.filter.endDate')"
           :default-time="defaultDateRangeTimes"
         />
       </el-form-item>
-      <el-form-item label="项目">
+      <el-form-item :label="$t('ticketPages.statistics.filter.project')">
         <el-select
           v-model="selectedProjectIds"
           multiple
@@ -20,7 +20,7 @@
           collapse-tags
           collapse-tags-tooltip
           filterable
-          placeholder="所属项目"
+          :placeholder="$t('ticketPages.statistics.filter.projectPlaceholder')"
           style="width: 260px"
           @change="handleProjectChange"
         >
@@ -32,7 +32,7 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="模块">
+      <el-form-item :label="$t('ticketPages.statistics.filter.module')">
         <el-select
           v-model="selectedModuleIds"
           multiple
@@ -40,7 +40,7 @@
           collapse-tags
           collapse-tags-tooltip
           filterable
-          :placeholder="selectedProjectIds.length ? '所属模块' : '请先选择项目'"
+          :placeholder="selectedProjectIds.length ? $t('ticketPages.statistics.filter.modulePlaceholder') : $t('ticketPages.statistics.filter.selectProjectFirst')"
           style="width: 280px"
         >
           <el-option
@@ -51,7 +51,7 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="模块Code">
+      <el-form-item :label="$t('ticketPages.statistics.filter.moduleCode')">
         <el-select
           v-model="selectedModuleCodes"
           multiple
@@ -59,7 +59,7 @@
           collapse-tags
           collapse-tags-tooltip
           filterable
-          placeholder="模块Code"
+          :placeholder="$t('ticketPages.statistics.filter.moduleCodePlaceholder')"
           style="width: 240px"
         >
           <el-option
@@ -70,7 +70,7 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="工单类型">
+      <el-form-item :label="$t('ticketPages.statistics.filter.issueType')">
         <el-select
           v-model="selectedIssueTypeIds"
           multiple
@@ -78,7 +78,7 @@
           collapse-tags
           collapse-tags-tooltip
           filterable
-          placeholder="工单类型"
+          :placeholder="$t('ticketPages.statistics.filter.issueTypePlaceholder')"
           style="width: 240px"
         >
           <el-option
@@ -89,7 +89,7 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="细分问题">
+      <el-form-item :label="$t('ticketPages.statistics.filter.problemPattern')">
         <el-select
           v-model="selectedProblemPatternCodes"
           multiple
@@ -97,7 +97,7 @@
           collapse-tags
           collapse-tags-tooltip
           filterable
-          placeholder="细分问题类型"
+          :placeholder="$t('ticketPages.statistics.filter.problemPatternPlaceholder')"
           style="width: 260px"
         >
           <el-option
@@ -108,56 +108,56 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="趋势粒度">
+      <el-form-item :label="$t('ticketPages.statistics.filter.granularity')">
         <el-segmented v-model="trendGranularity" :options="trendGranularityOptions" />
       </el-form-item>
-      <el-form-item v-if="trendGranularity === 'week'" label="周分桶">
+      <el-form-item v-if="trendGranularity === 'week'" :label="$t('ticketPages.statistics.filter.weekBucket')">
         <el-segmented v-model="weekBucketMode" :options="weekBucketModeOptions" />
       </el-form-item>
-      <el-form-item label="统计口径">
+      <el-form-item :label="$t('ticketPages.statistics.filter.statisticsMode')">
         <el-segmented v-model="statisticsMode" :options="statisticsModeOptions" />
       </el-form-item>
-      <el-form-item label="数据范围">
+      <el-form-item :label="$t('ticketPages.statistics.filter.dataScope')">
         <el-segmented v-model="automationScopeOnly" :options="automationScopeOptions" />
       </el-form-item>
-      <el-form-item label="统计视角">
+      <el-form-item :label="$t('ticketPages.statistics.filter.statView')">
         <el-segmented v-model="includeExcluded" :options="includeExcludedOptions" />
       </el-form-item>
-      <el-form-item v-if="metricDefinitions.metrics?.length" label="自定义趋势">
-        <el-select v-model="selectedMetricCodes" multiple clearable collapse-tags placeholder="选择要查询的指标" style="width: 280px">
+      <el-form-item v-if="metricDefinitions.metrics?.length" :label="$t('ticketPages.statistics.filter.customTrend')">
+        <el-select v-model="selectedMetricCodes" multiple clearable collapse-tags :placeholder="$t('ticketPages.statistics.filter.selectMetrics')" style="width: 280px">
           <el-option v-for="item in metricDefinitions.metrics" :key="item.metricCode" :label="item.label" :value="item.metricCode" />
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">查询</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
-        <el-button icon="Setting" @click="blockConfigOpen = true">显示配置</el-button>
-        <el-button icon="Timer" @click="openTimeConfigDialog" v-hasPermi="['ticket:statistics:timeConfig']">时间口径</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('common.button.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('common.button.reset') }}</el-button>
+        <el-button icon="Setting" @click="blockConfigOpen = true">{{ $t('ticketPages.statistics.action.displayConfig') }}</el-button>
+        <el-button icon="Timer" @click="openTimeConfigDialog" v-hasPermi="['ticket:statistics:timeConfig']">{{ $t('ticketPages.statistics.action.timeConfig') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="16" class="mb16">
       <el-col :span="6">
         <el-card shadow="never">
-          <div class="metric-label">工单总数</div>
+          <div class="metric-label">{{ $t('ticketPages.statistics.metric.total') }}</div>
           <div class="metric-value">{{ overview.total || 0 }}</div>
         </el-card>
       </el-col>
       <el-col :span="6">
         <el-card shadow="never">
-          <div class="metric-label">新增工单</div>
+          <div class="metric-label">{{ $t('ticketPages.statistics.metric.newCount') }}</div>
           <div class="metric-value">{{ overview.newCount || 0 }}</div>
         </el-card>
       </el-col>
       <el-col :span="6">
         <el-card shadow="never">
-          <div class="metric-label">已处理数</div>
+          <div class="metric-label">{{ $t('ticketPages.statistics.metric.processedInNew') }}</div>
           <div class="metric-value">{{ overview.processedInNewCount || 0 }}</div>
         </el-card>
       </el-col>
       <el-col :span="6">
         <el-card shadow="never">
-          <div class="metric-label">处理率</div>
+          <div class="metric-label">{{ $t('ticketPages.statistics.metric.processRate') }}</div>
           <div class="metric-value">{{ formatPercent(overview.processRate) }}</div>
         </el-card>
       </el-col>
@@ -169,7 +169,7 @@
       show-icon
       :closable="false"
       class="mb16"
-      title="当前使用快照口径，统计结果来自每日冻结快照；项目、模块、模块Code和工单类型筛选参与快照聚合，细分问题筛选仅实时口径生效。"
+      :title="$t('ticketPages.statistics.alert.snapshotMode')"
     />
 
     <el-alert
@@ -180,9 +180,9 @@
       class="mb16"
     >
       <template #title>
-        当前时间范围内有 {{ excludedCount }} 张工单被管理员标记为「统计排除」，本页为全量视角（包含这些工单）。
-        切换统计视角为「排除后」可查看治理后的走势，
-        <el-link type="primary" :underline="false" @click="openExcludedDialog">查看已排除工单</el-link>
+        {{ $t('ticketPages.statistics.alert.excludedFullViewPrefix', { count: excludedCount }) }}
+        {{ $t('ticketPages.statistics.alert.excludedFullViewHint') }}
+        <el-link type="primary" :underline="false" @click="openExcludedDialog">{{ $t('ticketPages.statistics.action.viewExcluded') }}</el-link>
       </template>
     </el-alert>
 
@@ -194,8 +194,8 @@
       class="mb16"
     >
       <template #title>
-        当前统计已剔除 {{ excludedCount }} 张被管理员标记为「统计排除」的工单。
-        <el-link type="primary" :underline="false" @click="openExcludedDialog">查看已排除工单</el-link>
+        {{ $t('ticketPages.statistics.alert.excludedNotice', { count: excludedCount }) }}
+        <el-link type="primary" :underline="false" @click="openExcludedDialog">{{ $t('ticketPages.statistics.action.viewExcluded') }}</el-link>
       </template>
     </el-alert>
 
@@ -205,7 +205,7 @@
       show-icon
       :closable="false"
       class="mb16"
-      :title="`当前默认时间范围：${timeConfigRangeLabel}`"
+      :title="$t('ticketPages.statistics.alert.currentTimeRange', { range: timeConfigRangeLabel })"
     />
 
     <el-alert
@@ -245,7 +245,7 @@
         class="trend-chart-col"
       >
         <el-card shadow="never">
-          <template #header>整体趋势</template>
+          <template #header>{{ $t('ticketPages.statistics.trend.overall') }}</template>
           <div ref="overallTrendChartRef" class="trend-chart" />
         </el-card>
       </el-col>
@@ -256,7 +256,7 @@
         class="trend-chart-col"
       >
         <el-card shadow="never">
-          <template #header>工单类型趋势</template>
+          <template #header>{{ $t('ticketPages.statistics.trend.issueType') }}</template>
           <div ref="issueTypeTrendChartRef" class="trend-chart" />
         </el-card>
       </el-col>
@@ -267,7 +267,7 @@
         class="trend-chart-col"
       >
         <el-card shadow="never">
-          <template #header>处理率与存量趋势</template>
+          <template #header>{{ $t('ticketPages.statistics.trend.processing') }}</template>
           <div ref="processingTrendChartRef" class="trend-chart" />
         </el-card>
       </el-col>
@@ -279,7 +279,7 @@
       </el-col>
       <el-col v-show="isTrendBlockVisible('moduleTrend')" :xs="24" :lg="12" class="trend-chart-col">
         <el-card shadow="never">
-          <template #header>Top模块趋势</template>
+          <template #header>{{ $t('ticketPages.statistics.trend.module') }}</template>
           <div ref="moduleTrendChartRef" class="trend-chart" />
         </el-card>
       </el-col>
@@ -290,59 +290,59 @@
         class="trend-chart-col"
       >
         <el-card shadow="never">
-          <template #header>Top细分问题趋势</template>
+          <template #header>{{ $t('ticketPages.statistics.trend.problemPattern') }}</template>
           <div ref="problemPatternTrendChartRef" class="trend-chart" />
         </el-card>
       </el-col>
     </el-row>
 
     <el-card v-show="isTrendBlockVisible('trendDetail')" shadow="never" class="mt16">
-      <template #header>趋势明细</template>
+      <template #header>{{ $t('ticketPages.statistics.trend.detail') }}</template>
       <el-table v-loading="loading" :data="trend.series || []">
-        <el-table-column v-if="isTrendDetailColumnVisible('bucket')" label="周期" prop="bucket" width="140" />
-        <el-table-column v-if="isTrendDetailColumnVisible('newCount')" label="新增" prop="newCount" width="90" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('firstRespondedCount')" label="已响应" prop="firstRespondedCount" width="90" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('processedCount')" label="已处理" prop="processedCount" width="90" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('processedInNewCount')" label="新增已处理" prop="processedInNewCount" width="110" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('processRate')" label="处理率" width="90" align="center">
+        <el-table-column v-if="isTrendDetailColumnVisible('bucket')" :label="$t('ticketPages.statistics.detail.bucket')" prop="bucket" width="140" />
+        <el-table-column v-if="isTrendDetailColumnVisible('newCount')" :label="$t('ticketPages.statistics.detail.newCount')" prop="newCount" width="90" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('firstRespondedCount')" :label="$t('ticketPages.statistics.detail.firstResponded')" prop="firstRespondedCount" width="90" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('processedCount')" :label="$t('ticketPages.statistics.detail.processed')" prop="processedCount" width="90" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('processedInNewCount')" :label="$t('ticketPages.statistics.detail.processedInNew')" prop="processedInNewCount" width="110" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('processRate')" :label="$t('ticketPages.statistics.metric.processRate')" width="90" align="center">
           <template #default="scope">{{ formatPercent(scope.row.processRate) }}</template>
         </el-table-column>
-        <el-table-column v-if="isTrendDetailColumnVisible('resolvedCount')" label="处置完成" prop="resolvedCount" width="100" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('closedCount')" label="关闭" prop="closedCount" width="90" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('netIncrease')" label="净增" prop="netIncrease" width="90" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('unprocessedBacklog')" label="未处理存量" prop="unprocessedBacklog" width="110" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('openBacklog')" label="未关闭存量" prop="openBacklog" width="110" align="center" />
-        <el-table-column v-if="isTrendDetailColumnVisible('avgFirstResponseSeconds')" label="平均响应耗时" width="130" align="center">
+        <el-table-column v-if="isTrendDetailColumnVisible('resolvedCount')" :label="$t('ticketPages.statistics.detail.resolved')" prop="resolvedCount" width="100" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('closedCount')" :label="$t('ticketPages.statistics.detail.closed')" prop="closedCount" width="90" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('netIncrease')" :label="$t('ticketPages.statistics.detail.netIncrease')" prop="netIncrease" width="90" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('unprocessedBacklog')" :label="$t('ticketPages.statistics.detail.unprocessedBacklog')" prop="unprocessedBacklog" width="110" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('openBacklog')" :label="$t('ticketPages.statistics.detail.openBacklog')" prop="openBacklog" width="110" align="center" />
+        <el-table-column v-if="isTrendDetailColumnVisible('avgFirstResponseSeconds')" :label="$t('ticketPages.statistics.detail.avgFirstResponse')" width="130" align="center">
           <template #default="scope">{{ formatSeconds(scope.row.avgFirstResponseSeconds) }}</template>
         </el-table-column>
-        <el-table-column v-if="isTrendDetailColumnVisible('avgFirstProcessSeconds')" label="平均处理耗时" width="130" align="center">
+        <el-table-column v-if="isTrendDetailColumnVisible('avgFirstProcessSeconds')" :label="$t('ticketPages.statistics.detail.avgFirstProcess')" width="130" align="center">
           <template #default="scope">{{ formatSeconds(scope.row.avgFirstProcessSeconds) }}</template>
         </el-table-column>
-        <el-table-column v-if="isTrendDetailColumnVisible('problemPatternCounts')" label="Top细分问题" min-width="220" show-overflow-tooltip>
+        <el-table-column v-if="isTrendDetailColumnVisible('problemPatternCounts')" :label="$t('ticketPages.statistics.detail.topProblemPattern')" min-width="220" show-overflow-tooltip>
           <template #default="scope">{{ formatTopRows(scope.row.problemPatternCounts) }}</template>
         </el-table-column>
-        <el-table-column v-if="isTrendDetailColumnVisible('moduleCounts')" label="Top模块" min-width="180" show-overflow-tooltip>
+        <el-table-column v-if="isTrendDetailColumnVisible('moduleCounts')" :label="$t('ticketPages.statistics.detail.topModule')" min-width="180" show-overflow-tooltip>
           <template #default="scope">{{ formatTopRows(scope.row.moduleCounts) }}</template>
         </el-table-column>
       </el-table>
     </el-card>
 
-    <el-dialog title="统计块显示配置" v-model="blockConfigOpen" width="560px" append-to-body>
-      <div class="config-section-title">汇总统计块</div>
+    <el-dialog :title="$t('ticketPages.statistics.blockConfig.title')" v-model="blockConfigOpen" width="560px" append-to-body>
+      <div class="config-section-title">{{ $t('ticketPages.statistics.blockConfig.summarySection') }}</div>
       <el-checkbox-group v-model="visibleStatisticsBlockKeys" class="statistics-block-config">
         <el-checkbox v-for="item in statisticsBlockOptions" :key="item.key" :label="item.key">
           {{ item.title }}
         </el-checkbox>
       </el-checkbox-group>
       <el-divider />
-      <div class="config-section-title">趋势展示</div>
+      <div class="config-section-title">{{ $t('ticketPages.statistics.blockConfig.trendSection') }}</div>
       <el-checkbox-group v-model="visibleTrendBlockKeys" class="statistics-block-config">
         <el-checkbox v-for="item in trendBlockOptions" :key="item.key" :label="item.key">
           {{ item.title }}
         </el-checkbox>
       </el-checkbox-group>
       <el-divider />
-      <div class="config-section-title">趋势明细列</div>
+      <div class="config-section-title">{{ $t('ticketPages.statistics.blockConfig.detailSection') }}</div>
       <el-checkbox-group v-model="visibleTrendDetailColumnKeys" class="statistics-block-config">
         <el-checkbox
           v-for="item in trendDetailColumnOptions"
@@ -354,65 +354,65 @@
         </el-checkbox>
       </el-checkbox-group>
       <template #footer>
-        <el-button @click="resetStatisticsBlockConfig">恢复默认</el-button>
-        <el-button type="primary" @click="saveStatisticsBlockConfig">保存</el-button>
+        <el-button @click="resetStatisticsBlockConfig">{{ $t('ticketPages.statistics.blockConfig.resetDefault') }}</el-button>
+        <el-button type="primary" @click="saveStatisticsBlockConfig">{{ $t('common.button.save') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 时间口径设置弹窗：维护统计页默认查询区间与周趋势分桶（保存后全员生效） -->
-    <el-dialog title="统计时间口径" v-model="timeConfigDialogOpen" width="620px" append-to-body destroy-on-close>
-      <el-form :model="timeConfigForm" label-width="130px">
-        <el-form-item label="默认时间范围">
+    <el-dialog :title="$t('ticketPages.statistics.timeConfig.title')" v-model="timeConfigDialogOpen" width="620px" append-to-body destroy-on-close>
+      <el-form :model="timeConfigForm" :label-width="labelWidth">
+        <el-form-item :label="$t('ticketPages.statistics.timeConfig.defaultRange')">
           <el-radio-group v-model="timeConfigForm.defaultRangeMode">
-            <el-radio value="business_week">业务周</el-radio>
-            <el-radio value="rolling_days">滚动天数</el-radio>
+            <el-radio value="business_week">{{ $t('ticketPages.statistics.timeConfig.businessWeek') }}</el-radio>
+            <el-radio value="rolling_days">{{ $t('ticketPages.statistics.timeConfig.rollingDays') }}</el-radio>
           </el-radio-group>
-          <div class="config-tip">统计页打开时默认查询的时间范围模式</div>
+          <div class="config-tip">{{ $t('ticketPages.statistics.timeConfig.defaultRangeTip') }}</div>
         </el-form-item>
         <template v-if="timeConfigForm.defaultRangeMode === 'rolling_days'">
-          <el-form-item label="滚动天数">
+          <el-form-item :label="$t('ticketPages.statistics.timeConfig.rollingDays')">
             <el-input-number v-model="timeConfigForm.rollingDays" :min="1" :max="366" controls-position="right" style="width: 180px" />
-            <div class="config-tip">默认查询最近 N 天（1-366）</div>
+            <div class="config-tip">{{ $t('ticketPages.statistics.timeConfig.rollingDaysTip') }}</div>
           </el-form-item>
         </template>
         <template v-else>
-          <el-form-item label="业务周起始">
+          <el-form-item :label="$t('ticketPages.statistics.timeConfig.weekStart')">
             <el-select v-model="timeConfigForm.businessWeekStartWeekday" style="width: 120px">
-              <el-option v-for="(name, idx) in ['周一', '周二', '周三', '周四', '周五', '周六', '周日']" :key="idx + 1" :label="name" :value="idx + 1" />
+              <el-option v-for="(name, idx) in weekdayNames" :key="idx + 1" :label="name" :value="idx + 1" />
             </el-select>
             <el-time-picker v-model="timeConfigForm.businessWeekStartTime" format="HH:mm:ss" value-format="HH:mm:ss" placeholder="18:00:00" style="width: 130px; margin-left: 8px" />
           </el-form-item>
-          <el-form-item label="默认窗口">
+          <el-form-item :label="$t('ticketPages.statistics.timeConfig.defaultWindow')">
             <el-radio-group v-model="timeConfigForm.businessWeekDefaultWindow">
-              <el-radio value="current">当前业务周</el-radio>
-              <el-radio value="previous_completed">上一完整业务周</el-radio>
+              <el-radio value="current">{{ $t('ticketPages.statistics.timeConfig.currentWeek') }}</el-radio>
+              <el-radio value="previous_completed">{{ $t('ticketPages.statistics.timeConfig.previousCompletedWeek') }}</el-radio>
             </el-radio-group>
           </el-form-item>
         </template>
-        <el-form-item label="周趋势分桶">
+        <el-form-item :label="$t('ticketPages.statistics.filter.weekBucket')">
           <el-radio-group v-model="timeConfigForm.trendWeekBucketMode">
-            <el-radio value="business_week">按业务周</el-radio>
-            <el-radio value="calendar_week">按日历周</el-radio>
+            <el-radio value="business_week">{{ $t('ticketPages.statistics.timeConfig.byBusinessWeek') }}</el-radio>
+            <el-radio value="calendar_week">{{ $t('ticketPages.statistics.timeConfig.byCalendarWeek') }}</el-radio>
           </el-radio-group>
-          <div class="config-tip">趋势图每周一个数据点的分组口径；改为日历周会改变周聚合结果</div>
+          <div class="config-tip">{{ $t('ticketPages.statistics.timeConfig.weekBucketTip') }}</div>
         </el-form-item>
         <el-alert type="info" :closable="false" show-icon
-          :title="`当前口径：${timeConfigRangeLabel || '未加载'}`" />
+          :title="$t('ticketPages.statistics.timeConfig.currentRange', { range: timeConfigRangeLabel || $t('ticketPages.statistics.timeConfig.notLoaded') })" />
       </el-form>
       <template #footer>
-        <el-button @click="timeConfigDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="timeConfigSaving" @click="saveTimeConfig">保存</el-button>
+        <el-button @click="timeConfigDialogOpen = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="timeConfigSaving" @click="saveTimeConfig">{{ $t('common.button.save') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="excludedDialogOpen" title="已排除工单（不参与统计）" width="900px" append-to-body>
+    <el-dialog v-model="excludedDialogOpen" :title="$t('ticketPages.statistics.excluded.title')" width="900px" append-to-body>
       <el-table v-loading="excludedLoading" :data="excludedRows" border max-height="480">
-        <el-table-column label="工单编号" prop="ticketNo" width="190" show-overflow-tooltip />
-        <el-table-column label="标题" prop="title" min-width="220" show-overflow-tooltip />
-        <el-table-column label="模块" prop="moduleName" width="140" show-overflow-tooltip />
-        <el-table-column label="提交时间" prop="submitTime" width="170" />
-        <el-table-column label="排除时间" prop="statisticsExcludedAt" width="170" />
-        <el-table-column label="操作人" prop="statisticsExcludedBy" width="120" />
+        <el-table-column :label="$t('ticketPages.columns.ticketNo')" prop="ticketNo" width="190" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.columns.title')" prop="title" min-width="220" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.columns.moduleName')" prop="moduleName" width="140" show-overflow-tooltip />
+        <el-table-column :label="$t('ticketPages.columns.submitTime')" prop="submitTime" width="170" />
+        <el-table-column :label="$t('ticketPages.statistics.excluded.excludedAt')" prop="statisticsExcludedAt" width="170" />
+        <el-table-column :label="$t('ticketPages.statistics.excluded.operator')" prop="statisticsExcludedBy" width="120" />
       </el-table>
       <pagination
         v-show="excludedTotal > 0"
@@ -422,7 +422,7 @@
         @pagination="loadExcludedTickets"
       />
       <template #footer>
-        <el-button @click="excludedDialogOpen = false">关闭</el-button>
+        <el-button @click="excludedDialogOpen = false">{{ $t('common.button.close') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -445,8 +445,22 @@
   import { getOptionLabel, sourceOptions } from '../constants';
   import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig';
   import * as echarts from 'echarts';
+  import { useI18n } from 'vue-i18n';
 
   const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
+  // 表单标签宽度：中文较宽、英文较窄，按语言自适应（响应式跟随 locale 切换）
+  const labelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '160px' : '130px'));
+  // 业务周起始星期选项（跟随语言）
+  const weekdayNames = computed(() => [
+    t('ticketPages.statistics.weekday.mon'),
+    t('ticketPages.statistics.weekday.tue'),
+    t('ticketPages.statistics.weekday.wed'),
+    t('ticketPages.statistics.weekday.thu'),
+    t('ticketPages.statistics.weekday.fri'),
+    t('ticketPages.statistics.weekday.sat'),
+    t('ticketPages.statistics.weekday.sun'),
+  ]);
   const loading = ref(false);
   const dateRange = ref([]);
   const defaultDateRangeTimes = [new Date(2000, 0, 1, 0, 0, 0), new Date(2000, 0, 1, 23, 59, 59)];
@@ -500,34 +514,35 @@
     beginTime: undefined,
     endTime: undefined,
   });
+  // label/title 用 getter 在访问时实时翻译，保证切换语言后无需刷新即可生效
   const trendGranularityOptions = [
-    { label: '日', value: 'day' },
-    { label: '周', value: 'week' },
-    { label: '月', value: 'month' },
+    { get label() { return t('ticketPages.statistics.granularity.day'); }, value: 'day' },
+    { get label() { return t('ticketPages.statistics.granularity.week'); }, value: 'week' },
+    { get label() { return t('ticketPages.statistics.granularity.month'); }, value: 'month' },
   ];
   const weekBucketModeOptions = [
-    { label: '自然周', value: 'calendar_week' },
-    { label: '业务周', value: 'business_week' },
+    { get label() { return t('ticketPages.statistics.weekBucket.calendar'); }, value: 'calendar_week' },
+    { get label() { return t('ticketPages.statistics.weekBucket.business'); }, value: 'business_week' },
   ];
   const statisticsModeOptions = [
-    { label: '实时口径', value: 'realtime' },
-    { label: '快照口径', value: 'snapshot' },
+    { get label() { return t('ticketPages.statistics.mode.realtime'); }, value: 'realtime' },
+    { get label() { return t('ticketPages.statistics.mode.snapshot'); }, value: 'snapshot' },
   ];
   const automationScopeOptions = [
-    { label: '关注范围', value: true },
-    { label: '全部数据', value: false },
+    { get label() { return t('ticketPages.statistics.scope.focused'); }, value: true },
+    { get label() { return t('ticketPages.statistics.scope.all'); }, value: false },
   ];
   const includeExcludedOptions = [
-    { label: '排除后', value: false },
-    { label: '全量', value: true },
+    { get label() { return t('ticketPages.statistics.view.excluded'); }, value: false },
+    { get label() { return t('ticketPages.statistics.view.full'); }, value: true },
   ];
   const trendBlockOptions = [
-    { key: 'overallTrend', title: '整体趋势曲线' },
-    { key: 'issueTypeTrend', title: '工单类型趋势曲线' },
-    { key: 'processingTrend', title: '处理率与存量趋势曲线' },
-    { key: 'moduleTrend', title: 'Top模块趋势曲线' },
-    { key: 'problemPatternTrend', title: 'Top细分问题趋势曲线' },
-    { key: 'trendDetail', title: '趋势明细表格' },
+    { key: 'overallTrend', get title() { return t('ticketPages.statistics.trendBlock.overall'); } },
+    { key: 'issueTypeTrend', get title() { return t('ticketPages.statistics.trendBlock.issueType'); } },
+    { key: 'processingTrend', get title() { return t('ticketPages.statistics.trendBlock.processing'); } },
+    { key: 'moduleTrend', get title() { return t('ticketPages.statistics.trendBlock.module'); } },
+    { key: 'problemPatternTrend', get title() { return t('ticketPages.statistics.trendBlock.problemPattern'); } },
+    { key: 'trendDetail', get title() { return t('ticketPages.statistics.trendBlock.detail'); } },
   ];
   const statisticsBlockConfigVersion = 2;
   const trendBlockKeysAddedInV2 = ['processingTrend'];
@@ -535,118 +550,118 @@
   const statisticsBlockOptions = [
     {
       key: 'status',
-      title: '状态分布',
+      get title() { return t('ticketPages.statistics.block.status'); },
       dataKey: 'statusCounts',
-      label: '状态',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.statusLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 8,
       format: (row) => getOptionLabel(workflowStatusOptions.value, row.status),
     },
     {
       key: 'module',
-      title: '模块分布',
+      get title() { return t('ticketPages.statistics.block.module'); },
       dataKey: 'moduleCounts',
-      label: '模块',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.moduleLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 8,
-      format: (row) => row.module || '未填写',
+      format: (row) => row.module || t('ticketPages.statistics.notFilled'),
     },
     {
       key: 'assignee',
-      title: '人员处理量',
+      get title() { return t('ticketPages.statistics.block.assignee'); },
       dataKey: 'assigneeCounts',
-      label: '处理人',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.assigneeLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 8,
-      format: (row) => row.userName || '未分配',
+      format: (row) => row.userName || t('ticketPages.statistics.unassigned'),
     },
     {
       key: 'category',
-      title: '问题分类',
+      get title() { return t('ticketPages.statistics.block.category'); },
       dataKey: 'categoryCounts',
-      label: '分类',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.categoryLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 8,
-      format: (row) => row.category || '未填写',
+      format: (row) => row.category || t('ticketPages.statistics.notFilled'),
     },
     {
       key: 'rootCause',
-      title: '原因分类',
+      get title() { return t('ticketPages.statistics.block.rootCause'); },
       dataKey: 'rootCauseCounts',
-      label: '原因',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.rootCauseLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 8,
-      format: (row) => row.rootCause || '未填写',
+      format: (row) => row.rootCause || t('ticketPages.statistics.notFilled'),
     },
     {
       key: 'transition',
-      title: '状态流转',
+      get title() { return t('ticketPages.statistics.block.transition'); },
       dataKey: 'transitionCounts',
-      label: '流转',
-      countLabel: '次数',
+      get label() { return t('ticketPages.statistics.block.transitionLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.timesLabel'); },
       span: 8,
       format: (row) => formatTransition(row),
     },
     {
       key: 'source',
-      title: '来源分布',
+      get title() { return t('ticketPages.statistics.block.source'); },
       dataKey: 'sourceCounts',
-      label: '来源',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.sourceLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 12,
       format: (row) => getOptionLabel(sourceOptions, row.source),
     },
     {
       key: 'priority',
-      title: '内部优先级',
+      get title() { return t('ticketPages.statistics.block.priority'); },
       dataKey: 'priorityCounts',
-      label: '优先级',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.priorityLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 12,
-      format: (row) => row.priority || '未填写',
+      format: (row) => row.priority || t('ticketPages.statistics.notFilled'),
     },
     {
       key: 'issueType',
-      title: '工单类型',
+      get title() { return t('ticketPages.statistics.block.issueType'); },
       dataKey: 'issueTypeCounts',
-      label: '类型',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.issueTypeLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 8,
       format: (row) => formatIssueType(row),
     },
     {
       key: 'rootCauseType',
-      title: '根因分类',
+      get title() { return t('ticketPages.statistics.block.rootCauseType'); },
       dataKey: 'rootCauseTypeCounts',
-      label: '根因',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.rootCauseTypeLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 8,
       format: (row) => getStatOptionLabel(rootCauseTypeOptions, row.rootCauseType),
     },
     {
       key: 'solutionType',
-      title: '解决方式',
+      get title() { return t('ticketPages.statistics.block.solutionType'); },
       dataKey: 'solutionTypeCounts',
-      label: '方式',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.solutionTypeLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 12,
       format: (row) => getStatOptionLabel(solutionTypeOptions, row.solutionType),
     },
     {
       key: 'resolution',
-      title: '关闭结果',
+      get title() { return t('ticketPages.statistics.block.resolution'); },
       dataKey: 'resolutionCounts',
-      label: '结果',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.resolutionLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 12,
       format: (row) => formatResolution(row),
     },
     {
       key: 'problemPattern',
-      title: '细分问题',
+      get title() { return t('ticketPages.statistics.block.problemPattern'); },
       dataKey: 'problemPatternCounts',
-      label: '细分问题',
-      countLabel: '数量',
+      get label() { return t('ticketPages.statistics.block.problemPatternLabel'); },
+      get countLabel() { return t('ticketPages.statistics.block.countLabel'); },
       span: 12,
       format: (row) => formatProblemPattern(row),
     },
@@ -654,21 +669,21 @@
   const defaultStatisticsBlockKeys = statisticsBlockOptions.map((item) => item.key);
   const defaultTrendBlockKeys = trendBlockOptions.map((item) => item.key);
   const trendDetailColumnOptions = [
-    { key: 'bucket', title: '周期', required: true },
-    { key: 'newCount', title: '新增' },
-    { key: 'firstRespondedCount', title: '已响应' },
-    { key: 'processedCount', title: '已处理' },
-    { key: 'processedInNewCount', title: '新增已处理' },
-    { key: 'processRate', title: '处理率' },
-    { key: 'resolvedCount', title: '处置完成' },
-    { key: 'closedCount', title: '关闭' },
-    { key: 'netIncrease', title: '净增' },
-    { key: 'unprocessedBacklog', title: '未处理存量' },
-    { key: 'openBacklog', title: '未关闭存量' },
-    { key: 'avgFirstResponseSeconds', title: '平均响应耗时' },
-    { key: 'avgFirstProcessSeconds', title: '平均处理耗时' },
-    { key: 'problemPatternCounts', title: 'Top细分问题' },
-    { key: 'moduleCounts', title: 'Top模块' },
+    { key: 'bucket', get title() { return t('ticketPages.statistics.detail.bucket'); }, required: true },
+    { key: 'newCount', get title() { return t('ticketPages.statistics.detail.newCount'); } },
+    { key: 'firstRespondedCount', get title() { return t('ticketPages.statistics.detail.firstResponded'); } },
+    { key: 'processedCount', get title() { return t('ticketPages.statistics.detail.processed'); } },
+    { key: 'processedInNewCount', get title() { return t('ticketPages.statistics.detail.processedInNew'); } },
+    { key: 'processRate', get title() { return t('ticketPages.statistics.metric.processRate'); } },
+    { key: 'resolvedCount', get title() { return t('ticketPages.statistics.detail.resolved'); } },
+    { key: 'closedCount', get title() { return t('ticketPages.statistics.detail.closed'); } },
+    { key: 'netIncrease', get title() { return t('ticketPages.statistics.detail.netIncrease'); } },
+    { key: 'unprocessedBacklog', get title() { return t('ticketPages.statistics.detail.unprocessedBacklog'); } },
+    { key: 'openBacklog', get title() { return t('ticketPages.statistics.detail.openBacklog'); } },
+    { key: 'avgFirstResponseSeconds', get title() { return t('ticketPages.statistics.detail.avgFirstResponse'); } },
+    { key: 'avgFirstProcessSeconds', get title() { return t('ticketPages.statistics.detail.avgFirstProcess'); } },
+    { key: 'problemPatternCounts', get title() { return t('ticketPages.statistics.detail.topProblemPattern'); } },
+    { key: 'moduleCounts', get title() { return t('ticketPages.statistics.detail.topModule'); } },
   ];
   const defaultTrendDetailColumnKeys = trendDetailColumnOptions.map((item) => item.key);
   const visibleStatisticsBlockKeys = ref([...defaultStatisticsBlockKeys]);
@@ -772,7 +787,7 @@
    * @returns {string} 去空白后的展示文案，空值统一为未填写
    */
   function normalizeStatisticsBlockLabel(value) {
-    return String(value || '').trim() || '未填写';
+    return String(value || '').trim() || t('ticketPages.statistics.notFilled');
   }
 
   function buildQueryParams() {
@@ -900,7 +915,7 @@
           visibleBlocks: visibleStatisticsBlockKeys.value,
           visibleTrendBlocks: visibleTrendBlockKeys.value,
         },
-        remark: '工单统计页面显示块配置',
+        remark: t('ticketPages.statistics.configRemarkBlocks'),
       }),
       saveCurrentUserConfig({
         configType: 'ticket',
@@ -908,7 +923,7 @@
         configValue: {
           visibleColumns: visibleTrendDetailColumnKeys.value,
         },
-        remark: '工单统计趋势明细列配置',
+        remark: t('ticketPages.statistics.configRemarkDetailColumns'),
       }),
     ]).then(() => {
       blockConfigOpen.value = false;
@@ -916,7 +931,7 @@
         renderTrendCharts();
         resizeTrendCharts();
       });
-      proxy.$modal.msgSuccess('保存成功');
+      proxy.$modal.msgSuccess(t('ticketPages.statistics.saveSuccess'));
     });
   }
 
@@ -1084,7 +1099,7 @@
     timeConfigSaving.value = true;
     saveTicketStatisticsTimeConfig({ ...timeConfigForm.value })
       .then(() => {
-        ElMessage.success('时间口径已保存');
+        ElMessage.success(t('ticketPages.statistics.timeConfig.saved'));
         timeConfigDialogOpen.value = false;
         loadTimeConfig().finally(() => {
           handleQuery();
@@ -1134,7 +1149,7 @@
     const hour = Math.floor(seconds / 3600);
     const minute = Math.floor((seconds % 3600) / 60);
     const second = seconds % 60;
-    return `${hour}小时${minute}分${second}秒`;
+    return t('ticketPages.statistics.duration', { hour, minute, second });
   }
 
   function formatPercent(value) {
@@ -1145,7 +1160,7 @@
   function getStatOptionLabel(options, value) {
     const text = String(value || '').trim();
     if (!text || text === '未填写') {
-      return '未填写';
+      return t('ticketPages.statistics.notFilled');
     }
     const rows = Array.isArray(options) ? options : options.value || [];
     return rows.find((item) => item.value === text)?.label || text;
@@ -1168,7 +1183,7 @@
   function formatProblemPattern(row) {
     const code = row.problemPatternCode || row.problem_pattern_code || '';
     const name = row.problemPatternName || row.problem_pattern_name || code;
-    return getStatOptionLabel(problemPatternOptions, code) || name || '未填写';
+    return getStatOptionLabel(problemPatternOptions, code) || name || t('ticketPages.statistics.notFilled');
   }
 
   function formatTopRows(rows = []) {
@@ -1207,7 +1222,7 @@
 
   function formatTransition(row) {
     const fromStatus =
-      row.fromStatus === '创建' ? '创建' : getOptionLabel(workflowStatusOptions.value, row.fromStatus);
+      row.fromStatus === '创建' ? t('ticketPages.statistics.createdStatus') : getOptionLabel(workflowStatusOptions.value, row.fromStatus);
     return `${fromStatus} -> ${getOptionLabel(workflowStatusOptions.value, row.toStatus)}`;
   }
 
@@ -1236,8 +1251,8 @@
           item.issueTypeName ||
           item.rootCauseType ||
           item.resolutionName ||
-          '未填写'
-      ).trim() || '未填写'
+          t('ticketPages.statistics.notFilled')
+      ).trim() || t('ticketPages.statistics.notFilled')
     );
   }
 
@@ -1315,7 +1330,7 @@
             left: 'center',
             top: 'middle',
             style: {
-              text: '暂无趋势数据',
+              text: t('ticketPages.statistics.noTrendData'),
               fill: '#909399',
               fontSize: 14,
             },
@@ -1348,35 +1363,35 @@
     overallChart?.setOption(
       buildLineChartOption([
         {
-          name: '新增',
+          name: t('ticketPages.statistics.series.newCount'),
           type: 'line',
           smooth: true,
           symbolSize: 6,
           data: seriesRows.map((item) => Number(item.newCount || 0)),
         },
         {
-          name: '已响应',
+          name: t('ticketPages.statistics.series.firstResponded'),
           type: 'line',
           smooth: true,
           symbolSize: 6,
           data: seriesRows.map((item) => Number(item.firstRespondedCount || 0)),
         },
         {
-          name: '已处理',
+          name: t('ticketPages.statistics.series.processed'),
           type: 'line',
           smooth: true,
           symbolSize: 6,
           data: seriesRows.map((item) => Number(item.processedCount || 0)),
         },
         {
-          name: '处置完成',
+          name: t('ticketPages.statistics.series.resolved'),
           type: 'line',
           smooth: true,
           symbolSize: 6,
           data: seriesRows.map((item) => Number(item.resolvedCount || 0)),
         },
         {
-          name: '关闭',
+          name: t('ticketPages.statistics.series.closed'),
           type: 'line',
           smooth: true,
           symbolSize: 6,
@@ -1390,7 +1405,7 @@
       buildLineChartOption(
         [
           {
-            name: '处理率',
+            name: t('ticketPages.statistics.metric.processRate'),
             type: 'line',
             smooth: true,
             symbolSize: 6,
@@ -1398,7 +1413,7 @@
             data: seriesRows.map((item) => Number(((item.processRate || 0) * 100).toFixed(1))),
           },
           {
-            name: '未处理存量',
+            name: t('ticketPages.statistics.series.unprocessedBacklog'),
             type: 'line',
             smooth: true,
             symbolSize: 6,
@@ -1406,7 +1421,7 @@
             data: seriesRows.map((item) => Number(item.unprocessedBacklog || 0)),
           },
           {
-            name: '未关闭存量',
+            name: t('ticketPages.statistics.series.openBacklog'),
             type: 'line',
             smooth: true,
             symbolSize: 6,

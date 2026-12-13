@@ -1,4 +1,5 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import i18n from "@/language/i18n";
 
 /**
  * 执行业务域组合式逻辑。
@@ -56,8 +57,8 @@ export function useRunManager(options) {
     let runDetailTimer = null;
 
     const runDetailTitle = computed(() => {
-        if (!runDetail.value) return "执行详情";
-        return `执行详情 - ${runDetail.value.caseName || getCaseName(runDetail.value.webCaseId) || runDetail.value.webCaseId}`;
+        if (!runDetail.value) return i18n.global.t("hrmViews.runManager.detailTitle");
+        return `${i18n.global.t("hrmViews.runManager.detailTitle")} - ${runDetail.value.caseName || getCaseName(runDetail.value.webCaseId) || runDetail.value.webCaseId}`;
     });
 
     const runTargetLabel = computed(() => {
@@ -73,7 +74,7 @@ export function useRunManager(options) {
             .slice(0, 5)
             .map((item) => `${item.caseName || item.webCaseId} [${item.webCaseId}]`)
             .join("，");
-        return `已选择 ${targets.length} 条用例：${previewText}${targets.length > 5 ? " ..." : ""}`;
+        return i18n.global.t("hrmViews.runManager.selectedCases", { count: targets.length, preview: previewText, extra: targets.length > 5 ? " ..." : "" });
     });
 
     const runStepResults = computed(() =>
@@ -133,9 +134,9 @@ export function useRunManager(options) {
                   .filter(Boolean)
             : [];
         if (appliedCount > 0) {
-            return `启动前已注入 ${appliedCount} 个 Cookie${rules.length ? `（规则：${rules.join("，")}）` : ""}`;
+            return i18n.global.t("hrmViews.runManager.cookieApplied", { count: appliedCount, rules: rules.length ? i18n.global.t("hrmViews.runManager.cookieRulesSuffix", { rules: rules.join("，") }) : "" });
         }
-        return "启动前未注入 Cookie，请检查配置规则的 host/domain/path 与目标站点是否匹配";
+        return i18n.global.t("hrmViews.runManager.cookieNotApplied");
     });
 
     const runCookieApplySummaryType = computed(() => {
@@ -285,7 +286,7 @@ export function useRunManager(options) {
             .map((item) => normalizeCaseOption(item) || item)
             .filter((item) => item?.webCaseId);
         if (!candidates.length) {
-            ElMessage.warning("请先勾选至少一条用例");
+            ElMessage.warning(i18n.global.t("hrmViews.runManager.selectAtLeastOne"));
             return;
         }
         const uniqueTargets = Array.from(
@@ -392,11 +393,11 @@ export function useRunManager(options) {
                   ? [selectedCase.value]
                   : [];
         if (!runTargets.length) {
-            ElMessage.error("请选择要执行的用例");
+            ElMessage.error(i18n.global.t("hrmViews.runManager.selectCaseRequired"));
             return;
         }
         if (!runForm.value.agentId) {
-            ElMessage.error("请选择执行 Agent");
+            ElMessage.error(i18n.global.t("hrmViews.runManager.selectAgentRequired"));
             return;
         }
 
@@ -412,7 +413,7 @@ export function useRunManager(options) {
         ) {
             const stepTimeoutMs = Math.round(Number(runForm.value.stepTimeoutMs));
             if (!Number.isFinite(stepTimeoutMs) || stepTimeoutMs < 500) {
-                ElMessage.error("单步超时覆盖必须大于等于 500ms");
+                ElMessage.error(i18n.global.t("hrmViews.runManager.stepTimeoutInvalid"));
                 return;
             }
             runtimeOverrides.stepTimeoutMs = stepTimeoutMs;
@@ -426,7 +427,7 @@ export function useRunManager(options) {
                 Number(runForm.value.stepThinkTimeMs),
             );
             if (!Number.isFinite(stepThinkTimeMs) || stepThinkTimeMs < 0) {
-                ElMessage.error("步骤思考时间必须大于等于 0ms");
+                ElMessage.error(i18n.global.t("hrmViews.runManager.stepThinkTimeInvalid"));
                 return;
             }
             runtimeOverrides.stepThinkTimeMs = stepThinkTimeMs;
@@ -453,12 +454,12 @@ export function useRunManager(options) {
         try {
             if (manualLoginEnabled && !manualLoginRequireConfirm) {
                 ElMessage.info(
-                    `浏览器启动后将预留 ${manualLoginWaitSec} 秒手动登录时间，再开始正式执行`,
+                    i18n.global.t("hrmViews.runManager.manualLoginWaitHint", { seconds: manualLoginWaitSec }),
                 );
             }
             if (manualLoginRequireConfirm) {
                 ElMessage.info(
-                    "已开启“登录后确认继续”：仅首条执行会暂停等待你确认，后续用例直接执行",
+                    i18n.global.t("hrmViews.runManager.manualLoginConfirmHint"),
                 );
             }
             let successCount = 0;
@@ -499,7 +500,7 @@ export function useRunManager(options) {
                     if (requireConfirmForCurrent) {
                         const runId = response?.data?.webCaseRunId;
                         if (!runId) {
-                            throw new Error("执行准备成功但未返回执行记录ID，无法继续");
+                            throw new Error(i18n.global.t("hrmViews.runManager.missingRunId"));
                         }
                         response = await confirmAndContinueRunManualLogin({
                             runId,
@@ -535,7 +536,7 @@ export function useRunManager(options) {
             if (runTargets.length === 1) {
                 const first = runResponses[0];
                 if (first?.response) {
-                    ElMessage.success(first.response.msg || "执行完成");
+                    ElMessage.success(first.response.msg || i18n.global.t("hrmViews.runManager.runFinished"));
                     if (first.response.data?.webCaseRunId) {
                         openRunDetail(first.response.data);
                     }
@@ -543,22 +544,22 @@ export function useRunManager(options) {
                     const msg =
                         first?.error?.response?.data?.msg ||
                         first?.error?.message ||
-                        "执行失败";
+                        i18n.global.t("hrmViews.runManager.runFailed");
                     ElMessage.error(msg);
                 }
                 return;
             }
             if (failedCount === 0) {
-                ElMessage.success(`批量执行完成：成功 ${successCount} 条`);
+                ElMessage.success(i18n.global.t("hrmViews.runManager.batchAllSuccess", { count: successCount }));
             } else if (successCount === 0) {
-                ElMessage.error(`批量执行完成：失败 ${failedCount} 条`);
+                ElMessage.error(i18n.global.t("hrmViews.runManager.batchAllFailed", { count: failedCount }));
             } else {
                 ElMessage.warning(
-                    `批量执行完成：成功 ${successCount} 条，失败 ${failedCount} 条`,
+                    i18n.global.t("hrmViews.runManager.batchPartial", { success: successCount, failed: failedCount }),
                 );
             }
         } catch (error) {
-            const msg = error?.response?.data?.msg || error?.message || "执行失败";
+            const msg = error?.response?.data?.msg || error?.message || i18n.global.t("hrmViews.runManager.runFailed");
             ElMessage.error(msg);
         } finally {
             loading.value.run = false;

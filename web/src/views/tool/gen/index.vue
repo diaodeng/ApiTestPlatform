@@ -1,6 +1,6 @@
 <template>
   <div class="app-container">
-    <div>我是代码生成</div>
+    <div>{{ $t('tool.gen.placeholder') }}</div>
     <!-- <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
       <el-form-item label="表名称" prop="tableName">
         <el-input
@@ -151,10 +151,12 @@
 </template>
 
 <script setup name="Gen">
+  import { useI18n } from 'vue-i18n';
   import { listTable, previewTable, delTable, genCode, synchDb } from '@/api/tool/gen';
   import router from '@/router';
   import importTable from './importTable';
 
+  const { t } = useI18n();
   const route = useRoute();
   const { proxy } = getCurrentInstance();
 
@@ -215,12 +217,12 @@
   function handleGenTable(row) {
     const tbNames = row.tableName || tableNames.value;
     if (tbNames == '') {
-      proxy.$modal.msgError('请选择要生成的数据');
+      proxy.$modal.msgError(t('tool.gen.needSelectData'));
       return;
     }
     if (row.genType === '1') {
       genCode(row.tableName).then((response) => {
-        proxy.$modal.msgSuccess('成功生成到自定义路径：' + row.genPath);
+        proxy.$modal.msgSuccess(t('tool.gen.genToCustomPath', { path: row.genPath }));
       });
     } else {
       proxy.$download.zip('/tool/gen/batchGenCode?tables=' + tbNames, 'ruoyi.zip');
@@ -230,12 +232,12 @@
   function handleSynchDb(row) {
     const tableName = row.tableName;
     proxy.$modal
-      .confirm('确认要强制同步"' + tableName + '"表结构吗？')
+      .confirm(t('tool.gen.syncConfirm', { name: tableName }))
       .then(function () {
         return synchDb(tableName);
       })
       .then(() => {
-        proxy.$modal.msgSuccess('同步成功');
+        proxy.$modal.msgSuccess(t('tool.gen.syncSuccess'));
       })
       .catch(() => {});
   }
@@ -259,7 +261,7 @@
   }
   /** 复制代码成功 */
   function copyTextSuccess() {
-    proxy.$modal.msgSuccess('复制成功');
+    proxy.$modal.msgSuccess(t('tool.gen.copySuccess'));
   }
   // 多选框选中数据
   function handleSelectionChange(selection) {
@@ -280,13 +282,13 @@
   function handleDelete(row) {
     const tableIds = row.tableId || ids.value;
     proxy.$modal
-      .confirm('是否确认删除表编号为"' + tableIds + '"的数据项？')
+      .confirm(t('tool.gen.deleteConfirm', { ids: tableIds }))
       .then(function () {
         return delTable(tableIds);
       })
       .then(() => {
         getList();
-        proxy.$modal.msgSuccess('删除成功');
+        proxy.$modal.msgSuccess(t('tool.gen.deleteSuccess'));
       })
       .catch(() => {});
   }

@@ -6,10 +6,12 @@
    * 本页在核心之上提供"从工单反查 tid"独立页专属能力（工单号搜索提取标题/描述中的 tid）。
    */
   import { getCurrentInstance, ref } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import BackendLogProbeCore from '@/components/ticket/BackendLogProbeCore.vue';
   import { listTicket } from '@/api/ticket/ticket';
 
   const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
   const coreRef = ref(null);
 
   // ---------- 从工单反查 tid（独立页专属：核心组件提供 queryText 双向联动） ----------
@@ -49,12 +51,12 @@
       const tid = extractTidFromText(`${row?.title || ''}\n${row?.description || ''}`);
       if (tid) {
         coreRef.value?.setQueryText(tid);
-        proxy.$modal.msgSuccess(`已从工单提取 tid: ${tid}`);
+        proxy.$modal.msgSuccess(t('ticketPages.backendLogProbe.extractSuccess', { tid }));
       } else {
-        proxy.$modal.msgWarning('该工单标题/描述中未找到三段式 tid，可改用关键字检索');
+        proxy.$modal.msgWarning(t('ticketPages.backendLogProbe.noTidFound'));
       }
     } catch (e) {
-      proxy.$modal.msgError('查询工单详情失败');
+      proxy.$modal.msgError(t('ticketPages.backendLogProbe.queryFailed'));
     } finally {
       ticketLoading.value = false;
     }
@@ -66,7 +68,7 @@
     <el-card shadow="never" class="mb16">
       <template #header>
         <div class="card-header">
-          <span>后端应用日志检索</span>
+          <span>{{ $t('ticketPages.backendLogProbe.title') }}</span>
           <span class="header-extra">
             <el-select
               v-model="ticketNo"
@@ -75,7 +77,7 @@
               reserve-keyword
               :remote-method="searchTicketOptions"
               :loading="ticketLoading"
-              placeholder="从工单提取 tid（输入工单号搜索）"
+              :placeholder="$t('ticketPages.backendLogProbe.ticketSelectPlaceholder')"
               clearable
               style="width: 280px"
               @change="handleTicketChange"

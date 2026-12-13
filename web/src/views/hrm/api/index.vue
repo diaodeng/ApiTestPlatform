@@ -1,5 +1,6 @@
 <script setup name="Api">
 import {ElMessage} from "element-plus";
+import { useI18n } from "vue-i18n";
 import SplitWindow from "@/components/hrm/common/split-window.vue";
 import TreeView from "@/components/hrm/common/tree-view.vue";
 import {addApi, apiTree, copyApiAsCase, getApi, updateApi} from "@/api/hrm/api.js";
@@ -14,6 +15,7 @@ import {getApiFormDataByType} from "@/components/hrm/case/case-utils.js";
 import RunDetail from "@/components/hrm/common/run/run-detail.vue";
 import DebugComponent from "@/components/hrm/common/debug_component.vue";
 
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 const {sys_normal_disable} = proxy.useDict("sys_normal_disable");
@@ -102,19 +104,19 @@ function saveApiInfo(type) {
   if (data.id && data.apiId && !data.isNew) {
     if (type === 'copy2case') {
       copyApiAsCase(data).then(res => {
-        ElMessage({message: "API成功另存为CASE", type: "success"});
+        ElMessage({message: t("hrmViews.api.saveAsCaseSuccess"), type: "success"});
       }).catch(error => {
-        ElMessage.error("API另存为CASE失败");
+        ElMessage.error(t("hrmViews.api.saveAsCaseFailed"));
       }).finally(() => {
         loading.value.saveApi = false;
         loading.value.preSaveDialog = false;
       })
     } else {
       updateApi(data).then(res => {
-        ElMessage({message: "API保存成功", type: "success"});
+        ElMessage({message: t("hrmViews.api.saveSuccess"), type: "success"});
         apiSaveSuccess(res, data.apiId);
       }).catch(error => {
-        ElMessage({message: "API保存失败", type: "error"});
+        ElMessage({message: t("hrmViews.api.saveFailed"), type: "error"});
       }).finally(() => {
         loading.value.saveApi = false;
         loading.value.preSaveDialog = false;
@@ -127,7 +129,7 @@ function saveApiInfo(type) {
     delete data.apiId;
     delete data.id;
     addApi(data).then(res => {
-      ElMessage({message: "API保存成功", type: "success"});
+      ElMessage({message: t("hrmViews.api.saveSuccess"), type: "success"});
       apiSaveSuccess(res, oldApiId);
     }).finally(() => {
       loading.value.saveApi = false;
@@ -197,7 +199,7 @@ function saveFolderInfo() {
       parentNode.data.children.splice(0, 0, res.data);
     }
 
-    ElMessage({message: "Folder保存成功", type: "success"});
+    ElMessage({message: t("hrmViews.api.folderSaveSuccess"), type: "success"});
   }).finally(() => {
     loading.value.preSaveFolderDialog = false;
   })
@@ -310,21 +312,21 @@ function apiTreeFilter() {
 
 const handelMoveNode = (parentId, nodeId, index) => {
   updateApi({parentId: parentId, apiId: nodeId}).then(res => {
-    ElMessage.success("移动节点成功");
+    ElMessage.success(t("hrmViews.api.moveNodeSuccess"));
   }).catch(err => {
   })
 }
 
 const handleEditNode = (evt, data, node) => {
   updateApi({name: data.name, apiId: data.apiId}).then(res => {
-    ElMessage.success("修改成功");
+    ElMessage.success(t("hrmViews.common.updateSuccess"));
   }).catch(err => {
   })
 }
 
 const handleAddNode = (type, newData, parentNodeData) => {
   if (parentNodeData.apiType !== CaseStepTypeEnum.folder) {
-    ElMessage.warning("只能在文件夹中新增节点");
+    ElMessage.warning(t("hrmViews.api.addNodeInFolderOnly"));
     return;
   }
   // let dataType = type === CaseStepTypeEnum.folder ? HrmDataTypeEnum.folder : HrmDataTypeEnum.api;
@@ -335,13 +337,13 @@ const handleAddNode = (type, newData, parentNodeData) => {
   delete emptyData.apiId;
   delete emptyData.isNew;
   if (type === CaseStepTypeEnum.folder){
-    emptyData.name = "新增文件夹";
+    emptyData.name = t("hrmViews.api.newFolder");
     emptyData.type =  HrmDataTypeEnum.folder;
     delete emptyData.requestInfo;
   }else {
     emptyData.type =  HrmDataTypeEnum.api;
-    emptyData.requestInfo.name = "新增接口";
-    emptyData.name ="新增接口";
+    emptyData.requestInfo.name = t("hrmViews.api.newApi");
+    emptyData.name = t("hrmViews.api.newApi");
   }
 
   // {type: dataType, apiType: type, name: newData.name, parentId: parentNodeData.apiId}
@@ -357,7 +359,7 @@ const handleAddNode = (type, newData, parentNodeData) => {
     treeRef.value.setCurrentKey(res.data.apiId);
 
 
-    ElMessage.success("【" + emptyData.name + "】新增成功");
+    ElMessage.success(t("hrmViews.api.addSuccess", { name: emptyData.name }));
   }).catch(err => {
   });
 
@@ -365,14 +367,14 @@ const handleAddNode = (type, newData, parentNodeData) => {
 
 const copyAsCase = () => {
   copyApi({apiId: data.apiId}).then(res => {
-    ElMessage.success("复制成功");
+    ElMessage.success(t("hrmViews.mock.copySuccess"));
   }).catch(err => {
   });
 }
 
 function showRunHistory() {
   if (!currentApiData.value) {
-    ElMessage.warning("请先选择一个接口");
+    ElMessage.warning(t("hrmViews.api.selectApiFirst"));
     return;
   }
   viewShow.value.runHistoryDialog = true;
@@ -415,16 +417,16 @@ function showFolderDialog() {
   <div class="app-container" v-loading="loadingApi" style="height: 100%">
     <el-row :gutter="10">
       <el-button @click="getApiTree" icon="RefreshRight"></el-button>
-      <el-button @click="showFolderDialog" type="primary">新增文件夹</el-button>
+      <el-button @click="showFolderDialog" type="primary">{{ $t('hrmViews.api.addFolder') }}</el-button>
       <span style="flex-grow: 1"></span>
       <el-dropdown split-button type="primary" @click="loading.preSaveDialog = true"
                    v-loading="loading.saveApi" :disabled="loading.saveApi">
-        保存
+        {{ $t('hrmViews.common.save') }}
         <template #dropdown>
           <el-dropdown-menu>
-            <el-dropdown-item @click="saveApiInfo('copy2case');">另存为用例</el-dropdown-item>
-            <el-dropdown-item disabled @click="console.log('复制API')">复制</el-dropdown-item>
-            <el-dropdown-item @click="showRunHistory">执行历史</el-dropdown-item>
+            <el-dropdown-item @click="saveApiInfo('copy2case');">{{ $t('hrmViews.api.saveAsCase') }}</el-dropdown-item>
+            <el-dropdown-item disabled @click="console.log('复制API')">{{ $t('hrmViews.common.copy') }}</el-dropdown-item>
+            <el-dropdown-item @click="showRunHistory">{{ $t('hrmViews.mock.runHistory') }}</el-dropdown-item>
           </el-dropdown-menu>
         </template>
       </el-dropdown>
@@ -441,11 +443,11 @@ function showFolderDialog() {
         <template v-slot:left>
           <el-row>
             <!--                <el-icon><setting></setting></el-icon>-->
-            <el-checkbox v-model="onlySelf" @change="getApiTree">仅自己的数据</el-checkbox>
+            <el-checkbox v-model="onlySelf" @change="getApiTree">{{ $t('hrmViews.report.onlySelf') }}</el-checkbox>
           </el-row>
           <el-row>
             <el-col :span="24">
-              <el-input v-model="treeFilterText" clearable placeholder="输入名称或者接口或者path">
+              <el-input v-model="treeFilterText" clearable :placeholder="$t('hrmViews.api.filterPlaceholder')">
                 <template #suffix>
                   <el-button icon="Search"
                              type="info"
@@ -507,7 +509,7 @@ function showFolderDialog() {
               </div>
             </template>
             <template v-else>
-              <el-text type="warning" size="large">请选择api或者新增api</el-text>
+              <el-text type="warning" size="large">{{ $t('hrmViews.api.selectApiTip') }}</el-text>
             </template>
 
 
@@ -518,34 +520,34 @@ function showFolderDialog() {
     </el-container>
     <el-dialog :title="currentApiData?.name" @close="loading.preSaveDialog = false" v-model="loading.preSaveDialog">
       <el-main>
-        <el-input v-model="currentApiData.name" placeholder="请输入名称">
+        <el-input v-model="currentApiData.name" :placeholder="$t('hrmViews.common.namePlaceholder')">
           <template #prepend>
-            <el-text>API名称:</el-text>
+            <el-text>{{ $t('hrmViews.api.nameLabel') }}</el-text>
           </template>
         </el-input>
       </el-main>
-      <el-button type="info" @click="loading.preSaveDialog = false">取消</el-button>
-      <el-button type="primary" @click="saveApiInfo" :disabled="loading.saveApi" :loading="loading.saveApi">保存
+      <el-button type="info" @click="loading.preSaveDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+      <el-button type="primary" @click="saveApiInfo" :disabled="loading.saveApi" :loading="loading.saveApi">{{ $t('hrmViews.common.save') }}
       </el-button>
     </el-dialog>
 
     <el-dialog :title="folderForm.name" @close="loading.preSaveFolderDialog = false"
                v-model="loading.preSaveFolderDialog">
       <el-main>
-        <el-input :model-value="currentSelectParentNode?currentSelectParentNode.name:'根目录'"
-                  placeholder="请输入文件夹名称" disabled>
+        <el-input :model-value="currentSelectParentNode?currentSelectParentNode.name:t('hrmViews.api.rootDir')"
+                  :placeholder="$t('hrmViews.api.folderNamePlaceholder')" disabled>
           <template #prepend>
-            <el-text>父级目录:</el-text>
+            <el-text>{{ $t('hrmViews.api.parentDirLabel') }}</el-text>
           </template>
         </el-input>
-        <el-input v-model="folderForm.name" placeholder="请输入文件夹名称" style="padding-top: 5px">
+        <el-input v-model="folderForm.name" :placeholder="$t('hrmViews.api.folderNamePlaceholder')" style="padding-top: 5px">
           <template #prepend>
-            <el-text>文件夹名称:</el-text>
+            <el-text>{{ $t('hrmViews.api.folderNameLabel') }}</el-text>
           </template>
         </el-input>
       </el-main>
-      <el-button type="info" @click="loading.preSaveFolderDialog = false">取消</el-button>
-      <el-button type="primary" @click="saveFolderInfo" :disabled="loading.saveApi">保存</el-button>
+      <el-button type="info" @click="loading.preSaveFolderDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+      <el-button type="primary" @click="saveFolderInfo" :disabled="loading.saveApi">{{ $t('hrmViews.common.save') }}</el-button>
     </el-dialog>
 
     <el-dialog fullscreen :title="'【' + currentApiData?.apiId + '】' + currentApiData?.name"

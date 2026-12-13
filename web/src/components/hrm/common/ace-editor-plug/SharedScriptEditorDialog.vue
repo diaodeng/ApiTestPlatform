@@ -2,10 +2,13 @@
 import {computed, nextTick, onBeforeUnmount, ref, watch} from "vue";
 import * as ace from "ace-builds";
 import "@/components/hrm/common/aceConfig.js";
+import {useI18n} from "vue-i18n";
 import {CodeTypeEnum} from "@/components/hrm/enum.js";
 
+const {t} = useI18n();
+
 const visible = ref(false);
-const dialogTitle = ref("脚本编辑");
+const dialogTitle = ref("");
 const editorRef = ref(null);
 const currentSessionKey = ref("");
 const currentCodeInfo = ref(null);
@@ -80,7 +83,7 @@ async function open(payload) {
   }
   currentSessionKey.value = payload.sessionKey;
   currentCodeInfo.value = payload.codeInfo;
-  dialogTitle.value = payload.title || "脚本编辑";
+  dialogTitle.value = payload.title || t('hrmWidgets.editor.scriptEdit');
   visible.value = true;
   await nextTick();
   await ensureEditor();
@@ -158,7 +161,7 @@ defineExpose({
       class="shared-script-editor-dialog"
   >
     <div class="shared-script-editor-dialog__toolbar">
-      <el-text type="info">代码会实时同步到当前用例数据</el-text>
+      <el-text type="info">{{ t('hrmWidgets.editor.syncTip') }}</el-text>
       <el-select v-model="currentCodeType" size="small" style="width: 120px">
         <el-option
             v-for="option in languageOptions"
@@ -171,7 +174,7 @@ defineExpose({
     <div ref="editorRef" class="shared-script-editor-dialog__editor"></div>
 
     <template #footer>
-      <el-button type="primary" @click="closeEditor">关闭</el-button>
+      <el-button type="primary" @click="closeEditor">{{ t('hrmWidgets.common.close') }}</el-button>
     </template>
   </el-dialog>
 </template>

@@ -1,17 +1,17 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="环境名称" prop="envName">
+      <el-form-item :label="$t('hrmViews.env.name')" prop="envName">
         <el-input
             v-model="queryParams.envName"
-            placeholder="请输入环境名称"
+            :placeholder="$t('hrmViews.env.namePlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" placeholder="环境状态" clearable style="width: 200px">
+      <el-form-item :label="$t('hrmViews.common.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="$t('hrmViews.env.statusPlaceholder')" clearable style="width: 200px">
           <el-option
               v-for="dict in sys_normal_disable"
               :key="dict.value"
@@ -21,11 +21,11 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-checkbox>仅自己的数据</el-checkbox>
+        <el-checkbox>{{ $t('hrmViews.report.onlySelf') }}</el-checkbox>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('hrmViews.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -37,7 +37,7 @@
             icon="Plus"
             @click="handleAdd"
             v-hasPermi="['hrm:env:add']"
-        >新增
+        >{{ $t('hrmViews.common.add') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
@@ -54,27 +54,27 @@
         max-height="calc(100vh - 280px)"
     >
       <el-table-column prop="envId" label="ID" width="160"></el-table-column>
-      <el-table-column prop="envName" label="环境名称"></el-table-column>
-      <el-table-column prop="envUrl" label="环境URL"></el-table-column>
-      <el-table-column prop="orderNum" label="排序" width="70"></el-table-column>
-      <el-table-column prop="status" label="状态" width="70">
+      <el-table-column prop="envName" :label="$t('hrmViews.env.name')"></el-table-column>
+      <el-table-column prop="envUrl" :label="$t('hrmViews.env.url')"></el-table-column>
+      <el-table-column prop="orderNum" :label="$t('hrmViews.env.sort')" width="70"></el-table-column>
+      <el-table-column prop="status" :label="$t('hrmViews.common.status')" width="70">
         <template #default="scope">
           <dict-tag :options="sys_normal_disable" :value="scope.row.status"/>
         </template>
       </el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.common.createTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" align="center" prop="updateTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.common.updateTime')" align="center" prop="updateTime" class-name="small-padding fixed-width"
                        width="150">
         <template #default="scope">
           <span>{{ parseTime(scope.row.updateTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" class-name="small-padding fixed-width" width="110px" fixed="right">
+      <el-table-column :label="$t('hrmViews.common.operate')" align="center" class-name="small-padding fixed-width" width="110px" fixed="right">
         <template #default="scope">
           <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)"
                      v-hasPermi="['hrm:env:edit', 'hrm:env:detail']">
@@ -101,27 +101,27 @@
       <el-form ref="envRef" :model="form" :rules="rules" label-width="80px">
         <el-row>
           <el-col :span="12">
-            <el-form-item label="环境名称" prop="envName">
-              <el-input v-model="form.envName" placeholder="请输入环境名称"/>
+            <el-form-item :label="$t('hrmViews.env.name')" prop="envName">
+              <el-input v-model="form.envName" :placeholder="$t('hrmViews.env.namePlaceholder')"/>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="显示排序" prop="orderNum">
+            <el-form-item :label="$t('hrmViews.project.orderNum')" prop="orderNum">
               <el-input-number v-model="form.orderNum" controls-position="right" :min="0"/>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="环境地址" prop="envUrl">
-              <el-input v-model="form.envUrl" placeholder="请输入URL地址" maxlength="200"/>
+            <el-form-item :label="$t('hrmViews.env.url')" prop="envUrl">
+              <el-input v-model="form.envUrl" :placeholder="$t('hrmViews.env.urlPlaceholder')" maxlength="200"/>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="环境描述" prop="simpleDesc">
-              <el-input v-model="form.simpleDesc" placeholder="请输入描述" maxlength="400"/>
+            <el-form-item :label="$t('hrmViews.env.desc')" prop="simpleDesc">
+              <el-input v-model="form.simpleDesc" :placeholder="$t('hrmViews.common.descPlaceholder')" maxlength="400"/>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="环境状态">
+            <el-form-item :label="$t('hrmViews.env.status')">
               <el-radio-group v-model="form.status">
                 <el-radio
                     v-for="dict in sys_normal_disable"
@@ -135,8 +135,8 @@
         </el-row>
         <el-row style="padding-bottom: 20px">
           <el-col>
-            <el-text>添加环境分组：</el-text>
-            <el-tooltip content="添加环境变量分组"
+            <el-text>{{ $t('hrmViews.env.addGroup') }}</el-text>
+            <el-tooltip :content="$t('hrmViews.env.addGroupTip')"
                         placement="top-start"
             >
               <el-button size="small" type="success" icon="Plus" @click="addEnvGroup"></el-button>
@@ -148,10 +148,10 @@
 
           <el-col v-for="(item, index) in form.envConfig.variables" :key="index" style="padding-bottom: 20px">
             <div style="padding-bottom: 10px">
-              <el-text>分组名称：</el-text>
+              <el-text>{{ $t('hrmViews.env.groupName') }}</el-text>
               <EditLabelText v-model:content="item.key"></EditLabelText>
 
-              <el-tooltip content="删除环境变量分组"
+              <el-tooltip :content="$t('hrmViews.env.deleteGroupTip')"
                           placement="top-start"
               >
                 <el-button size="small" type="danger" icon="Delete" @click="delEnvGroup(index)"></el-button>
@@ -165,8 +165,8 @@
       <template #footer>
         <el-affix position="bottom" :offset="20">
           <div class="dialog-footer">
-            <el-button type="primary" @click="submitForm" v-hasPermi="['hrm:env:edit']">确 定</el-button>
-            <el-button @click="cancel">取 消</el-button>
+            <el-button type="primary" @click="submitForm" v-hasPermi="['hrm:env:edit']">{{ $t('hrmViews.common.ok') }}</el-button>
+            <el-button @click="cancel">{{ $t('hrmViews.common.cancel') }}</el-button>
           </div>
         </el-affix>
 
@@ -180,6 +180,9 @@ import {listEnv, getEnv, delEnv, addEnv, updateEnv, copyEnv} from "@/api/hrm/env
 import TableVariables from '../../../components/hrm/table-variables.vue';
 import EditLabelText from "@/components/hrm/common/edit-label-text.vue";
 import {ElMessage} from "element-plus";
+import { useI18n } from "vue-i18n";
+
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 const {sys_normal_disable} = proxy.useDict("sys_normal_disable");
@@ -204,9 +207,9 @@ const data = reactive({
     status: undefined
   },
   rules: {
-    envName: [{required: true, message: "环境名称不能为空", trigger: "blur"}],
-    orderNum: [{required: true, message: "显示排序不能为空", trigger: "blur"}],
-    envUrl: [{required: true, message: "环境地址不能为空", trigger: "blur"}]
+    envName: [{required: true, message: t("hrmViews.env.nameRequired"), trigger: "blur"}],
+    orderNum: [{required: true, message: t("hrmViews.project.orderNumRequired"), trigger: "blur"}],
+    envUrl: [{required: true, message: t("hrmViews.env.urlRequired"), trigger: "blur"}]
   },
 });
 
@@ -280,7 +283,7 @@ function handleAdd(row) {
   //   envOptions.value = proxy.handleTree(response.data, "envId");
   // });
   open.value = true;
-  title.value = "添加环境";
+  title.value = t("hrmViews.env.addTitle");
 }
 
 /** 展开/折叠操作 */
@@ -308,13 +311,13 @@ function submitForm() {
     if (valid) {
       if (form.value.envId != undefined) {
         updateEnv(form.value).then(response => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t("hrmViews.common.updateSuccess"));
           open.value = false;
           getList();
         });
       } else {
         addEnv(form.value).then(response => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t("hrmViews.common.addSuccess"));
           open.value = false;
           getList();
         });
@@ -325,11 +328,11 @@ function submitForm() {
 
 /** 删除按钮操作 */
 function handleDelete(row) {
-  proxy.$modal.confirm('是否确认删除名称为"' + row.envName + '"的数据项?').then(function () {
+  proxy.$modal.confirm(t("hrmViews.env.deleteConfirm", { name: row.envName })).then(function () {
     return delEnv(row.envId);
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }
@@ -337,9 +340,9 @@ function handleDelete(row) {
 /** 删除按钮操作 */
 function handleCopy(row) {
   copyEnv({envId: row.envId}).then(()=>{
-    ElMessage.success("复制成功");
+    ElMessage.success(t("hrmViews.mock.copySuccess"));
   }).catch((e)=>{
-    ElMessage.error("复制异常");
+    ElMessage.error(t("hrmViews.env.copyFailed"));
   });
 }
 

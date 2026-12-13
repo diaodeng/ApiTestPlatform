@@ -14,6 +14,7 @@ import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue';
 import DbViewerDialog from '@/components/ticket/DbViewerDialog.vue';
 import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   import { getTicketSummary } from '@/api/ticket/ticket';
+  import { useI18n } from 'vue-i18n';
   import {
     getLogPullStatusTagType,
     getLogPullSourceSceneLabel,
@@ -24,6 +25,8 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   } from '../../constants';
   import { useLogViewer } from '../../hooks/useLogViewer';
   import { useOptions } from '../../hooks/useOptions';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     ticketId: {
@@ -178,9 +181,9 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   });
 
   const logPullRules = {
-    vendorId: [{ required: true, message: 'vendorId不能为空', trigger: 'blur' }],
-    storeId: [{ required: true, message: 'storeId不能为空', trigger: 'blur' }],
-    posNo: [{ required: true, message: 'posNo不能为空', trigger: 'blur' }],
+    vendorId: [{ required: true, message: t('ticketMain.logPull.ruleVendorIdRequired'), trigger: 'blur' }],
+    storeId: [{ required: true, message: t('ticketMain.logPull.ruleStoreIdRequired'), trigger: 'blur' }],
+    posNo: [{ required: true, message: t('ticketMain.logPull.rulePosNoRequired'), trigger: 'blur' }],
   };
   const logViewerContextBlockRef = ref(null);
   const logViewerHighlightName = 'ticket-log-context-highlight';
@@ -218,10 +221,10 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   const logViewerDialogTitle = computed(() => {
     const ticketNo = String(logViewerTicketMeta.value?.ticketNo || '').trim();
     const ticketTitle = String(logViewerTicketMeta.value?.title || '').trim();
-    if (ticketNo && ticketTitle) return `日志查看 - ${ticketNo} - ${ticketTitle}`;
-    if (ticketNo) return `日志查看 - ${ticketNo}`;
-    if (ticketTitle) return `日志查看 - ${ticketTitle}`;
-    return '日志查看';
+    if (ticketNo && ticketTitle) return `${t('ticketMain.logViewer.title')} - ${ticketNo} - ${ticketTitle}`;
+    if (ticketNo) return `${t('ticketMain.logViewer.title')} - ${ticketNo}`;
+    if (ticketTitle) return `${t('ticketMain.logViewer.title')} - ${ticketTitle}`;
+    return t('ticketMain.logViewer.title');
   });
 
   /**
@@ -276,7 +279,7 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
       title: row?.title || detail.value?.title || '',
     }
     if (!row?.id) {
-      proxy.$modal.msgWarning('当前日志记录缺少记录ID，无法查看日志')
+      proxy.$modal.msgWarning(t('ticketMain.logPull.msgMissingRecordIdForLog'))
       return
     }
     selectedLogPullRecord.value = {
@@ -304,7 +307,7 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
    */
   function handleOpenDbViewer(row) {
     if (!row?.id) {
-      proxy.$modal.msgWarning('当前日志记录缺少记录ID，无法查看 DB');
+      proxy.$modal.msgWarning(t('ticketMain.logPull.msgMissingRecordIdForDb'));
       return;
     }
     dbViewerRecord.value = {
@@ -572,12 +575,12 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   <div class="panel-header mb16">
     <div class="panel-inline">
       <el-button type="primary" @click="openLogPullSubmitDialog" v-hasPermi="['ticket:logpull:add']"
-        >拉取日志</el-button
+        >{{ $t('ticketMain.logPull.pullLog') }}</el-button
       >
-      <el-button link type="primary" @click="loadLogPullList">刷新</el-button>
+      <el-button link type="primary" @click="loadLogPullList">{{ $t('ticketMain.common.refresh') }}</el-button>
     </div>
     <div class="panel-inline">
-      <el-tag v-if="logPullAutoRefreshing" size="small" type="warning">自动刷新中</el-tag>
+      <el-tag v-if="logPullAutoRefreshing" size="small" type="warning">{{ $t('ticketMain.logPull.autoRefreshing') }}</el-tag>
     </div>
   </div>
   <el-table
@@ -587,45 +590,45 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
     class="mb16 log-pull-record-table"
     scrollbar-always-on
   >
-    <el-table-column label="创建时间" prop="createTime" width="170">
+    <el-table-column :label="$t('ticketMain.index.createTime')" prop="createTime" width="170">
       <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
     </el-table-column>
-    <el-table-column label="数据类型" width="90" align="center">
+    <el-table-column :label="$t('ticketMain.logPull.dataType')" width="90" align="center">
       <template #default="scope">
         {{ getOptionLabel(logPullDataTypeOptions, scope.row.commandDataType) }}
       </template>
     </el-table-column>
-    <el-table-column label="拉取参数" min-width="180" show-overflow-tooltip>
+    <el-table-column :label="$t('ticketMain.logPull.pullParams')" min-width="180" show-overflow-tooltip>
       <template #default="scope">{{ formatLogPullParameter(scope.row) }}</template>
     </el-table-column>
-    <el-table-column label="商家" prop="vendorId" width="80" show-overflow-tooltip />
-    <el-table-column label="门店" prop="storeId" min-width="80" show-overflow-tooltip />
+    <el-table-column :label="$t('ticketMain.logPull.vendor')" prop="vendorId" width="80" show-overflow-tooltip />
+    <el-table-column :label="$t('ticketMain.logPull.store')" prop="storeId" min-width="80" show-overflow-tooltip />
     <el-table-column label="POSID" prop="posNo" width="80" show-overflow-tooltip />
-    <el-table-column label="状态" min-width="170">
+    <el-table-column :label="$t('ticketMain.index.status')" min-width="170">
       <template #default="scope">
         <el-tag :type="getLogPullStatusTagType(scope.row.status)">
           {{ scope.row.statusDesc || getOptionLabel(logPullStatusOptions, scope.row.status) }}
         </el-tag>
       </template>
     </el-table-column>
-    <el-table-column label="拉取人" width="110" align="center" show-overflow-tooltip>
+    <el-table-column :label="$t('ticketMain.logPull.puller')" width="110" align="center" show-overflow-tooltip>
       <template #default="scope">
         <el-tooltip
           v-if="scope.row.pullSource === 'automation'"
-          :content="`自动拉取（场景：${getLogPullSourceSceneLabel(scope.row.pullSourceScene)}）`"
+          :content="$t('ticketMain.logPull.autoPullTip', { scene: getLogPullSourceSceneLabel(scope.row.pullSourceScene) })"
           placement="top"
         >
-          <el-tag type="primary" effect="plain">自动</el-tag>
+          <el-tag type="primary" effect="plain">{{ $t('ticketMain.logPull.autoTag') }}</el-tag>
         </el-tooltip>
         <span v-else>{{ scope.row.puller || scope.row.createBy || '-' }}</span>
       </template>
     </el-table-column>
-    <el-table-column label="保存方式" width="90" align="center">
+    <el-table-column :label="$t('ticketMain.logPull.storageMode')" width="90" align="center">
       <template #default="scope">{{
         getOptionLabel(logPullStorageModeOptions, scope.row.storageMode)
       }}</template>
     </el-table-column>
-    <el-table-column label="归档地址" min-width="220" show-overflow-tooltip>
+    <el-table-column :label="$t('ticketMain.logPull.archiveUrl')" min-width="220" show-overflow-tooltip>
       <template #default="scope">
         <el-link
           v-if="getLogPullArchiveDownloadUrl(scope.row)"
@@ -640,7 +643,7 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
         <span v-else>-</span>
       </template>
     </el-table-column>
-    <el-table-column label="原始压缩包" min-width="100" show-overflow-tooltip>
+    <el-table-column :label="$t('ticketMain.logPull.originalArchive')" min-width="100" show-overflow-tooltip>
       <template #default="scope">
         <el-link
           v-if="getLogPullOriginalDownloadUrl(scope.row)"
@@ -648,17 +651,17 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
           :href="getLogPullOriginalDownloadUrl(scope.row)"
           target="_blank"
         >
-            原始下载地址
+            {{ $t('ticketMain.logPull.originalDownloadUrl') }}
         </el-link>
         <span v-else>-</span>
       </template>
     </el-table-column>
-    <el-table-column label="摘要/异常" prop="contentSummary" min-width="220" show-overflow-tooltip>
+    <el-table-column :label="$t('ticketMain.logPull.summaryOrError')" prop="contentSummary" min-width="220" show-overflow-tooltip>
       <template #default="scope">
         <span>{{ scope.row.errorMessage || scope.row.contentSummary || '-' }}</span>
       </template>
     </el-table-column>
-    <el-table-column label="操作" width="220" align="center" fixed="right">
+    <el-table-column :label="$t('ticketMain.common.actions')" width="220" align="center" fixed="right">
       <template #default="scope">
         <div class="log-pull-row-actions">
           <!-- 下载中显示进度环，替代查看入口 -->
@@ -681,8 +684,8 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
             link
             type="primary"
             icon="Coin"
-            title="在线查看 DB"
-            aria-label="在线查看 DB"
+            :title="$t('ticketMain.logPull.viewDbOnline')"
+            :aria-label="$t('ticketMain.logPull.viewDbOnline')"
             :disabled="logPullActionLoading"
             @click="handleOpenDbViewer(scope.row)"
           >DB</el-button>
@@ -692,25 +695,25 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
             link
             type="primary"
             icon="View"
-            title="查看日志"
-            aria-label="查看日志"
+            :title="$t('ticketMain.logPull.viewLog')"
+            :aria-label="$t('ticketMain.logPull.viewLog')"
             :disabled="logPullActionLoading"
             @click="handleOpenLogViewer(scope.row)"
-          >查看</el-button>
+          >{{ $t('ticketMain.logPull.view') }}</el-button>
           <!-- 高频主操作：重新拉取，保持常显 -->
           <el-button
             v-hasPermi="['ticket:logpull:add']"
             link
             type="warning"
             icon="Refresh"
-            title="重新拉取"
-            aria-label="重新拉取"
+            :title="$t('ticketMain.logPull.retry')"
+            :aria-label="$t('ticketMain.logPull.retry')"
             :disabled="logPullActionLoading || activeLogPullStatuses.includes(scope.row.status)"
             @click="retryLogPull(scope.row)"
-          >重试</el-button>
+          >{{ $t('ticketMain.logPull.retry') }}</el-button>
           <!-- 其余低频操作统一收纳到「更多」下拉，常显保证可达性 -->
           <el-dropdown trigger="click" @command="(command) => handleRowCommand(command, scope.row)">
-            <el-button link type="primary" icon="MoreFilled" title="更多操作" aria-label="更多操作" />
+            <el-button link type="primary" icon="MoreFilled" :title="$t('ticketMain.common.more')" :aria-label="$t('ticketMain.common.more')" />
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item
@@ -718,28 +721,28 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
                   :disabled="logPullActionLoading || activeLogPullStatuses.includes(scope.row.status)"
                   v-hasPermi="['ticket:logpull:add']"
                 >
-                  <el-icon><CopyDocument /></el-icon>复制新建
+                  <el-icon><CopyDocument /></el-icon>{{ $t('ticketMain.logPull.copyNew') }}
                 </el-dropdown-item>
                 <el-dropdown-item
                   command="stop"
                   :disabled="logPullActionLoading || !activeLogPullStatuses.includes(scope.row.status)"
                   v-hasPermi="['ticket:logpull:remove']"
                 >
-                  <el-icon><VideoPause /></el-icon>停止任务
+                  <el-icon><VideoPause /></el-icon>{{ $t('ticketMain.logPull.stopTask') }}
                 </el-dropdown-item>
                 <el-dropdown-item
                   command="retry"
                   :disabled="logPullActionLoading || activeLogPullStatuses.includes(scope.row.status)"
                   v-hasPermi="['ticket:logpull:add']"
                 >
-                  <el-icon><Refresh /></el-icon>重新拉取
+                  <el-icon><Refresh /></el-icon>{{ $t('ticketMain.logPull.retry') }}
                 </el-dropdown-item>
                 <el-dropdown-item
                   command="redownload"
                   :disabled="logPullActionLoading || (!scope.row.commandResultUrl && !scope.row.storagePath)"
                   v-hasPermi="['ticket:logpull:add']"
                 >
-                  <el-icon><Download /></el-icon>重新下载
+                  <el-icon><Download /></el-icon>{{ $t('ticketMain.logPull.redownload') }}
                 </el-dropdown-item>
                 <!-- 危险操作隔离：分隔线 + 标红置底 -->
                 <el-dropdown-item
@@ -749,7 +752,7 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
                   :disabled="logPullActionLoading || activeLogPullStatuses.includes(scope.row.status)"
                   v-hasPermi="['ticket:logpull:remove']"
                 >
-                  <el-icon><Delete /></el-icon>删除
+                  <el-icon><Delete /></el-icon>{{ $t('ticketMain.common.delete') }}
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -767,7 +770,7 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   />
   <el-dialog
     v-model="logPullSubmitOpen"
-    title="提交拉取任务"
+    :title="$t('ticketMain.logPull.submitTaskTitle')"
     width="760px"
     append-to-body
     destroy-on-close
@@ -788,9 +791,9 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
       <LogPullNotifyConfigFields v-model="logPullForm.notifyConfig" :push-options="pushOptions" />
       <el-form-item>
         <el-button type="primary" @click="submitLogPull" :loading="logPullSubmitting"
-          >提交任务</el-button
+          >{{ $t('ticketMain.logPull.submitTask') }}</el-button
         >
-        <el-button @click="logPullSubmitOpen = false">取消</el-button>
+        <el-button @click="logPullSubmitOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       </el-form-item>
     </el-form>
   </el-dialog>
@@ -806,7 +809,7 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
         :disabled="logPullActionLoading"
         v-hasPermi="['ticket:logpull:add']"
       >
-        重新拉取
+        {{ $t('ticketMain.logPull.retry') }}
       </el-button>
       <el-button
         type="success"
@@ -817,7 +820,7 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
         "
         v-hasPermi="['ticket:logpull:add']"
       >
-        重新下载
+        {{ $t('ticketMain.logPull.redownload') }}
       </el-button>
     </template>
   </LogViewerDialog>
@@ -826,8 +829,8 @@ import BackendLogProbePanel from '@/components/ticket/BackendLogProbePanel.vue';
   <el-collapse class="mb16 backend-log-collapse">
     <el-collapse-item name="backendLog">
       <template #title>
-        <span class="backend-log-title">后端日志探查（按 TraceID 检索后端应用日志）</span>
-        <el-tag size="small" type="info" class="ml8">AI 取证扩展</el-tag>
+        <span class="backend-log-title">{{ $t('ticketMain.logPull.backendProbeTitle') }}</span>
+        <el-tag size="small" type="info" class="ml8">{{ $t('ticketMain.logPull.aiForensicsTag') }}</el-tag>
       </template>
       <BackendLogProbePanel :ticket="detailRef" />
     </el-collapse-item>

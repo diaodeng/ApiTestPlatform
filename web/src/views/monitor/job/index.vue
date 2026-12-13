@@ -1,40 +1,40 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="任务名称" prop="taskName">
+      <el-form-item :label="$t('monitor.job.taskName')" prop="taskName">
         <el-input
           v-model="queryParams.taskName"
-          placeholder="请输入任务名称"
+          :placeholder="$t('monitor.job.taskNamePlaceholder')"
           clearable
           style="width: 220px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="调度类型" prop="scheduleType">
-        <el-select v-model="queryParams.scheduleType" clearable placeholder="请选择" style="width: 160px">
+      <el-form-item :label="$t('monitor.job.scheduleType')" prop="scheduleType">
+        <el-select v-model="queryParams.scheduleType" clearable :placeholder="$t('monitor.common.pleaseSelect')" style="width: 160px">
           <el-option v-for="item in scheduleTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="执行方式" prop="executionMode">
-        <el-select v-model="queryParams.executionMode" clearable placeholder="请选择" style="width: 160px">
+      <el-form-item :label="$t('monitor.job.executionMode')" prop="executionMode">
+        <el-select v-model="queryParams.executionMode" clearable :placeholder="$t('monitor.common.pleaseSelect')" style="width: 160px">
           <el-option v-for="item in executionModeOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="启用状态" prop="enabled">
-        <el-select v-model="queryParams.enabled" clearable placeholder="请选择" style="width: 160px">
-          <el-option label="启用" :value="true" />
-          <el-option label="停用" :value="false" />
+      <el-form-item :label="$t('monitor.job.enabledStatus')" prop="enabled">
+        <el-select v-model="queryParams.enabled" clearable :placeholder="$t('monitor.common.pleaseSelect')" style="width: 160px">
+          <el-option :label="$t('monitor.common.enable')" :value="true" />
+          <el-option :label="$t('monitor.common.disable')" :value="false" />
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('monitor.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('monitor.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
-        <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['monitor:job:add']">新增</el-button>
+        <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['monitor:job:add']">{{ $t('monitor.common.add') }}</el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button
@@ -45,7 +45,7 @@
           @click="handleUpdate"
           v-hasPermi="['monitor:job:edit']"
         >
-          修改
+          {{ $t('monitor.common.edit') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
@@ -57,22 +57,22 @@
           @click="handleDelete"
           v-hasPermi="['monitor:job:remove']"
         >
-          删除
+          {{ $t('monitor.common.delete') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="warning" plain icon="Download" @click="handleExport" v-hasPermi="['monitor:job:export']">
-          导出
+          {{ $t('monitor.common.export') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="info" plain icon="Operation" @click="handleJobLog" v-hasPermi="['monitor:job:query']">
-          日志
+          {{ $t('monitor.job.logs') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="primary" plain icon="VideoPlay" @click="handleOpenRunningJobs" v-hasPermi="['monitor:job:query']">
-          执行中
+          {{ $t('monitor.job.running') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
@@ -80,45 +80,45 @@
 
     <el-table v-loading="loading" :data="jobList" @selection-change="handleSelectionChange">
       <el-table-column type="selection" width="55" align="center" />
-      <el-table-column label="任务ID" width="90" align="center" prop="taskId" />
-      <el-table-column label="任务名称" align="center" prop="taskName" :show-overflow-tooltip="true" />
-      <el-table-column label="任务注册键" align="center" prop="taskKey" :show-overflow-tooltip="true" />
-      <el-table-column label="执行方式" align="center" width="100">
+      <el-table-column :label="$t('monitor.jobLog.taskId')" width="90" align="center" prop="taskId" />
+      <el-table-column :label="$t('monitor.job.taskName')" align="center" prop="taskName" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('monitor.jobLog.taskKey')" align="center" prop="taskKey" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('monitor.job.executionMode')" align="center" width="100">
         <template #default="scope">
           {{ executionModeLabel(scope.row.executionMode) }}
         </template>
       </el-table-column>
-      <el-table-column label="调度类型" align="center" width="110">
+      <el-table-column :label="$t('monitor.job.scheduleType')" align="center" width="110">
         <template #default="scope">
           {{ scheduleTypeLabel(scope.row.scheduleType) }}
         </template>
       </el-table-column>
-      <el-table-column label="调度表达式" align="center" min-width="220" :show-overflow-tooltip="true">
+      <el-table-column :label="$t('monitor.job.cronExpression')" align="center" min-width="220" :show-overflow-tooltip="true">
         <template #default="scope">
           {{ scheduleDisplay(scope.row) }}
         </template>
       </el-table-column>
-      <el-table-column label="最近状态" align="center" width="100">
+      <el-table-column :label="$t('monitor.job.lastStatus')" align="center" width="100">
         <template #default="scope">
           <el-tag :type="statusTagType(scope.row.lastStatus)">
-            {{ STATUS_LABELS[scope.row.lastStatus] || scope.row.lastStatus || "未执行" }}
+            {{ STATUS_LABELS[scope.row.lastStatus] || scope.row.lastStatus || $t('monitor.jobLog.statusNotRun') }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="启用" align="center" width="90">
+      <el-table-column :label="$t('monitor.metrics.enabled')" align="center" width="90">
         <template #default="scope">
           <el-switch v-model="scope.row.enabled" @change="handleStatusChange(scope.row)" />
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" width="270" class-name="small-padding fixed-width">
+      <el-table-column :label="$t('monitor.common.operation')" align="center" width="270" class-name="small-padding fixed-width">
         <template #default="scope">
-          <el-tooltip content="修改" placement="top">
+          <el-tooltip :content="$t('monitor.common.edit')" placement="top">
             <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['monitor:job:edit']" />
           </el-tooltip>
-          <el-tooltip content="删除" placement="top">
+          <el-tooltip :content="$t('monitor.common.delete')" placement="top">
             <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['monitor:job:remove']" />
           </el-tooltip>
-          <el-tooltip content="执行一次" placement="top">
+          <el-tooltip :content="$t('monitor.job.runOnce')" placement="top">
             <el-button
               link
               type="primary"
@@ -127,10 +127,10 @@
               v-hasPermi="['monitor:job:changeStatus']"
             />
           </el-tooltip>
-          <el-tooltip content="任务详细" placement="top">
+          <el-tooltip :content="$t('monitor.job.taskDetail')" placement="top">
             <el-button link type="primary" icon="View" @click="handleView(scope.row)" v-hasPermi="['monitor:job:query']" />
           </el-tooltip>
-          <el-tooltip content="查看日志" placement="top">
+          <el-tooltip :content="$t('monitor.job.viewLogs')" placement="top">
             <el-button link type="primary" icon="Operation" @click="handleJobLog(scope.row)" v-hasPermi="['monitor:job:query']" />
           </el-tooltip>
         </template>
@@ -149,12 +149,12 @@
       <el-form ref="jobRef" :model="form" :rules="rules" label-width="120px">
         <el-row>
           <el-col :span="12">
-            <el-form-item label="任务名称" prop="taskName">
-              <el-input v-model="form.taskName" placeholder="请输入任务名称" />
+            <el-form-item :label="$t('monitor.job.taskName')" prop="taskName">
+              <el-input v-model="form.taskName" :placeholder="$t('monitor.job.taskNamePlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="任务注册键" prop="taskKey">
+            <el-form-item :label="$t('monitor.job.taskKey')" prop="taskKey">
               <div class="taskkey-with-help">
                 <el-select
                   v-model="form.taskKey"
@@ -162,7 +162,7 @@
                   :filter-method="filterTaskKeyOption"
                   @visible-change="handleTaskKeyDropdownToggle"
                   popper-class="taskkey-select-dropdown"
-                  placeholder="请选择任务（可按中文名或注册键搜索）"
+                  :placeholder="$t('monitor.job.taskKeyPlaceholder')"
                 >
                   <el-option
                     v-for="item in filteredTaskKeyOptions"
@@ -181,14 +181,14 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="执行方式" prop="executionMode">
-              <el-select v-model="form.executionMode" placeholder="请选择">
+            <el-form-item :label="$t('monitor.job.executionMode')" prop="executionMode">
+              <el-select v-model="form.executionMode" :placeholder="$t('monitor.common.pleaseSelect')">
                 <el-option v-for="item in executionModeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
             <el-alert
               v-if="form.executionMode === 'process' && processWorkerAvailable === false"
-              title="未检测到进程模式 Worker（sys_process 队列），该任务将无法被执行，请先启动 Worker 或切换为线程模式"
+              :title="$t('monitor.job.processWorkerMissing')"
               type="warning"
               :closable="false"
               show-icon
@@ -196,47 +196,47 @@
             />
           </el-col>
           <el-col :span="12">
-            <el-form-item label="调度类型" prop="scheduleType">
-              <el-select v-model="form.scheduleType" placeholder="请选择">
+            <el-form-item :label="$t('monitor.job.scheduleType')" prop="scheduleType">
+              <el-select v-model="form.scheduleType" :placeholder="$t('monitor.common.pleaseSelect')">
                 <el-option v-for="item in scheduleTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="24" v-if="form.scheduleType === 'crontab'">
-            <el-form-item label="Cron表达式" prop="cronExpression">
-              <el-input v-model="form.cronExpression" placeholder="请输入 Celery 兼容 5 位 Cron（分 时 日 月 周）">
+            <el-form-item :label="$t('monitor.job.cronExpression')" prop="cronExpression">
+              <el-input v-model="form.cronExpression" :placeholder="$t('monitor.job.cronPlaceholder')">
                 <template #append>
-                  <el-button type="primary" @click="handleShowCron">生成表达式</el-button>
+                  <el-button type="primary" @click="handleShowCron">{{ $t('monitor.job.genExpression') }}</el-button>
                 </template>
               </el-input>
             </el-form-item>
           </el-col>
           <el-col :span="12" v-if="form.scheduleType === 'interval'">
-            <el-form-item label="间隔步长" prop="intervalEvery">
+            <el-form-item :label="$t('monitor.job.intervalEvery')" prop="intervalEvery">
               <el-input-number v-model="form.intervalEvery" :min="1" controls-position="right" />
             </el-form-item>
           </el-col>
           <el-col :span="12" v-if="form.scheduleType === 'interval'">
-            <el-form-item label="间隔单位" prop="intervalPeriod">
-              <el-select v-model="form.intervalPeriod" placeholder="请选择">
+            <el-form-item :label="$t('monitor.job.intervalPeriod')" prop="intervalPeriod">
+              <el-select v-model="form.intervalPeriod" :placeholder="$t('monitor.common.pleaseSelect')">
                 <el-option v-for="item in intervalPeriodOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="24" v-if="form.scheduleType === 'once'">
-            <el-form-item label="触发时间" prop="oneOffEta">
+            <el-form-item :label="$t('monitor.job.oneOffEta')" prop="oneOffEta">
               <el-date-picker
                 v-model="form.oneOffEta"
                 type="datetime"
                 value-format="YYYY-MM-DD HH:mm:ss"
-                placeholder="请选择单次执行时间"
+                :placeholder="$t('monitor.job.oneOffEtaPlaceholder')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="24">
             <el-form-item prop="taskKwargs">
               <template #label>
-                任务参数
+                {{ $t('monitor.job.taskKwargs') }}
                 <JobDocHelp :task-key="form.taskKey" @fill-example="handleFillExample" />
               </template>
               <AceEditor
@@ -245,27 +245,27 @@
                 themes="monokai"
                 height="220px"
                 width="700px"
-                placeholder='请输入 JSON 对象，例如 {"k":"v"}'
+                :placeholder="$t('monitor.job.taskKwargsPlaceholder')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="允许并发" prop="allowConcurrent">
+            <el-form-item :label="$t('monitor.job.allowConcurrent')" prop="allowConcurrent">
               <el-switch v-model="form.allowConcurrent" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="锁超时(秒)" prop="lockTtlSeconds">
+            <el-form-item :label="$t('monitor.job.lockTtlSeconds')" prop="lockTtlSeconds">
               <el-input-number v-model="form.lockTtlSeconds" :min="30" controls-position="right" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="启用状态" prop="enabled">
+            <el-form-item :label="$t('monitor.job.enabledStatus')" prop="enabled">
               <el-switch v-model="form.enabled" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="备注" prop="remark">
+            <el-form-item :label="$t('monitor.common.remark')" prop="remark">
               <el-input v-model="form.remark" type="textarea" :rows="2" />
             </el-form-item>
           </el-col>
@@ -273,74 +273,74 @@
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitForm">确 定</el-button>
-          <el-button @click="cancel">取 消</el-button>
+          <el-button type="primary" @click="submitForm">{{ $t('monitor.common.confirm') }}</el-button>
+          <el-button @click="cancel">{{ $t('monitor.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="Cron表达式生成器" v-model="openCron" append-to-body destroy-on-close>
+    <el-dialog :title="$t('monitor.job.cronGenTitle')" v-model="openCron" append-to-body destroy-on-close>
       <crontab ref="crontabRef" @hide="openCron = false" @fill="crontabFill" :expression="expression" />
     </el-dialog>
 
-    <el-dialog title="执行中任务" v-model="runningOpen" width="980px" append-to-body>
+    <el-dialog :title="$t('monitor.job.runningJobsTitle')" v-model="runningOpen" width="980px" append-to-body>
       <el-button type="primary" plain icon="Refresh" @click="getRunningJobs" :loading="runningLoading" style="margin-bottom: 12px">
-        刷新
+        {{ $t('monitor.common.refresh') }}
       </el-button>
       <el-table :data="runningTasks" v-loading="runningLoading" max-height="460">
-        <el-table-column label="Celery任务ID" prop="celeryTaskId" min-width="260" :show-overflow-tooltip="true" />
-        <el-table-column label="任务ID" prop="taskId" width="90" />
-        <el-table-column label="任务名称" prop="taskName" min-width="160" :show-overflow-tooltip="true" />
-        <el-table-column label="执行方式" width="100">
+        <el-table-column :label="$t('monitor.job.celeryTaskId')" prop="celeryTaskId" min-width="260" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('monitor.jobLog.taskId')" prop="taskId" width="90" />
+        <el-table-column :label="$t('monitor.job.taskName')" prop="taskName" min-width="160" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('monitor.job.executionMode')" width="100">
           <template #default="scope">
             {{ executionModeLabel(scope.row.executionMode) }}
           </template>
         </el-table-column>
-        <el-table-column label="队列" prop="queueName" min-width="120" :show-overflow-tooltip="true" />
-        <el-table-column label="状态" prop="runtimeStateLabel" width="100" />
+        <el-table-column :label="$t('monitor.job.queue')" prop="queueName" min-width="120" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('monitor.common.status')" prop="runtimeStateLabel" width="100" />
         <el-table-column label="Worker" prop="worker" min-width="170" :show-overflow-tooltip="true" />
-        <el-table-column label="开始时间" prop="startedAt" min-width="150" />
-        <el-table-column label="操作" width="170" fixed="right">
+        <el-table-column :label="$t('monitor.job.startTime')" prop="startedAt" min-width="150" />
+        <el-table-column :label="$t('monitor.common.operation')" width="170" fixed="right">
           <template #default="scope">
             <el-button link type="warning" @click="handleCancelRunningJob(scope.row)" v-hasPermi="['monitor:job:changeStatus']">
-              取消
+              {{ $t('monitor.job.cancel') }}
             </el-button>
             <el-button link type="danger" @click="handleTerminateRunningJob(scope.row)" v-hasPermi="['monitor:job:changeStatus']">
-              终止
+              {{ $t('monitor.job.terminate') }}
             </el-button>
           </template>
         </el-table-column>
       </el-table>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="runningOpen = false">关 闭</el-button>
+          <el-button @click="runningOpen = false">{{ $t('monitor.common.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="任务详细" v-model="openView" width="760px" append-to-body>
+    <el-dialog :title="$t('monitor.job.taskDetail')" v-model="openView" width="760px" append-to-body>
       <el-descriptions :column="2" border>
-        <el-descriptions-item label="任务ID">{{ form.taskId }}</el-descriptions-item>
-        <el-descriptions-item label="任务名称">{{ form.taskName }}</el-descriptions-item>
-        <el-descriptions-item label="任务注册键">
+        <el-descriptions-item :label="$t('monitor.jobLog.taskId')">{{ form.taskId }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.taskName')">{{ form.taskName }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.jobLog.taskKey')">
           {{ form.taskKey }}
           <JobDocHelp :task-key="form.taskKey" />
         </el-descriptions-item>
-        <el-descriptions-item label="执行方式">{{ executionModeLabel(form.executionMode) }}</el-descriptions-item>
-        <el-descriptions-item label="队列">{{ form.queueName }}</el-descriptions-item>
-        <el-descriptions-item label="调度类型">{{ scheduleTypeLabel(form.scheduleType) }}</el-descriptions-item>
-        <el-descriptions-item label="调度表达式">{{ scheduleDisplay(form) }}</el-descriptions-item>
-        <el-descriptions-item label="最近状态">{{ STATUS_LABELS[form.lastStatus] || form.lastStatus || "未执行" }}</el-descriptions-item>
-        <el-descriptions-item label="最近执行">{{ parseTime(form.lastRunAt) }}</el-descriptions-item>
-        <el-descriptions-item label="累计执行次数">{{ form.runCount }}</el-descriptions-item>
-        <el-descriptions-item label="是否启用">{{ form.enabled ? "启用" : "停用" }}</el-descriptions-item>
-        <el-descriptions-item label="允许并发">{{ form.allowConcurrent ? "是" : "否" }}</el-descriptions-item>
-        <el-descriptions-item label="锁超时(秒)">{{ form.lockTtlSeconds }}</el-descriptions-item>
-        <el-descriptions-item label="任务参数" :span="2">{{ form.taskKwargs }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.executionMode')">{{ executionModeLabel(form.executionMode) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.queue')">{{ form.queueName }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.scheduleType')">{{ scheduleTypeLabel(form.scheduleType) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.cronExpression')">{{ scheduleDisplay(form) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.lastStatus')">{{ STATUS_LABELS[form.lastStatus] || form.lastStatus || $t('monitor.jobLog.statusNotRun') }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.lastRunAt')">{{ parseTime(form.lastRunAt) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.runCount')">{{ form.runCount }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.isEnabled')">{{ form.enabled ? $t('monitor.common.enable') : $t('monitor.common.disable') }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.allowConcurrent')">{{ form.allowConcurrent ? $t('monitor.common.yes') : $t('monitor.common.no') }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.lockTtlSeconds')">{{ form.lockTtlSeconds }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('monitor.job.taskKwargs')" :span="2">{{ form.taskKwargs }}</el-descriptions-item>
       </el-descriptions>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="openView = false">关 闭</el-button>
+          <el-button @click="openView = false">{{ $t('monitor.common.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -365,7 +365,9 @@ import {
 import Crontab from "@/components/Crontab";
 import AceEditor from "@/components/hrm/common/ace-editor.vue";
 import JobDocHelp from "@/components/hrm/common/job-doc-help.vue";
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const router = useRouter();
 const { proxy } = getCurrentInstance();
 
@@ -386,50 +388,51 @@ const runningOpen = ref(false);
 const runningLoading = ref(false);
 const runningTasks = ref([]);
 
-const scheduleTypeOptions = [
+// 调度类型/执行方式选项（label 为展示文案走 i18n，value 为逻辑值保持原样）
+const scheduleTypeOptions = computed(() => [
   { label: "Cron", value: "crontab" },
-  { label: "间隔", value: "interval" },
-  { label: "单次", value: "once" },
-];
-const executionModeOptions = [
-  { label: "线程", value: "thread" },
-  { label: "进程", value: "process" },
-];
-const intervalPeriodOptions = [
-  { label: "秒", value: "seconds" },
-  { label: "分", value: "minutes" },
-  { label: "小时", value: "hours" },
-  { label: "天", value: "days" },
-];
+  { label: t("monitor.job.interval"), value: "interval" },
+  { label: t("monitor.job.once"), value: "once" },
+]);
+const executionModeOptions = computed(() => [
+  { label: t("monitor.job.thread"), value: "thread" },
+  { label: t("monitor.job.process"), value: "process" },
+]);
+const intervalPeriodOptions = computed(() => [
+  { label: t("monitor.job.seconds"), value: "seconds" },
+  { label: t("monitor.job.minutes"), value: "minutes" },
+  { label: t("monitor.job.hours"), value: "hours" },
+  { label: t("monitor.job.days"), value: "days" },
+]);
 
 const validateJsonObject = (rule, value, callback) => {
   try {
     const parsed = JSON.parse(value || "{}");
     if (parsed === null || Array.isArray(parsed) || typeof parsed !== "object") {
-      callback(new Error("必须是 JSON 对象"));
+      callback(new Error(t("monitor.job.mustBeJsonObject")));
       return;
     }
     callback();
   } catch (error) {
-    callback(new Error("JSON 格式不正确"));
+    callback(new Error(t("monitor.job.jsonInvalid")));
   }
 };
 
 const validateSchedule = (rule, value, callback) => {
   if (form.value.scheduleType === "crontab" && !form.value.cronExpression) {
-    callback(new Error("Cron 表达式不能为空"));
+    callback(new Error(t("monitor.job.cronRequired")));
     return;
   }
   if (form.value.scheduleType === "interval" && !form.value.intervalEvery) {
-    callback(new Error("间隔步长不能为空"));
+    callback(new Error(t("monitor.job.intervalEveryRequired")));
     return;
   }
   if (form.value.scheduleType === "interval" && !form.value.intervalPeriod) {
-    callback(new Error("间隔单位不能为空"));
+    callback(new Error(t("monitor.job.intervalPeriodRequired")));
     return;
   }
   if (form.value.scheduleType === "once" && !form.value.oneOffEta) {
-    callback(new Error("触发时间不能为空"));
+    callback(new Error(t("monitor.job.oneOffEtaRequired")));
     return;
   }
   callback();
@@ -446,10 +449,10 @@ const data = reactive({
     enabled: undefined,
   },
   rules: {
-    taskName: [{ required: true, message: "任务名称不能为空", trigger: "blur" }],
-    taskKey: [{ required: true, message: "任务注册键不能为空", trigger: "change" }],
-    executionMode: [{ required: true, message: "执行方式不能为空", trigger: "change" }],
-    scheduleType: [{ required: true, message: "调度类型不能为空", trigger: "change" }],
+    taskName: [{ required: true, message: t("monitor.job.taskNameRequired"), trigger: "blur" }],
+    taskKey: [{ required: true, message: t("monitor.job.taskKeyRequired"), trigger: "change" }],
+    executionMode: [{ required: true, message: t("monitor.job.executionModeRequired"), trigger: "change" }],
+    scheduleType: [{ required: true, message: t("monitor.job.scheduleTypeRequired"), trigger: "change" }],
     cronExpression: [{ validator: validateSchedule, trigger: "blur" }],
     intervalEvery: [{ validator: validateSchedule, trigger: "change" }],
     intervalPeriod: [{ validator: validateSchedule, trigger: "change" }],
@@ -527,12 +530,12 @@ function normalizeFormData(data) {
 }
 
 function executionModeLabel(value) {
-  const found = executionModeOptions.find((item) => item.value === value);
+  const found = executionModeOptions.value.find((item) => item.value === value);
   return found ? found.label : value || "-";
 }
 
 function scheduleTypeLabel(value) {
-  const found = scheduleTypeOptions.find((item) => item.value === value);
+  const found = scheduleTypeOptions.value.find((item) => item.value === value);
   return found ? found.label : value || "-";
 }
 
@@ -547,14 +550,14 @@ function scheduleDisplay(row) {
   return row.cronExpression || "-";
 }
 
-// 最近状态中文标签（与调度日志页 log.vue 的 STATUS_LABELS 同口径；后端可能取值见 celery_tasks/celery_job_service）
-const STATUS_LABELS = {
-  success: "成功",
-  failed: "失败",
-  running: "运行中",
-  skipped: "跳过",
-  revoked: "已终止",
-};
+// 最近状态标签（展示用走 i18n，与调度日志页 log.vue 的 STATUS_LABELS 同口径；后端枚举 value 保持原样）
+const STATUS_LABELS = computed(() => ({
+  success: t("monitor.jobLog.statusSuccess"),
+  failed: t("monitor.jobLog.statusFailed"),
+  running: t("monitor.jobLog.statusRunning"),
+  skipped: t("monitor.jobLog.statusSkipped"),
+  revoked: t("monitor.jobLog.statusRevoked"),
+}));
 
 function statusTagType(status) {
   if (status === "success") return "success";
@@ -654,12 +657,12 @@ function handleSelectionChange(selection) {
 }
 
 function handleStatusChange(row) {
-  const text = row.enabled ? "启用" : "停用";
+  const text = row.enabled ? t("monitor.common.enable") : t("monitor.common.disable");
   proxy.$modal
-    .confirm(`确认要${text}任务"${row.taskName}"吗?`)
+    .confirm(t("monitor.job.statusChangeConfirm", { text: text, name: row.taskName }))
     .then(() => changeJobStatus(row.taskId, row.enabled))
     .then(() => {
-      proxy.$modal.msgSuccess(`${text}成功`);
+      proxy.$modal.msgSuccess(t("monitor.job.statusChangeSuccess", { text: text }));
     })
     .catch(() => {
       row.enabled = !row.enabled;
@@ -668,10 +671,10 @@ function handleStatusChange(row) {
 
 function handleRun(row) {
   proxy.$modal
-    .confirm(`确认要立即执行一次"${row.taskName}"任务吗?`)
+    .confirm(t("monitor.job.runOnceConfirm", { name: row.taskName }))
     .then(() => runJob(row.taskId))
     .then(() => {
-      proxy.$modal.msgSuccess("任务已提交执行");
+      proxy.$modal.msgSuccess(t("monitor.job.taskSubmitted"));
     })
     .catch(() => {});
 }
@@ -720,10 +723,10 @@ function getRunningJobs() {
 function handleCancelRunningJob(row) {
   if (!row?.celeryTaskId) return;
   proxy.$modal
-    .confirm(`确认要取消任务 "${row.taskName || row.taskId || row.celeryTaskId}" 吗?`)
+    .confirm(t("monitor.job.cancelRunningConfirm", { name: row.taskName || row.taskId || row.celeryTaskId }))
     .then(() => cancelRunningJob(row.celeryTaskId))
     .then(() => {
-      proxy.$modal.msgSuccess("已发送取消指令");
+      proxy.$modal.msgSuccess(t("monitor.job.cancelSent"));
       getRunningJobs();
     })
     .catch(() => {});
@@ -732,10 +735,10 @@ function handleCancelRunningJob(row) {
 function handleTerminateRunningJob(row) {
   if (!row?.celeryTaskId) return;
   proxy.$modal
-    .confirm(`确认要终止任务 "${row.taskName || row.taskId || row.celeryTaskId}" 吗?`)
+    .confirm(t("monitor.job.terminateRunningConfirm", { name: row.taskName || row.taskId || row.celeryTaskId }))
     .then(() => terminateRunningJob(row.celeryTaskId))
     .then(() => {
-      proxy.$modal.msgSuccess("已发送终止指令");
+      proxy.$modal.msgSuccess(t("monitor.job.terminateSent"));
       getRunningJobs();
     })
     .catch(() => {});
@@ -744,7 +747,7 @@ function handleTerminateRunningJob(row) {
 function handleAdd() {
   reset();
   open.value = true;
-  title.value = "添加任务";
+  title.value = t("monitor.job.addTitle");
 }
 
 function handleUpdate(row) {
@@ -753,7 +756,7 @@ function handleUpdate(row) {
   getJob(taskId).then((response) => {
     form.value = normalizeFormData(response.data);
     open.value = true;
-    title.value = "修改任务";
+    title.value = t("monitor.job.editTitle");
   });
 }
 
@@ -774,13 +777,13 @@ function submitForm() {
 
       if (payload.taskId !== undefined) {
         updateJob(payload).then(() => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t("monitor.common.modifySuccess"));
           open.value = false;
           getList();
         });
       } else {
         addJob(payload).then(() => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t("monitor.common.addSuccess"));
           open.value = false;
           getList();
         });
@@ -791,9 +794,9 @@ function submitForm() {
     if (form.value.executionMode === "process" && processWorkerAvailable.value === false) {
       proxy.$modal
         .confirm(
-          "未检测到进程模式 Celery Worker（sys_process 队列），该任务将无法被执行。<br/>是否仍要保存？",
-          "进程 Worker 缺失",
-          { confirmButtonText: "仍要保存", cancelButtonText: "取消", type: "warning", dangerouslyUseHTMLString: true }
+          t("monitor.job.processWorkerMissingConfirm"),
+          t("monitor.job.processWorkerMissingTitle"),
+          { confirmButtonText: t("monitor.job.saveAnyway"), cancelButtonText: t("monitor.common.cancel"), type: "warning", dangerouslyUseHTMLString: true }
         )
         .then(() => {
           doSave();
@@ -809,11 +812,11 @@ function submitForm() {
 function handleDelete(row) {
   const taskIds = row?.taskId || ids.value.join(",");
   proxy.$modal
-    .confirm(`是否确认删除任务编号为"${taskIds}"的数据项?`)
+    .confirm(t("monitor.job.deleteConfirm", { id: taskIds }))
     .then(() => delJob(taskIds))
     .then(() => {
       getList();
-      proxy.$modal.msgSuccess("删除成功");
+      proxy.$modal.msgSuccess(t("monitor.common.deleteSuccess"));
     })
     .catch(() => {});
 }

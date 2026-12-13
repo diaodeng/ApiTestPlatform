@@ -1,5 +1,9 @@
 import { isPlainObject, cloneData } from '../utils/shared.js';
 import { createDefaultTargetSnapshot } from './snapshotDomain.js';
+import i18n from '@/language/i18n';
+
+// 纯 .js 领域模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key) => i18n.global.t(key);
 
 // 从定位器值中提取序号/匹配元信息；模块内私有辅助，被 resolveLocatorIndex 与
 // normalizeLocatorValue 共用。此前模块拆分时该函数只留在了 useCaseEditor 副本里，
@@ -122,7 +126,7 @@ export function createDefaultLocator(locatorType = 'css') {
  * @returns {string} 摘要文本
  */
 export function describeLocator(locator) {
-  if (!locator) return '未设置定位器';
+  if (!locator) return gt('hrmCase.common.noLocatorSet');
   const resolvedIndex = resolveLocatorIndex(locator.locatorValue);
   const indexSuffix = resolvedIndex === null ? '' : ` / nth=${resolvedIndex}`;
   if (locator.locatorType === 'role') {

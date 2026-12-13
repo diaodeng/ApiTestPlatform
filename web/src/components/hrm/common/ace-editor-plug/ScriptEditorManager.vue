@@ -14,8 +14,9 @@
 </template>
 
 <script setup>
-import { ref, reactive, nextTick, onMounted } from 'vue'
+import { ref, reactive, nextTick, onMounted, computed } from 'vue'
 import * as ace from 'ace-builds'
+import { useI18n } from 'vue-i18n'
 import BaseAceCore from './BaseAceCore.vue'
 import ScriptSelector from './ScriptSelector.vue'
 
@@ -23,18 +24,21 @@ import 'ace-builds/src-noconflict/mode-python'
 import 'ace-builds/src-noconflict/mode-json'
 import 'ace-builds/src-noconflict/mode-javascript'
 
+const { t } = useI18n()
+
 /* =========================
    基础配置
 ========================= */
 
 const AUTO_SAVE_DELAY = 1000 // 1秒防抖
 
-const blockList = reactive([
-  { key: 'preScript', label: '前置脚本', mode: 'python', readonly: false },
-  { key: 'requestBody', label: '请求参数', mode: 'json', readonly: false },
-  { key: 'postScript', label: '后置脚本', mode: 'python', readonly: false },
-  { key: 'responseView', label: '响应数据', mode: 'json', readonly: true },
-])
+// label 为展示文案走 i18n；key/mode/readonly 为逻辑值保持不变
+const blockList = computed(() => ([
+  { key: 'preScript', label: t('hrmWidgets.scriptBlocks.preScript'), mode: 'python', readonly: false },
+  { key: 'requestBody', label: t('hrmWidgets.scriptBlocks.requestBody'), mode: 'json', readonly: false },
+  { key: 'postScript', label: t('hrmWidgets.scriptBlocks.postScript'), mode: 'python', readonly: false },
+  { key: 'responseView', label: t('hrmWidgets.scriptBlocks.responseView'), mode: 'json', readonly: true },
+]))
 
 /* =========================
    状态管理
@@ -106,7 +110,7 @@ function scheduleAutoSave(key) {
 ========================= */
 
 function formatJSONIfNeeded(key) {
-  const block = blockList.find(b => b.key === key)
+  const block = blockList.value.find(b => b.key === key)
   if (!block || block.mode !== 'json') return
 
   const session = sessionMap[key]
@@ -162,7 +166,7 @@ function saveAll() {
 function switchBlock(key) {
   activeKey.value = key
 
-  const block = blockList.find(b => b.key === key)
+  const block = blockList.value.find(b => b.key === key)
 
   if (!sessionMap[key]) {
     createSession(block)
@@ -185,7 +189,7 @@ function getAllValues() {
 }
 
 function setBlockValue(key, value) {
-  const block = blockList.find(b => b.key === key)
+  const block = blockList.value.find(b => b.key === key)
 
   if (!sessionMap[key]) {
     createSession(block, value)
@@ -216,7 +220,7 @@ defineExpose({
 onMounted(async () => {
   await nextTick()
   editor = coreRef.value.getEditor()
-  switchBlock(blockList[0].key)
+  switchBlock(blockList.value[0].key)
 })
 </script>
 

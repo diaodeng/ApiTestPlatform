@@ -3,6 +3,9 @@
 import {Close, FullScreen} from "@element-plus/icons-vue";
 import {ref} from 'vue';
 import {ElMessage} from 'element-plus';
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 const isFullscreen = defineModel({default: false});
 const props = defineProps({
@@ -32,7 +35,7 @@ function enterFullscreen() {
     element.msRequestFullscreen(); // IE/Edge
   }
   isFullscreen.value = true;
-  ElMessage.success('已进入全屏模式');
+  ElMessage.success(t('hrmWidgets.fullscreen.entered'));
 }
 
 function exitFullscreenHandle() {
@@ -46,7 +49,7 @@ function exitFullscreenHandle() {
     document.msExitFullscreen(); // IE/Edge
   }
   isFullscreen.value = false;
-  ElMessage.info('已退出全屏模式');
+  ElMessage.info(t('hrmWidgets.fullscreen.exited'));
 }
 </script>
 

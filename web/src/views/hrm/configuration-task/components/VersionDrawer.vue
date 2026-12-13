@@ -1,45 +1,45 @@
 <template>
     <el-drawer
         :model-value="modelValue"
-        title="版本管理"
+        :title="$t('hrmViews.versionDrawer.title')"
         size="70%"
         append-to-body
         @update:model-value="$emit('update:modelValue', $event)"
     >
         <div v-if="task">
             <div class="toolbar mb8">
-                <el-button type="primary" icon="Plus" @click="createDraft">新建草稿</el-button>
-                <el-button icon="Refresh" @click="loadVersions">刷新</el-button>
+                <el-button type="primary" icon="Plus" @click="createDraft">{{ $t('hrmViews.versionDrawer.createDraft') }}</el-button>
+                <el-button icon="Refresh" @click="loadVersions">{{ $t('hrmViews.common.refresh') }}</el-button>
             </div>
 
             <el-table v-loading="loading" :data="versions" border>
-                <el-table-column label="版本号" width="90">
+                <el-table-column :label="$t('hrmViews.versionDrawer.versionNo')" width="90">
                     <template #default="{ row }">v{{ row.versionNo }}</template>
                 </el-table-column>
-                <el-table-column label="状态" width="110">
+                <el-table-column :label="$t('hrmViews.common.status')" width="110">
                     <template #default="{ row }">
                         <el-tag :type="statusType(row.status)">{{ statusLabel(row.status) }}</el-tag>
                     </template>
                 </el-table-column>
-                <el-table-column label="起始URL" prop="startUrl" min-width="200" show-overflow-tooltip />
-                <el-table-column label="输入绑定" min-width="160">
+                <el-table-column :label="$t('hrmViews.versionDrawer.startUrl')" prop="startUrl" min-width="200" show-overflow-tooltip />
+                <el-table-column :label="$t('hrmViews.versionDrawer.inputBindings')" min-width="160">
                     <template #default="{ row }">
                         <span v-if="bindingSummary(row)">{{ bindingSummary(row) }}</span>
-                        <span v-else class="text-muted">无</span>
+                        <span v-else class="text-muted">{{ $t('hrmViews.versionDrawer.none') }}</span>
                     </template>
                 </el-table-column>
-                <el-table-column label="发布人" prop="publishBy" width="100" />
-                <el-table-column label="发布时间" prop="publishTime" width="160" />
-                <el-table-column label="操作" width="340" fixed="right">
+                <el-table-column :label="$t('hrmViews.versionDrawer.publishBy')" prop="publishBy" width="100" />
+                <el-table-column :label="$t('hrmViews.versionDrawer.publishTime')" prop="publishTime" width="160" />
+                <el-table-column :label="$t('hrmViews.common.operate')" width="340" fixed="right">
                     <template #default="{ row }">
-                        <el-button link type="primary" icon="View" @click="openEditor(row)">编辑</el-button>
+                        <el-button link type="primary" icon="View" @click="openEditor(row)">{{ $t('hrmViews.common.edit') }}</el-button>
                         <el-button
                             v-if="row.status === 'DRAFT'"
                             link
                             type="success"
                             icon="Upload"
                             @click="publish(row)"
-                        >发布</el-button>
+                        >{{ $t('hrmViews.versionDrawer.publish') }}</el-button>
                         <!-- 列表直接发起调试：无需打开编辑器，复用运行确认弹窗的调试模式 -->
                         <el-button
                             v-if="row.status === 'DRAFT'"
@@ -47,30 +47,30 @@
                             type="warning"
                             icon="VideoPlay"
                             @click="debugFromList(row)"
-                        >调试</el-button>
-                        <el-button link type="primary" icon="CopyDocument" @click="copyVersionRow(row)">复制</el-button>
+                        >{{ $t('hrmViews.versionDrawer.debug') }}</el-button>
+                        <el-button link type="primary" icon="CopyDocument" @click="copyVersionRow(row)">{{ $t('hrmViews.versionDrawer.copy') }}</el-button>
                         <el-button
                             v-if="row.status === 'PUBLISHED'"
                             link
                             type="warning"
                             icon="RefreshLeft"
                             @click="unpublish(row)"
-                        >撤销发布</el-button>
+                        >{{ $t('hrmViews.versionDrawer.unpublish') }}</el-button>
                         <el-button
                             v-if="row.status === 'PUBLISHED'"
                             link
                             type="danger"
                             icon="CircleClose"
                             @click="deprecate(row)"
-                        >废弃</el-button>
+                        >{{ $t('hrmViews.versionDrawer.deprecate') }}</el-button>
                         <el-button
                             v-if="row.status === 'DRAFT'"
                             link
                             type="danger"
                             icon="Delete"
                             @click="remove(row)"
-                        >删除</el-button>
-                        <el-button link type="warning" icon="SetUp" @click="openStages(row)">阶段</el-button>
+                        >{{ $t('hrmViews.common.delete') }}</el-button>
+                        <el-button link type="warning" icon="SetUp" @click="openStages(row)">{{ $t('hrmViews.versionDrawer.stages') }}</el-button>
                     </template>
                 </el-table-column>
             </el-table>
@@ -78,7 +78,7 @@
             <!-- 版本编辑器：append-to-body 挂到 body，弹窗与遮罩覆盖整个窗口而非局限在抽屉内 -->
             <el-dialog
                 v-model="editorVisible"
-                :title="`编辑版本 v${editing?.versionNo || ''}`"
+                :title="$t('hrmViews.versionDrawer.editorTitle', { version: editing?.versionNo || '' })"
                 width="72%"
                 top="5vh"
                 destroy-on-close
@@ -87,7 +87,7 @@
             >
                 <el-alert
                     v-if="editing && editing.status !== 'DRAFT'"
-                    title="当前版本已发布/已废弃，内容仅可查看且不能保存；如需修改请复制为新草稿后编辑"
+                    :title="$t('hrmViews.versionDrawer.readonlyHint')"
                     type="info"
                     :closable="false"
                     class="mb8"
@@ -96,12 +96,12 @@
                 <el-alert v-if="outdatedFragmentRefs.length" type="warning" :closable="false" class="mb8">
                     <template #title>
                         <span>
-                            有 {{ outdatedFragmentRefs.length }} 个片段引用已过期（片段内容更新后需手动刷新）：
+                            {{ $t('hrmViews.versionDrawer.outdatedRefs', { count: outdatedFragmentRefs.length }) }}
                             <template v-for="(refItem, index) in outdatedFragmentRefs" :key="refItem.stageKey">
                                 <span v-if="index > 0">、</span>
                                 <b>{{ refItem.stageName || refItem.stageKey }}</b>
-                                <el-button link type="primary" size="small" @click="handleRefreshFragmentRef(refItem)">刷新</el-button>
-                                <el-button link type="info" size="small" @click="handleDetachFragmentRef(refItem)">解除引用</el-button>
+                                <el-button link type="primary" size="small" @click="handleRefreshFragmentRef(refItem)">{{ $t('hrmViews.versionDrawer.refresh') }}</el-button>
+                                <el-button link type="info" size="small" @click="handleDetachFragmentRef(refItem)">{{ $t('hrmViews.versionDrawer.detachRef') }}</el-button>
                             </template>
                         </span>
                     </template>
@@ -109,12 +109,12 @@
                 <el-form label-width="110px">
                     <el-row :gutter="16">
                         <el-col :span="12">
-                            <el-form-item label="起始URL" required>
+                            <el-form-item :label="$t('hrmViews.versionDrawer.startUrl')" required>
                                 <el-input v-model="editorForm.startUrl" placeholder="https://..." />
                             </el-form-item>
                         </el-col>
                         <el-col :span="6">
-                            <el-form-item label="浏览器">
+                            <el-form-item :label="$t('hrmViews.webcase.browser')">
                                 <el-select v-model="editorForm.browserName">
                                     <el-option
                                         v-for="item in browserOptions"
@@ -126,15 +126,15 @@
                             </el-form-item>
                         </el-col>
                         <el-col :span="6">
-                            <el-form-item label="无头模式">
+                            <el-form-item :label="$t('hrmViews.liveRecording.headless')">
                                 <el-switch v-model="editorForm.headless" />
                             </el-form-item>
                         </el-col>
                     </el-row>
-                    <el-form-item label="凭证绑定">
+                    <el-form-item :label="$t('hrmViews.liveRecording.credentialBinding')">
                         <el-select
                             v-model="editorForm.credentialBindingId"
-                            placeholder="统一凭证的浏览器状态绑定，可留空"
+                            :placeholder="$t('hrmViews.versionDrawer.credentialBindingPlaceholder')"
                             clearable
                             filterable
                             style="width: 100%"
@@ -147,11 +147,11 @@
                             />
                         </el-select>
                     </el-form-item>
-                    <el-form-item label="步骤">
+                    <el-form-item :label="$t('hrmViews.versionDrawer.steps')">
                         <div v-if="editing && editing.status === 'DRAFT'" class="fragment-toolbar mb8">
-                            <el-button type="primary" plain icon="DocumentCopy" size="small" @click="openInsertFragmentDialog">插入片段</el-button>
-                            <el-button type="success" plain icon="Star" size="small" @click="openCreateFragmentDialog">沉淀为片段</el-button>
-                            <span class="fragment-toolbar-hint">插入片段：把复用片段展开为新阶段；沉淀为片段：把当前版本的某个阶段保存为可复用片段</span>
+                            <el-button type="primary" plain icon="DocumentCopy" size="small" @click="openInsertFragmentDialog">{{ $t('hrmViews.versionDrawer.insertFragment') }}</el-button>
+                            <el-button type="success" plain icon="Star" size="small" @click="openCreateFragmentDialog">{{ $t('hrmViews.versionDrawer.saveAsFragment') }}</el-button>
+                            <span class="fragment-toolbar-hint">{{ $t('hrmViews.versionDrawer.fragmentToolbarHint') }}</span>
                         </div>
                         <!-- 完整步骤列表（真实执行顺序）：归属阶段的步骤在其第一个成员前
                              显示可展开/收起的阶段头行（由 WebStepEditor 按 stageGroups 渲染），
@@ -159,7 +159,7 @@
                              无阶段切分时 stageGroups 为空，显示与旧视图完全一致。 -->
                         <el-alert
                             v-if="editorStages.length"
-                            :title="`已按阶段分组展示：${editorStages.length} 个阶段（点击阶段行可展开/收起，阶段顺序在「阶段」编辑器中调整，保存后同步调整步骤执行顺序）。表格行顺序即真实运行执行顺序。`"
+                            :title="$t('hrmViews.versionDrawer.stageGroupedHint', { count: editorStages.length })"
                             type="info"
                             :closable="false"
                             class="mb8"
@@ -179,17 +179,17 @@
                     <el-form-item>
                         <template #label>
                             <span class="form-label-with-help">
-                                输入绑定
+                                {{ $t('hrmViews.versionDrawer.inputBindings') }}
                                 <PromptButton
-                                    title="输入绑定怎么填写"
+                                    :title="$t('hrmViews.versionDrawer.inputBindingsHelpTitle')"
                                     width="470"
                                     placement="top-start"
                                     class="field-help"
                                 >
-                                    <div>用于在<b>运行时</b>给步骤参数提供取值，键与步骤参数中的 <code>fileKey</code> 对应（也可用于其他运行时输入）。步骤里已直接选择文件时无需在此重复设置；两者同时存在时输入绑定优先（运行时覆盖步骤所选文件）。</div>
-                                    <div>值是资源 ID 数组：在下拉中选择（已按任务执行 Agent 过滤 READY 资源），也可以手输 ID。每个键最多绑定 20 个资源，不能填写 Agent 本地绝对路径。</div>
-                                    <div>注意：输入绑定只承载"运行时换文件"，普通固定参数（如 <code>venderId=1</code>）请放在「版本变量」中，步骤参数用 <code>${'{'}变量名{'}'}</code> 引用。</div>
-                                    <div>资源必须已上传、状态为 READY，且属于任务执行 Agent；运行时服务端会再次校验。</div>
+                                    <div v-html="$t('hrmViews.versionDrawer.inputBindingsHelp1')"></div>
+                                    <div v-html="$t('hrmViews.versionDrawer.inputBindingsHelp2')"></div>
+                                    <div v-html="$t('hrmViews.versionDrawer.inputBindingsHelp3')"></div>
+                                    <div v-html="$t('hrmViews.versionDrawer.inputBindingsHelp4')"></div>
                                 </PromptButton>
                             </span>
                         </template>
@@ -204,7 +204,7 @@
                                     filterable
                                     allow-create
                                     default-first-option
-                                    placeholder="键（fileKey）"
+                                    :placeholder="$t('hrmViews.versionDrawer.bindingKeyPlaceholder')"
                                     class="binding-key"
                                 >
                                     <el-option
@@ -221,7 +221,7 @@
                                     allow-create
                                     collapse-tags
                                     collapse-tags-tooltip
-                                    placeholder="资源（下拉选择或手输 ID）"
+                                    :placeholder="$t('hrmViews.versionDrawer.bindingIdsPlaceholder')"
                                     class="binding-ids"
                                     @visible-change="(visible) => visible && loadBindingResourceOptions()"
                                 >
@@ -241,13 +241,13 @@
                                 />
                             </div>
                             <div class="binding-toolbar">
-                                <el-button icon="Plus" text type="primary" @click="addBindingRow">添加绑定</el-button>
+                                <el-button icon="Plus" text type="primary" @click="addBindingRow">{{ $t('hrmViews.versionDrawer.addBinding') }}</el-button>
                                 <el-link
                                     type="primary"
                                     :underline="false"
                                     class="binding-mode-link"
                                     @click="toggleBindingAdvanced"
-                                >高级 JSON</el-link>
+                                >{{ $t('hrmViews.versionDrawer.advancedJson') }}</el-link>
                             </div>
                         </template>
                         <template v-else>
@@ -255,7 +255,7 @@
                                 v-model="bindingsText"
                                 type="textarea"
                                 :rows="4"
-                                placeholder='fileKey 到资源ID数组，如 {"price_tag": ["900000000000001"]}'
+                                :placeholder="$t('hrmViews.versionDrawer.bindingsTextPlaceholder')"
                             />
                             <div class="binding-toolbar">
                                 <el-link
@@ -263,31 +263,31 @@
                                     :underline="false"
                                     class="binding-mode-link"
                                     @click="toggleBindingAdvanced"
-                                >结构化编辑</el-link>
+                                >{{ $t('hrmViews.versionDrawer.structuredEdit') }}</el-link>
                             </div>
                         </template>
                     </el-form-item>
                     <el-form-item>
                         <template #label>
                             <span class="form-label-with-help">
-                                版本变量
+                                {{ $t('hrmViews.versionDrawer.versionVariables') }}
                                 <PromptButton
-                                    title="版本变量怎么使用"
+                                    :title="$t('hrmViews.versionDrawer.versionVariablesHelpTitle')"
                                     width="470"
                                     placement="top-start"
                                     class="field-help"
                                 >
-                                    <div>用于本版本运行时的变量值。步骤中的 <code>${store.id}</code> 或 <code>&#123;&#123;store.id&#125;&#125;</code> 会从运行变量中查找对应名称。</div>
-                                    <div>任务变量先作为基础值，版本变量后合并；同名顶层变量以版本变量为准，适合保存本版本专用值或覆盖任务默认值。</div>
-                                    <div>当前建议使用扁平键名，例如 <code>{"store.id": "2625868"}</code>，以确保与占位符名称直接匹配。已发布版本不可直接修改，修改变量请创建新草稿并重新发布。</div>
+                                    <div v-html="$t('hrmViews.versionDrawer.versionVariablesHelp1')"></div>
+                                    <div v-html="$t('hrmViews.versionDrawer.versionVariablesHelp2')"></div>
+                                    <div v-html="$t('hrmViews.versionDrawer.versionVariablesHelp3')"></div>
                                 </PromptButton>
                             </span>
                         </template>
-                        <el-input v-model="versionVariablesText" type="textarea" :rows="3" placeholder='JSON 对象，例如 {"store.id": "2625868"}' />
+                        <el-input v-model="versionVariablesText" type="textarea" :rows="3" :placeholder="$t('hrmViews.versionDrawer.versionVariablesPlaceholder')" />
                     </el-form-item>
                 </el-form>
                 <template #footer>
-                    <el-button @click="editorVisible = false">取消</el-button>
+                    <el-button @click="editorVisible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
                     <!-- 调试运行：仅草稿可用；保存草稿后按当前内容直接发起一次调试运行，
                          元素定位等需要反复试跑的场景不用再复制新版本。 -->
                     <el-button
@@ -297,13 +297,13 @@
                         icon="VideoPlay"
                         :loading="debugRunning"
                         @click="saveVersionAndDebug"
-                    >保存并调试运行</el-button>
+                    >{{ $t('hrmViews.versionDrawer.saveAndDebug') }}</el-button>
                     <el-button
                         type="primary"
                         :loading="saving"
                         :disabled="!editing || editing.status !== 'DRAFT'"
                         @click="saveVersion"
-                    >保存草稿</el-button>
+                    >{{ $t('hrmViews.versionDrawer.saveDraft') }}</el-button>
                 </template>
             </el-dialog>
 
@@ -321,114 +321,115 @@
             <!-- 插入片段：选择片段 + 阶段标识 + 变量覆盖，提交后片段步骤展开为新阶段 -->
             <el-dialog
                 v-model="fragmentInsertVisible"
-                title="插入片段"
+                :title="$t('hrmViews.versionDrawer.insertFragmentTitle')"
                 width="620px"
                 append-to-body
                 :close-on-click-modal="false"
             >
                 <el-form label-width="100px">
-                    <el-form-item label="选择片段" required>
+                    <el-form-item :label="$t('hrmViews.versionDrawer.selectFragment')" required>
                         <el-select
                             v-model="fragmentInsertForm.fragmentId"
                             filterable
-                            placeholder="选择要插入的片段"
+                            :placeholder="$t('hrmViews.versionDrawer.selectFragmentPlaceholder')"
                             style="width: 100%"
                             @change="onInsertFragmentChange"
                         >
                             <el-option
                                 v-for="item in fragmentOptions"
                                 :key="item.fragmentId"
-                                :label="`${item.fragmentName}（${(item.steps || []).length}步 · ${modeLabel(item.mode)}）`"
+                                :label="`${item.fragmentName}（${(item.steps || []).length}${$t('hrmViews.versionDrawer.stepsUnit')} · ${modeLabel(item.mode)}）`"
                                 :value="item.fragmentId"
                                 :disabled="item.status !== 'ACTIVE'"
                             >
                                 <span>{{ item.fragmentName }}</span>
-                                <span class="fragment-option-meta">{{ (item.steps || []).length }}步 · {{ item.category || '未分类' }}</span>
+                                <span class="fragment-option-meta">{{ (item.steps || []).length }}{{ $t('hrmViews.versionDrawer.stepsUnit') }} · {{ item.category || $t('hrmViews.versionDrawer.uncategorized') }}</span>
                             </el-option>
                         </el-select>
                     </el-form-item>
-                    <el-form-item v-if="insertFragmentSelection" label="片段变量">
+                    <el-form-item v-if="insertFragmentSelection" :label="$t('hrmViews.versionDrawer.fragmentVariables')">
                         <div v-if="insertFragmentVariableRows.length" class="fragment-variable-rows">
                             <div v-for="rowItem in insertFragmentVariableRows" :key="rowItem.name" class="fragment-variable-row">
                                 <span class="fragment-variable-name">{{ "$" + "{" + rowItem.name + "}" }}</span>
                                 <el-input
                                     v-model="rowItem.value"
-                                    :placeholder="`默认：${rowItem.defaultValue || '空'}`"
+                                    :placeholder="$t('hrmViews.versionDrawer.variableDefaultPlaceholder', { value: rowItem.defaultValue || $t('hrmViews.versionDrawer.empty') })"
                                     size="small"
                                 />
                                 <span v-if="rowItem.remark" class="fragment-variable-remark">{{ rowItem.remark }}</span>
                             </div>
-                            <div class="fragment-variable-hint">留空使用片段默认值；同名变量若版本变量中已有值则不覆盖</div>
+                            <div class="fragment-variable-hint">{{ $t('hrmViews.versionDrawer.fragmentVariableHint') }}</div>
                         </div>
-                        <span v-else class="text-muted">该片段未声明变量</span>
+                        <span v-else class="text-muted">{{ $t('hrmViews.versionDrawer.noVariablesDeclared') }}</span>
                     </el-form-item>
-                    <el-form-item label="阶段标识" required>
-                        <el-input v-model="fragmentInsertForm.stageKey" maxlength="128" placeholder="版本内唯一，如 login-stage" />
+                    <el-form-item :label="$t('hrmViews.stageEditor.stageKeyLabel')" required>
+                        <el-input v-model="fragmentInsertForm.stageKey" maxlength="128" :placeholder="$t('hrmViews.stageEditor.stageKeyAppendPlaceholder')" />
                     </el-form-item>
-                    <el-form-item label="阶段名称">
-                        <el-input v-model="fragmentInsertForm.stageName" maxlength="255" placeholder="留空使用片段名称" />
+                    <el-form-item :label="$t('hrmViews.stageEditor.stageNameLabel')">
+                        <el-input v-model="fragmentInsertForm.stageName" maxlength="255" :placeholder="$t('hrmViews.versionDrawer.stageNamePlaceholder')" />
                     </el-form-item>
-                    <el-form-item v-if="insertFragmentSelection && insertFragmentSelection.mode === 'WRITE'" label="审批提醒">
-                        <el-alert type="warning" :closable="false" title="该片段建议模式为 WRITE：插入的阶段运行前需要审批通过才执行" />
+                    <el-form-item v-if="insertFragmentSelection && insertFragmentSelection.mode === 'WRITE'" :label="$t('hrmViews.versionDrawer.approvalNotice')">
+                        <el-alert type="warning" :closable="false" :title="$t('hrmViews.versionDrawer.writeModeApprovalHint')" />
                     </el-form-item>
                 </el-form>
                 <template #footer>
-                    <el-button @click="fragmentInsertVisible = false">取消</el-button>
-                    <el-button type="primary" :loading="fragmentInserting" @click="submitInsertFragment">插入</el-button>
+                    <el-button @click="fragmentInsertVisible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+                    <el-button type="primary" :loading="fragmentInserting" @click="submitInsertFragment">{{ $t('hrmViews.versionDrawer.insert') }}</el-button>
                 </template>
             </el-dialog>
 
             <!-- 沉淀片段：把选中阶段保存为可复用片段 -->
             <el-dialog
                 v-model="fragmentCreateVisible"
-                title="沉淀为片段"
+                :title="$t('hrmViews.versionDrawer.saveAsFragmentTitle')"
                 width="520px"
                 append-to-body
                 :close-on-click-modal="false"
             >
                 <el-form label-width="100px">
-                    <el-form-item label="来源阶段">
+                    <el-form-item :label="$t('hrmViews.versionDrawer.sourceStage')">
                         <el-select v-model="fragmentCreateForm.stageKey" style="width: 100%" @change="onCreateFragmentStageChange">
                             <el-option
                                 v-for="item in createFragmentStageOptions"
                                 :key="item.stageKey"
-                                :label="`${item.stageName || item.stageKey}（${item.stepCount}步）`"
+                                :label="`${item.stageName || item.stageKey}（${item.stepCount}${$t('hrmViews.versionDrawer.stepsUnit')}）`"
                                 :value="item.stageKey"
                             />
                         </el-select>
                     </el-form-item>
-                    <el-form-item label="片段名称" required>
-                        <el-input v-model="fragmentCreateForm.fragmentName" maxlength="128" placeholder="如：门店登录" />
+                    <el-form-item :label="$t('hrmViews.versionDrawer.fragmentName')" required>
+                        <el-input v-model="fragmentCreateForm.fragmentName" maxlength="128" :placeholder="$t('hrmViews.versionDrawer.fragmentNamePlaceholder')" />
                     </el-form-item>
-                    <el-form-item label="分类">
-                        <el-select v-model="fragmentCreateForm.category" clearable filterable allow-create placeholder="选择或输入分类" style="width: 100%">
+                    <el-form-item :label="$t('hrmViews.versionDrawer.category')">
+                        <el-select v-model="fragmentCreateForm.category" clearable filterable allow-create :placeholder="$t('hrmViews.versionDrawer.categoryPlaceholder')" style="width: 100%">
                             <el-option v-for="item in fragmentCategoryOptions" :key="item" :label="item" :value="item" />
                         </el-select>
                     </el-form-item>
-                    <el-form-item label="用途说明">
-                        <el-input v-model="fragmentCreateForm.description" maxlength="500" placeholder="片段的用途、适用场景" />
+                    <el-form-item :label="$t('hrmViews.versionDrawer.description')">
+                        <el-input v-model="fragmentCreateForm.description" maxlength="500" :placeholder="$t('hrmViews.versionDrawer.descriptionPlaceholder')" />
                     </el-form-item>
                     <el-form-item>
                         <el-alert
                             type="info"
                             :closable="false"
-                            title="沉淀是复制语义：片段创建后与当前版本解耦；步骤中的 ${var} 占位符会保留并自动生成变量声明，可在片段管理中补充默认值"
+                            :title="$t('hrmViews.versionDrawer.saveAsFragmentHint')"
                         />
                     </el-form-item>
                 </el-form>
                 <template #footer>
-                    <el-button @click="fragmentCreateVisible = false">取消</el-button>
-                    <el-button type="primary" :loading="fragmentCreating" @click="submitCreateFragment">沉淀</el-button>
+                    <el-button @click="fragmentCreateVisible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+                    <el-button type="primary" :loading="fragmentCreating" @click="submitCreateFragment">{{ $t('hrmViews.versionDrawer.saveAsFragmentAction') }}</el-button>
                 </template>
             </el-dialog>
         </div>
-        <el-empty v-else description="请选择任务" />
+        <el-empty v-else :description="$t('hrmViews.versionDrawer.selectTaskFirst')" />
     </el-drawer>
 </template>
 
 <script setup name="ConfigVersionDrawer">
 import { ref, reactive, computed, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { useI18n } from "vue-i18n";
 import StageEditor from "./StageEditor.vue";
 import RunConfirmDialog from "./RunConfirmDialog.vue";
 import WebStepEditor from "@/components/hrm/case/webcase/components/WebStepEditor.vue";
@@ -458,6 +459,8 @@ import {
 
 const props = defineProps({ modelValue: Boolean, task: Object });
 const emit = defineEmits(["update:modelValue", "published", "debug-run-started"]);
+
+const { t } = useI18n();
 
 const loading = ref(false);
 const saving = ref(false);
@@ -515,7 +518,7 @@ function toggleBindingAdvanced() {
         syncRowsFromBindings(JSON.parse(bindingsText.value || "{}"));
         bindingAdvanced.value = false;
     } catch {
-        ElMessage.warning("当前 JSON 不是合法对象，无法切换到结构化编辑");
+        ElMessage.warning(t("hrmViews.versionDrawer.invalidJsonForStructured"));
     }
 }
 
@@ -590,7 +593,7 @@ async function loadVersions() {
         const res = await listVersions(props.task.taskId);
         versions.value = res.data || [];
     } catch (e) {
-        ElMessage.error(e.message || "版本列表查询失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.loadVersionsFailed"));
     } finally {
         loading.value = false;
     }
@@ -598,7 +601,7 @@ async function loadVersions() {
 
 async function createDraft() {
     try {
-        await ElMessageBox.confirm("以空步骤创建新的版本草稿？", "新建草稿", { type: "info" });
+        await ElMessageBox.confirm(t("hrmViews.versionDrawer.createDraftConfirm"), t("hrmViews.versionDrawer.createDraft"), { type: "info" });
     } catch {
         return;
     }
@@ -610,10 +613,10 @@ async function createDraft() {
             steps: [],
             inputBindings: {}
         });
-        ElMessage.success("草稿已创建，请编辑后发布");
+        ElMessage.success(t("hrmViews.versionDrawer.draftCreated"));
         loadVersions();
     } catch (e) {
-        ElMessage.error(e.message || "创建草稿失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.createDraftFailed"));
     }
 }
 
@@ -628,7 +631,9 @@ function statusType(status) {
 }
 
 function statusLabel(status) {
-    return { DRAFT: "草稿", PUBLISHED: "已发布", DEPRECATED: "已废弃" }[status] || status;
+    const keys = { DRAFT: "draft", PUBLISHED: "published", DEPRECATED: "deprecated" };
+    const key = keys[status];
+    return key ? t(`hrmViews.versionStatus.${key}`) : status;
 }
 
 async function openEditor(row) {
@@ -672,24 +677,24 @@ async function openEditor(row) {
 }
 
 const ACTION_TYPE_LABELS = {
-    goto: "打开页面",
-    click: "点击",
-    fill: "填写",
-    select_option: "下拉选择",
-    upload_file: "上传文件",
-    capture_screenshot: "截图",
-    wait: "等待",
-    sleep: "等待",
-    assert_page_contains: "页面断言",
-    assert_element: "元素断言",
-    press: "按键"
+    goto: "hrmViews.stageEditor.actionGoto",
+    click: "hrmViews.stageEditor.actionClick",
+    fill: "hrmViews.stageEditor.actionFill",
+    select_option: "hrmViews.stageEditor.actionSelectOption",
+    upload_file: "hrmViews.stageEditor.actionUploadFile",
+    capture_screenshot: "hrmViews.stageEditor.actionCaptureScreenshot",
+    wait: "hrmViews.stageEditor.actionWait",
+    sleep: "hrmViews.stageEditor.actionWait",
+    assert_page_contains: "hrmViews.stageEditor.actionAssertPage",
+    assert_element: "hrmViews.stageEditor.actionAssertElement",
+    press: "hrmViews.stageEditor.actionPress"
 };
 
 async function saveVersion() {
     if (!editing.value) return false;
     // 版本快照不可变原则：仅草稿可保存；已发布/已废弃版本弹窗只作查看。
     if (editing.value.status !== "DRAFT") {
-        ElMessage.warning("仅草稿版本可编辑保存；如需修改请复制为新草稿");
+        ElMessage.warning(t("hrmViews.versionDrawer.onlyDraftEditable"));
         return false;
     }
     // 保存前应用 JSON Tab 的编辑（不在 JSON Tab 时直接通过），失败则中止保存。
@@ -702,7 +707,7 @@ async function saveVersion() {
         try {
             bindings = JSON.parse(bindingsText.value || "{}");
         } catch {
-            ElMessage.warning("输入绑定必须是合法 JSON 对象");
+            ElMessage.warning(t("hrmViews.versionDrawer.bindingsInvalidJson"));
             return false;
         }
     } else {
@@ -712,7 +717,7 @@ async function saveVersion() {
     try {
         variables = JSON.parse(versionVariablesText.value || "{}");
     } catch {
-        ElMessage.warning("版本变量必须是合法 JSON 对象");
+        ElMessage.warning(t("hrmViews.versionDrawer.variablesInvalidJson"));
         return false;
     }
     saving.value = true;
@@ -730,11 +735,11 @@ async function saveVersion() {
             inputBindings: bindings,
             variables
         });
-        ElMessage.success("草稿已保存");
+        ElMessage.success(t("hrmViews.versionDrawer.draftSaved"));
         loadVersions();
         return true;
     } catch (e) {
-        ElMessage.error(e.message || "保存失败");
+        ElMessage.error(e.message || t("hrmViews.common.saveFailed"));
         return false;
     } finally {
         saving.value = false;
@@ -767,8 +772,8 @@ function handleDebugStarted() {
 async function publish(row) {
     try {
         await ElMessageBox.confirm(
-            `发布 v${row.versionNo} 后不可修改，且将成为任务当前版本。确认发布？`,
-            "发布版本",
+            t("hrmViews.versionDrawer.publishConfirm", { version: row.versionNo }),
+            t("hrmViews.versionDrawer.publishTitle"),
             { type: "warning" }
         );
     } catch {
@@ -776,11 +781,11 @@ async function publish(row) {
     }
     try {
         await publishVersion(row.versionId);
-        ElMessage.success("版本发布成功");
+        ElMessage.success(t("hrmViews.versionDrawer.publishSuccess"));
         loadVersions();
         emit("published");
     } catch (e) {
-        ElMessage.error(e.message || "发布失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.publishFailed"));
     }
 }
 
@@ -788,10 +793,10 @@ async function publish(row) {
 async function copyVersionRow(row) {
     try {
         const res = await copyVersion(row.versionId);
-        ElMessage.success(res?.msg || `已复制为新草稿 v${row.versionNo}`);
+        ElMessage.success(res?.msg || t("hrmViews.versionDrawer.copiedAsDraft", { version: row.versionNo }));
         loadVersions();
     } catch (e) {
-        ElMessage.error(e.message || "复制失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.copyFailed"));
     }
 }
 
@@ -799,8 +804,8 @@ async function copyVersionRow(row) {
 async function remove(row) {
     try {
         await ElMessageBox.confirm(
-            `确定删除草稿 v${row.versionNo}？删除后不可恢复。`,
-            "删除草稿",
+            t("hrmViews.versionDrawer.deleteDraftConfirm", { version: row.versionNo }),
+            t("hrmViews.versionDrawer.deleteDraftTitle"),
             { type: "warning" }
         );
     } catch {
@@ -808,10 +813,10 @@ async function remove(row) {
     }
     try {
         await deleteVersion(row.versionId);
-        ElMessage.success("草稿已删除");
+        ElMessage.success(t("hrmViews.versionDrawer.draftDeleted"));
         loadVersions();
     } catch (e) {
-        ElMessage.error(e.message || "删除失败");
+        ElMessage.error(e.message || t("hrmViews.common.deleteFailed"));
     }
 }
 
@@ -819,8 +824,8 @@ async function remove(row) {
 async function deprecate(row) {
     try {
         await ElMessageBox.confirm(
-            `废弃后 v${row.versionNo} 不可再发起运行，历史运行记录保留可追溯。确定废弃？`,
-            "废弃版本",
+            t("hrmViews.versionDrawer.deprecateConfirm", { version: row.versionNo }),
+            t("hrmViews.versionDrawer.deprecateTitle"),
             { type: "warning" }
         );
     } catch {
@@ -828,10 +833,10 @@ async function deprecate(row) {
     }
     try {
         await deprecateVersion(row.versionId);
-        ElMessage.success("版本已废弃");
+        ElMessage.success(t("hrmViews.versionDrawer.deprecated"));
         loadVersions();
     } catch (e) {
-        ElMessage.error(e.message || "废弃失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.deprecateFailed"));
     }
 }
 
@@ -839,8 +844,8 @@ async function deprecate(row) {
 async function unpublish(row) {
     try {
         await ElMessageBox.confirm(
-            `撤销发布后 v${row.versionNo} 将回到草稿状态并可以继续编辑。确定撤销发布？`,
-            "撤销发布",
+            t("hrmViews.versionDrawer.unpublishConfirm", { version: row.versionNo }),
+            t("hrmViews.versionDrawer.unpublishTitle"),
             { type: "warning" }
         );
     } catch {
@@ -848,10 +853,10 @@ async function unpublish(row) {
     }
     try {
         await unpublishVersion(row.versionId);
-        ElMessage.success("已撤销发布，可继续编辑");
+        ElMessage.success(t("hrmViews.versionDrawer.unpublished"));
         loadVersions();
     } catch (e) {
-        ElMessage.error(e.message || "撤销发布失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.unpublishFailed"));
     }
 }
 
@@ -862,15 +867,17 @@ function openStages(row) {
 
 // ---------- 步骤片段：插入 / 沉淀 / 同步提示 ----------
 
-const FRAGMENT_MODE_LABELS = {
-    READ: "读取",
-    PREPARE_WRITE: "写前准备",
-    WRITE: "写入",
-    VERIFY: "验证"
+// 片段模式展示名映射：key 是模式枚举值（逻辑值，保留原样），value 走 i18n。
+const FRAGMENT_MODE_LABEL_KEYS = {
+    READ: "hrmViews.fragment.modeRead",
+    PREPARE_WRITE: "hrmViews.fragment.modePrepareWrite",
+    WRITE: "hrmViews.fragment.modeWrite",
+    VERIFY: "hrmViews.fragment.modeVerify"
 };
 
 function modeLabel(mode) {
-    return FRAGMENT_MODE_LABELS[mode] || mode;
+    const key = FRAGMENT_MODE_LABEL_KEYS[mode];
+    return key ? t(key) : mode;
 }
 
 // 版本的片段引用状态（编辑器打开时加载），outdated 项在编辑器顶部提示刷新。
@@ -932,7 +939,7 @@ async function loadFragmentOptions() {
 
 function openInsertFragmentDialog() {
     if (!editing.value || editing.value.status !== "DRAFT") {
-        ElMessage.warning("仅草稿版本可插入片段");
+        ElMessage.warning(t("hrmViews.versionDrawer.onlyDraftInsertFragment"));
         return;
     }
     fragmentInsertForm.fragmentId = "";
@@ -959,11 +966,11 @@ function onInsertFragmentChange(fragmentId) {
 async function submitInsertFragment() {
     if (!editing.value) return;
     if (!fragmentInsertForm.fragmentId) {
-        ElMessage.warning("请选择要插入的片段");
+        ElMessage.warning(t("hrmViews.versionDrawer.selectFragmentRequired"));
         return;
     }
     if (!`${fragmentInsertForm.stageKey || ""}`.trim()) {
-        ElMessage.warning("阶段标识不能为空");
+        ElMessage.warning(t("hrmViews.versionDrawer.stageKeyRequired"));
         return;
     }
     const variablesOverride = {};
@@ -979,11 +986,11 @@ async function submitInsertFragment() {
             stageName: `${fragmentInsertForm.stageName || ""}`.trim(),
             variablesOverride
         });
-        ElMessage.success("片段已插入为新阶段（步骤已展开到版本末尾）");
+        ElMessage.success(t("hrmViews.versionDrawer.fragmentInserted"));
         fragmentInsertVisible.value = false;
         await reloadEditingVersion();
     } catch (e) {
-        ElMessage.error(e.message || "插入片段失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.insertFragmentFailed"));
     } finally {
         fragmentInserting.value = false;
     }
@@ -993,11 +1000,11 @@ async function submitInsertFragment() {
 
 function openCreateFragmentDialog() {
     if (!editing.value || editing.value.status !== "DRAFT") {
-        ElMessage.warning("仅草稿版本的阶段可沉淀为片段");
+        ElMessage.warning(t("hrmViews.versionDrawer.onlyDraftSaveFragment"));
         return;
     }
     if (!createFragmentStageOptions.value.length) {
-        ElMessage.warning("当前版本还没有阶段切分，请先在「阶段」编辑器中切分阶段");
+        ElMessage.warning(t("hrmViews.versionDrawer.noStagesForFragment"));
         return;
     }
     fragmentCreateForm.stageKey = "";
@@ -1018,11 +1025,11 @@ function onCreateFragmentStageChange(stageKey) {
 async function submitCreateFragment() {
     if (!editing.value) return;
     if (!fragmentCreateForm.stageKey) {
-        ElMessage.warning("请选择要沉淀的阶段");
+        ElMessage.warning(t("hrmViews.versionDrawer.selectStageRequired"));
         return;
     }
     if (!`${fragmentCreateForm.fragmentName || ""}`.trim()) {
-        ElMessage.warning("片段名称不能为空");
+        ElMessage.warning(t("hrmViews.versionDrawer.fragmentNameRequired"));
         return;
     }
     fragmentCreating.value = true;
@@ -1034,11 +1041,11 @@ async function submitCreateFragment() {
             category: `${fragmentCreateForm.category || ""}`.trim(),
             description: `${fragmentCreateForm.description || ""}`.trim()
         });
-        ElMessage.success("片段已沉淀，可在其他任务版本中「插入片段」引用");
+        ElMessage.success(t("hrmViews.versionDrawer.fragmentCreated"));
         fragmentCreateVisible.value = false;
         loadFragmentOptions();
     } catch (e) {
-        ElMessage.error(e.message || "沉淀片段失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.saveFragmentFailed"));
     } finally {
         fragmentCreating.value = false;
     }
@@ -1050,8 +1057,8 @@ async function handleRefreshFragmentRef(refItem) {
     if (!editing.value) return;
     try {
         await ElMessageBox.confirm(
-            `把阶段「${refItem.stageName || refItem.stageKey}」的步骤刷新为片段「${refItem.fragmentName}」当前内容？该阶段的手工修改会被覆盖。`,
-            "刷新片段引用",
+            t("hrmViews.versionDrawer.refreshRefConfirm", { stage: refItem.stageName || refItem.stageKey, fragment: refItem.fragmentName }),
+            t("hrmViews.versionDrawer.refreshRefTitle"),
             { type: "warning" }
         );
     } catch {
@@ -1059,10 +1066,10 @@ async function handleRefreshFragmentRef(refItem) {
     }
     try {
         await refreshFragmentRef(editing.value.versionId, refItem.stageKey, {});
-        ElMessage.success("片段引用已刷新到最新内容");
+        ElMessage.success(t("hrmViews.versionDrawer.refRefreshed"));
         await reloadEditingVersion();
     } catch (e) {
-        ElMessage.error(e.message || "刷新失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.refreshFailed"));
     }
 }
 
@@ -1070,8 +1077,8 @@ async function handleDetachFragmentRef(refItem) {
     if (!editing.value) return;
     try {
         await ElMessageBox.confirm(
-            `解除后阶段「${refItem.stageName || refItem.stageKey}」不再随片段更新同步（步骤保留为独立内容）。确定解除？`,
-            "解除片段引用",
+            t("hrmViews.versionDrawer.detachRefConfirm", { stage: refItem.stageName || refItem.stageKey }),
+            t("hrmViews.versionDrawer.detachRefTitle"),
             { type: "warning" }
         );
     } catch {
@@ -1079,10 +1086,10 @@ async function handleDetachFragmentRef(refItem) {
     }
     try {
         await detachFragmentRef(editing.value.versionId, refItem.stageKey);
-        ElMessage.success("已解除引用，该阶段步骤现为独立内容");
+        ElMessage.success(t("hrmViews.versionDrawer.refDetached"));
         await reloadEditingVersion();
     } catch (e) {
-        ElMessage.error(e.message || "解除引用失败");
+        ElMessage.error(e.message || t("hrmViews.versionDrawer.detachRefFailed"));
     }
 }
 

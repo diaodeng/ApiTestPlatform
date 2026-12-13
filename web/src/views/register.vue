@@ -11,7 +11,7 @@
           type="text"
           size="large"
           auto-complete="off"
-          placeholder="账号"
+          :placeholder="$t('misc.register.accountPlaceholder')"
         >
           <template #prefix><svg-icon icon-class="el-icon-user" class="el-input__icon input-icon" /></template>
         </el-input>
@@ -22,7 +22,7 @@
           type="password"
           size="large"
           auto-complete="off"
-          placeholder="密码"
+          :placeholder="$t('misc.register.passwordPlaceholder')"
           @keyup.enter="handleRegister"
         >
           <template #prefix><svg-icon icon-class="el-icon-lock" class="el-input__icon input-icon" /></template>
@@ -34,7 +34,7 @@
           type="password"
           size="large"
           auto-complete="off"
-          placeholder="确认密码"
+          :placeholder="$t('misc.register.confirmPasswordPlaceholder')"
           @keyup.enter="handleRegister"
         >
           <template #prefix><svg-icon icon-class="el-icon-lock" class="el-input__icon input-icon" /></template>
@@ -45,7 +45,7 @@
           size="large"
           v-model="registerForm.code"
           auto-complete="off"
-          placeholder="验证码"
+          :placeholder="$t('misc.register.captchaPlaceholder')"
           style="width: 67%"
           @keyup.enter="handleRegister"
         >
@@ -63,11 +63,11 @@
           class="hover-button"
           @click.prevent="handleRegister"
         >
-          <span v-if="!loading">注 册</span>
-          <span v-else>注 册 中...</span>
+          <span v-if="!loading">{{ $t('misc.register.submitButton') }}</span>
+          <span v-else>{{ $t('misc.register.submittingButton') }}</span>
         </el-button>
         <div style="float: right;">
-          <router-link class="link-type" :to="'/login'">使用已有账户登录</router-link>
+          <router-link class="link-type" :to="'/login'">{{ $t('misc.register.loginLink') }}</router-link>
         </div>
       </el-form-item>
     </el-form>
@@ -79,10 +79,12 @@
 </template>
 
 <script setup>
+import { useI18n } from "vue-i18n";
 import { ElMessageBox } from "element-plus";
 import { getCodeImg, register } from "@/api/login";
 import { applyBrand, defaultBrand, resolveBrand, resolveBrandUrl } from "@/utils/brand";
 
+const { t } = useI18n();
 const router = useRouter();
 const { proxy } = getCurrentInstance();
 
@@ -111,7 +113,7 @@ const registerForm = ref({
 
 const equalToPassword = (rule, value, callback) => {
   if (registerForm.value.password !== value) {
-    callback(new Error("两次输入的密码不一致"));
+    callback(new Error(t("misc.register.passwordMismatch")));
   } else {
     callback();
   }
@@ -119,18 +121,18 @@ const equalToPassword = (rule, value, callback) => {
 
 const registerRules = {
   username: [
-    { required: true, trigger: "blur", message: "请输入您的账号" },
-    { min: 2, max: 20, message: "用户账号长度必须介于 2 和 20 之间", trigger: "blur" }
+    { required: true, trigger: "blur", message: t("misc.register.ruleAccount") },
+    { min: 2, max: 20, message: t("misc.register.ruleAccountLength"), trigger: "blur" }
   ],
   password: [
-    { required: true, trigger: "blur", message: "请输入您的密码" },
-    { min: 5, max: 20, message: "用户密码长度必须介于 5 和 20 之间", trigger: "blur" }
+    { required: true, trigger: "blur", message: t("misc.register.rulePassword") },
+    { min: 5, max: 20, message: t("misc.register.rulePasswordLength"), trigger: "blur" }
   ],
   confirmPassword: [
-    { required: true, trigger: "blur", message: "请再次输入您的密码" },
+    { required: true, trigger: "blur", message: t("misc.register.ruleConfirmPassword") },
     { required: true, validator: equalToPassword, trigger: "blur" }
   ],
-  code: [{ required: true, trigger: "change", message: "请输入验证码" }]
+  code: [{ required: true, trigger: "change", message: t("misc.register.ruleCaptcha") }]
 };
 
 const codeUrl = ref("");
@@ -143,7 +145,7 @@ function handleRegister() {
       loading.value = true;
       register(registerForm.value).then(res => {
         const username = registerForm.value.username;
-        ElMessageBox.alert("<font color='red'>恭喜你，您的账号 " + username + " 注册成功！</font>", "系统提示", {
+        ElMessageBox.alert(t("misc.register.successAlert", { username }), t("misc.register.successTitle"), {
           dangerouslyUseHTMLString: true,
           type: "success",
         }).then(() => {

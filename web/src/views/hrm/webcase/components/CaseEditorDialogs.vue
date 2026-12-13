@@ -11,12 +11,12 @@
     <el-form :model="form" label-width="90px" class="mb16">
       <el-row :gutter="16">
         <el-col :span="10">
-          <el-form-item label="用例名称">
+          <el-form-item :label="$t('hrmViews.webcase.caseName')">
             <el-input v-model="form.caseName" />
           </el-form-item>
         </el-col>
         <el-col :span="7">
-          <el-form-item label="浏览器">
+          <el-form-item :label="$t('hrmViews.webcase.browser')">
             <el-select v-model="form.browserName" style="width: 100%">
               <el-option
                 v-for="item in browserOptions"
@@ -28,12 +28,12 @@
           </el-form-item>
         </el-col>
         <el-col :span="7">
-          <el-form-item label="无头模式">
+          <el-form-item :label="$t('hrmViews.webcase.headless')">
             <el-switch v-model="form.headless" />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="项目">
+          <el-form-item :label="$t('hrmViews.webcase.project')">
             <el-select v-model="form.projectId" clearable filterable style="width: 100%">
               <el-option
                 v-for="item in projectOptions"
@@ -45,7 +45,7 @@
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="模块">
+          <el-form-item :label="$t('hrmViews.webcase.module')">
             <el-select v-model="form.moduleId" clearable filterable style="width: 100%">
               <el-option
                 v-for="item in filteredCaseModules"
@@ -57,12 +57,12 @@
           </el-form-item>
         </el-col>
         <el-col :span="24">
-          <el-form-item label="起始地址">
+          <el-form-item :label="$t('hrmViews.webcase.startUrl')">
             <el-input v-model="form.startUrl" placeholder="https://example.com" />
           </el-form-item>
         </el-col>
         <el-col :span="24">
-          <el-form-item label="说明">
+          <el-form-item :label="$t('hrmViews.webcase.notes')">
             <el-input v-model="form.notes" type="textarea" :rows="2" />
           </el-form-item>
         </el-col>
@@ -78,8 +78,8 @@
     />
 
     <template #footer>
-      <el-button @click="showCaseDialog = false">取消</el-button>
-      <el-button type="primary" :loading="loading.save" @click="handleSave">保存 </el-button>
+      <el-button @click="showCaseDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+      <el-button type="primary" :loading="loading.save" @click="handleSave">{{ $t('hrmViews.common.save') }} </el-button>
     </template>
   </el-dialog>
 </template>

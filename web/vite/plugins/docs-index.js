@@ -41,7 +41,8 @@ const CATEGORY_RULES = [
 const FILE_NAME_OVERRIDES = {
     'configuration-task-resource': '配置说明',
     'configuration-task-step-fragment': '配置说明',
-    'oauth_login': '配置说明'
+    'oauth_login': '配置说明',
+    'ui-language': '配置说明'
 }
 
 const CATEGORY_ORDER = [

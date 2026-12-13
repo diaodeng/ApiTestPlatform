@@ -5,24 +5,24 @@
       <div v-if="showSearch" class="search-bar">
         <el-input
             v-model="searchText"
-            placeholder="搜索关键字（回车跳转下一处）"
+            :placeholder="t('hrmWidgets.logView.searchPlaceholder')"
             size="small"
             clearable
             class="search-input"
             @keyup.enter="jumpNext"
             @clear="resetSearchCursor"
         />
-        <el-button size="small" :disabled="!hasHits" @click="jumpPrev">上一处</el-button>
-        <el-button size="small" :disabled="!hasHits" @click="jumpNext">下一处</el-button>
+        <el-button size="small" :disabled="!hasHits" @click="jumpPrev">{{ t('hrmWidgets.logView.prevHit') }}</el-button>
+        <el-button size="small" :disabled="!hasHits" @click="jumpNext">{{ t('hrmWidgets.logView.nextHit') }}</el-button>
         <span class="hit-count">{{ hitSummary }}</span>
-        <el-checkbox v-model="ignoreCase" size="small">忽略大小写</el-checkbox>
+        <el-checkbox v-model="ignoreCase" size="small">{{ t('hrmWidgets.logView.ignoreCase') }}</el-checkbox>
       </div>
       <div class="toolbar-right">
         <span v-if="lineCountText" class="line-count">{{ lineCountText }}</span>
         <el-switch
             v-model="wrap"
-            active-text="自动换行"
-            inactive-text="不换行"
+            :active-text="t('hrmWidgets.logView.wrapOn')"
+            :inactive-text="t('hrmWidgets.logView.wrapOff')"
         />
       </div>
     </div>
@@ -76,6 +76,9 @@
 
 <script setup lang="ts">
 import {ref, computed, watch, nextTick, onMounted} from 'vue'
+import {useI18n} from 'vue-i18n'
+
+const {t} = useI18n()
 
 interface LogToken {
   text: string
@@ -190,12 +193,12 @@ const hitPositions = computed(() => {
 const hasHits = computed(() => hitPositions.value.length > 0);
 const hitSummary = computed(() => {
   const total = hitPositions.value.length;
-  if (!total) return searchText.value.trim() ? '0 处' : '';
-  return `${Math.min(currentHitIndex.value + 1, total)}/${total} 处`;
+  if (!total) return searchText.value.trim() ? t('hrmWidgets.logView.hitZero') : '';
+  return t('hrmWidgets.logView.hitSummary', {current: Math.min(currentHitIndex.value + 1, total), total});
 });
 const lineCountText = computed(() => {
   const n = logLines.value.length;
-  return n ? `${n} 行` : '';
+  return n ? t('hrmWidgets.logView.lineCount', {count: n}) : '';
 });
 
 // 当前命中所在行（用于行级高亮 + 滚动定位）

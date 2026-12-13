@@ -9,6 +9,9 @@ import {
   uploadParamsFileToServer
 } from "@/api/hrm/case.js";
 import {ElMessage, ElMessageBox} from "element-plus";
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 const props = defineProps({
   caseId: {
@@ -136,7 +139,7 @@ function resetFileInput() {
 
 async function uploadFile() {
   if (!file.value) {
-    ElMessage.warning("请选择 CSV 文件");
+    ElMessage.warning(t("hrmCase.dbParams.selectCsvFile"));
     return;
   }
   loading.import = true;
@@ -146,7 +149,7 @@ async function uploadFile() {
     uploadFormData.append("file", file.value);
     uploadFormData.append("caseId", props.caseId);
     await uploadParamsFileToServer(uploadFormData, importProcess);
-    ElMessage.success("导入成功");
+    ElMessage.success(t("hrmCase.dbParams.importSuccess"));
     resetFileInput();
     await loadTableData();
   } finally {
@@ -156,10 +159,10 @@ async function uploadFile() {
 
 async function deleteAllRows() {
   try {
-    await ElMessageBox.confirm("确定删除当前用例的全部数据库参数吗？", "删除确认", {
+    await ElMessageBox.confirm(t("hrmCase.dbParams.deleteAllConfirm"), t("hrmCase.common.deleteConfirmTitle"), {
       type: "warning",
-      confirmButtonText: "删除",
-      cancelButtonText: "取消"
+      confirmButtonText: t("hrmCase.common.delete"),
+      cancelButtonText: t("hrmCase.common.cancel")
     });
   } catch {
     return;
@@ -168,7 +171,7 @@ async function deleteAllRows() {
   try {
     await delCaseParams({caseId: props.caseId});
     pagination.pageNum = 1;
-    ElMessage.success("删除成功");
+    ElMessage.success(t("hrmCase.dbParams.deleteSuccess"));
     await loadTableData({allowAdjustPage: false});
   } finally {
     loading.delete = false;
@@ -177,7 +180,7 @@ async function deleteAllRows() {
 
 async function handleSearch() {
   if (searchForm.value.trim() && !searchForm.column) {
-    ElMessage.warning("请选择搜索列");
+    ElMessage.warning(t("hrmCase.dbParams.selectSearchColumnFirst"));
     return;
   }
   await loadTableData({resetPage: true});
@@ -191,15 +194,15 @@ async function resetSearch() {
 
 async function addRow() {
   if (!hasColumns.value) {
-    ElMessage.warning("当前没有列，请先导入数据");
+    ElMessage.warning(t("hrmCase.dbParams.noColumnsHint"));
     return;
   }
   loading.row = true;
   try {
     await addCaseParamsRow({caseId: props.caseId});
-    ElMessage.success("新增行成功");
+    ElMessage.success(t("hrmCase.dbParams.addRowSuccess"));
     if (canSearch.value) {
-      ElMessage.warning("当前存在搜索条件，新行可能不会显示");
+      ElMessage.warning(t("hrmCase.dbParams.searchFilterHint"));
       await loadTableData();
       return;
     }
@@ -212,16 +215,16 @@ async function addRow() {
 
 async function addColumn() {
   if (!tableColumns.value.length) {
-    ElMessage.warning("当前没有数据行，请先导入数据");
+    ElMessage.warning(t("hrmCase.dbParams.noRowsHint"));
     return;
   }
   let value;
   try {
-    ({value} = await ElMessageBox.prompt("请输入新增列名", "新增列", {
-      confirmButtonText: "确定",
-      cancelButtonText: "取消",
+    ({value} = await ElMessageBox.prompt(t("hrmCase.dbParams.addColumnPrompt"), t("hrmCase.dbParams.addColumnTitle"), {
+      confirmButtonText: t("hrmCase.common.confirm"),
+      cancelButtonText: t("hrmCase.common.cancel"),
       inputPattern: /\S+/,
-      inputErrorMessage: "列名不能为空"
+      inputErrorMessage: t("hrmCase.dbParams.columnNameEmpty")
     }));
   } catch {
     return;
@@ -237,7 +240,7 @@ async function addColumn() {
       columnName
     });
     deleteColumnName.value = "";
-    ElMessage.success("新增列成功");
+    ElMessage.success(t("hrmCase.dbParams.addColumnSuccess"));
     await loadTableData();
   } finally {
     loading.column = false;
@@ -251,14 +254,14 @@ function getSelectedRowIds() {
 async function deleteRows(rowIds = []) {
   const ids = rowIds.length > 0 ? rowIds : getSelectedRowIds();
   if (ids.length <= 0) {
-    ElMessage.warning("请先选择要删除的行");
+    ElMessage.warning(t("hrmCase.dbParams.selectDeleteRowFirst"));
     return;
   }
   try {
-    await ElMessageBox.confirm(`确定删除选中的 ${ids.length} 行数据吗？`, "删除确认", {
+    await ElMessageBox.confirm(t("hrmCase.dbParams.deleteRowsConfirm", {count: ids.length}), t("hrmCase.common.deleteConfirmTitle"), {
       type: "warning",
-      confirmButtonText: "删除",
-      cancelButtonText: "取消"
+      confirmButtonText: t("hrmCase.common.delete"),
+      cancelButtonText: t("hrmCase.common.cancel")
     });
   } catch {
     return;
@@ -270,7 +273,7 @@ async function deleteRows(rowIds = []) {
       rowIds: ids
     });
     selectedRows.value = [];
-    ElMessage.success("删除成功");
+    ElMessage.success(t("hrmCase.dbParams.deleteSuccess"));
     await loadTableData();
   } finally {
     loading.delete = false;
@@ -279,15 +282,15 @@ async function deleteRows(rowIds = []) {
 
 async function removeSelectedColumn() {
   if (!deleteColumnName.value) {
-    ElMessage.warning("请选择要删除的列");
+    ElMessage.warning(t("hrmCase.dbParams.selectDeleteColumnFirst"));
     return;
   }
   const columnName = deleteColumnName.value;
   try {
-    await ElMessageBox.confirm(`确定删除列“${columnName}”吗？`, "删除确认", {
+    await ElMessageBox.confirm(t("hrmCase.dbParams.deleteColumnConfirm", {name: columnName}), t("hrmCase.common.deleteConfirmTitle"), {
       type: "warning",
-      confirmButtonText: "删除",
-      cancelButtonText: "取消"
+      confirmButtonText: t("hrmCase.common.delete"),
+      cancelButtonText: t("hrmCase.common.cancel")
     });
   } catch {
     return;
@@ -303,7 +306,7 @@ async function removeSelectedColumn() {
       searchForm.value = "";
     }
     deleteColumnName.value = "";
-    ElMessage.success("删除成功");
+    ElMessage.success(t("hrmCase.dbParams.deleteSuccess"));
     await loadTableData({resetPage: true});
   } finally {
     loading.delete = false;
@@ -317,7 +320,7 @@ async function saveRows() {
       caseId: props.caseId,
       rowsData: buildRowsPayload()
     });
-    ElMessage.success("保存成功");
+    ElMessage.success(t("hrmCase.dbParams.saveSuccess"));
     await loadTableData({allowAdjustPage: false});
   } finally {
     loading.save = false;
@@ -362,11 +365,11 @@ watch(
       <el-card shadow="never" class="toolbar-card">
         <el-space wrap>
           <input ref="fileInputRef" type="file" accept=".csv,text/csv" @change="handleFileChange"/>
-          <el-button :disabled="!file" :loading="loading.import" type="primary" @click="uploadFile">上传 CSV</el-button>
-          <el-button :disabled="loading.delete" type="danger" @click="deleteAllRows">清空数据</el-button>
+          <el-button :disabled="!file" :loading="loading.import" type="primary" @click="uploadFile">{{ $t('hrmCase.dbParams.uploadCsv') }}</el-button>
+          <el-button :disabled="loading.delete" type="danger" @click="deleteAllRows">{{ $t('hrmCase.dbParams.clearData') }}</el-button>
           <el-text type="primary" v-if="importProcess">{{ importProcess }}</el-text>
-          <el-text>当前行数：{{ pagination.total }}</el-text>
-          <el-text>当前列数：{{ tableColumns.length }}</el-text>
+          <el-text>{{ $t('hrmCase.dbParams.rowCount', {count: pagination.total}) }}</el-text>
+          <el-text>{{ $t('hrmCase.dbParams.columnCount', {count: tableColumns.length}) }}</el-text>
         </el-space>
       </el-card>
 
@@ -376,7 +379,7 @@ watch(
             v-model="searchForm.column"
             clearable
             filterable
-            placeholder="选择搜索列"
+            :placeholder="$t('hrmCase.dbParams.selectSearchColumn')"
             style="width: 220px"
           >
             <el-option
@@ -389,27 +392,27 @@ watch(
           <el-input
             v-model="searchForm.value"
             clearable
-            placeholder="输入列值关键字"
+            :placeholder="$t('hrmCase.dbParams.inputValueKeyword')"
             style="width: 260px"
             @keyup.enter="handleSearch"
           />
-          <el-button :loading="loading.list" type="primary" @click="handleSearch">搜索</el-button>
-          <el-button :disabled="!searchForm.column && !searchForm.value" @click="resetSearch">重置</el-button>
+          <el-button :loading="loading.list" type="primary" @click="handleSearch">{{ $t('hrmCase.common.search') }}</el-button>
+          <el-button :disabled="!searchForm.column && !searchForm.value" @click="resetSearch">{{ $t('hrmCase.common.reset') }}</el-button>
         </el-space>
       </el-card>
 
       <el-card shadow="never" class="toolbar-card">
         <el-space wrap>
-          <el-button :disabled="loading.row" :loading="loading.row" type="success" @click="addRow">新增行</el-button>
-          <el-button :disabled="loading.column" :loading="loading.column" type="success" @click="addColumn">新增列</el-button>
+          <el-button :disabled="loading.row" :loading="loading.row" type="success" @click="addRow">{{ $t('hrmCase.dbParams.addRow') }}</el-button>
+          <el-button :disabled="loading.column" :loading="loading.column" type="success" @click="addColumn">{{ $t('hrmCase.dbParams.addColumn') }}</el-button>
           <el-button :disabled="getSelectedRowIds().length <= 0 || loading.delete" type="danger" @click="deleteRows()">
-            删除选中行
+            {{ $t('hrmCase.dbParams.deleteSelectedRows') }}
           </el-button>
           <el-select
             v-model="deleteColumnName"
             clearable
             filterable
-            placeholder="选择要删除的列"
+            :placeholder="$t('hrmCase.dbParams.selectDeleteColumn')"
             style="width: 220px"
           >
             <el-option
@@ -420,10 +423,10 @@ watch(
             />
           </el-select>
           <el-button :disabled="!deleteColumnName || loading.delete" type="danger" @click="removeSelectedColumn">
-            删除列
+            {{ $t('hrmCase.dbParams.deleteColumn') }}
           </el-button>
-          <el-button :loading="loading.save" type="primary" @click="saveRows">保存当前页修改</el-button>
-          <el-button :disabled="loading.list" @click="loadTableData({allowAdjustPage: false})">刷新</el-button>
+          <el-button :loading="loading.save" type="primary" @click="saveRows">{{ $t('hrmCase.dbParams.savePageChanges') }}</el-button>
+          <el-button :disabled="loading.list" @click="loadTableData({allowAdjustPage: false})">{{ $t('hrmCase.common.refresh') }}</el-button>
         </el-space>
       </el-card>
 
@@ -438,7 +441,7 @@ watch(
       >
         <el-table-column type="selection" width="55" reserve-selection />
         <el-table-column type="index" label="#" width="60" align="center" />
-        <el-table-column label="启用" width="90" align="center" fixed="left">
+        <el-table-column :label="$t('hrmCase.dbParams.enableColumn')" width="90" align="center" fixed="left">
           <template #default="{row}">
             <el-switch v-model="row.__enable" />
           </template>
@@ -454,9 +457,9 @@ watch(
             <el-input v-model="row[column]" clearable size="small" />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right" align="center">
+        <el-table-column :label="$t('hrmCase.dbParams.actionColumn')" width="90" fixed="right" align="center">
           <template #default="{row}">
-            <el-button link type="danger" @click="deleteRows([row._row_id])">删除</el-button>
+            <el-button link type="danger" @click="deleteRows([row._row_id])">{{ $t('hrmCase.common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -474,7 +477,7 @@ watch(
         />
       </div>
     </template>
-    <el-empty v-else description="请先保存用例后再管理数据库参数" />
+    <el-empty v-else :description="$t('hrmCase.dbParams.emptyDescription')" />
   </div>
 </template>
 

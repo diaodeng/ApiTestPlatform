@@ -37,17 +37,17 @@ const hrmConfigList = inject("hrm_case_config_list");
 
     <template #tableHeader v-if="showInclude">
       <el-select style="flex-grow: 1;padding-right: 5px;padding-left: 5px;"
-                 placeholder="请选择配置"
+                 :placeholder="t('hrmWidgets.configTable.configPlaceholder')"
                  v-model="include.config.id"
                  filterable
       >
         <template #label="{ label, value }" >
           <template v-for="item in hrmConfigList">
             <template v-if="item.caseId === value">
-              <el-tag round size="small" type="success" v-if="item.isSelf" >可管理</el-tag>
-              <el-tag round size="small" type="info" v-if="!item.isSelf" >可使用</el-tag>
-              <el-tag round size="small" type="warning" v-if="item.global" >全局</el-tag>
-              <el-tag round size="small" type="primary" v-else-if="!item.global">局部</el-tag>
+              <el-tag round size="small" type="success" v-if="item.isSelf" >{{ t('hrmWidgets.common.manageable') }}</el-tag>
+              <el-tag round size="small" type="info" v-if="!item.isSelf" >{{ t('hrmWidgets.common.usable') }}</el-tag>
+              <el-tag round size="small" type="warning" v-if="item.global" >{{ t('hrmWidgets.common.global') }}</el-tag>
+              <el-tag round size="small" type="primary" v-else-if="!item.global">{{ t('hrmWidgets.common.local') }}</el-tag>
             </template>
           </template>
           {{ label }}
@@ -58,15 +58,15 @@ const hrmConfigList = inject("hrm_case_config_list");
                    :value="item.caseId"
         >
           <template #default>
-            <el-tag round size="small" type="success" v-if="item.isSelf">可管理</el-tag>
-            <el-tag round size="small" type="info" v-if="!item.isSelf">可使用</el-tag>
-            <el-tag round size="small" type="warning" v-if="item.global">全局</el-tag>
-            <el-tag round size="small" type="primary" v-else-if="!item.global">局部</el-tag>
+            <el-tag round size="small" type="success" v-if="item.isSelf">{{ t('hrmWidgets.common.manageable') }}</el-tag>
+            <el-tag round size="small" type="info" v-if="!item.isSelf">{{ t('hrmWidgets.common.usable') }}</el-tag>
+            <el-tag round size="small" type="warning" v-if="item.global">{{ t('hrmWidgets.common.global') }}</el-tag>
+            <el-tag round size="small" type="primary" v-else-if="!item.global">{{ t('hrmWidgets.common.local') }}</el-tag>
             {{ item.caseName }}
           </template>
         </el-option>
       </el-select>
-      <el-checkbox v-model="include.config.allow_extend">允许扩展</el-checkbox>
+      <el-checkbox v-model="include.config.allow_extend">{{ t('hrmWidgets.common.allowExtend') }}</el-checkbox>
     </template>
   </CommonTable>
 </template>

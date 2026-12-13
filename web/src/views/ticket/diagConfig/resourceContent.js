@@ -1,4 +1,9 @@
 // 资源卡 content 的表单投影与无损合并：只改当前类型可编辑的键，保留其他扩展键。
+import i18n from '@/language/i18n';
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params);
+
 const aliases = {
   appCode: 'app_code', dbKey: 'db_key', dbKind: 'db_kind', defaultLogPaths: 'default_log_paths',
   commandDataType: 'command_data_type', defaultWindowMinutes: 'default_window_minutes',
@@ -32,11 +37,11 @@ export function parseResourceContent(content) {
     try {
       parsed = JSON.parse(content);
     } catch {
-      throw new Error('资源内容不是合法 JSON，已阻止编辑覆盖；请先查看原始内容并修复数据');
+      throw new Error(gt('diagConfig.resource.invalidJson'));
     }
   }
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed) || parsed._parseError === true) {
-    throw new Error('资源内容必须是 JSON 对象，已阻止编辑覆盖；请查看原始内容');
+    throw new Error(gt('diagConfig.resource.notJsonObject'));
   }
   // 服务端返回 JSON 数据；深拷贝使预览/编辑不修改列表原始行。
   return JSON.parse(JSON.stringify(parsed));
@@ -59,27 +64,27 @@ export function resourceFieldsFromContent(content) {
     'commandDataType', 'accessDesc', 'repoUrl', 'defaultBranch', 'purpose', 'appliesTo']) {
     const value = readResourceField(content, key, fields[key]);
     if (value != null && !['string', 'number'].includes(typeof value)) {
-      throw new Error(`${key} 类型异常，请查看原始内容；已阻止编辑覆盖`);
+      throw new Error(gt('diagConfig.resource.fieldTypeError', { key }));
     }
     fields[key] = value;
   }
   for (const [key, target] of [['defaultLogPaths', 'defaultLogPathsText'], ['extractHints', 'extractHintsText']]) {
     const value = readResourceField(content, key, []);
     if (!Array.isArray(value)) {
-      throw new Error(`${key} 不是数组，请查看原始内容；已阻止编辑覆盖`);
+      throw new Error(gt('diagConfig.resource.fieldNotArrayError', { key }));
     }
     fields[target] = value.join('\n');
   }
   if (Object.hasOwn(content, 'steps')) {
     const steps = content.steps;
     if (!Array.isArray(steps) || steps.some(step => !step || typeof step !== 'object' || Array.isArray(step))) {
-      throw new Error('Playbook 步骤格式不是对象数组，请查看原始内容；已阻止编辑覆盖');
+      throw new Error(gt('diagConfig.resource.stepsNotArray'));
     }
     fields.steps = steps.map(step => {
       const hints = readResourceField(step, 'toolHints', []);
-      if (!Array.isArray(hints)) throw new Error('步骤取证手段不是数组，已阻止编辑覆盖');
+      if (!Array.isArray(hints)) throw new Error(gt('diagConfig.resource.hintsNotArray'));
       if (step.title != null && typeof step.title !== 'string' || step.detail != null && typeof step.detail !== 'string') {
-        throw new Error('步骤标题/要点类型异常，已阻止编辑覆盖');
+        throw new Error(gt('diagConfig.resource.stepFieldTypeError'));
       }
       return { ...step, title: step.title ?? '', toolHintsText: hints.join(', ') };
     });
@@ -108,7 +113,7 @@ function mergedLines(content, key, text) {
 
 /** 以存量对象为底稿合并当前类型字段；步骤按原对象合并以保留未来扩展属性。 */
 export function buildResourceContent(type, fields, original = {}) {
-  if (!typeFields[type]) throw new Error('不支持的资源类型，请查看原始 JSON');
+  if (!typeFields[type]) throw new Error(gt('diagConfig.resource.unsupportedType'));
   const content = parseResourceContent(original);
   const originalDescription = readResourceField(content, 'description');
   const description = fields.description === originalDescription ? originalDescription : String(fields.description ?? '').trim();

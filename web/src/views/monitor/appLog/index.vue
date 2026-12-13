@@ -3,11 +3,11 @@
     <!-- 顶部：用户选择 + 上传批次选择 -->
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" @submit.prevent>
-        <el-form-item label="用户">
+        <el-form-item :label="$t('monitor.appLog.user')">
           <el-select
             v-model="userId"
             filterable
-            placeholder="选择已上传日志的用户"
+            :placeholder="$t('monitor.appLog.userPlaceholder')"
             style="width: 240px"
             :loading="usersLoading"
             @change="handleUserChange"
@@ -15,16 +15,16 @@
             <el-option
               v-for="user in userOptions"
               :key="user.userId"
-              :label="`${user.userName || user.userId}（${user.count} 次，最近 ${user.latestAt}）`"
+              :label="$t('monitor.appLog.userOptionLabel', { name: user.userName || user.userId, n: user.count, latest: user.latestAt })"
               :value="user.userId"
             />
           </el-select>
           <el-button icon="Refresh" circle style="margin-left: 8px" @click="loadUsers" />
         </el-form-item>
-        <el-form-item label="上传批次">
+        <el-form-item :label="$t('monitor.appLog.uploadBatch')">
           <el-select
             v-model="file"
-            placeholder="选择上传批次"
+            :placeholder="$t('monitor.appLog.batchPlaceholder')"
             style="width: 300px"
             :disabled="!userId"
             :loading="uploadsLoading"
@@ -33,15 +33,15 @@
             <el-option
               v-for="item in uploadOptions"
               :key="item.file"
-              :label="`${item.uploadedAt}（${formatSize(item.size)}${item.reason ? '，' + item.reason : ''}）`"
+              :label="$t('monitor.appLog.batchOptionLabel', { time: item.uploadedAt, size: formatSize(item.size), extra: item.reason ? `，${item.reason}` : '' })"
               :value="item.file"
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="关键字">
+        <el-form-item :label="$t('monitor.serverLog.keyword')">
           <el-input
             v-model="keyword"
-            placeholder="关键字过滤"
+            :placeholder="$t('monitor.appLog.keywordPlaceholder')"
             clearable
             style="width: 200px"
             :disabled="!content"
@@ -52,7 +52,7 @@
         type="info"
         :closable="false"
         show-icon
-        title="仅展示用户主动上传的日志：用户需在 App 个人中心开启「允许服务端查看运行日志」并在运行日志页手动上传；日志不含请求体与 token。"
+        :title="$t('monitor.appLog.uploadAlert')"
       />
     </el-card>
 
@@ -61,9 +61,9 @@
       <template #header>
         <div class="result-header">
           <span>
-            {{ userName }} 的运行日志 · 共 {{ totalLines }} 行
+            {{ $t('monitor.appLog.logSummary', { name: userName, n: totalLines }) }}
             <el-tag v-if="truncated" type="warning" size="small" class="trunc-tag">
-              内容过长，仅显示尾部 {{ Math.round(size / 1024) }}KB
+              {{ $t('monitor.appLog.truncatedTag', { kb: Math.round(size / 1024) }) }}
             </el-tag>
           </span>
         </div>
@@ -72,18 +72,21 @@
         <div v-for="(line, index) in filteredLines" :key="index" class="log-line" :class="lineClass(line)">
           <span class="log-line-content">{{ line }}</span>
         </div>
-        <el-empty v-if="!filteredLines.length" description="没有匹配的日志" :image-size="60" />
+        <el-empty v-if="!filteredLines.length" :description="$t('monitor.appLog.noMatchedLog')" :image-size="60" />
       </div>
     </el-card>
-    <el-empty v-else-if="!userId" description="请选择已上传日志的用户" :image-size="80" />
-    <el-empty v-else-if="!file" description="请选择上传批次" :image-size="80" />
+    <el-empty v-else-if="!userId" :description="$t('monitor.appLog.selectUserEmpty')" :image-size="80" />
+    <el-empty v-else-if="!file" :description="$t('monitor.appLog.selectBatchEmpty')" :image-size="80" />
   </div>
 </template>
 
 <script setup name="AppLog">
 import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
+import { useI18n } from 'vue-i18n';
 import { getAppLogContent, listAppLogUploads, listAppLogUsers } from '@/api/monitor/appLog';
+
+const { t } = useI18n();
 
 // 用户清单与当前选择
 const userOptions = ref([]);
@@ -136,7 +139,7 @@ async function loadUsers() {
       await selectUser(userOptions.value[0]);
     }
   } catch (e) {
-    ElMessage.error(e.message || '获取用户清单失败');
+    ElMessage.error(e.message || t('monitor.appLog.loadUsersFailed'));
   } finally {
     usersLoading.value = false;
   }
@@ -157,7 +160,7 @@ async function selectUser(user) {
       await loadContent();
     }
   } catch (e) {
-    ElMessage.error(e.message || '获取上传清单失败');
+    ElMessage.error(e.message || t('monitor.appLog.loadUploadsFailed'));
   } finally {
     uploadsLoading.value = false;
   }
@@ -180,7 +183,7 @@ async function loadContent() {
     size.value = data.size || 0;
     truncated.value = !!data.truncated;
   } catch (e) {
-    ElMessage.error(e.message || '读取日志失败');
+    ElMessage.error(e.message || t('monitor.appLog.readFailed'));
   }
 }
 

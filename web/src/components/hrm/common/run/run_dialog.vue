@@ -1,5 +1,6 @@
 <script setup>
 import {ElDialog, ElMessage} from "element-plus";
+import {useI18n} from "vue-i18n";
 import EnvSelector from "@/components/hrm/common/env-selector.vue";
 import RunCofig from "@/components/hrm/common/run/run-config.vue";
 import {testRun} from "@/api/hrm/run_detail.js";
@@ -10,6 +11,7 @@ import {RunTypeEnum} from "@/components/hrm/enum.js";
 const dialogVisible = defineModel("dialogVisible");
 const runIds = defineModel("runIds");
 const allForwardRules = ref([]);
+const {t} = useI18n();
 
 const props = defineProps({
   runType: Number,
@@ -55,7 +57,7 @@ function handleRun(env) {
     form.value.runType = props.runType;
     if (form.value.ids.length === 0) {
       ElMessage.error({
-        message: "请选择要执行的数据",
+        message: t('hrmWidgets.run.selectDataToRun'),
         type: "error"
       });
       dialogCanClose.value = true;
@@ -115,7 +117,7 @@ function runConfigChange(runConfigData) {
 <template>
   <el-dialog
       v-model="dialogVisible"
-      title="测试确认"
+      :title="t('hrmWidgets.run.dialogTitle')"
       width="500"
       append-to-body
       @close="handleClose"
@@ -127,12 +129,12 @@ function runConfigChange(runConfigData) {
     </RunCofig>
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="handleClose">取消</el-button>
+        <el-button @click="handleClose">{{ t('hrmWidgets.common.cancel') }}</el-button>
         <el-button
             :disabled="disableCanRun"
             type="primary"
             @click="handleRun">
-          执行
+          {{ t('hrmWidgets.run.runButton') }}
         </el-button>
       </div>
     </template>

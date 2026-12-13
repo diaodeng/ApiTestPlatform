@@ -1,73 +1,73 @@
 <template>
   <div class="app-container ai-config-center-page" v-loading="loading">
     <section class="page-intro">
-      <div class="page-intro__eyebrow">AI 配置中心</div>
-      <h2 class="page-intro__title">集中管理工单 AI 分析运行配置</h2>
+      <div class="page-intro__eyebrow">{{ $t('sysAdmin.aiConfig.center') }}</div>
+      <h2 class="page-intro__title">{{ $t('sysAdmin.aiConfig.title') }}</h2>
       <p class="page-intro__desc">
-        此处仅维护 AI 分析 Worker。翻译、标题总结、分类、参数提取和知识提炼已统一迁移到工单同步配置。
+        {{ $t('sysAdmin.aiConfig.desc') }}
       </p>
     </section>
 
     <el-card class="config-card" shadow="never">
       <template #header>
         <div class="card-header">
-          <span>AI 分析 Worker 配置</span>
-          <el-tag type="warning" effect="plain">工单版本分析任务</el-tag>
+          <span>{{ $t('sysAdmin.aiConfig.workerSection') }}</span>
+          <el-tag type="warning" effect="plain">{{ $t('sysAdmin.aiConfig.workerTag') }}</el-tag>
         </div>
       </template>
 
       <el-form ref="workerFormRef" :model="form" :rules="rules" label-width="170px">
         <el-row :gutter="16">
           <el-col :span="24">
-            <el-form-item label="Worker 命令" prop="analysisWorkerCommand">
-              <el-input v-model="form.analysisWorkerCommand" placeholder="例如 codex exec" clearable />
+            <el-form-item :label="$t('sysAdmin.aiConfig.workerCommand')" prop="analysisWorkerCommand">
+              <el-input v-model="form.analysisWorkerCommand" :placeholder="$t('sysAdmin.aiConfig.workerCommandPlaceholder')" clearable />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="12">
-            <el-form-item label="Worker 模型" prop="analysisWorkerModel">
-              <el-input v-model="form.analysisWorkerModel" placeholder="例如 gpt-4.1-mini" clearable />
+            <el-form-item :label="$t('sysAdmin.aiConfig.workerModel')" prop="analysisWorkerModel">
+              <el-input v-model="form.analysisWorkerModel" :placeholder="$t('sysAdmin.aiConfig.workerModelPlaceholder')" clearable />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="12">
-            <el-form-item label="Worker 沙箱" prop="analysisWorkerSandbox">
-              <el-input v-model="form.analysisWorkerSandbox" placeholder="例如 workspace-write" clearable />
+            <el-form-item :label="$t('sysAdmin.aiConfig.workerSandbox')" prop="analysisWorkerSandbox">
+              <el-input v-model="form.analysisWorkerSandbox" :placeholder="$t('sysAdmin.aiConfig.workerSandboxPlaceholder')" clearable />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="12">
-            <el-form-item label="超时秒数" prop="analysisWorkerTimeoutSec">
+            <el-form-item :label="$t('sysAdmin.aiConfig.timeoutSec')" prop="analysisWorkerTimeoutSec">
               <el-input-number v-model="form.analysisWorkerTimeoutSec" :min="60" :step="60" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="12">
-            <el-form-item label="Agent 编码" prop="analysisAgentCode">
-              <el-input v-model="form.analysisAgentCode" placeholder="留空则自动选择在线 Agent" clearable />
+            <el-form-item :label="$t('sysAdmin.aiConfig.agentCode')" prop="analysisAgentCode">
+              <el-input v-model="form.analysisAgentCode" :placeholder="$t('sysAdmin.aiConfig.agentCodePlaceholder')" clearable />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="12">
-            <el-form-item label="服务端并发数" prop="analysisServerMaxConcurrentTasks">
+            <el-form-item :label="$t('sysAdmin.aiConfig.serverConcurrency')" prop="analysisServerMaxConcurrentTasks">
               <el-input-number v-model="form.analysisServerMaxConcurrentTasks" :min="1" :step="1" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="12">
-            <el-form-item label="日志分析模式" prop="analysisLogMode">
-              <el-select v-model="form.analysisLogMode" placeholder="请选择日志分析模式">
-                <el-option label="生成摘要" value="digest" />
-                <el-option label="完整目录" value="full_directory" />
-                <el-option label="摘要 + 完整目录" value="hybrid" />
+            <el-form-item :label="$t('sysAdmin.aiConfig.logMode')" prop="analysisLogMode">
+              <el-select v-model="form.analysisLogMode" :placeholder="$t('sysAdmin.aiConfig.logModePlaceholder')">
+                <el-option :label="$t('sysAdmin.aiConfig.logModeDigest')" value="digest" />
+                <el-option :label="$t('sysAdmin.aiConfig.logModeFullDirectory')" value="full_directory" />
+                <el-option :label="$t('sysAdmin.aiConfig.logModeHybrid')" value="hybrid" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="12">
-            <el-form-item label="窗口缺失策略" prop="analysisLogWindowMissingStrategy">
-              <el-select v-model="form.analysisLogWindowMissingStrategy" placeholder="请选择窗口缺失策略">
-                <el-option label="Agent 本地截取" value="agent_extract" />
-                <el-option label="服务端实时截取" value="server_extract" />
+            <el-form-item :label="$t('sysAdmin.aiConfig.windowMissingStrategy')" prop="analysisLogWindowMissingStrategy">
+              <el-select v-model="form.analysisLogWindowMissingStrategy" :placeholder="$t('sysAdmin.aiConfig.windowMissingPlaceholder')">
+                <el-option :label="$t('sysAdmin.aiConfig.strategyAgentExtract')" value="agent_extract" />
+                <el-option :label="$t('sysAdmin.aiConfig.strategyServerExtract')" value="server_extract" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="工作区根目录" prop="analysisWorkspaceRoot">
-              <el-input v-model="form.analysisWorkspaceRoot" placeholder="例如 D:/xj/api-test-platform/logs/ticket_ai_analysis" clearable />
+            <el-form-item :label="$t('sysAdmin.aiConfig.workspaceRoot')" prop="analysisWorkspaceRoot">
+              <el-input v-model="form.analysisWorkspaceRoot" :placeholder="$t('sysAdmin.aiConfig.workspaceRootPlaceholder')" clearable />
             </el-form-item>
           </el-col>
         </el-row>
@@ -79,8 +79,8 @@
         <el-card class="config-card" shadow="never">
           <template #header>
             <div class="card-header">
-              <span>快捷入口</span>
-              <el-tag effect="plain">跳转管理页</el-tag>
+              <span>{{ $t('sysAdmin.aiConfig.quickLinks') }}</span>
+              <el-tag effect="plain">{{ $t('sysAdmin.aiConfig.quickLinksTag') }}</el-tag>
             </div>
           </template>
 
@@ -88,7 +88,7 @@
             <div v-for="item in quickLinks" :key="item.path" class="quick-link-item">
               <div class="quick-link-title">{{ item.label }}</div>
               <div class="quick-link-desc">{{ item.description }}</div>
-              <el-button type="primary" plain size="small" @click="goToPath(item.path)">打开</el-button>
+              <el-button type="primary" plain size="small" @click="goToPath(item.path)">{{ $t('sysAdmin.aiConfig.open') }}</el-button>
             </div>
           </div>
         </el-card>
@@ -98,31 +98,33 @@
         <el-card class="config-card" shadow="never">
           <template #header>
             <div class="card-header">
-              <span>配置清单</span>
-              <el-tag effect="plain">当前值 / 默认值</el-tag>
+              <span>{{ $t('sysAdmin.aiConfig.configList') }}</span>
+              <el-tag effect="plain">{{ $t('sysAdmin.aiConfig.configListTag') }}</el-tag>
             </div>
           </template>
 
           <el-table :data="configRows" border size="small" style="width: 100%">
-            <el-table-column label="配置项" prop="configName" min-width="160" show-overflow-tooltip />
-            <el-table-column label="键名" prop="configKey" min-width="200" show-overflow-tooltip />
-            <el-table-column label="当前值" prop="currentValue" min-width="180" show-overflow-tooltip />
-            <el-table-column label="默认值" prop="defaultValue" min-width="180" show-overflow-tooltip />
+            <el-table-column :label="$t('sysAdmin.aiConfig.configName')" prop="configName" min-width="160" show-overflow-tooltip />
+            <el-table-column :label="$t('sysAdmin.aiConfig.configKey')" prop="configKey" min-width="200" show-overflow-tooltip />
+            <el-table-column :label="$t('sysAdmin.aiConfig.currentValue')" prop="currentValue" min-width="180" show-overflow-tooltip />
+            <el-table-column :label="$t('sysAdmin.aiConfig.defaultValue')" prop="defaultValue" min-width="180" show-overflow-tooltip />
           </el-table>
         </el-card>
       </el-col>
     </el-row>
 
     <div class="action-bar">
-      <el-button type="primary" :loading="saving" @click="handleSave" v-hasPermi="['system:aiconfig:edit']">保存配置</el-button>
-      <el-button @click="loadSummary">刷新数据</el-button>
+      <el-button type="primary" :loading="saving" @click="handleSave" v-hasPermi="['system:aiconfig:edit']">{{ $t('sysAdmin.aiConfig.saveConfig') }}</el-button>
+      <el-button @click="loadSummary">{{ $t('sysAdmin.common.refresh') }}</el-button>
     </div>
   </div>
 </template>
 
 <script setup name="AiConfigCenter">
 import { getAiConfigSummary, updateAiConfig } from '@/api/system/aiconfig'
+import { useI18n } from 'vue-i18n'
 
+const { t } = useI18n()
 const { proxy } = getCurrentInstance()
 
 const loading = ref(false)
@@ -145,8 +147,8 @@ const defaultForm = () => ({
 const form = reactive(defaultForm())
 
 const rules = {
-  analysisWorkerTimeoutSec: [{ required: true, message: '超时秒数不能为空', trigger: 'change' }],
-  analysisServerMaxConcurrentTasks: [{ required: true, message: '服务端并发数不能为空', trigger: 'change' }]
+  analysisWorkerTimeoutSec: [{ required: true, message: t('sysAdmin.aiConfig.timeoutRequired'), trigger: 'change' }],
+  analysisServerMaxConcurrentTasks: [{ required: true, message: t('sysAdmin.aiConfig.concurrencyRequired'), trigger: 'change' }]
 }
 
 function normalizePayload(payload) {
@@ -213,7 +215,7 @@ async function handleSave() {
   const payload = { ...form }
   updateAiConfig(payload)
     .then(() => {
-      proxy.$modal.msgSuccess('保存成功')
+      proxy.$modal.msgSuccess(t('sysAdmin.common.saveSuccess'))
       loadSummary()
     })
     .finally(() => {

@@ -2,11 +2,15 @@ import {ElMessageBox} from "element-plus";
 import {CaseStepTypeEnum, HrmDataTypeEnum} from "@/components/hrm/enum.js";
 import {initStepData, initWebsocketData, initApiFormData} from "@/components/hrm/data-template.js";
 import {randomString} from "@/utils/tools.js";
+import i18n from "@/language/i18n";
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params);
 
 
 export function getStepDataByType(stepType) {
     if (!stepType) {
-        ElMessageBox.alert("参数错误", "错误提示", {type: "error"});
+        ElMessageBox.alert(gt("hrmCase.params.paramError"), gt("hrmCase.params.errorTitle"), {type: "error"});
         return;
     }
     if (stepType === CaseStepTypeEnum.folder){
@@ -14,7 +18,7 @@ export function getStepDataByType(stepType) {
     }
 
     if (stepType !== CaseStepTypeEnum.http && stepType !== CaseStepTypeEnum.websocket) {
-        ElMessageBox.alert("不支持的测试步骤类型", "错误提示", {type: "error"});
+        ElMessageBox.alert(gt("hrmCase.params.unsupportedStepType"), gt("hrmCase.params.errorTitle"), {type: "error"});
         return;
     }
     let tapData = initStepData;

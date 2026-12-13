@@ -9,8 +9,11 @@
   } from '@/api/ticket/ticket';
   import TicketSimilarPanel from '../detail-shared/TicketSimilarPanel.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
+  import { useI18n } from 'vue-i18n';
   import { severityOptions } from '../../constants';
   import { useOptions } from '../../hooks/useOptions';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     ticketId: {
@@ -142,13 +145,13 @@
   function handleGenerateStatusSummary() {
     const ticketId = resolvedTicketId.value;
     if (!ticketId) {
-      proxy.$modal.msgWarning('工单ID无效，无法生成总结');
+      proxy.$modal.msgWarning(t('ticketMain.overview.msgInvalidTicketForSummary'));
       return;
     }
     if (statusSummaryLoading.value) return;
     const confirmText = statusSummaryText.value
-      ? '确认重新生成一句话总结？将覆盖当前总结（历史版本保留在快照中）'
-      : '确认生成一句话总结？';
+      ? t('ticketMain.overview.confirmRegenerateSummary')
+      : t('ticketMain.overview.confirmGenerateSummary');
     proxy.$modal
       .confirm(confirmText)
       .then(() => {
@@ -160,11 +163,11 @@
         const result = response?.data || {};
         const failedItems = result.failedItems || [];
         if (failedItems.length) {
-          proxy.$modal.msgWarning(failedItems[0]?.message || '生成失败');
+          proxy.$modal.msgWarning(failedItems[0]?.message || t('ticketMain.overview.msgGenerateFailed'));
           return;
         }
         const item = (result.successItems || [])[0];
-        proxy.$modal.msgSuccess('一句话总结已生成');
+        proxy.$modal.msgSuccess(t('ticketMain.overview.msgSummaryGenerated'));
         if (item?.summaryText) {
           statusSummaryText.value = String(item.summaryText);
           statusSummaryMeta.value = {
@@ -256,11 +259,11 @@
    */
   function getAiStatusLabel(value) {
     const status = String(value || '');
-    if (status === 'success') return '成功';
-    if (status === 'failed') return '失败';
-    if (status === 'running') return '执行中';
-    if (status === 'pending_recovery') return '恢复中（等待Agent补交）';
-    if (status === 'created') return '待执行';
+    if (status === 'success') return t('ticketMain.overview.aiStatusSuccess');
+    if (status === 'failed') return t('ticketMain.overview.aiStatusFailed');
+    if (status === 'running') return t('ticketMain.overview.aiStatusRunning');
+    if (status === 'pending_recovery') return t('ticketMain.overview.aiStatusPendingRecovery');
+    if (status === 'created') return t('ticketMain.overview.aiStatusCreated');
     return status || '-';
   }
 
@@ -298,11 +301,11 @@
   function bindSimilarIssue(item) {
     const similarTicketId = Number(item?.ticketId || item?.ticket_id);
     if (!resolvedTicketId.value || !similarTicketId) {
-      proxy.$modal.msgWarning('相似工单ID无效，无法归因');
+      proxy.$modal.msgWarning(t('ticketMain.overview.msgInvalidSimilarTicket'));
       return;
     }
     if (isSameIssue(item)) {
-      proxy.$modal.msgInfo('当前工单与该相似工单已属于同一问题实例');
+      proxy.$modal.msgInfo(t('ticketMain.overview.msgAlreadySameIssue'));
       return;
     }
     // 双方均未绑定问题实例：不请求后端（后端已禁止自动创建），直接弹新建实例弹窗
@@ -316,8 +319,8 @@
     // 当前工单已绑实例：提示语中展示问题名称与ID，确认后把相似工单归入该实例
     const currentIssueTitle = detail.value?.issueTitle || detail.value?.issue_title || '';
     const confirmText = currentIssueId
-      ? `将相似工单 ${item.ticketNo || similarTicketId} 归入当前工单所属问题【${currentIssueTitle || currentIssueId}】（ID: ${currentIssueId}）？确认后该工单将绑定到同一问题实例。`
-      : `当前工单未关联问题实例，将归入相似工单 ${item.ticketNo || similarTicketId} 所属的问题实例，是否确认？`;
+      ? t('ticketMain.overview.confirmBindToCurrentIssue', { ticketNo: item.ticketNo || similarTicketId, title: currentIssueTitle || currentIssueId, id: currentIssueId })
+      : t('ticketMain.overview.confirmBindToSimilarIssue', { ticketNo: item.ticketNo || similarTicketId });
     proxy.$modal
       .confirm(confirmText)
       .then(() => {
@@ -327,7 +330,7 @@
           confidence: item.score,
           relationType: 'similar',
         }).then(() => {
-          proxy.$modal.msgSuccess('相似工单归因已确认');
+          proxy.$modal.msgSuccess(t('ticketMain.overview.msgSimilarBound'));
           return refreshOverviewAfterChanged();
         });
       })
@@ -379,7 +382,7 @@
   function submitIssueCreateBind() {
     const titleText = String(issueCreateBindForm.value.title || '').trim();
     if (!titleText) {
-      proxy.$modal.msgWarning('问题标题不能为空');
+      proxy.$modal.msgWarning(t('ticketMain.overview.msgIssueTitleRequired'));
       return;
     }
     const similarTicketId = Number(pendingSimilarTicket.value?.ticketId || 0);
@@ -400,7 +403,7 @@
         });
       })
       .then(() => {
-        proxy.$modal.msgSuccess('问题实例已创建，两张工单已归入同一问题');
+        proxy.$modal.msgSuccess(t('ticketMain.overview.msgIssueCreatedAndBound'));
         issueCreateBindOpen.value = false;
         pendingSimilarTicket.value = null;
         return refreshOverviewAfterChanged();
@@ -446,14 +449,14 @@
       <el-card shadow="never" class="mb16">
         <template #header>
           <div class="panel-header">
-            <span>最新AI结论</span>
+            <span>{{ $t('ticketMain.overview.latestAiConclusion') }}</span>
             <el-button-group>
               <el-button
                 type="primary"
                 @click="emit('run-ai')"
                 v-hasPermi="['ticket:ai:analysis:run']"
               >
-                发起AI分析
+                {{ $t('ticketMain.overview.runAi') }}
               </el-button>
               <el-button
                 type="info"
@@ -461,10 +464,10 @@
                 @click="refreshAiData"
                 v-hasPermi="['ticket:ai:analysis:list']"
               >
-                刷新AI数据
+                {{ $t('ticketMain.overview.refreshAiData') }}
               </el-button>
               <el-button @click="emit('open-ai-history')" v-hasPermi="['ticket:ai:analysis:list']">
-                查看任务历史
+                {{ $t('ticketMain.overview.viewAiHistory') }}
               </el-button>
               <el-button
                 type="warning"
@@ -472,7 +475,7 @@
                 @click="emit('open-ai-repo-mapping')"
                 v-hasPermi="['ticket:ai:mapping:add']"
               >
-                管理映射
+                {{ $t('ticketMain.overview.manageMapping') }}
               </el-button>
               <el-button
                 type="success"
@@ -480,13 +483,13 @@
                 @click="emit('open-project-vendor-map')"
                 v-hasPermi="['ticket:logpull:config']"
               >
-                商家映射
+                {{ $t('ticketMain.overview.merchantMapping') }}
               </el-button>
             </el-button-group>
           </div>
         </template>
         <el-descriptions :column="3" border class="overview-conclusion-desc">
-          <el-descriptions-item label="最新执行状态">
+          <el-descriptions-item :label="$t('ticketMain.overview.latestStatus')">
             <el-tag
               v-if="latestAiAnalysisTask?.status"
               :type="getAiStatusTagType(latestAiAnalysisTask.status)"
@@ -495,59 +498,59 @@
             </el-tag>
             <span v-else>-</span>
           </el-descriptions-item>
-          <el-descriptions-item label="快照版本">
+          <el-descriptions-item :label="$t('ticketMain.overview.snapshotVersion')">
             {{ latestSnapshot?.version || '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="快照时间">
+          <el-descriptions-item :label="$t('ticketMain.overview.snapshotTime')">
             {{ parseTime(latestSnapshot?.createTime) || '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="创建人">
+          <el-descriptions-item :label="$t('ticketMain.overview.createdBy')">
             {{ latestSnapshot?.createdByName || '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="AI任务数">
+          <el-descriptions-item :label="$t('ticketMain.overview.aiTaskCount')">
             {{ aiTokenSummary ? formatTokenCount(aiTokenSummary.taskCount) : '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="成功任务数">
+          <el-descriptions-item :label="$t('ticketMain.overview.successTaskCount')">
             {{ aiTokenSummary ? formatTokenCount(aiTokenSummary.successTaskCount) : '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="输入 Token">
+          <el-descriptions-item :label="$t('ticketMain.overview.inputToken')">
             {{ aiTokenSummary ? formatTokenCount(aiTokenSummary.inputTokenCount) : '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="输出 Token">
+          <el-descriptions-item :label="$t('ticketMain.overview.outputToken')">
             {{ aiTokenSummary ? formatTokenCount(aiTokenSummary.outputTokenCount) : '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="总 Token">
+          <el-descriptions-item :label="$t('ticketMain.overview.totalToken')">
             {{ aiTokenSummary ? formatTokenCount(aiTokenSummary.totalTokenCount) : '-' }}
           </el-descriptions-item>
-          <el-descriptions-item label="摘要" :span="3">
+          <el-descriptions-item :label="$t('ticketMain.overview.summary')" :span="3">
             <!-- AI 结论字段按 Markdown 渲染（快照来源为纯文本时同样兼容） -->
             <MarkdownView v-if="latestConclusion.summary" :content="latestConclusion.summary" />
             <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
-          <el-descriptions-item label="根因" :span="3">
+          <el-descriptions-item :label="$t('ticketMain.index.rootCause')" :span="3">
             <MarkdownView v-if="latestConclusion.rootCause" :content="latestConclusion.rootCause" />
             <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
-          <el-descriptions-item label="解决方案" :span="3">
+          <el-descriptions-item :label="$t('ticketMain.index.solution')" :span="3">
             <MarkdownView v-if="latestConclusion.solution" :content="latestConclusion.solution" />
             <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
-          <el-descriptions-item label="预防建议" :span="3">
+          <el-descriptions-item :label="$t('ticketMain.overview.prevention')" :span="3">
             <MarkdownView v-if="latestConclusion.prevention" :content="latestConclusion.prevention" />
             <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
-          <el-descriptions-item label="风险说明" :span="3">
+          <el-descriptions-item :label="$t('ticketMain.overview.riskNote')" :span="3">
             <MarkdownView v-if="latestConclusion.risk" :content="latestConclusion.risk" />
             <div v-else class="pre-wrap-text">-</div>
           </el-descriptions-item>
-          <el-descriptions-item label="负责人" :span="3">{{
+          <el-descriptions-item :label="$t('ticketMain.issueDrawer.owner')" :span="3">{{
             latestConclusion.owner || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="状态总结" :span="3">
+          <el-descriptions-item :label="$t('ticketMain.index.statusSummary')" :span="3">
             <div class="status-summary-line">
               <div class="pre-wrap-text">
                 <template v-if="statusSummaryText">{{ statusSummaryText }}</template>
-                <span v-else class="status-summary-empty">尚未生成</span>
+                <span v-else class="status-summary-empty">{{ $t('ticketMain.overview.notGenerated') }}</span>
               </div>
               <div v-if="statusSummaryMeta?.generatedBy || statusSummaryMeta?.generatedAt" class="status-summary-meta">
                 {{ statusSummaryMeta?.generatedBy || '-' }} · {{ statusSummaryMeta?.generatedAt || '-' }}
@@ -561,7 +564,7 @@
                   @click="handleGenerateStatusSummary"
                   v-hasPermi="['ticket:statussummary:generate']"
                 >
-                  {{ statusSummaryText ? '重新生成' : '生成总结' }}
+                  {{ statusSummaryText ? $t('ticketMain.overview.regenerate') : $t('ticketMain.overview.generateSummary') }}
                 </el-button>
               </div>
             </div>
@@ -598,7 +601,7 @@
   <!-- 新建问题实例并绑定：双方均未绑定时从"归入同一问题"入口进入，创建后两张工单一并归入 -->
   <el-dialog
     v-model="issueCreateBindOpen"
-    title="新建问题实例并绑定"
+    :title="$t('ticketMain.overview.createIssueTitle')"
     width="640px"
     append-to-body
     destroy-on-close
@@ -608,28 +611,28 @@
       show-icon
       :closable="false"
       class="mb12"
-      :title="`将为当前工单创建问题实例，并把相似工单 ${pendingSimilarTicket?.ticketNo || '-'} 一并归入该问题`"
+      :title="$t('ticketMain.overview.createIssueTip', { ticketNo: pendingSimilarTicket?.ticketNo || '-' })"
     />
     <el-form :model="issueCreateBindForm" label-width="100px">
-      <el-form-item label="问题标题" required>
+      <el-form-item :label="$t('ticketMain.overview.issueTitle')" required>
         <el-input v-model="issueCreateBindForm.title" maxlength="500" show-word-limit />
       </el-form-item>
-      <el-form-item label="问题摘要">
+      <el-form-item :label="$t('ticketMain.overview.issueSummary')">
         <el-input v-model="issueCreateBindForm.summary" type="textarea" :rows="3" />
       </el-form-item>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="状态">
+          <el-form-item :label="$t('ticketMain.index.status')">
             <el-select v-model="issueCreateBindForm.status" style="width: 100%">
-              <el-option label="待处理" value="open" />
-              <el-option label="处理中" value="processing" />
-              <el-option label="已解决" value="resolved" />
-              <el-option label="已关闭" value="closed" />
+              <el-option :label="$t('ticketMain.overview.issueStatusOpen')" value="open" />
+              <el-option :label="$t('ticketMain.overview.issueStatusProcessing')" value="processing" />
+              <el-option :label="$t('ticketMain.overview.issueStatusResolved')" value="resolved" />
+              <el-option :label="$t('ticketMain.overview.issueStatusClosed')" value="closed" />
             </el-select>
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="严重等级">
+          <el-form-item :label="$t('ticketMain.index.severity')">
             <el-select v-model="issueCreateBindForm.severity" clearable style="width: 100%">
               <el-option
                 v-for="item in severityOptions"
@@ -643,15 +646,15 @@
       </el-row>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="项目">{{ issueCreateBindForm.projectName || '-' }}</el-form-item>
+          <el-form-item :label="$t('ticketMain.index.project')">{{ issueCreateBindForm.projectName || '-' }}</el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="模块">{{ issueCreateBindForm.moduleName || '-' }}</el-form-item>
+          <el-form-item :label="$t('ticketMain.index.module')">{{ issueCreateBindForm.moduleName || '-' }}</el-form-item>
         </el-col>
       </el-row>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="根因分类">
+          <el-form-item :label="$t('ticketMain.index.rootCauseType')">
             <el-select v-model="issueCreateBindForm.rootCauseType" clearable filterable style="width: 100%">
               <el-option
                 v-for="item in rootCauseTypeOptions"
@@ -663,14 +666,14 @@
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="负责人">{{ issueCreateBindForm.ownerName || '-' }}</el-form-item>
+          <el-form-item :label="$t('ticketMain.issueDrawer.owner')">{{ issueCreateBindForm.ownerName || '-' }}</el-form-item>
         </el-col>
       </el-row>
     </el-form>
     <template #footer>
-      <el-button @click="issueCreateBindOpen = false">取消</el-button>
+      <el-button @click="issueCreateBindOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       <el-button type="primary" :loading="issueActionLoading" @click="submitIssueCreateBind">
-        确认创建并绑定
+        {{ $t('ticketMain.overview.confirmCreateAndBind') }}
       </el-button>
     </template>
   </el-dialog>

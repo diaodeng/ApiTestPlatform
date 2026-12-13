@@ -1,37 +1,37 @@
 <template>
    <div class="app-container">
       <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch" label-width="68px">
-         <el-form-item label="操作地址" prop="operIp">
+         <el-form-item :label="$t('monitor.operlog.operAddr')" prop="operIp">
             <el-input
                v-model="queryParams.operIp"
-               placeholder="请输入操作地址"
+               :placeholder="$t('monitor.operlog.operAddrPlaceholder')"
                clearable
                style="width: 240px;"
                @keyup.enter="handleQuery"
             />
          </el-form-item>
-         <el-form-item label="系统模块" prop="title">
+         <el-form-item :label="$t('monitor.operlog.sysModule')" prop="title">
             <el-input
                v-model="queryParams.title"
-               placeholder="请输入系统模块"
+               :placeholder="$t('monitor.operlog.sysModulePlaceholder')"
                clearable
                style="width: 240px;"
                @keyup.enter="handleQuery"
             />
          </el-form-item>
-         <el-form-item label="操作人员" prop="operName">
+         <el-form-item :label="$t('monitor.operlog.operator')" prop="operName">
             <el-input
                v-model="queryParams.operName"
-               placeholder="请输入操作人员"
+               :placeholder="$t('monitor.operlog.operatorPlaceholder')"
                clearable
                style="width: 240px;"
                @keyup.enter="handleQuery"
             />
          </el-form-item>
-         <el-form-item label="类型" prop="businessType">
+         <el-form-item :label="$t('monitor.common.type')" prop="businessType">
             <el-select
                v-model="queryParams.businessType"
-               placeholder="操作类型"
+               :placeholder="$t('monitor.operlog.operType')"
                clearable
                style="width: 240px"
             >
@@ -43,10 +43,10 @@
                />
             </el-select>
          </el-form-item>
-         <el-form-item label="状态" prop="status">
+         <el-form-item :label="$t('monitor.common.status')" prop="status">
             <el-select
                v-model="queryParams.status"
-               placeholder="操作状态"
+               :placeholder="$t('monitor.operlog.operStatus')"
                clearable
                style="width: 240px"
             >
@@ -58,20 +58,20 @@
                />
             </el-select>
          </el-form-item>
-         <el-form-item label="操作时间" style="width: 308px">
+         <el-form-item :label="$t('monitor.operlog.operTime')" style="width: 308px">
             <el-date-picker
                v-model="dateRange"
                value-format="YYYY-MM-DD HH:mm:ss"
                type="daterange"
                range-separator="-"
-               start-placeholder="开始日期"
-               end-placeholder="结束日期"
+               :start-placeholder="$t('monitor.common.startDate')"
+               :end-placeholder="$t('monitor.common.endDate')"
                :default-time="[new Date(2000, 1, 1, 0, 0, 0), new Date(2000, 1, 1, 23, 59, 59)]"
             ></el-date-picker>
          </el-form-item>
          <el-form-item>
-            <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-            <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+            <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('monitor.common.search') }}</el-button>
+            <el-button icon="Refresh" @click="resetQuery">{{ $t('monitor.common.reset') }}</el-button>
          </el-form-item>
       </el-form>
 
@@ -84,7 +84,7 @@
                :disabled="multiple"
                @click="handleDelete"
                v-hasPermi="['monitor:operlog:remove']"
-            >删除</el-button>
+            >{{ $t('monitor.common.delete') }}</el-button>
          </el-col>
          <el-col :span="1.5">
             <el-button
@@ -93,7 +93,7 @@
                icon="Delete"
                @click="handleClean"
                v-hasPermi="['monitor:operlog:remove']"
-            >清空</el-button>
+            >{{ $t('monitor.logger.clear') }}</el-button>
          </el-col>
          <el-col :span="1.5">
             <el-button
@@ -102,40 +102,40 @@
                icon="Download"
                @click="handleExport"
                v-hasPermi="['monitor:operlog:export']"
-            >导出</el-button>
+            >{{ $t('monitor.common.export') }}</el-button>
          </el-col>
          <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
       </el-row>
 
       <el-table ref="operlogRef" v-loading="loading" :data="operlogList" @selection-change="handleSelectionChange" :default-sort="defaultSort" @sort-change="handleSortChange">
          <el-table-column type="selection" width="50" align="center" />
-         <el-table-column label="日志编号" align="center" prop="operId" />
-         <el-table-column label="系统模块" align="center" prop="title" :show-overflow-tooltip="true" />
-         <el-table-column label="操作类型" align="center" prop="businessType">
+         <el-table-column :label="$t('monitor.operlog.logId')" align="center" prop="operId" />
+         <el-table-column :label="$t('monitor.operlog.sysModule')" align="center" prop="title" :show-overflow-tooltip="true" />
+         <el-table-column :label="$t('monitor.operlog.operType')" align="center" prop="businessType">
             <template #default="scope">
                <dict-tag :options="sys_oper_type" :value="scope.row.businessType" />
             </template>
          </el-table-column>
-         <el-table-column label="操作人员" align="center" width="110" prop="operName" :show-overflow-tooltip="true" sortable="custom" :sort-orders="['descending', 'ascending']" />
-         <el-table-column label="操作地址" align="center" prop="operIp" width="130" :show-overflow-tooltip="true" />
-         <el-table-column label="操作状态" align="center" prop="status">
+         <el-table-column :label="$t('monitor.operlog.operator')" align="center" width="110" prop="operName" :show-overflow-tooltip="true" sortable="custom" :sort-orders="['descending', 'ascending']" />
+         <el-table-column :label="$t('monitor.operlog.operAddr')" align="center" prop="operIp" width="130" :show-overflow-tooltip="true" />
+         <el-table-column :label="$t('monitor.operlog.operStatus')" align="center" prop="status">
             <template #default="scope">
                <dict-tag :options="sys_common_status" :value="scope.row.status" />
             </template>
          </el-table-column>
-         <el-table-column label="操作日期" align="center" prop="operTime" width="180" sortable="custom" :sort-orders="['descending', 'ascending']">
+         <el-table-column :label="$t('monitor.operlog.operDate')" align="center" prop="operTime" width="180" sortable="custom" :sort-orders="['descending', 'ascending']">
             <template #default="scope">
                <span>{{ parseTime(scope.row.operTime) }}</span>
             </template>
          </el-table-column>
-         <el-table-column label="消耗时间" align="center" prop="costTime" width="110" :show-overflow-tooltip="true" sortable="custom" :sort-orders="['descending', 'ascending']">
+         <el-table-column :label="$t('monitor.operlog.costTime')" align="center" prop="costTime" width="110" :show-overflow-tooltip="true" sortable="custom" :sort-orders="['descending', 'ascending']">
             <template #default="scope">
-               <span>{{ scope.row.costTime }}毫秒</span>
+               <span>{{ scope.row.costTime }}{{ $t('monitor.common.ms') }}</span>
             </template>
          </el-table-column>
-         <el-table-column label="操作" align="center" class-name="small-padding fixed-width">
+         <el-table-column :label="$t('monitor.common.operation')" align="center" class-name="small-padding fixed-width">
             <template #default="scope">
-               <el-button link type="primary" icon="View" @click="handleView(scope.row, scope.index)" v-hasPermi="['monitor:operlog:query']">详细</el-button>
+               <el-button link type="primary" icon="View" @click="handleView(scope.row, scope.index)" v-hasPermi="['monitor:operlog:query']">{{ $t('monitor.common.detail') }}</el-button>
             </template>
          </el-table-column>
       </el-table>
@@ -149,48 +149,48 @@
       />
 
       <!-- 操作日志详细 -->
-      <el-dialog title="操作日志详细" v-model="open" width="800px" append-to-body>
+      <el-dialog :title="$t('monitor.operlog.detailTitle')" v-model="open" width="800px" append-to-body>
          <el-form :model="form" label-width="100px">
             <el-row>
                <el-col :span="12">
-                  <el-form-item label="操作模块：">{{ form.title }} / {{ typeFormat(form) }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.operModule')">{{ form.title }} / {{ typeFormat(form) }}</el-form-item>
                   <el-form-item
-                    label="登录信息："
+                    :label="$t('monitor.operlog.loginInfo')"
                   >{{ form.operName }} / {{ form.operIp }} / {{ form.operLocation }}</el-form-item>
                </el-col>
                <el-col :span="12">
-                  <el-form-item label="请求地址：">{{ form.operUrl }}</el-form-item>
-                  <el-form-item label="请求方式：">{{ form.requestMethod }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.requestUrl')">{{ form.operUrl }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.requestMethod')">{{ form.requestMethod }}</el-form-item>
                </el-col>
                <el-col :span="24">
-                  <el-form-item label="操作方法：">{{ form.method }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.operMethod')">{{ form.method }}</el-form-item>
                </el-col>
                <el-col :span="24">
-                  <el-form-item label="请求参数：">{{ form.operParam }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.requestParams')">{{ form.operParam }}</el-form-item>
                </el-col>
                <el-col :span="24">
-                  <el-form-item label="返回参数：">{{ form.jsonResult }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.responseParams')">{{ form.jsonResult }}</el-form-item>
                </el-col>
                <el-col :span="8">
-                  <el-form-item label="操作状态：">
-                     <div v-if="form.status === 0">正常</div>
-                     <div v-else-if="form.status === 1">失败</div>
+                  <el-form-item :label="$t('monitor.operlog.operStatus')">
+                     <div v-if="form.status === 0">{{ $t('monitor.common.normal') }}</div>
+                     <div v-else-if="form.status === 1">{{ $t('monitor.common.fail') }}</div>
                   </el-form-item>
                </el-col>
                <el-col :span="8">
-                  <el-form-item label="消耗时间：">{{ form.costTime }}毫秒</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.costTime')">{{ form.costTime }}{{ $t('monitor.common.ms') }}</el-form-item>
                </el-col>
                <el-col :span="8">
-                  <el-form-item label="操作时间：">{{ parseTime(form.operTime) }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.operTime')">{{ parseTime(form.operTime) }}</el-form-item>
                </el-col>
                <el-col :span="24">
-                  <el-form-item label="异常信息：" v-if="form.status === 1">{{ form.errorMsg }}</el-form-item>
+                  <el-form-item :label="$t('monitor.operlog.errorMsg')" v-if="form.status === 1">{{ form.errorMsg }}</el-form-item>
                </el-col>
             </el-row>
          </el-form>
          <template #footer>
             <div class="dialog-footer">
-               <el-button @click="open = false">关 闭</el-button>
+               <el-button @click="open = false">{{ $t('monitor.common.close') }}</el-button>
             </div>
          </template>
       </el-dialog>
@@ -199,7 +199,9 @@
 
 <script setup name="Operlog">
 import { list, delOperlog, cleanOperlog } from "@/api/monitor/operlog";
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const { proxy } = getCurrentInstance();
 const { sys_oper_type, sys_common_status } = proxy.useDict("sys_oper_type","sys_common_status");
 
@@ -274,20 +276,20 @@ function handleView(row) {
 /** 删除按钮操作 */
 function handleDelete(row) {
   const operIds = row.operId || ids.value;
-  proxy.$modal.confirm('是否确认删除日志编号为"' + operIds + '"的数据项?').then(function () {
+  proxy.$modal.confirm(t('monitor.operlog.deleteConfirm', { id: operIds })).then(function () {
     return delOperlog(operIds);
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t('monitor.common.deleteSuccess'));
   }).catch(() => {});
 }
 /** 清空按钮操作 */
 function handleClean() {
-  proxy.$modal.confirm("是否确认清空所有操作日志数据项?").then(function () {
+  proxy.$modal.confirm(t('monitor.operlog.cleanConfirm')).then(function () {
     return cleanOperlog();
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("清空成功");
+    proxy.$modal.msgSuccess(t('monitor.logininfor.cleanSuccess'));
   }).catch(() => {});
 }
 /** 导出按钮操作 */

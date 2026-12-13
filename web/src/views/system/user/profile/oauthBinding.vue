@@ -4,10 +4,10 @@
         type="info"
         :closable="false"
         show-icon
-        title="绑定后可在登录页使用企业微信扫码登录；首次扫码登录若邮箱匹配到已有账号，也需要先在此完成绑定"
+        :title="$t('sysAdmin.oauthBinding.alertTitle')"
     />
     <div class="bind-header">
-      <span class="bind-title">已绑定身份</span>
+      <span class="bind-title">{{ $t('sysAdmin.oauthBinding.boundIdentity') }}</span>
       <div class="bind-actions">
         <el-button
             v-for="item in providers"
@@ -17,49 +17,49 @@
             :disabled="hasProvider(item.provider)"
             @click="handleBind(item)"
         >
-          {{ hasProvider(item.provider) ? '已绑定' : `绑定${item.name}` }}
+          {{ hasProvider(item.provider) ? $t('sysAdmin.oauthBinding.bound') : $t('sysAdmin.oauthBinding.bindWithName', { name: item.name }) }}
         </el-button>
       </div>
     </div>
     <el-table :data="bindings" v-loading="loading" border>
-      <el-table-column label="渠道" prop="authType" width="120">
+      <el-table-column :label="$t('sysAdmin.oauthBinding.channel')" prop="authType" width="120">
         <template #default="scope">
           <span>{{ providerName(scope.row.authType) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="三方身份" prop="nickName">
+      <el-table-column :label="$t('sysAdmin.oauthBinding.thirdIdentity')" prop="nickName">
         <template #default="scope">
           <span>{{ scope.row.nickName || '-' }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="绑定时间" prop="createTime" width="180">
+      <el-table-column :label="$t('sysAdmin.oauthBinding.bindTime')" prop="createTime" width="180">
         <template #default="scope">
           <span>{{ scope.row.createTime || '-' }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="100" align="center">
+      <el-table-column :label="$t('sysAdmin.common.operation')" width="100" align="center">
         <template #default="scope">
-          <el-button link type="danger" size="small" @click="openUnbindDialog(scope.row)">解绑</el-button>
+          <el-button link type="danger" size="small" @click="openUnbindDialog(scope.row)">{{ $t('sysAdmin.oauthBinding.unbind') }}</el-button>
         </template>
       </el-table-column>
     </el-table>
 
     <!-- 解绑确认弹窗：需校验登录密码 -->
-    <el-dialog v-model="unbindDialogVisible" title="解绑三方账号" width="420px" append-to-body>
+    <el-dialog v-model="unbindDialogVisible" :title="$t('sysAdmin.oauthBinding.unbindDialogTitle')" width="420px" append-to-body>
       <el-form @submit.prevent>
-        <el-form-item label="登录密码" label-width="90px">
+        <el-form-item :label="$t('sysAdmin.oauthBinding.loginPassword')" label-width="90px">
           <el-input
               v-model="unbindPassword"
               type="password"
               show-password
-              placeholder="请输入登录密码"
+              :placeholder="$t('sysAdmin.oauthBinding.loginPasswordPlaceholder')"
               @keyup.enter="handleUnbind"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="unbindDialogVisible = false">取消</el-button>
-        <el-button type="danger" :loading="unbindLoading" @click="handleUnbind">确认解绑</el-button>
+        <el-button @click="unbindDialogVisible = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
+        <el-button type="danger" :loading="unbindLoading" @click="handleUnbind">{{ $t('sysAdmin.oauthBinding.confirmUnbind') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -71,7 +71,9 @@
 // 回调页检测到登录态后调绑定接口完成绑定并跳回本页。
 import { getMyOauthBindings, getOauthAuthUrl, unbindOauth } from '@/api/oauth'
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 
+const { t } = useI18n()
 const loading = ref(false)
 const bindings = ref([])
 const providers = ref([])
@@ -83,7 +85,6 @@ const currentUnbindRow = ref(null)
 
 // 渠道展示名（providers 列表兜底 + 内置映射）
 const providerLabelMap = {wecom: '企业微信', wechat: '微信', feishu: '飞书'};
-
 function providerName(authType) {
   const matched = providers.value.find(item => item.provider === authType)
   return (matched && matched.name) || providerLabelMap[authType] || authType
@@ -120,7 +121,7 @@ function openUnbindDialog(row) {
 
 function handleUnbind() {
   if (!unbindPassword.value) {
-    ElMessage.warning('请输入登录密码')
+    ElMessage.warning(t('sysAdmin.oauthBinding.loginPasswordRequired'))
     return
   }
   unbindLoading.value = true
@@ -128,7 +129,7 @@ function handleUnbind() {
     authId: currentUnbindRow.value.id,
     password: unbindPassword.value
   }).then(() => {
-    ElMessage.success('解绑成功')
+    ElMessage.success(t('sysAdmin.oauthBinding.unbindSuccess'))
     unbindDialogVisible.value = false
     loadBindings()
   }).finally(() => {

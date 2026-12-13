@@ -1,5 +1,8 @@
 <script setup name="TicketDescriptionBlock">
   import { computed, ref, watch } from 'vue';
+  import { useI18n } from 'vue-i18n';
+
+  const { t } = useI18n();
 
   /**
    * 工单描述与 AI 翻译共享展示块。
@@ -88,8 +91,8 @@
   <section :class="['description-block', { 'description-block--fullscreen': fullscreen }]">
     <div class="description-label">
       <el-tabs v-model="activeTab" class="description-tabs">
-        <el-tab-pane label="描述" name="original" />
-        <el-tab-pane v-if="hasTranslation" label="AI翻译" name="translation" />
+        <el-tab-pane :label="$t('ticketMain.descBlock.tabOriginal')" name="original" />
+        <el-tab-pane v-if="hasTranslation" :label="$t('ticketMain.descBlock.tabAiTranslation')" name="translation" />
       </el-tabs>
       <div class="description-actions">
         <el-button
@@ -100,10 +103,10 @@
           @click="emit('translate')"
           v-hasPermi="['ticket:ticket:edit']"
         >
-          翻译
+          {{ $t('ticketMain.descBlock.translate') }}
         </el-button>
         <el-button link type="primary" @click="toggleFullscreen">
-          {{ fullscreen ? '取消全屏' : '全屏' }}
+          {{ fullscreen ? $t('ticketMain.descBlock.exitFullscreen') : $t('ticketMain.descBlock.fullscreen') }}
         </el-button>
       </div>
     </div>

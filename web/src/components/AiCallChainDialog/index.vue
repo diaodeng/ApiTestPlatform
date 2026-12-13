@@ -3,7 +3,7 @@
        （MCP 工具调用 + LLM 逐轮请求），数据自包含，不依赖父页面上下文 -->
   <el-dialog
     v-model="visible"
-    title="调用链明细"
+    :title="$t('widgets.aiCallChain.title')"
     width="820px"
     top="5vh"
     append-to-body
@@ -11,14 +11,14 @@
     :close-on-click-modal="false"
   >
     <div v-if="executionId" class="call-chain-dialog__meta">
-      <span class="call-chain-dialog__meta-label">审计执行 ID</span>
+      <span class="call-chain-dialog__meta-label">{{ $t('widgets.aiCallChain.executionId') }}</span>
       <span class="call-chain-dialog__meta-value">{{ executionId }}</span>
     </div>
 
     <div v-loading="loading" class="call-chain-dialog__body">
       <el-empty
         v-if="!loading && !records.length"
-        description="该次分析未产生调用记录（可能未启用 MCP 或命中缓存结果）"
+        :description="$t('widgets.aiCallChain.emptyDesc')"
         :image-size="80"
       />
       <el-timeline v-else-if="records.length" class="call-chain-dialog__timeline">
@@ -43,7 +43,7 @@
               <span v-else class="call-card__duration">{{ formatDuration(record.durationMs) }}</span>
             </div>
             <div v-if="record.rejectReason" class="call-card__reason">
-              拒绝原因：{{ record.rejectReason }}
+              {{ $t('widgets.aiCallChain.rejectReason', { reason: record.rejectReason }) }}
             </div>
             <div v-else-if="record.errorMessage" class="call-card__reason call-card__reason--error">
               {{ record.errorMessage }}
@@ -59,8 +59,8 @@
               </span>
             </div>
             <el-collapse class="call-card__detail">
-              <el-collapse-item title="参数 / 结果摘要" name="digest">
-                <pre class="call-card__pre">{{ record.requestDigest || '（无参数）' }}</pre>
+              <el-collapse-item :title="$t('widgets.aiCallChain.digestTitle')" name="digest">
+                <pre class="call-card__pre">{{ record.requestDigest || $t('widgets.aiCallChain.noParams') }}</pre>
                 <pre v-if="record.resultSummary" class="call-card__pre">{{ record.resultSummary }}</pre>
               </el-collapse-item>
             </el-collapse>
@@ -70,7 +70,7 @@
     </div>
 
     <template #footer>
-      <el-button @click="visible = false">关闭</el-button>
+      <el-button @click="visible = false">{{ $t('widgets.aiCallChain.close') }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -78,6 +78,9 @@
 <script setup name="AiCallChainDialog">
 import { parseTime } from '@/utils/ruoyi'
 import { getAiCallRecords } from '@/api/system/aitaskexecution'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 const props = defineProps({
   // v-model 控制弹窗显隐
@@ -157,31 +160,28 @@ function formatDuration(value) {
   return `${hours}h${totalMinutes % 60}m`
 }
 
-// MCP工具名中文映射（与 client_new 注册的工具一一对应），未知工具显示原值
-const TOOL_NAME_LABELS = {
-  pull_pos_logs: '拉取POS日志',
-  get_pos_log_result: '获取POS拉取结果',
-  get_module_info: '获取模块上下文',
-  search_knowledge: '检索排查知识',
-  get_database_schema: '查询字段字典',
-  pull_backend_logs: '后端日志探查',
-  list_datastore_sources: '数据源清单',
-  query_datastore: '数据库只读查询',
+// MCP工具名展示名映射（与 client_new 注册的工具一一对应），未知工具显示原值；
+// 中文与英文展示名都放在语言包 widgets.aiCallChain.toolNames 下
+function toolLabel(toolName) {
+  const key = `widgets.aiCallChain.toolNames.${toolName}`
+  const translated = t(key)
+  // 未登记的工具名 t() 会原样返回 key，此时回退原始工具名
+  return translated === key ? (toolName || '-') : translated
 }
 
-// 调用标题：llm_turn 显示模型名+轮次，mcp_tool 显示工具中文名
+// 调用标题：llm_turn 显示模型名+轮次，mcp_tool 显示工具展示名
 function formatTitle(record) {
   if (record.callType === 'llm_turn') {
-    const model = record.modelName || '未知模型'
-    return `LLM 请求 · ${model}`
+    const model = record.modelName || t('widgets.aiCallChain.unknownModel')
+    return t('widgets.aiCallChain.llmRequest', { model })
   }
-  return TOOL_NAME_LABELS[record.toolName] || record.toolName || '-'
+  return toolLabel(record.toolName)
 }
 
 function formatStatus(status) {
-  if (status === 'success') return '成功'
-  if (status === 'failed') return '失败'
-  if (status === 'rejected') return '被拒'
+  if (status === 'success') return t('widgets.aiCallChain.statusSuccess')
+  if (status === 'failed') return t('widgets.aiCallChain.statusFailed')
+  if (status === 'rejected') return t('widgets.aiCallChain.statusRejected')
   return status || '-'
 }
 

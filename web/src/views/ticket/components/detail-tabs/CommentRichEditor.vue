@@ -3,13 +3,13 @@
     <div v-if="!internal" class="editor-toolbar">
       <button type="button" class="editor-tool-btn" :disabled="disabled || imageCount >= maxImages" @click="triggerFileSelect">
         <el-icon><Picture /></el-icon>
-        添加图片
+        {{ $t('ticketMain.editor.addImage') }}
       </button>
       <button type="button" class="editor-tool-btn" :disabled="disabled || files.length >= maxFiles" @click="triggerFileAttachmentSelect">
         <el-icon><Paperclip /></el-icon>
-        添加文件
+        {{ $t('ticketMain.editor.addFile') }}
       </button>
-      <span class="editor-toolbar-tip">支持粘贴/拖拽截图和文件（csv/word/excel 等作为附件），图片最多 {{ maxImages }} 张、文件最多 {{ maxFiles }} 个（单个 ≤30MB）；文件与文字混排时将拆分发送；输入 @ 搜索群成员插入真实 @</span>
+      <span class="editor-toolbar-tip">{{ $t('ticketMain.editor.toolbarTip', { images: maxImages, files: maxFiles }) }}</span>
     </div>
     <div class="editor-body">
       <editor-content :editor="editor" class="editor-content-host" />
@@ -20,8 +20,8 @@
       <div v-for="(item, idx) in files" :key="item.fileKey || item.previewId" class="editor-file-chip" :class="{ 'is-uploading': item.uploading }">
         <el-icon class="editor-file-chip-icon"><Document /></el-icon>
         <span class="editor-file-chip-name" :title="item.fileName">{{ item.fileName }}</span>
-        <span v-if="item.uploading" class="editor-file-chip-status">上传中…</span>
-        <span v-else-if="hasMixedContent" class="editor-file-chip-status is-mixed">将拆分发送</span>
+        <span v-if="item.uploading" class="editor-file-chip-status">{{ $t('ticketMain.editor.uploading') }}</span>
+        <span v-else-if="hasMixedContent" class="editor-file-chip-status is-mixed">{{ $t('ticketMain.editor.willSplit') }}</span>
         <button type="button" class="editor-file-chip-remove" :disabled="disabled" @click="removeFile(idx)">×</button>
       </div>
     </div>
@@ -38,14 +38,17 @@
   import { Node } from '@tiptap/core';
   import { ElMessage, ElMessageBox } from 'element-plus';
   import { Document, Paperclip, Picture } from '@element-plus/icons-vue';
+  import { useI18n } from 'vue-i18n';
   import { uploadTicketCommentFile, uploadTicketCommentImage } from '@/api/ticket/ticket';
   import { searchTicketGroupMembers } from '@/api/ticket/sync';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     // 内部评论：不支持图片（隐藏插图入口，已有图片由父组件调用 removeImages 清除）
     internal: { type: Boolean, default: false },
     disabled: { type: Boolean, default: false },
-    placeholder: { type: String, default: '输入沟通评论…' },
+    placeholder: { type: String, default: '' },
     maxImages: { type: Number, default: 9 },
     maxFiles: { type: Number, default: 9 },
     maxLength: { type: Number, default: 4000 },
@@ -136,7 +139,7 @@
       if (!items.length) {
         const empty = document.createElement('div');
         empty.className = 'tc-mention-popup-empty';
-        empty.textContent = currentProps && String(currentProps.query || '').trim() ? '未找到匹配的群成员' : '输入关键字搜索群成员';
+        empty.textContent = currentProps && String(currentProps.query || '').trim() ? t('ticketMain.editor.noMemberMatch') : t('ticketMain.editor.searchMemberHint');
         popup.appendChild(empty);
         return;
       }
@@ -147,7 +150,7 @@
         // inAnchorChat=false 附加"不在本群"提示：该人不在工单锚点群，@ 了群内无红点提醒
         let text = item.display || item.label;
         if (item.inAnchorChat === false) {
-          text += '　⚠ 不在本群';
+          text += `　${t('ticketMain.editor.notInGroup')}`;
         }
         item_el.textContent = text;
         item_el.addEventListener('mousedown', (event) => {
@@ -402,19 +405,19 @@
   async function insertImageFile(file) {
     if (!file || !editor.value) return;
     if (props.internal) {
-      ElMessage.warning('内部评论暂不支持图片');
+      ElMessage.warning(t('ticketMain.editor.msgInternalNoImage'));
       return;
     }
     if (imageCount.value >= props.maxImages) {
-      ElMessage.warning(`单条评论最多 ${props.maxImages} 张图片`);
+      ElMessage.warning(t('ticketMain.editor.msgImageLimit', { n: props.maxImages }));
       return;
     }
     if (!String(file.type || '').startsWith('image/')) {
-      ElMessage.warning('仅支持 jpg/png/webp/bmp/gif 格式图片');
+      ElMessage.warning(t('ticketMain.editor.msgImageFormat'));
       return;
     }
     if (Number(file.size || 0) > MAX_IMAGE_BYTES) {
-      ElMessage.warning('图片不能超过 10MB');
+      ElMessage.warning(t('ticketMain.editor.msgImageTooLarge'));
       return;
     }
     const preview = URL.createObjectURL(file);
@@ -424,7 +427,7 @@
     try {
       const response = await uploadTicketCommentImage(file);
       const imageKey = String(response.data?.imageKey || '');
-      if (!imageKey) throw new Error('缺少 imageKey');
+      if (!imageKey) throw new Error(t('ticketMain.editor.msgMissingImageKey'));
       updateImageNode(preview, { imageKey, uploading: false });
     } catch (e) {
       removeImageNode(preview);
@@ -454,12 +457,12 @@
     event.target.value = '';
     if (!selected.length) return;
     if (props.internal) {
-      ElMessage.warning('内部评论暂不支持文件附件');
+      ElMessage.warning(t('ticketMain.editor.msgInternalNoFile'));
       return;
     }
     const remain = props.maxFiles - files.value.length;
     if (selected.length > remain) {
-      ElMessage.warning(`单条评论最多 ${props.maxFiles} 个文件，已忽略超出部分`);
+      ElMessage.warning(t('ticketMain.editor.msgFileLimit', { n: props.maxFiles }));
     }
     selected.slice(0, Math.max(remain, 0)).forEach((file) => insertCommentFile(file));
   }
@@ -474,11 +477,11 @@
     if (!file) return;
     const fileName = String(file.name || '').trim();
     if (!fileName || fileName.startsWith('.')) {
-      ElMessage.warning('文件名不能为空，请重命名后再上传');
+      ElMessage.warning(t('ticketMain.editor.msgFileNameEmpty'));
       return;
     }
     if (Number(file.size || 0) > MAX_FILE_BYTES) {
-      ElMessage.warning(`「${fileName}」超过 30MB，未上传`);
+      ElMessage.warning(t('ticketMain.editor.msgFileTooLarge', { name: fileName }));
       return;
     }
     // 混排确认：文件无法与文字/图片合并为一条消息，发送时将拆分为多条（用户确认或取消，
@@ -486,9 +489,9 @@
     if (hasMixedContent.value) {
       try {
         await ElMessageBox.confirm(
-          `「${fileName}」无法与文字/图片合并在同一条消息中，发送时将拆分为独立消息（正文一条、文件一条）。仍要添加吗？`,
-          '文件将拆分发送',
-          { confirmButtonText: '仍要添加', cancelButtonText: '取消', type: 'warning' }
+        t('ticketMain.editor.confirmSplitFile', { name: fileName }),
+        t('ticketMain.editor.splitFileTitle'),
+        { confirmButtonText: t('ticketMain.editor.keepAdding'), cancelButtonText: t('ticketMain.common.cancel'), type: 'warning' }
         );
       } catch (e) {
         return;
@@ -502,7 +505,7 @@
       const response = await uploadTicketCommentFile(file);
       const fileKey = String(response.data?.fileKey || '');
       const fileType = String(response.data?.fileType || 'stream');
-      if (!fileKey) throw new Error('缺少 fileKey');
+      if (!fileKey) throw new Error(t('ticketMain.editor.msgMissingFileKey'));
       const target = files.value.find((item) => item.previewId === previewId);
       if (target) {
         target.fileKey = fileKey;
@@ -538,12 +541,12 @@
     if (otherFiles.length) {
       // 非图片文件走附件链路：与文件选择入口保持一致（内部评论不支持、数量上限、混排确认都在 insertCommentFile/入口层处理）
       if (props.internal) {
-        ElMessage.warning('内部评论暂不支持文件附件');
+        ElMessage.warning(t('ticketMain.editor.msgInternalNoFile'));
         return false;
       }
       const remain = props.maxFiles - files.value.length;
       if (otherFiles.length > remain) {
-        ElMessage.warning(`单条评论最多 ${props.maxFiles} 个文件，已忽略超出部分`);
+        ElMessage.warning(t('ticketMain.editor.msgFileLimit', { n: props.maxFiles }));
       }
       event.preventDefault();
       otherFiles.slice(0, Math.max(remain, 0)).forEach((file) => insertCommentFile(file));
@@ -640,7 +643,7 @@
     previews.forEach((preview) => removeImageNode(preview));
     if (files.value.length) {
       files.value = [];
-      ElMessage.warning('内部评论不支持文件附件，已移除已添加文件');
+      ElMessage.warning(t('ticketMain.editor.msgFileRemovedInternal'));
     }
     emitState();
   }

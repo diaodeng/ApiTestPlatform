@@ -16,7 +16,7 @@
                 :disabled="!canUseRecordingResult(row.status)"
                 @click="emit('open-replay', row)"
                 v-hasPermi="['hrm:webCase:run']"
-                >回放</el-button
+                >{{ $t('hrmViews.recording.replay') }}</el-button
             >
             <el-button
                 link
@@ -25,7 +25,7 @@
                 :disabled="!canUseRecordingResult(row.status)"
                 @click="emit('open-action', 'create', row)"
                 v-hasPermi="['hrm:webCase:add']"
-                >保存新用例</el-button
+                >{{ $t('hrmViews.recording.saveAsCase') }}</el-button
             >
         </template>
     </WebRecordingTable>

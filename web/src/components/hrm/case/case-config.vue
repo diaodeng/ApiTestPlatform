@@ -26,7 +26,7 @@ const props = defineProps({
   },
   dataName: {
     type: String,
-    default: "用例"
+    default: ""
   },
   dataType: {
     type: Number,
@@ -118,7 +118,7 @@ function startParameterDialog() {
 
 function startUploadParameterDialog() {
   if (!formData.value.caseId) {
-    ElMessage.warning("请先保存用例后再管理数据库参数");
+    ElMessage.warning(t("hrmCase.params.manageDbParamsFirst"));
     return;
   }
   loading.value.initParameter = true;
@@ -172,10 +172,10 @@ function beforeColseDialog(done) {
   done();
   loading.value.initParameter = false;
   return;
-  ElMessageBox.confirm("退出前请保存数据", "关闭确认", {
+  ElMessageBox.confirm(t("hrmCase.common.exitConfirmMessage"), t("hrmCase.common.exitConfirmTitle"), {
     type: "warning",
-    cancelButtonText: "返回保存",
-    confirmButtonText: "继续退出"
+    cancelButtonText: t("hrmCase.common.backToSave"),
+    confirmButtonText: t("hrmCase.common.continueExit")
   }).then(() => {
     done();
     loading.value.initParameter = false;
@@ -197,11 +197,11 @@ const calcConfigContainerHeight = computed(() => {
     <el-tabs type="" v-model="activeTabName">
       <el-tab-pane :label="$t('message.caseDetail.tabNames.message')" name="caseMessages" lazy>
         <el-scrollbar :height="configContainerCurrentHeight - 55">
-          <el-form-item :label="dataName+'名称'" prop="caseName">
-            <el-input v-model="formData.caseName" placeholder="请输入用例名称" clearable/>
+          <el-form-item :label="$t('hrmCase.form.nameField', {name: dataName})" prop="caseName">
+            <el-input v-model="formData.caseName" :placeholder="$t('hrmCase.form.namePlaceholder')" clearable/>
           </el-form-item>
-          <el-form-item label="所属项目" prop="projectId">
-            <el-select v-model="formData.projectId" placeholder="请选择" @change="resetModule">
+          <el-form-item :label="$t('hrmCase.form.project')" prop="projectId">
+            <el-select v-model="formData.projectId" :placeholder="$t('hrmCase.form.selectPlaceholder')" @change="resetModule">
               <el-option
                   v-for="option in projectOptions"
                   :key="option.projectId"
@@ -210,8 +210,8 @@ const calcConfigContainerHeight = computed(() => {
               </el-option>
             </el-select>
           </el-form-item>
-          <el-form-item label="所属模块" prop="moduleId">
-            <el-select v-model="formData.moduleId" placeholder="请选择" @change="resetConfig">
+          <el-form-item :label="$t('hrmCase.form.module')" prop="moduleId">
+            <el-select v-model="formData.moduleId" :placeholder="$t('hrmCase.form.selectPlaceholder')" @change="resetConfig">
               <el-option
                   v-for="option in moduleOptions"
                   :key="option.moduleId"
@@ -220,19 +220,19 @@ const calcConfigContainerHeight = computed(() => {
               </el-option>
             </el-select>
           </el-form-item>
-          <el-form-item label="可选配置" v-if="dataType === HrmDataTypeEnum.case">
+          <el-form-item :label="$t('hrmCase.form.optionalConfig')" v-if="dataType === HrmDataTypeEnum.case">
             <el-select v-model="formData.request.config.include.config.id"
-                       placeholder="请选择"
+                       :placeholder="$t('hrmCase.form.selectPlaceholder')"
                        clearable
                        filterable
             >
               <template #label="{ label, value }">
                 <template v-for="item in selectConfigList">
                   <template v-if="item.caseId === value">
-                    <el-tag round size="small" type="success" v-if="item.isSelf">可管理</el-tag>
-                    <el-tag round size="small" type="info" v-if="!item.isSelf">可使用</el-tag>
-                    <el-tag round size="small" type="warning" v-if="item.global">全局</el-tag>
-                    <el-tag round size="small" type="primary" v-else-if="!item.global">局部</el-tag>
+                    <el-tag round size="small" type="success" v-if="item.isSelf">{{ $t('hrmCase.form.tagManageable') }}</el-tag>
+                    <el-tag round size="small" type="info" v-if="!item.isSelf">{{ $t('hrmCase.form.tagUsable') }}</el-tag>
+                    <el-tag round size="small" type="warning" v-if="item.global">{{ $t('hrmCase.form.tagGlobal') }}</el-tag>
+                    <el-tag round size="small" type="primary" v-else-if="!item.global">{{ $t('hrmCase.form.tagLocal') }}</el-tag>
                   </template>
                 </template>
                 {{ label }}
@@ -243,22 +243,22 @@ const calcConfigContainerHeight = computed(() => {
                   :label="option.caseName"
                   :value="option.caseId">
                 <template #default>
-                  <el-tag round size="small" type="success" v-if="option.isSelf">可管理</el-tag>
-                  <el-tag round size="small" type="info" v-if="!option.isSelf">可使用</el-tag>
-                  <el-tag round size="small" type="warning" v-if="option.global">全局</el-tag>
-                  <el-tag round size="small" type="primary" v-else-if="!option.global">局部</el-tag>
+                  <el-tag round size="small" type="success" v-if="option.isSelf">{{ $t('hrmCase.form.tagManageable') }}</el-tag>
+                  <el-tag round size="small" type="info" v-if="!option.isSelf">{{ $t('hrmCase.form.tagUsable') }}</el-tag>
+                  <el-tag round size="small" type="warning" v-if="option.global">{{ $t('hrmCase.form.tagGlobal') }}</el-tag>
+                  <el-tag round size="small" type="primary" v-else-if="!option.global">{{ $t('hrmCase.form.tagLocal') }}</el-tag>
                   {{ option.caseName }}
                 </template>
               </el-option>
             </el-select>
           </el-form-item>
-          <el-form-item label="注释" prop="notes">
-            <el-input v-model="formData.notes" type="textarea" :rows="2" placeholder="注释"/>
+          <el-form-item :label="$t('hrmCase.form.notes')" prop="notes">
+            <el-input v-model="formData.notes" type="textarea" :rows="2" :placeholder="$t('hrmCase.form.notesPlaceholder')"/>
           </el-form-item>
-          <el-form-item label="用例顺序" prop="sort">
+          <el-form-item :label="$t('hrmCase.form.sort')" prop="sort">
             <el-input-number v-model="formData.sort" controls-position="right" :min="0"/>
           </el-form-item>
-          <el-form-item label="用例状态" prop="status">
+          <el-form-item :label="$t('hrmCase.form.status')" prop="status">
             <el-radio-group v-model="formData.status">
               <el-radio
                   v-for="dict in qtr_case_status"
@@ -268,8 +268,8 @@ const calcConfigContainerHeight = computed(() => {
               ></el-radio>
             </el-radio-group>
           </el-form-item>
-          <el-form-item label="备注" prop="remark">
-            <el-input v-model="formData.remark" type="textarea" :rows="9" placeholder="请输入内容"/>
+          <el-form-item :label="$t('hrmCase.form.remark')" prop="remark">
+            <el-input v-model="formData.remark" type="textarea" :rows="9" :placeholder="$t('hrmCase.form.remarkPlaceholder')"/>
           </el-form-item>
         </el-scrollbar>
 
@@ -290,29 +290,29 @@ const calcConfigContainerHeight = computed(() => {
             <template v-if="dataType !== HrmDataTypeEnum.config">
               {{ $t('message.configTable.header.parameters') }}
               <el-row v-if="formData.request.config.parameters" v-loading="loading.initParameter">
-                <el-select placeholder="请选择" style="width: 120px;" v-model="formData.request.config.parameters.type">
-                  <el-option :value="3" :key="3" label="本地表格"></el-option>
-                  <el-option :value="4" :key="4" label="本地数据" disabled></el-option>
-                  <el-option :value="1" :key="1" label="文件" disabled></el-option>
-                  <el-option :value="2" :key="2" label="数据库"></el-option>
+                <el-select :placeholder="$t('hrmCase.form.selectPlaceholder')" style="width: 120px;" v-model="formData.request.config.parameters.type">
+                  <el-option :value="3" :key="3" :label="$t('hrmCase.params.localTable')"></el-option>
+                  <el-option :value="4" :key="4" :label="$t('hrmCase.params.localData')" disabled></el-option>
+                  <el-option :value="1" :key="1" :label="$t('hrmCase.params.file')" disabled></el-option>
+                  <el-option :value="2" :key="2" :label="$t('hrmCase.params.database')"></el-option>
                 </el-select>
                 <el-button @click="startParameterDialog" style="padding-left: 5px" type="primary"
-                           :disabled="formData.request.config.parameters.type !== 3">设置
+                           :disabled="formData.request.config.parameters.type !== 3">{{ $t('hrmCase.common.set') }}
                 </el-button>
                 <el-button @click="startUploadParameterDialog" style="padding-left: 5px" type="primary"
-                           :disabled="formData.request.config.parameters.type !== 2">上传CSV文件
+                           :disabled="formData.request.config.parameters.type !== 2">{{ $t('hrmCase.params.uploadCsvButton') }}
                 </el-button>
 
               </el-row>
               <el-row style="padding-bottom: 10px" v-if="formData.request.config.parameters">
                 <template v-if="formData.request.config.parameters.type === 2">
-                  <el-text type="primary">数据库模式请点击“上传CSV文件”管理数据</el-text>
+                  <el-text type="primary">{{ $t('hrmCase.params.dbModeHint') }}</el-text>
                 </template>
                 <template v-else-if="formData.request.config.parameters.value">
-                  <el-text type="success">点击“设置”修改数据</el-text>
+                  <el-text type="success">{{ $t('hrmCase.params.localModeHint') }}</el-text>
                 </template>
                 <template v-else>
-                  <el-text type="warning">暂无数据</el-text>
+                  <el-text type="warning">{{ $t('hrmCase.params.noData') }}</el-text>
                 </template>
               </el-row>
             </template>
@@ -322,14 +322,14 @@ const calcConfigContainerHeight = computed(() => {
                         v-if="dataType !== HrmDataTypeEnum.config"
                         :table-title="$t('message.configTable.header.setup_hooks')"
                         editor-key="case-config-setup-hooks"
-                        :editor-title="`${formData.caseName || '当前用例'} - 前置回调脚本`"></TableHooks>
+                        :editor-title="`${formData.caseName || $t('hrmCase.common.currentCase')} - ${$t('hrmCase.options.hooks.setup')}`"></TableHooks>
           </el-card>
           <el-card  style="margin-top: 10px">
             <TableHooks v-model="formData.request.config.teardown_hooks"
                         v-if="dataType !== HrmDataTypeEnum.config"
                         :table-title="$t('message.configTable.header.teardown_hooks')"
                         editor-key="case-config-teardown-hooks"
-                        :editor-title="`${formData.caseName || '当前用例'} - 后置回调脚本`"></TableHooks>
+                        :editor-title="`${formData.caseName || $t('hrmCase.common.currentCase')} - ${$t('hrmCase.options.hooks.teardown')}`"></TableHooks>
           </el-card>
 
 
@@ -383,7 +383,7 @@ const calcConfigContainerHeight = computed(() => {
         </el-row>
       </el-tab-pane>
     </el-tabs>
-    <el-dialog fullscreen :title="'参数化配置' + '【' +formData.caseName + '】'"
+    <el-dialog fullscreen :title="$t('hrmCase.params.dialogTitle', {name: formData.caseName})"
                v-model="parameterDialogShow"
                :before-close="beforeColseDialog"
                append-to-body destroy-on-close>
@@ -398,7 +398,7 @@ const calcConfigContainerHeight = computed(() => {
     </el-dialog>
   </div>
 
-  <el-dialog fullscreen :title="'上传参数化文件' + '【' +formData.caseName + '】'"
+  <el-dialog fullscreen :title="$t('hrmCase.params.uploadDialogTitle', {name: formData.caseName})"
              v-model="uploadParameterDialogShow"
              :before-close="beforeColseDialog"
              append-to-body destroy-on-close>

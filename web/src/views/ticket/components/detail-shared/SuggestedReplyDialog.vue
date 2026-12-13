@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     v-model="visible"
-    title="建议回复草稿"
+    :title="$t('ticketMain.suggestedReply.title')"
     v-bind="dialogAttrs"
     :close-on-click-modal="false"
     append-to-body
@@ -18,36 +18,36 @@
       />
       <template v-if="!loading">
         <el-form label-position="top">
-          <el-form-item label="回复内容（可直接编辑）">
+          <el-form-item :label="$t('ticketMain.suggestedReply.replyContent')">
             <el-input
               v-model="replyText"
               type="textarea"
               :rows="10"
               maxlength="8000"
               show-word-limit
-              placeholder="AI 生成的回复草稿，可编辑后插入回复"
+              :placeholder="$t('ticketMain.suggestedReply.replyPlaceholder')"
             />
           </el-form-item>
         </el-form>
         <div v-if="references.length" class="reference-block">
-          <div class="reference-title">引用来源（相似已验证案例）</div>
+          <div class="reference-title">{{ $t('ticketMain.suggestedReply.referenceTitle') }}</div>
           <div v-for="ref in references" :key="ref.ticketId" class="reference-item">
             <span class="reference-no">{{ ref.ticketNo || '-' }}</span>
             <span v-if="ref.score !== null && ref.score !== undefined" class="reference-score">
-              相似度 {{ formatPercent(ref.score) }}
+              {{ $t('ticketMain.suggestedReply.similarity', { score: formatPercent(ref.score) }) }}
             </span>
-            <div class="reference-meta">根因：{{ ref.rootCauseSummary || '-' }}</div>
-            <div class="reference-meta">方案：{{ ref.solutionSummary || '-' }}</div>
+            <div class="reference-meta">{{ $t('ticketMain.index.rootCause') }}：{{ ref.rootCauseSummary || '-' }}</div>
+            <div class="reference-meta">{{ $t('ticketMain.detail.solutionShort') }}：{{ ref.solutionSummary || '-' }}</div>
           </div>
         </div>
-        <div v-if="modelName" class="generation-meta">由 {{ modelName }} 生成，插入后请人工审核再发送</div>
+        <div v-if="modelName" class="generation-meta">{{ $t('ticketMain.suggestedReply.generatedBy', { model: modelName }) }}</div>
       </template>
     </div>
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button :loading="loading" @click="emit('regenerate')">重新生成</el-button>
+      <el-button @click="visible = false">{{ $t('ticketMain.common.cancel') }}</el-button>
+      <el-button :loading="loading" @click="emit('regenerate')">{{ $t('ticketMain.suggestedReply.regenerate') }}</el-button>
       <el-button type="primary" :disabled="loading || !replyText.trim()" @click="handleInsert">
-        插入到回复
+        {{ $t('ticketMain.suggestedReply.insert') }}
       </el-button>
     </template>
   </el-dialog>

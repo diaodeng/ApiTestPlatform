@@ -30,8 +30,10 @@
 import { QuillEditor } from "@vueup/vue-quill";
 import "@vueup/vue-quill/dist/vue-quill.snow.css";
 import { getToken } from "@/utils/auth";
+import { useI18n } from "vue-i18n";
 
 const { proxy } = getCurrentInstance();
+const { t } = useI18n();
 
 const quillEditorRef = ref();
 const uploadUrl = ref(window.BASE_API + "/common/upload"); // 上传的图片服务器地址
@@ -90,7 +92,7 @@ const options = ref({
       ["link", "image", "video"]                      // 链接、图片、视频
     ],
   },
-  placeholder: "请输入内容",
+  placeholder: t("widgets.editor.placeholder"),
   readOnly: props.readOnly
 });
 

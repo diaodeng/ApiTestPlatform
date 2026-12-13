@@ -17,20 +17,23 @@
 
 <script setup>
 import useAppStore from "@/store/modules/app";
+import { useI18n } from "vue-i18n";
 
+const { t } = useI18n();
 const appStore = useAppStore();
 const size = computed(() => appStore.size);
 const route = useRoute();
 const router = useRouter();
 const { proxy } = getCurrentInstance();
-const sizeOptions = ref([
-  { label: "较大", value: "large" },
-  { label: "默认", value: "default" },
-  { label: "稍小", value: "small" },
+// 布局大小选项：label 用计算属性随语言切换
+const sizeOptions = computed(() => [
+  { label: t("widgets.sizeSelect.large"), value: "large" },
+  { label: t("widgets.sizeSelect.default"), value: "default" },
+  { label: t("widgets.sizeSelect.small"), value: "small" },
 ]);
 
 function handleSetSize(size) {
-  proxy.$modal.loading("正在设置布局大小，请稍候...");
+  proxy.$modal.loading(t("widgets.sizeSelect.setting"));
   appStore.setSize(size);
   setTimeout("window.location.reload()", 1000);
 }

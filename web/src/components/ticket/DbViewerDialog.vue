@@ -9,26 +9,26 @@
     class="ticket-db-viewer-dialog"
     @closed="handleClosed"
   >
-    <div class="db-viewer-content" v-loading="exporting" element-loading-text="正在导出…">
+    <div class="db-viewer-content" v-loading="exporting" :element-loading-text="$t('ticketMain.dbViewer.exporting')">
       <!-- 顶部工具栏：数据库文件选择 + 基本信息 + 刷新 -->
       <div class="db-viewer-toolbar">
-        <span class="db-viewer-label">数据库</span>
+        <span class="db-viewer-label">{{ $t('ticketMain.dbViewer.database') }}</span>
         <el-select
           v-model="activeFile"
           size="small"
           class="db-file-select"
           :disabled="preparing || !dbFiles.length"
-          placeholder="未发现数据库文件"
+          :placeholder="$t('ticketMain.dbViewer.noDbFiles')"
           @change="handleFileChange"
         >
           <el-option v-for="item in dbFiles" :key="item.file" :label="item.label" :value="item.file" />
         </el-select>
         <el-tag v-if="activeFileMeta" size="small" type="info">{{ activeFileMeta.sizeText }}</el-tag>
-        <el-tag v-if="activeFileMeta" size="small" type="info">{{ activeFileMeta.tableCount }} 个对象</el-tag>
+        <el-tag v-if="activeFileMeta" size="small" type="info">{{ $t('ticketMain.dbViewer.objectCount', { n: activeFileMeta.tableCount }) }}</el-tag>
         <el-button size="small" icon="Refresh" :disabled="!activeFile || catalogLoading" @click="reloadCatalog">
-          刷新
+          {{ $t('ticketMain.common.refresh') }}
         </el-button>
-        <span class="db-viewer-hint">双击左侧表名查看数据；SQL 仅支持只读查询</span>
+        <span class="db-viewer-hint">{{ $t('ticketMain.dbViewer.toolbarHint') }}</span>
       </div>
 
       <el-alert
@@ -37,17 +37,17 @@
         type="warning"
         show-icon
         :closable="false"
-        title="当前拉取记录未发现 SQLite 数据库文件"
-        description="请确认拉取数据类型为 DB、压缩包内含 .db / .sqlite 文件，且解压已完成；若记录还在拉取中，请等待成功后再打开。"
+        :title="$t('ticketMain.dbViewer.noDbAlertTitle')"
+        :description="$t('ticketMain.dbViewer.noDbAlertDesc')"
       />
 
       <div class="db-viewer-body">
         <!-- 左侧：表 / 字段树 -->
         <div class="db-viewer-tree-pane">
           <div class="db-tree-header">
-            <el-input v-model="treeFilter" size="small" placeholder="过滤表名或字段名" clearable />
+            <el-input v-model="treeFilter" size="small" :placeholder="$t('ticketMain.dbViewer.treeFilterPlaceholder')" clearable />
             <el-button link type="primary" size="small" :disabled="!treeData.length" @click="toggleExpandAll">
-              {{ expandAll ? '折叠' : '展开' }}
+              {{ expandAll ? $t('ticketMain.common.collapse') : $t('ticketMain.common.expand') }}
             </el-button>
           </div>
           <div class="db-tree-scroll" v-loading="catalogLoading">
@@ -73,14 +73,14 @@
                 <span v-else class="db-node" :title="data.name" @dblclick.stop="handleNodeDblClick(data)">
                   <el-icon class="db-node-icon"><Grid /></el-icon>
                   <span class="db-node-name">{{ data.name }}</span>
-                  <el-tag v-if="data.type === 'view'" size="small" type="success" effect="plain">视图</el-tag>
+                  <el-tag v-if="data.type === 'view'" size="small" type="success" effect="plain">{{ $t('ticketMain.dbViewer.viewTag') }}</el-tag>
                   <span class="db-node-extra">{{ data.rowCountText }}</span>
                 </span>
               </template>
             </el-tree>
             <el-empty
               v-if="!catalogLoading && !treeData.length && activeFile"
-              description="该数据库没有可展示的表或视图"
+              :description="$t('ticketMain.dbViewer.emptyCatalog')"
               :image-size="70"
             />
           </div>
@@ -89,13 +89,13 @@
         <!-- 右侧：数据浏览 / SQL 查询 -->
         <div class="db-viewer-main">
           <el-tabs v-model="activeTab" class="db-viewer-tabs">
-            <el-tab-pane label="数据浏览" name="data">
+            <el-tab-pane :label="$t('ticketMain.dbViewer.tabDataBrowse')" name="data">
               <div class="db-data-pane">
                 <div class="db-data-toolbar">
-                  <span class="db-table-name" :title="activeTable">{{ activeTable || '未选择表' }}</span>
+                  <span class="db-table-name" :title="activeTable">{{ activeTable || $t('ticketMain.dbViewer.noTableSelected') }}</span>
                   <el-tag v-if="activeTable" size="small" type="info">{{ totalText }}</el-tag>
                   <el-button size="small" icon="Refresh" :disabled="!activeTable || tableLoading" @click="loadRows">
-                    刷新
+                    {{ $t('ticketMain.common.refresh') }}
                   </el-button>
                 </div>
                 <DbResultGrid
@@ -120,14 +120,14 @@
               </div>
             </el-tab-pane>
 
-            <el-tab-pane label="SQL 查询" name="sql">
+            <el-tab-pane :label="$t('ticketMain.dbViewer.tabSqlQuery')" name="sql">
               <div class="db-sql-pane">
                 <div class="db-sql-toolbar">
-                  <el-button type="primary" size="small" :loading="sqlLoading" @click="runSql">执行查询</el-button>
+                  <el-button type="primary" size="small" :loading="sqlLoading" @click="runSql">{{ $t('ticketMain.dbViewer.runQuery') }}</el-button>
                   <el-button size="small" icon="MagicStick" :disabled="!activeTable" @click="fillTableSql">
-                    生成模板
+                    {{ $t('ticketMain.dbViewer.generateTemplate') }}
                   </el-button>
-                  <el-button size="small" icon="Delete" @click="clearSql">清空</el-button>
+                  <el-button size="small" icon="Delete" @click="clearSql">{{ $t('ticketMain.dbViewer.clear') }}</el-button>
                   <el-input-number
                     v-model="sqlMaxRows"
                     size="small"
@@ -137,13 +137,13 @@
                     :controls="false"
                     class="db-sql-limit"
                   />
-                  <span class="db-sql-hint">最大行数 · Ctrl+Enter 执行 · 仅支持 SELECT / WITH / EXPLAIN</span>
+                  <span class="db-sql-hint">{{ $t('ticketMain.dbViewer.sqlHint') }}</span>
                 </div>
                 <el-input
                   v-model="sqlText"
                   type="textarea"
                   class="db-sql-editor"
-                  placeholder='输入只读 SQL，例如：SELECT * FROM "pos_order" LIMIT 100'
+                  :placeholder="$t('ticketMain.dbViewer.sqlEditorPlaceholder')"
                   resize="none"
                   @keydown.ctrl.enter.prevent="runSql"
                 />
@@ -175,9 +175,9 @@
       <div v-if="preparing" class="db-viewer-overlay">
         <div class="db-viewer-overlay-content">
           <el-icon class="db-viewer-overlay-spinner" :size="42"><Loading /></el-icon>
-          <span class="db-viewer-overlay-title">正在准备数据库文件…</span>
+          <span class="db-viewer-overlay-title">{{ $t('ticketMain.dbViewer.preparingTitle') }}</span>
           <el-progress :percentage="prepareProgress" :stroke-width="8" class="db-viewer-overlay-progress" />
-          <span class="db-viewer-overlay-hint">{{ prepareMessage || '正在解压拉取归档，请稍候' }}</span>
+          <span class="db-viewer-overlay-hint">{{ prepareMessage || $t('ticketMain.dbViewer.preparingHint') }}</span>
         </div>
       </div>
     </div>
@@ -187,6 +187,7 @@
 <script setup name="DbViewerDialog">
 import { saveAs } from 'file-saver'
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import { prepareTicketLogs } from '@/api/ticket/logPull'
 import {
   exportTicketDb,
@@ -197,6 +198,8 @@ import {
 } from '@/api/ticket/ticketDb'
 import { useLogPrepareProgress } from '@/views/ticket/hooks/useLogPrepareProgress'
 import DbResultGrid from './DbResultGrid.vue'
+
+const { t } = useI18n()
 
 const props = defineProps({
   /** 弹窗显隐 */
@@ -254,7 +257,7 @@ const visible = computed({
 
 const dialogTitle = computed(() => {
   const ticketNo = String(props.record?.ticketNo || '').trim()
-  return ticketNo ? `DB 在线查看 · ${ticketNo}` : 'DB 在线查看'
+  return ticketNo ? `${t('ticketMain.dbViewer.dialogTitle')} · ${ticketNo}` : t('ticketMain.dbViewer.dialogTitle')
 })
 
 const activeFileMeta = computed(() => dbFiles.value.find(item => item.file === activeFile.value) || null)
@@ -268,7 +271,7 @@ const treeData = computed(() =>
     key: `${table.type}:${table.name}`,
     type: table.type === 'view' ? 'view' : 'table',
     name: table.name,
-    rowCountText: table.rowCount === null || table.rowCount === undefined ? '行数未知' : `${table.rowCount} 行`,
+    rowCountText: table.rowCount === null || table.rowCount === undefined ? t('ticketMain.dbViewer.rowCountUnknown') : t('ticketMain.dbViewer.rowCount', { n: table.rowCount }),
     children: (table.columns || []).map(column => ({
       key: `${table.type}:${table.name}:${column.name}`,
       type: 'column',
@@ -290,16 +293,16 @@ const paginationTotal = computed(() => {
 })
 
 const totalText = computed(() => {
-  if (tableTotal.value === null || tableTotal.value === undefined) return '总行数未知'
-  return `共 ${tableTotal.value} 行`
+  if (tableTotal.value === null || tableTotal.value === undefined) return t('ticketMain.dbViewer.totalUnknown')
+  return t('ticketMain.dbViewer.totalRows', { n: tableTotal.value })
 })
 
 const rowsMetaText = computed(() => {
   if (!activeTable.value) return ''
-  const parts = [`本页 ${tableRows.value.length} 行`]
-  if (rowsElapsedMs.value) parts.push(`耗时 ${rowsElapsedMs.value} ms`)
-  parts.push('点击表头可服务端排序')
-  parts.push('双击单元格查看完整内容')
+  const parts = [t('ticketMain.dbViewer.pageRows', { n: tableRows.value.length })]
+  if (rowsElapsedMs.value) parts.push(t('ticketMain.dbViewer.elapsedMs', { n: rowsElapsedMs.value }))
+  parts.push(t('ticketMain.dbViewer.sortHint'))
+  parts.push(t('ticketMain.dbViewer.dblClickHint'))
   return parts.join(' · ')
 })
 
@@ -329,13 +332,13 @@ const sqlColumns = computed(() => sqlResult.value?.columns || [])
 const sqlRows = computed(() => sqlResult.value?.rows || [])
 
 const sqlMetaText = computed(() => {
-  if (!sqlResult.value) return '执行 SQL 后在此查看结果'
+  if (!sqlResult.value) return t('ticketMain.dbViewer.sqlResultEmpty')
   const parts = []
   if (sqlResult.value.sqlType) parts.push(sqlResult.value.sqlType)
-  parts.push(`${sqlResult.value.rowCount} 行`)
-  parts.push(`耗时 ${sqlResult.value.elapsedMs} ms`)
-  if (sqlResult.value.truncated) parts.push('已按最大行数截断')
-  parts.push('双击单元格查看完整内容')
+  parts.push(t('ticketMain.dbViewer.rowCount', { n: sqlResult.value.rowCount }))
+  parts.push(t('ticketMain.dbViewer.elapsedMs', { n: sqlResult.value.elapsedMs }))
+  if (sqlResult.value.truncated) parts.push(t('ticketMain.dbViewer.sqlTruncated'))
+  parts.push(t('ticketMain.dbViewer.dblClickHint'))
   return parts.join(' · ')
 })
 
@@ -366,19 +369,19 @@ async function startSession() {
   const recordId = props.record?.id
   resetState()
   if (!recordId) {
-    ElMessage.warning('缺少日志拉取记录ID，无法打开数据库')
+    ElMessage.warning(t('ticketMain.dbViewer.msgMissingRecordId'))
     return
   }
   preparing.value = true
   prepareProgress.value = 0
-  prepareMessage.value = '正在准备数据库文件…'
+  prepareMessage.value = t('ticketMain.dbViewer.preparingTitle')
   startProgressTimer(ticketId, recordId)
   try {
     await prepareWithDownloadProgress(ticketId, recordId, () => prepareTicketLogs(ticketId, recordId))
     if (!visible.value) return
     await loadDbFiles(ticketId, recordId)
   } catch (error) {
-    ElMessage.error(error?.message || '数据库文件准备失败，请稍后重试')
+    ElMessage.error(error?.message || t('ticketMain.dbViewer.msgPrepareFailed'))
   } finally {
     stopProgressTimer()
     preparing.value = false
@@ -397,7 +400,7 @@ function startProgressTimer(ticketId, recordId) {
     const progress = getDownloadProgress(ticketId, recordId)
     if (!progress) return
     prepareProgress.value = Number(progress.percentage || 0)
-    prepareMessage.value = progress.message || '正在下载日志归档…'
+    prepareMessage.value = progress.message || t('ticketMain.dbViewer.downloadingArchive')
   }, 400)
 }
 
@@ -424,7 +427,7 @@ async function loadDbFiles(ticketId, recordId) {
   const files = response?.data || []
   dbFiles.value = files.map(item => ({
     ...item,
-    label: `${item.file}（${formatSize(item.size)}，${item.tableCount ?? 0} 个对象）`
+    label: `${item.file}（${formatSize(item.size)}，${item.tableCount ?? 0} ${t('ticketMain.dbViewer.objectsUnit')}）`
   }))
   if (!dbFiles.value.length) {
     activeFile.value = ''
@@ -465,7 +468,7 @@ async function loadCatalog(preferredTable = '') {
     }
   } catch (error) {
     catalog.value = { tables: [] }
-    ElMessage.error(error?.message || '读取数据库目录失败')
+    ElMessage.error(error?.message || t('ticketMain.dbViewer.msgLoadCatalogFailed'))
   } finally {
     catalogLoading.value = false
   }
@@ -519,7 +522,7 @@ async function loadRows() {
     tableRowIdKey.value = data.rowIdKey || ''
     rowsElapsedMs.value = data.elapsedMs || 0
   } catch (error) {
-    ElMessage.error(error?.message || '读取表数据失败')
+    ElMessage.error(error?.message || t('ticketMain.dbViewer.msgLoadRowsFailed'))
   } finally {
     tableLoading.value = false
   }
@@ -595,11 +598,11 @@ function filterNode(value, data) {
 async function runSql() {
   const sql = String(sqlText.value || '').trim()
   if (!activeFile.value) {
-    ElMessage.warning('请先选择数据库文件')
+    ElMessage.warning(t('ticketMain.dbViewer.msgSelectDbFile'))
     return
   }
   if (!sql) {
-    ElMessage.warning('请输入要执行的 SQL')
+    ElMessage.warning(t('ticketMain.dbViewer.msgInputSql'))
     return
   }
   sqlLoading.value = true
@@ -625,7 +628,7 @@ async function runSql() {
     }
   } catch (error) {
     sqlResult.value = null
-    sqlError.value = error?.message || 'SQL 执行失败'
+    sqlError.value = error?.message || t('ticketMain.dbViewer.msgSqlFailed')
   } finally {
     sqlLoading.value = false
   }
@@ -662,7 +665,7 @@ async function handleExport(format, source) {
   const payload = { ...buildBaseParams(), fileFormat: format }
   if (source === 'table') {
     if (!activeTable.value) {
-      ElMessage.warning('请先选择要导出的表')
+      ElMessage.warning(t('ticketMain.dbViewer.msgSelectExportTable'))
       return
     }
     payload.table = activeTable.value
@@ -671,7 +674,7 @@ async function handleExport(format, source) {
   } else {
     const sql = String(sqlText.value || '').trim()
     if (!sql) {
-      ElMessage.warning('请先输入要导出的 SQL')
+      ElMessage.warning(t('ticketMain.dbViewer.msgInputExportSql'))
       return
     }
     payload.sql = sql
@@ -685,11 +688,11 @@ async function handleExport(format, source) {
     // 后端业务错误会以 JSON 返回，Blob 请求下需要先解析出可读原因
     if ((blob.type || '').includes('json')) {
       const body = JSON.parse(await blob.text())
-      throw new Error(body.msg || '导出失败')
+      throw new Error(body.msg || t('ticketMain.dbViewer.msgExportFailed'))
     }
     saveAs(blob, buildFileName(format, source))
   } catch (error) {
-    ElMessage.error(error?.message || '导出失败，请稍后重试')
+    ElMessage.error(error?.message || t('ticketMain.dbViewer.msgExportFailedRetry'))
   } finally {
     exporting.value = false
   }

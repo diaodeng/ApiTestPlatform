@@ -3,17 +3,17 @@
     <el-card v-loading="loading" class="box-card">
       <template #header>
         <div class="card-header">
-          <span>二次认证配置</span>
+          <span>{{ $t('sysAdmin.twofa.title') }}</span>
           <div class="card-header-actions">
-            <el-button icon="User" @click="openUserDialog">用户绑定列表</el-button>
-            <el-button type="primary" icon="Check" :loading="saving" @click="handleSave">保存配置</el-button>
+            <el-button icon="User" @click="openUserDialog">{{ $t('sysAdmin.twofa.userBindList') }}</el-button>
+            <el-button type="primary" icon="Check" :loading="saving" @click="handleSave">{{ $t('sysAdmin.oauth.saveConfig') }}</el-button>
           </div>
         </div>
       </template>
 
       <el-alert
         v-if="!config.globalEnabled"
-        title="二次认证全局开关当前为关闭状态，所有用户不可使用二次认证功能；开启后用户才能在个人中心绑定。"
+        :title="$t('sysAdmin.twofa.globalDisabledAlert')"
         type="info"
         :closable="false"
         show-icon
@@ -21,63 +21,63 @@
       />
 
       <el-form label-width="180px" style="max-width: 720px">
-        <el-divider content-position="left">基础开关</el-divider>
+        <el-divider content-position="left">{{ $t('sysAdmin.twofa.basicSection') }}</el-divider>
 
-        <el-form-item label="二次认证全局开关">
+        <el-form-item :label="$t('sysAdmin.twofa.globalSwitch')">
           <el-switch v-model="config.globalEnabled" />
-          <span class="form-tip">关闭后所有用户（含已绑定用户）登录均不再要求二次认证，也无法进入绑定流程</span>
+          <span class="form-tip">{{ $t('sysAdmin.twofa.globalSwitchTip') }}</span>
         </el-form-item>
 
-        <el-form-item label="强制所有用户启用">
+        <el-form-item :label="$t('sysAdmin.twofa.enforceAll')">
           <el-switch v-model="config.enforced" :disabled="!config.globalEnabled" />
-          <span class="form-tip">开启后所有用户必须绑定二次认证；宽限期内可正常登录，超期后未绑定用户将被拦截</span>
+          <span class="form-tip">{{ $t('sysAdmin.twofa.enforceAllTip') }}</span>
         </el-form-item>
 
-        <el-form-item label="强制管理员启用">
+        <el-form-item :label="$t('sysAdmin.twofa.enforceAdmin')">
           <el-switch v-model="config.enforcedForAdmin" :disabled="!config.globalEnabled" />
-          <span class="form-tip">仅对持有超级管理员角色的账号生效，不受宽限期限制</span>
+          <span class="form-tip">{{ $t('sysAdmin.twofa.enforceAdminTip') }}</span>
         </el-form-item>
 
-        <el-form-item label="允许的认证渠道">
+        <el-form-item :label="$t('sysAdmin.twofa.allowedMethods')">
           <el-checkbox-group v-model="config.allowedMethods" :disabled="!config.globalEnabled">
-            <el-checkbox value="totp">动态口令（TOTP）</el-checkbox>
-            <el-checkbox value="email">邮箱验证码</el-checkbox>
+            <el-checkbox value="totp">{{ $t('sysAdmin.security.methodTotp') }}</el-checkbox>
+            <el-checkbox value="email">{{ $t('sysAdmin.security.methodEmail') }}</el-checkbox>
           </el-checkbox-group>
-          <span class="form-tip">用户只能在允许的渠道中选择；短信/飞书/微信渠道将在后续版本提供</span>
+          <span class="form-tip">{{ $t('sysAdmin.twofa.allowedMethodsTip') }}</span>
         </el-form-item>
 
-        <el-form-item label="绑定宽限期（天）">
+        <el-form-item :label="$t('sysAdmin.twofa.gracePeriod')">
           <el-input-number v-model="config.gracePeriodDays" :min="0" :max="365" :disabled="!config.globalEnabled" />
-          <span class="form-tip">强制模式开启后允许用户暂不绑定的天数；0 表示立即强制拦截未绑定用户</span>
+          <span class="form-tip">{{ $t('sysAdmin.twofa.gracePeriodTip') }}</span>
         </el-form-item>
 
         <!-- 邮箱渠道配置：仅勾选 email 时展示（联动显示） -->
         <template v-if="config.allowedMethods && config.allowedMethods.includes('email')">
-          <el-divider content-position="left">邮箱发信配置（SMTP）</el-divider>
+          <el-divider content-position="left">{{ $t('sysAdmin.twofa.smtpSection') }}</el-divider>
 
-          <el-form-item label="SMTP 服务器">
-            <el-input v-model="emailSender.host" placeholder="例如 smtp.example.com" />
+          <el-form-item :label="$t('sysAdmin.twofa.smtpHost')">
+            <el-input v-model="emailSender.host" :placeholder="$t('sysAdmin.twofa.smtpHostPlaceholder')" />
           </el-form-item>
-          <el-form-item label="端口">
+          <el-form-item :label="$t('sysAdmin.twofa.smtpPort')">
             <el-input-number v-model="emailSender.port" :min="1" :max="65535" />
-            <span class="form-tip">SSL 直连常用 465，STARTTLS 常用 587</span>
+            <span class="form-tip">{{ $t('sysAdmin.twofa.smtpPortTip') }}</span>
           </el-form-item>
-          <el-form-item label="连接方式">
+          <el-form-item :label="$t('sysAdmin.twofa.connectionMode')">
             <el-radio-group v-model="emailSender.ssl">
-              <el-radio :value="true">SSL（465）</el-radio>
-              <el-radio :value="false">STARTTLS（587）</el-radio>
+              <el-radio :value="true">{{ $t('sysAdmin.twofa.modeSsl') }}</el-radio>
+              <el-radio :value="false">{{ $t('sysAdmin.twofa.modeStarttls') }}</el-radio>
             </el-radio-group>
           </el-form-item>
-          <el-form-item label="发信账号">
-            <el-input v-model="emailSender.username" placeholder="SMTP 登录账号" />
+          <el-form-item :label="$t('sysAdmin.twofa.smtpUser')">
+            <el-input v-model="emailSender.username" :placeholder="$t('sysAdmin.twofa.smtpUserPlaceholder')" />
           </el-form-item>
-          <el-form-item label="发信密码/授权码">
+          <el-form-item :label="$t('sysAdmin.twofa.smtpPassword')">
             <el-input v-model="emailSender.password" type="password" show-password
                       :placeholder="passwordPlaceholder" />
             <span class="form-tip">{{ passwordHint }}</span>
           </el-form-item>
-          <el-form-item label="发件人地址">
-            <el-input v-model="emailSender.sender" placeholder="为空时使用发信账号" />
+          <el-form-item :label="$t('sysAdmin.twofa.senderAddress')">
+            <el-input v-model="emailSender.sender" :placeholder="$t('sysAdmin.twofa.senderPlaceholder')" />
           </el-form-item>
         </template>
       </el-form>
@@ -86,53 +86,53 @@
     <!-- 用户绑定列表弹窗：点击按钮后弹出，仅展示已绑定的用户；append-to-body 使遮罩覆盖顶部菜单 -->
     <el-dialog
       v-model="userDialogVisible"
-      title="用户绑定列表"
+      :title="$t('sysAdmin.twofa.userBindList')"
       :width="userDialogWidth"
       top="8vh"
       append-to-body
       @open="get2FAUserList"
     >
       <el-form :inline="true" :model="queryParams">
-        <el-form-item label="账号">
-          <el-input v-model="queryParams.userName" placeholder="用户账号" clearable style="width: 160px"
+        <el-form-item :label="$t('sysAdmin.twofa.account')">
+          <el-input v-model="queryParams.userName" :placeholder="$t('sysAdmin.twofa.accountPlaceholder')" clearable style="width: 160px"
                     @keyup.enter="get2FAUserList" />
         </el-form-item>
-        <el-form-item label="渠道">
-          <el-select v-model="queryParams.method" placeholder="全部" clearable style="width: 130px">
-            <el-option label="动态口令" value="totp" />
-            <el-option label="邮箱验证码" value="email" />
+        <el-form-item :label="$t('sysAdmin.twofa.channel')">
+          <el-select v-model="queryParams.method" :placeholder="$t('sysAdmin.common.all')" clearable style="width: 130px">
+            <el-option :label="$t('sysAdmin.security.methodTotpShort')" value="totp" />
+            <el-option :label="$t('sysAdmin.security.methodEmail')" value="email" />
           </el-select>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" icon="Search" @click="get2FAUserList">搜索</el-button>
+          <el-button type="primary" icon="Search" @click="get2FAUserList">{{ $t('sysAdmin.common.search') }}</el-button>
         </el-form-item>
       </el-form>
 
       <el-table v-loading="userLoading" :data="userList">
-        <el-table-column label="用户ID" prop="userId" width="80" align="center" />
-        <el-table-column label="账号" align="center" prop="userName" :show-overflow-tooltip="true" />
-        <el-table-column label="昵称" align="center" prop="nickName" :show-overflow-tooltip="true" />
-        <el-table-column label="渠道" align="center" width="120">
+        <el-table-column :label="$t('sysAdmin.user.userId')" prop="userId" width="80" align="center" />
+        <el-table-column :label="$t('sysAdmin.twofa.account')" align="center" prop="userName" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('sysAdmin.user.nickname')" align="center" prop="nickName" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('sysAdmin.twofa.channel')" align="center" width="120">
           <template #default="scope">
             <span>{{ methodLabel(scope.row.method) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="接收目标" align="center" prop="target" :show-overflow-tooltip="true" />
-        <el-table-column label="状态" align="center" width="100">
+        <el-table-column :label="$t('sysAdmin.twofa.target')" align="center" prop="target" :show-overflow-tooltip="true" />
+        <el-table-column :label="$t('sysAdmin.common.status')" align="center" width="100">
           <template #default="scope">
-            <el-tag v-if="scope.row.status === '1'" type="success" size="small">已启用</el-tag>
-            <el-tag v-else type="info" size="small">未启用</el-tag>
+            <el-tag v-if="scope.row.status === '1'" type="success" size="small">{{ $t('sysAdmin.security.enabled') }}</el-tag>
+            <el-tag v-else type="info" size="small">{{ $t('sysAdmin.security.notEnabled') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="绑定时间" align="center" prop="createTime" width="170" />
-        <el-table-column label="操作" align="center" width="120">
+        <el-table-column :label="$t('sysAdmin.oauthBinding.bindTime')" align="center" prop="createTime" width="170" />
+        <el-table-column :label="$t('sysAdmin.common.operation')" align="center" width="120">
           <template #default="scope">
             <el-button
               link
               type="danger"
               icon="DeleteKey"
               @click="handleReset(scope.row)"
-            >重置绑定</el-button>
+            >{{ $t('sysAdmin.twofa.resetBind') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -150,7 +150,9 @@
 <script setup name="TwofaConfig">
 import { get2FAAdminConfig, list2FAUsers, reset2FAUser, save2FAAdminConfig } from '@/api/2fa';
 import useAppStore from '@/store/modules/app';
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const {proxy} = getCurrentInstance();
 const appStore = useAppStore();
 
@@ -192,18 +194,19 @@ const queryParams = ref({
   method: undefined
 });
 
-const methodLabels = {totp: '动态口令', email: '邮箱验证码'};
+// 渠道展示标签（展示用走 i18n，后端枚举 value 保持原样）
+const methodLabels = computed(() => ({totp: t('sysAdmin.security.methodTotpShort'), email: t('sysAdmin.security.methodEmail')}));
 
 function methodLabel(m) {
-  return methodLabels[m] || m;
+  return methodLabels.value[m] || m;
 }
 
 const passwordPlaceholder = computed(() =>
-  hasSavedPassword.value ? '已配置（输入新值可修改）' : '请输入SMTP密码或授权码'
+  hasSavedPassword.value ? t('sysAdmin.oauth.secretConfigured') : t('sysAdmin.twofa.passwordPlaceholder')
 );
 
 const passwordHint = computed(() =>
-  hasSavedPassword.value ? '保持占位不变则沿用已保存的密码' : '建议使用邮箱服务商生成的授权码'
+  hasSavedPassword.value ? t('sysAdmin.oauth.secretKeepPlaceholder') : t('sysAdmin.twofa.passwordHint')
 );
 
 function getConfig() {
@@ -245,7 +248,7 @@ function get2FAUserList() {
 
 function handleSave() {
   if (config.value.enforced && config.value.allowedMethods.length === 0) {
-    proxy.$modal.msgWarning('强制模式下允许渠道不能为空');
+    proxy.$modal.msgWarning(t('sysAdmin.twofa.methodsRequired'));
     return;
   }
   saving.value = true;
@@ -261,7 +264,7 @@ function handleSave() {
     payload.emailSender = {...emailSender.value};
   }
   save2FAAdminConfig(payload).then(() => {
-    proxy.$modal.msgSuccess('保存成功');
+    proxy.$modal.msgSuccess(t('sysAdmin.common.saveSuccess'));
     getConfig();
   }).finally(() => {
     saving.value = false;
@@ -269,10 +272,10 @@ function handleSave() {
 }
 
 function handleReset(row) {
-  proxy.$modal.confirm(`确认重置用户「${row.userName}」的二次认证绑定？重置后该用户需重新绑定才能使用二次认证`).then(() => {
+  proxy.$modal.confirm(t('sysAdmin.twofa.resetConfirm', { name: row.userName })).then(() => {
     return reset2FAUser(row.userId);
   }).then(() => {
-    proxy.$modal.msgSuccess('重置成功');
+    proxy.$modal.msgSuccess(t('sysAdmin.twofa.resetSuccess'));
     get2FAUserList();
   }).catch(() => {});
 }

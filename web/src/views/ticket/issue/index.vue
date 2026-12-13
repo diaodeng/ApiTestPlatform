@@ -1,45 +1,45 @@
 <template>
   <div class="app-container ticket-issue-page">
     <el-form ref="queryRef" :model="queryParams" :inline="true" v-show="showSearch" class="mb8">
-      <el-form-item label="关键字" prop="keyword">
+      <el-form-item :label="$t('ticketPages.issue.filter.keyword')" prop="keyword">
         <el-input
           v-model="queryParams.keyword"
-          placeholder="编号/标题/摘要"
+          :placeholder="$t('ticketPages.issue.filter.keywordPlaceholder')"
           clearable
           style="width: 240px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="问题编号" prop="issueNo">
+      <el-form-item :label="$t('ticketPages.issue.filter.issueNo')" prop="issueNo">
         <el-input
           v-model="queryParams.issueNo"
-          placeholder="问题实例编号"
+          :placeholder="$t('ticketPages.issue.filter.issueNoPlaceholder')"
           clearable
           style="width: 180px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="问题标题" prop="title">
+      <el-form-item :label="$t('ticketPages.issue.filter.title')" prop="title">
         <el-input
           v-model="queryParams.title"
-          placeholder="问题标题"
+          :placeholder="$t('ticketPages.issue.filter.titlePlaceholder')"
           clearable
           style="width: 220px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" placeholder="全部" clearable style="width: 150px">
+      <el-form-item :label="$t('ticketPages.issue.filter.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="$t('ticketPages.issue.filter.all')" clearable style="width: 150px">
           <el-option v-for="item in issueStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="项目" prop="projectId">
-        <el-select v-model="queryParams.projectId" placeholder="全部" clearable filterable style="width: 180px">
+      <el-form-item :label="$t('ticketPages.issue.filter.project')" prop="projectId">
+        <el-select v-model="queryParams.projectId" :placeholder="$t('ticketPages.issue.filter.all')" clearable filterable style="width: 180px">
           <el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" />
         </el-select>
       </el-form-item>
-      <el-form-item label="模块" prop="moduleId">
-        <el-select v-model="queryParams.moduleId" placeholder="全部" clearable filterable style="width: 220px">
+      <el-form-item :label="$t('ticketPages.issue.filter.module')" prop="moduleId">
+        <el-select v-model="queryParams.moduleId" :placeholder="$t('ticketPages.issue.filter.all')" clearable filterable style="width: 220px">
           <el-option
             v-for="item in queryModuleOptions"
             :key="item.moduleId"
@@ -48,13 +48,13 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="负责人" prop="ownerId">
-        <el-select v-model="queryParams.ownerId" placeholder="全部" clearable filterable style="width: 180px">
+      <el-form-item :label="$t('ticketPages.issue.filter.owner')" prop="ownerId">
+        <el-select v-model="queryParams.ownerId" :placeholder="$t('ticketPages.issue.filter.all')" clearable filterable style="width: 180px">
           <el-option v-for="item in ownerOptions" :key="item.userId" :label="item.label" :value="item.userId" />
         </el-select>
       </el-form-item>
-      <el-form-item label="细分问题" prop="problemPatternCode">
-        <el-select v-model="queryParams.problemPatternCode" placeholder="全部" clearable filterable style="width: 220px">
+      <el-form-item :label="$t('ticketPages.issue.filter.problemPattern')" prop="problemPatternCode">
+        <el-select v-model="queryParams.problemPatternCode" :placeholder="$t('ticketPages.issue.filter.all')" clearable filterable style="width: 220px">
           <el-option
             v-for="item in problemPatternOptions"
             :key="item.value"
@@ -64,15 +64,15 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('common.button.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('common.button.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
         <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['ticket:issue:add']">
-          新增问题实例
+          {{ $t('ticketPages.issue.action.addIssue') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
@@ -84,51 +84,51 @@
           @click="openIssueTicketExportDialog"
           v-hasPermi="['ticket:issue:export']"
         >
-          导出工单
+          {{ $t('ticketPages.issue.action.exportTickets') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button plain icon="Setting" @click="columnConfigOpen = true">列设置</el-button>
+        <el-button plain icon="Setting" @click="columnConfigOpen = true">{{ $t('ticketPages.common.columnSettings') }}</el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
     </el-row>
 
     <el-table v-loading="loading" :data="issueList" row-key="issueId" @selection-change="handleIssueSelectionChange" @row-dblclick="handleDetail">
       <el-table-column type="selection" width="48" align="center" fixed="left" />
-      <el-table-column v-if="isIssueColumnVisible('issueNo')" label="问题编号" prop="issueNo" width="180" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('title')" label="问题标题" prop="title" min-width="220" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('status')" label="状态" prop="status" width="100" align="center">
+      <el-table-column v-if="isIssueColumnVisible('issueNo')" :label="$t('ticketPages.issue.columns.issueNo')" prop="issueNo" width="180" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('title')" :label="$t('ticketPages.issue.columns.title')" prop="title" min-width="220" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('status')" :label="$t('ticketPages.issue.filter.status')" prop="status" width="100" align="center">
         <template #default="scope">
           <el-tag :type="getIssueStatusTagType(scope.row.status)">{{ formatIssueStatus(scope.row.status) }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column v-if="isIssueColumnVisible('severity')" label="严重等级" prop="severity" width="110" show-overflow-tooltip>
+      <el-table-column v-if="isIssueColumnVisible('severity')" :label="$t('ticketPages.issue.columns.severity')" prop="severity" width="110" show-overflow-tooltip>
         <template #default="scope">{{ formatSeverity(scope.row.severity) }}</template>
       </el-table-column>
-      <el-table-column v-if="isIssueColumnVisible('projectName')" label="项目" prop="projectName" min-width="160" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('moduleName')" label="模块" prop="moduleName" min-width="180" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('rootCauseType')" label="根因分类" prop="rootCauseType" min-width="150" show-overflow-tooltip>
+      <el-table-column v-if="isIssueColumnVisible('projectName')" :label="$t('ticketPages.issue.filter.project')" prop="projectName" min-width="160" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('moduleName')" :label="$t('ticketPages.issue.filter.module')" prop="moduleName" min-width="180" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('rootCauseType')" :label="$t('ticketPages.issue.columns.rootCauseType')" prop="rootCauseType" min-width="150" show-overflow-tooltip>
         <template #default="scope">{{ formatRootCauseType(scope.row.rootCauseType) }}</template>
       </el-table-column>
-      <el-table-column v-if="isIssueColumnVisible('problemPatternName')" label="细分问题" prop="problemPatternName" min-width="180" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('ownerName')" label="负责人" prop="ownerName" min-width="140" show-overflow-tooltip />
-      <el-table-column v-if="isIssueColumnVisible('affectedTicketCount')" label="影响工单数" prop="affectedTicketCount" width="110" align="center" />
-      <el-table-column v-if="isIssueColumnVisible('updateTime')" label="更新时间" prop="updateTime" width="170">
+      <el-table-column v-if="isIssueColumnVisible('problemPatternName')" :label="$t('ticketPages.issue.filter.problemPattern')" prop="problemPatternName" min-width="180" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('ownerName')" :label="$t('ticketPages.issue.filter.owner')" prop="ownerName" min-width="140" show-overflow-tooltip />
+      <el-table-column v-if="isIssueColumnVisible('affectedTicketCount')" :label="$t('ticketPages.issue.columns.affectedTicketCount')" prop="affectedTicketCount" width="110" align="center" />
+      <el-table-column v-if="isIssueColumnVisible('updateTime')" :label="$t('ticketPages.issue.columns.updateTime')" prop="updateTime" width="170">
         <template #default="scope">{{ parseTime(scope.row.updateTime) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="310" fixed="right">
+      <el-table-column :label="$t('ticketPages.common.actions')" width="310" fixed="right">
         <template #default="scope">
           <el-button link type="primary" icon="View" @click="handleDetail(scope.row)" v-hasPermi="['ticket:issue:query']">
-            详情
+            {{ $t('ticketPages.common.detail') }}
           </el-button>
           <el-button link type="primary" icon="Edit" @click="handleEdit(scope.row)" v-hasPermi="['ticket:issue:edit']">
-            编辑
+            {{ $t('common.button.edit') }}
           </el-button>
           <el-button link type="primary" icon="Connection" @click="openIssueBindTickets(scope.row)" v-hasPermi="['ticket:issue:bind']">
-            绑定工单
+            {{ $t('ticketPages.issue.action.bindTickets') }}
           </el-button>
           <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['ticket:issue:delete']">
-            删除
+            {{ $t('common.button.delete') }}
           </el-button>
         </template>
       </el-table-column>
@@ -151,52 +151,52 @@
       :close-on-click-modal="false"
       @closed="resetForm"
     >
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="110px">
+      <el-form ref="formRef" :model="form" :rules="rules" :label-width="labelWidth">
         <el-row :gutter="16">
           <el-col :span="12">
-            <el-form-item label="问题编号" prop="issueNo">
-              <el-input v-model="form.issueNo" placeholder="不填则自动生成" :disabled="isEdit" />
+            <el-form-item :label="$t('ticketPages.issue.filter.issueNo')" prop="issueNo">
+              <el-input v-model="form.issueNo" :placeholder="$t('ticketPages.issue.form.issueNoPlaceholder')" :disabled="isEdit" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="状态" prop="status">
+            <el-form-item :label="$t('ticketPages.issue.filter.status')" prop="status">
               <el-select v-model="form.status" style="width: 100%">
                 <el-option v-for="item in issueStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="标题" prop="title">
+            <el-form-item :label="$t('ticketPages.issue.form.titleLabel')" prop="title">
               <el-input v-model="form.title" maxlength="500" show-word-limit />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="严重等级" prop="severity">
+            <el-form-item :label="$t('ticketPages.issue.columns.severity')" prop="severity">
               <el-select v-model="form.severity" clearable filterable style="width: 100%">
                 <el-option v-for="item in severityOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="摘要" prop="summary">
+            <el-form-item :label="$t('ticketPages.issue.form.summary')" prop="summary">
               <el-input v-model="form.summary" type="textarea" :rows="4" maxlength="4000" show-word-limit />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="项目" prop="projectId">
-              <el-select v-model="form.projectId" placeholder="请选择项目" clearable filterable style="width: 100%" @change="handleFormProjectChange">
+            <el-form-item :label="$t('ticketPages.issue.filter.project')" prop="projectId">
+              <el-select v-model="form.projectId" :placeholder="$t('ticketPages.issue.form.selectProject')" clearable filterable style="width: 100%" @change="handleFormProjectChange">
                 <el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="项目名称">
+            <el-form-item :label="$t('ticketPages.issue.form.projectName')">
               <el-input v-model="form.projectName" disabled />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="模块" prop="moduleId">
-              <el-select v-model="form.moduleId" placeholder="请选择模块" clearable filterable style="width: 100%" @change="handleFormModuleChange">
+            <el-form-item :label="$t('ticketPages.issue.filter.module')" prop="moduleId">
+              <el-select v-model="form.moduleId" :placeholder="$t('ticketPages.issue.form.selectModule')" clearable filterable style="width: 100%" @change="handleFormModuleChange">
                 <el-option
                   v-for="item in formModuleOptions"
                   :key="item.moduleId"
@@ -207,51 +207,51 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="模块名称">
+            <el-form-item :label="$t('ticketPages.issue.form.moduleName')">
               <el-input v-model="form.moduleName" disabled />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="根因分类" prop="rootCauseType">
+            <el-form-item :label="$t('ticketPages.issue.columns.rootCauseType')" prop="rootCauseType">
               <el-select v-model="form.rootCauseType" clearable filterable style="width: 100%">
                 <el-option v-for="item in rootCauseTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="细分问题" prop="problemPatternCode">
+            <el-form-item :label="$t('ticketPages.issue.filter.problemPattern')" prop="problemPatternCode">
               <el-select v-model="form.problemPatternCode" clearable filterable style="width: 100%" @change="handlePatternChange">
                 <el-option v-for="item in problemPatternOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="细分问题名称">
+            <el-form-item :label="$t('ticketPages.issue.form.problemPatternName')">
               <el-input v-model="form.problemPatternName" disabled />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="负责人" prop="ownerId">
-              <el-select v-model="form.ownerId" placeholder="请选择负责人" clearable filterable style="width: 100%" @change="handleOwnerChange">
+            <el-form-item :label="$t('ticketPages.issue.filter.owner')" prop="ownerId">
+              <el-select v-model="form.ownerId" :placeholder="$t('ticketPages.issue.form.selectOwner')" clearable filterable style="width: 100%" @change="handleOwnerChange">
                 <el-option v-for="item in ownerOptions" :key="item.userId" :label="item.label" :value="item.userId" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="负责人名称">
+            <el-form-item :label="$t('ticketPages.issue.form.ownerName')">
               <el-input v-model="form.ownerName" disabled />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="备注">
+            <el-form-item :label="$t('ticketPages.common.remark')">
               <el-input v-model="form.remark" type="textarea" :rows="3" maxlength="1000" show-word-limit />
             </el-form-item>
           </el-col>
         </el-row>
       </el-form>
       <template #footer>
-        <el-button @click="open = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="submitForm">保存</el-button>
+        <el-button @click="open = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="submitForm">{{ $t('common.button.save') }}</el-button>
       </template>
     </el-dialog>
 
@@ -265,7 +265,7 @@
     <!-- 绑定工单独立弹窗：列表操作列"绑定工单"入口，复用 TicketIssueBindForm 公共组件 -->
     <el-dialog
       v-model="issueBindDialogOpen"
-      :title="`绑定工单到问题实例${issueBindDialogContext.issueNo ? ' ' + issueBindDialogContext.issueNo : ''}`"
+      :title="$t('ticketPages.issue.bind.title', { issueNo: issueBindDialogContext.issueNo ? ' ' + issueBindDialogContext.issueNo : '' })"
       width="720px"
       append-to-body
     >
@@ -279,12 +279,12 @@
 
     <el-dialog
       v-model="issueTicketExportDialogOpen"
-      title="导出问题实例关联工单"
+      :title="$t('ticketPages.issue.export.title')"
       width="580px"
       append-to-body
     >
       <el-alert
-        :title="`已选择 ${selectedIssueRows.length} 个问题实例，将导出其关联工单。`"
+        :title="$t('ticketPages.issue.export.alert', { count: selectedIssueRows.length })"
         type="info"
         :closable="false"
         show-icon
@@ -301,13 +301,13 @@
         </el-checkbox>
       </el-checkbox-group>
       <template #footer>
-        <el-button @click="resetIssueTicketExportColumns">恢复默认（全选）</el-button>
-        <el-button @click="issueTicketExportDialogOpen = false">取消</el-button>
-        <el-button type="primary" :loading="issueTicketExporting" @click="doExportIssueTickets">导出</el-button>
+        <el-button @click="resetIssueTicketExportColumns">{{ $t('ticketPages.common.resetDefault') }}</el-button>
+        <el-button @click="issueTicketExportDialogOpen = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="issueTicketExporting" @click="doExportIssueTickets">{{ $t('common.button.export') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="columnConfigOpen" title="列设置" width="520px" append-to-body>
+    <el-dialog v-model="columnConfigOpen" :title="$t('ticketPages.common.columnSettings')" width="520px" append-to-body>
       <el-checkbox-group v-model="visibleIssueColumnKeys">
         <el-row :gutter="12">
           <el-col v-for="item in issueColumnOptions" :key="item.key" :span="12" class="mb8">
@@ -316,9 +316,9 @@
         </el-row>
       </el-checkbox-group>
       <template #footer>
-        <el-button @click="resetIssueColumnConfig">恢复默认</el-button>
-        <el-button @click="columnConfigOpen = false">取消</el-button>
-        <el-button type="primary" :loading="savingColumnConfig" @click="saveIssueColumnConfig">保存</el-button>
+        <el-button @click="resetIssueColumnConfig">{{ $t('ticketPages.common.resetDefault') }}</el-button>
+        <el-button @click="columnConfigOpen = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="savingColumnConfig" @click="saveIssueColumnConfig">{{ $t('common.button.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -343,10 +343,14 @@ import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userCo
 import { saveAs } from 'file-saver'
 import { severityOptions } from '../constants'
 import { useRoute, useRouter } from 'vue-router'
+import { useI18n } from 'vue-i18n'
 
 const { proxy } = getCurrentInstance()
 const route = useRoute()
 const router = useRouter()
+const { t } = useI18n()
+// 表单标签宽度：中文较宽、英文较窄，按语言自适应（响应式跟随 locale 切换）
+const labelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '150px' : '110px'))
 
 const loading = ref(false)
 const saving = ref(false)
@@ -386,27 +390,28 @@ const visibleIssueColumnKeys = ref([
   'updateTime',
 ])
 
+// 列 label 用 getter 在访问时实时翻译，保证切换语言后无需刷新即可生效
 const issueColumnOptions = [
-  { key: 'issueNo', label: '问题编号', required: true },
-  { key: 'title', label: '问题标题', required: true },
-  { key: 'status', label: '状态', required: true },
-  { key: 'severity', label: '严重等级' },
-  { key: 'projectName', label: '项目' },
-  { key: 'moduleName', label: '模块' },
-  { key: 'rootCauseType', label: '根因分类' },
-  { key: 'problemPatternName', label: '细分问题' },
-  { key: 'ownerName', label: '负责人' },
-  { key: 'affectedTicketCount', label: '影响工单数' },
-  { key: 'updateTime', label: '更新时间' },
+  { key: 'issueNo', get label() { return t('ticketPages.issue.columns.issueNo') }, required: true },
+  { key: 'title', get label() { return t('ticketPages.issue.columns.title') }, required: true },
+  { key: 'status', get label() { return t('ticketPages.issue.filter.status') }, required: true },
+  { key: 'severity', get label() { return t('ticketPages.issue.columns.severity') } },
+  { key: 'projectName', get label() { return t('ticketPages.issue.filter.project') } },
+  { key: 'moduleName', get label() { return t('ticketPages.issue.filter.module') } },
+  { key: 'rootCauseType', get label() { return t('ticketPages.issue.columns.rootCauseType') } },
+  { key: 'problemPatternName', get label() { return t('ticketPages.issue.filter.problemPattern') } },
+  { key: 'ownerName', get label() { return t('ticketPages.issue.filter.owner') } },
+  { key: 'affectedTicketCount', get label() { return t('ticketPages.issue.columns.affectedTicketCount') } },
+  { key: 'updateTime', get label() { return t('ticketPages.issue.columns.updateTime') } },
 ]
 const defaultIssueColumnKeys = issueColumnOptions.map((item) => item.key)
 const requiredIssueColumnKeys = issueColumnOptions.filter((item) => item.required).map((item) => item.key)
 
 const issueStatusOptions = [
-  { label: '未开始', value: 'open', type: 'info' },
-  { label: '处理中', value: 'processing', type: 'warning' },
-  { label: '已解决', value: 'resolved', type: 'success' },
-  { label: '已关闭', value: 'closed', type: 'success' },
+  { get label() { return t('ticketPages.issue.status.open') }, value: 'open', type: 'info' },
+  { get label() { return t('ticketPages.issue.status.processing') }, value: 'processing', type: 'warning' },
+  { get label() { return t('ticketPages.issue.status.resolved') }, value: 'resolved', type: 'success' },
+  { get label() { return t('ticketPages.issue.status.closed') }, value: 'closed', type: 'success' },
 ]
 
 const queryParams = ref({
@@ -425,13 +430,13 @@ const queryParams = ref({
 const form = ref(createDefaultForm())
 
 const rules = {
-  title: [{ required: true, message: '问题标题不能为空', trigger: 'blur' }],
+  title: [{ required: true, message: t('ticketPages.issue.rule.titleRequired'), trigger: 'blur' }],
 }
 
 const queryModuleOptions = computed(() => filterModules(queryParams.value.projectId))
 const formModuleOptions = computed(() => filterModules(form.value.projectId))
 
-const dialogTitle = computed(() => (isEdit.value ? '修改问题实例' : '新增问题实例'))
+const dialogTitle = computed(() => (isEdit.value ? t('ticketPages.issue.dialog.editTitle') : t('ticketPages.issue.dialog.addTitle')))
 
 function createDefaultForm() {
   return {
@@ -541,7 +546,7 @@ function ensureOwnerOptionVisible(ownerId, ownerName) {
       userId: ownerId,
       userName: '',
       nickName: storedName,
-      label: storedName || `用户${ownerId}`,
+      label: storedName || t('ticketPages.issue.fallbackUser', { id: ownerId }),
     },
     ...ownerOptions.value,
   ]
@@ -612,11 +617,11 @@ function saveIssueColumnConfig() {
     configValue: {
       visibleColumns: visibleIssueColumnKeys.value,
     },
-    remark: '问题实例列表显示列配置',
+    remark: t('ticketPages.issue.configRemarkColumns'),
   })
     .then(() => {
       columnConfigOpen.value = false
-      proxy.$modal.msgSuccess('保存成功')
+      proxy.$modal.msgSuccess(t('ticketPages.common.saveSuccess'))
     })
     .finally(() => {
       savingColumnConfig.value = false
@@ -625,30 +630,30 @@ function saveIssueColumnConfig() {
 
 // 问题实例导出工单列配置（必须包含问题编号、问题名）
 const issueTicketExportColumnOptions = [
-  { key: 'issueNo', label: '问题编号', required: true },
-  { key: 'issueTitle', label: '问题名', required: true },
-  { key: 'ticketNo', label: '工单编号' },
-  { key: 'title', label: '标题' },
+  { key: 'issueNo', get label() { return t('ticketPages.issue.columns.issueNo') }, required: true },
+  { key: 'issueTitle', get label() { return t('ticketPages.issue.export.issueTitle') }, required: true },
+  { key: 'ticketNo', get label() { return t('ticketPages.columns.ticketNo') } },
+  { key: 'title', get label() { return t('ticketPages.columns.title') } },
   { key: 'ticketUrl', label: 'URL' },
-  { key: 'status', label: '状态' },
-  { key: 'project', label: '项目' },
-  { key: 'moduleName', label: '模块' },
-  { key: 'issueType', label: '工单类型' },
-  { key: 'isProblem', label: '问题性质' },
-  { key: 'rootCauseType', label: '根因分类' },
-  { key: 'solutionType', label: '解决方式' },
-  { key: 'resolution', label: '关闭结果' },
-  { key: 'problemPattern', label: '细分问题' },
-  { key: 'customerPriority', label: '对方优先级' },
-  { key: 'internalPriority', label: '内部优先级' },
-  { key: 'source', label: '来源' },
-  { key: 'firstLineAssigneeName', label: '1线人员' },
-  { key: 'internalOwnerName', label: '内部负责人' },
-  { key: 'currentAssigneeName', label: '当前处理人' },
-  { key: 'submitTime', label: '工单提交时间' },
-  { key: 'firstResponseAt', label: '首次响应时间' },
-  { key: 'processedAt', label: '处理完成时间' },
-  { key: 'createTime', label: '创建时间' },
+  { key: 'status', get label() { return t('ticketPages.issue.filter.status') } },
+  { key: 'project', get label() { return t('ticketPages.issue.filter.project') } },
+  { key: 'moduleName', get label() { return t('ticketPages.issue.filter.module') } },
+  { key: 'issueType', get label() { return t('ticketPages.columns.issueType') } },
+  { key: 'isProblem', get label() { return t('ticketPages.columns.isProblem') } },
+  { key: 'rootCauseType', get label() { return t('ticketPages.columns.rootCauseType') } },
+  { key: 'solutionType', get label() { return t('ticketPages.columns.solutionType') } },
+  { key: 'resolution', get label() { return t('ticketPages.columns.resolution') } },
+  { key: 'problemPattern', get label() { return t('ticketPages.columns.problemPattern') } },
+  { key: 'customerPriority', get label() { return t('ticketPages.columns.customerPriority') } },
+  { key: 'internalPriority', get label() { return t('ticketPages.columns.internalPriority') } },
+  { key: 'source', get label() { return t('ticketPages.columns.source') } },
+  { key: 'firstLineAssigneeName', get label() { return t('ticketPages.columns.firstLineAssigneeName') } },
+  { key: 'internalOwnerName', get label() { return t('ticketPages.columns.internalOwnerName') } },
+  { key: 'currentAssigneeName', get label() { return t('ticketPages.columns.currentAssigneeName') } },
+  { key: 'submitTime', get label() { return t('ticketPages.columns.submitTime') } },
+  { key: 'firstResponseAt', get label() { return t('ticketPages.columns.firstResponseAt') } },
+  { key: 'processedAt', get label() { return t('ticketPages.columns.processedAt') } },
+  { key: 'createTime', get label() { return t('ticketPages.columns.createTime') } },
 ];
 
 function handleIssueSelectionChange(selection) {
@@ -661,7 +666,7 @@ function resetIssueTicketExportColumns() {
 
 function openIssueTicketExportDialog() {
   if (!selectedIssueRows.value.length) {
-    proxy.$modal.msgWarning('请先选择问题实例');
+    proxy.$modal.msgWarning(t('ticketPages.issue.export.selectFirst'));
     return;
   }
   resetIssueTicketExportColumns();
@@ -687,14 +692,14 @@ async function doExportIssueTickets() {
     // 后端异常响应在 Blob 请求下也会被封装成 Blob，需要先解析 JSON 错误再下载。
     if (blob.type === 'application/json' || blob.type.startsWith('text/')) {
       const errorBody = JSON.parse(await blob.text());
-      throw new Error(errorBody.msg || '导出失败');
+      throw new Error(errorBody.msg || t('ticketPages.issue.export.failed'));
     }
-    const filename = '问题实例关联工单导出.xlsx';
+    const filename = t('ticketPages.issue.export.fileName');
     saveAs(blob, filename);
-    proxy.$modal.msgSuccess('导出成功');
+    proxy.$modal.msgSuccess(t('ticketPages.issue.export.success'));
     issueTicketExportDialogOpen.value = false;
   } catch (error) {
-    const msg = error?.response?.data?.msg || error?.message || '导出失败';
+    const msg = error?.response?.data?.msg || error?.message || t('ticketPages.issue.export.failed');
     proxy.$modal.msgError(msg);
   } finally {
     issueTicketExporting.value = false;
@@ -772,14 +777,14 @@ function handleDetail(row) {
 function handleDelete(row) {
   const affectedCount = Number(row.affectedTicketCount || 0)
   const boundHint = affectedCount > 0
-    ? `该实例已绑定 ${affectedCount} 张工单，删除后将自动解除这些工单的归因（工单本身不受影响）。`
-    : '该实例暂未绑定工单。'
+    ? t('ticketPages.issue.delete.boundHint', { count: affectedCount })
+    : t('ticketPages.issue.delete.noBoundHint')
   proxy.$modal
-    .confirm(`是否确认删除问题实例【${row.issueNo || row.issueId}】${row.title || ''}？${boundHint}删除后不可恢复。`)
+    .confirm(t('ticketPages.issue.delete.confirm', { issue: row.issueNo || row.issueId, title: row.title || '', hint: boundHint }))
     .then(() => {
       loading.value = true
       return deleteTicketIssue(row.issueId).then((response) => {
-        proxy.$modal.msgSuccess(response.msg || '删除成功')
+        proxy.$modal.msgSuccess(response.msg || t('ticketPages.common.deleteSuccess'))
         getList()
       })
     })
@@ -826,7 +831,7 @@ function buildFormFromIssue(issue) {
 function openIssueDetail(issueId) {
   const resolvedIssueId = String(issueId || '').trim()
   if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
-    proxy.$modal.msgWarning('问题实例ID无效')
+    proxy.$modal.msgWarning(t('ticketPages.issue.invalidIssueId'))
     return
   }
   currentIssueId.value = resolvedIssueId
@@ -871,7 +876,7 @@ function handleIssueBindDialogSuccess() {
 
 function submitForm() {
   if (!form.value.title?.trim()) {
-    proxy.$modal.msgWarning('问题标题不能为空')
+    proxy.$modal.msgWarning(t('ticketPages.issue.rule.titleRequired'))
     return
   }
   const payload = Object.fromEntries(
@@ -880,7 +885,7 @@ function submitForm() {
   saving.value = true
   const request = isEdit.value ? updateTicketIssue(payload) : addTicketIssue(payload)
   request.then((response) => {
-    proxy.$modal.msgSuccess(isEdit.value ? '问题实例更新成功' : '问题实例创建成功')
+    proxy.$modal.msgSuccess(isEdit.value ? t('ticketPages.issue.updateSuccess') : t('ticketPages.issue.createSuccess'))
     open.value = false
     getList()
     const issueId = response?.data?.issueId || response?.data?.issue_id || payload.issueId

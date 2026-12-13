@@ -2,7 +2,6 @@
   /** 排查手册独立步骤编辑器；只修改结构化步骤，不将用户正文拆解为分隔符文本。 */
   const props = defineProps({ modelValue: { type: Array, required: true } });
   const emit = defineEmits(['update:modelValue']);
-
   /** 按行更新并复制数组，避免直接更改父组件的原始内容。 */
   const updateStep = (index, key, value) => {
     const steps = props.modelValue.map((step, position) => position === index ? { ...step, [key]: value } : step);
@@ -24,19 +23,19 @@
   <div class="playbook-editor">
     <div v-for="(step, index) in modelValue" :key="index" class="playbook-step">
       <div class="playbook-step__heading">
-        <strong>步骤 {{ index + 1 }}</strong>
+        <strong>{{ $t('diagConfig.playbook.stepNo', { index: index + 1 }) }}</strong>
         <span class="playbook-step__actions">
-          <el-button link type="primary" :disabled="index === 0" @click="moveStep(index, -1)">上移</el-button>
-          <el-button link type="primary" :disabled="index === modelValue.length - 1" @click="moveStep(index, 1)">下移</el-button>
-          <el-button link type="danger" @click="removeStep(index)">删除</el-button>
+          <el-button link type="primary" :disabled="index === 0" @click="moveStep(index, -1)">{{ $t('diagConfig.playbook.moveUp') }}</el-button>
+          <el-button link type="primary" :disabled="index === modelValue.length - 1" @click="moveStep(index, 1)">{{ $t('diagConfig.playbook.moveDown') }}</el-button>
+          <el-button link type="danger" @click="removeStep(index)">{{ $t('common.button.delete') }}</el-button>
         </span>
       </div>
-      <el-input :model-value="step.title" maxlength="200" show-word-limit placeholder="步骤标题（必填）" @update:model-value="value => updateStep(index, 'title', value)" />
-      <el-input :model-value="step.detail" type="textarea" :rows="2" placeholder="执行要点（可选，支持换行或 |）" @update:model-value="value => updateStep(index, 'detail', value)" />
-      <el-input :model-value="step.toolHintsText" placeholder="取证手段（可选，用逗号分隔，如 query_datastore,pull_backend_logs）" @update:model-value="value => updateStep(index, 'toolHintsText', value)" />
+      <el-input :model-value="step.title" maxlength="200" show-word-limit :placeholder="$t('diagConfig.playbook.titlePlaceholder')" @update:model-value="value => updateStep(index, 'title', value)" />
+      <el-input :model-value="step.detail" type="textarea" :rows="2" :placeholder="$t('diagConfig.playbook.detailPlaceholder')" @update:model-value="value => updateStep(index, 'detail', value)" />
+      <el-input :model-value="step.toolHintsText" :placeholder="$t('diagConfig.playbook.toolHintsPlaceholder')" @update:model-value="value => updateStep(index, 'toolHintsText', value)" />
     </div>
-    <el-button type="primary" plain @click="addStep">新增步骤</el-button>
-    <div class="playbook-editor__tip">共 {{ modelValue.length }} 步；按页面顺序取证。AI 提示词每本手册最多展示前 10 步，每步要点最多 120 字、取证手段最多 3 个；超出部分仍保存在资源中。工具仅为建议，是否可调用取决于任务的 MCP 开关与数据源授权。</div>
+    <el-button type="primary" plain @click="addStep">{{ $t('diagConfig.playbook.addStep') }}</el-button>
+    <div class="playbook-editor__tip">{{ $t('diagConfig.playbook.editorTip', { count: modelValue.length }) }}</div>
   </div>
 </template>
 

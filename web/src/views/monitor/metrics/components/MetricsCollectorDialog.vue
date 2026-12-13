@@ -1,28 +1,28 @@
 <template>
   <el-dialog
     v-model="open"
-    :title="form.profileId ? '编辑采集服务' : '新增采集服务'"
+    :title="form.profileId ? $t('monitor.metrics.editCollector') : $t('monitor.metrics.addCollector')"
     width="80%"
     append-to-body
   >
     <el-form :model="form" label-width="130px">
-      <el-form-item label="服务名称" required>
-        <el-input v-model="form.profileName" placeholder="例如：生产 vmagent" maxlength="64" />
+      <el-form-item :label="$t('monitor.metrics.profileName')" required>
+        <el-input v-model="form.profileName" :placeholder="$t('monitor.metrics.profileNamePlaceholder')" maxlength="64" />
       </el-form-item>
-      <el-form-item label="启用推送">
+      <el-form-item :label="$t('monitor.metrics.enabledPush')">
         <el-switch v-model="form.enabled" />
-        <span class="unit-text">关闭后指标停止推送，Grafana 面板会暂时无数据</span>
+        <span class="unit-text">{{ $t('monitor.metrics.enabledPushTip') }}</span>
       </el-form-item>
-      <el-form-item label="推送地址" :required="form.enabled">
+      <el-form-item :label="$t('monitor.metrics.pushUrl')" :required="form.enabled">
         <el-input
           v-model="form.pushUrl"
-          placeholder="例如：https://vmagent.example.com/api/v1/import/prometheus"
+          :placeholder="$t('monitor.metrics.pushUrlPlaceholder')"
         />
       </el-form-item>
-      <el-form-item label="认证用户">
-        <el-input v-model="form.authUser" placeholder="接收端 Basic 认证用户，可留空" />
+      <el-form-item :label="$t('monitor.metrics.authUser')">
+        <el-input v-model="form.authUser" :placeholder="$t('monitor.metrics.authUserPlaceholder')" />
       </el-form-item>
-      <el-form-item label="认证密码">
+      <el-form-item :label="$t('monitor.metrics.authPassword')">
         <el-input
           v-model="form.authPassword"
           type="password"
@@ -30,28 +30,28 @@
           :placeholder="passwordPlaceholder"
           autocomplete="new-password"
         />
-        <span class="unit-text">加密存储，编辑时留空表示不修改旧密码</span>
+        <span class="unit-text">{{ $t('monitor.metrics.passwordTip') }}</span>
       </el-form-item>
       <el-row :gutter="16">
         <el-col :span="8">
-          <el-form-item label="job 标签">
+          <el-form-item :label="$t('monitor.metrics.jobLabel')">
             <el-input v-model="form.jobLabel" placeholder="QTR" />
           </el-form-item>
         </el-col>
         <el-col :span="8">
-          <el-form-item label="instance 标签">
+          <el-form-item :label="$t('monitor.metrics.instanceLabel')">
             <el-input v-model="form.instanceLabel" placeholder="TEST_ENV" />
           </el-form-item>
         </el-col>
         <el-col :span="8">
-          <el-form-item label="machine 标签">
-            <el-input v-model="form.machineLabel" placeholder="留空使用默认分组" />
+          <el-form-item :label="$t('monitor.metrics.machineLabel')">
+            <el-input v-model="form.machineLabel" :placeholder="$t('monitor.metrics.machineLabelPlaceholder')" />
           </el-form-item>
         </el-col>
       </el-row>
       <el-row :gutter="16">
         <el-col :span="8">
-          <el-form-item label="推送间隔(秒)">
+          <el-form-item :label="$t('monitor.metrics.intervalSeconds')">
             <el-input-number
               v-model="form.intervalSeconds"
               :min="1"
@@ -62,7 +62,7 @@
           </el-form-item>
         </el-col>
         <el-col :span="8">
-          <el-form-item label="批次条数">
+          <el-form-item :label="$t('monitor.metrics.batchSize')">
             <el-input-number
               v-model="form.batchSize"
               :min="1"
@@ -73,7 +73,7 @@
           </el-form-item>
         </el-col>
         <el-col :span="8">
-          <el-form-item label="超时(秒)">
+          <el-form-item :label="$t('monitor.metrics.timeoutSeconds')">
             <el-input-number
               v-model="form.timeoutSeconds"
               :min="1"
@@ -84,29 +84,32 @@
           </el-form-item>
         </el-col>
       </el-row>
-      <el-form-item label="扩展指标">
+      <el-form-item :label="$t('monitor.metrics.extendedMetrics')">
         <el-switch v-model="form.extendedEnabled" />
-        <span class="unit-text">发送进程内存、cgroup 与任务级指标（更多细节，样本量更大）</span>
+        <span class="unit-text">{{ $t('monitor.metrics.extendedMetricsTip') }}</span>
       </el-form-item>
-      <el-form-item label="备注">
+      <el-form-item :label="$t('monitor.common.remark')">
         <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="500" />
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="open = false">取消</el-button>
-      <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+      <el-button @click="open = false">{{ $t('monitor.common.cancel') }}</el-button>
+      <el-button type="primary" :loading="saving" @click="save">{{ $t('monitor.common.save') }}</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup name="MetricsCollectorDialog">
   import { addMetricsCollector, updateMetricsCollector } from '@/api/system/metricsCollector';
+  import { useI18n } from 'vue-i18n';
 
+  const { t } = useI18n();
   const { proxy } = getCurrentInstance();
   const emit = defineEmits(['saved']);
   const open = ref(false);
   const saving = ref(false);
-  const passwordPlaceholder = ref('未设置');
+  // 密码占位为展示文案走 i18n，打开弹窗时按回显状态覆盖
+  const passwordPlaceholder = ref(t('monitor.metrics.passwordNotSet'));
 
   const emptyForm = () => ({
     profileId: '',
@@ -130,17 +133,17 @@
     Object.assign(form, emptyForm(), row || {});
     // 密码不回显，只在用户主动输入时修改
     form.authPassword = '';
-    passwordPlaceholder.value = row?.authPasswordSet ? '已设置，留空表示不修改' : '未设置';
+    passwordPlaceholder.value = row?.authPasswordSet ? t('monitor.metrics.passwordSet') : t('monitor.metrics.passwordNotSet');
     open.value = true;
   }
 
   function save() {
     if (!form.profileName?.trim()) {
-      proxy.$modal.msgError('请填写采集服务名称');
+      proxy.$modal.msgError(t('monitor.metrics.profileNameRequired'));
       return;
     }
     if (form.enabled && !form.pushUrl?.trim()) {
-      proxy.$modal.msgError('启用推送时必须填写推送地址');
+      proxy.$modal.msgError(t('monitor.metrics.pushUrlRequired'));
       return;
     }
     saving.value = true;
@@ -149,7 +152,7 @@
       : addMetricsCollector(form);
     request
       .then(() => {
-        proxy.$modal.msgSuccess('保存成功，配置将在 5 秒内热生效');
+        proxy.$modal.msgSuccess(t('monitor.metrics.saveSuccessHotReload'));
         open.value = false;
         emit('saved');
       })

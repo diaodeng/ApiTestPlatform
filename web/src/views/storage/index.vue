@@ -4,16 +4,16 @@
       <div class="toolbar">
         <el-input
           v-model="query.keyword"
-          placeholder="搜索名称 / 主机"
+          :placeholder="$t('storage.searchPlaceholder')"
           clearable
           style="width: 240px"
           @keyup.enter="loadPage(1)"
         />
-        <el-button type="primary" icon="Search" @click="loadPage(1)">查询</el-button>
-        <el-button icon="Refresh" @click="onReset">重置</el-button>
-        <el-button type="primary" icon="Plus" class="add-btn" @click="openCreate">新增存储配置</el-button>
+        <el-button type="primary" icon="Search" @click="loadPage(1)">{{ $t('storage.search') }}</el-button>
+        <el-button icon="Refresh" @click="onReset">{{ $t('storage.reset') }}</el-button>
+        <el-button type="primary" icon="Plus" class="add-btn" @click="openCreate">{{ $t('storage.add') }}</el-button>
         <span class="toolbar-hint">
-          通用数据存放渠道（当前支持 SFTP）：导数等业务的投递目标在此维护，业务页面只做选择
+          {{ $t('storage.toolbarHint') }}
         </span>
       </div>
     </el-card>
@@ -21,30 +21,30 @@
     <el-card shadow="never" class="table-card">
       <div class="table-wrap">
         <el-table v-loading="loading" :data="rows" stripe height="100%">
-          <el-table-column label="名称" prop="storageName" min-width="140" show-overflow-tooltip />
-          <el-table-column label="类型" width="100">
+          <el-table-column :label="$t('storage.colName')" prop="storageName" min-width="140" show-overflow-tooltip />
+          <el-table-column :label="$t('storage.colType')" width="100">
             <template #default="{ row }">
               <el-tag effect="plain">{{ (row.storageType || '').toUpperCase() }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="连接信息" min-width="240" show-overflow-tooltip>
+          <el-table-column :label="$t('storage.colConnection')" min-width="240" show-overflow-tooltip>
             <template #default="{ row }">{{ row.host }}:{{ row.port }}{{ row.baseDir ? ` · ${row.baseDir}` : '' }}</template>
           </el-table-column>
-          <el-table-column label="账号" min-width="130" show-overflow-tooltip>
-            <template #default="{ row }">{{ row.username }}{{ row.hasPassword ? '（已设密码）' : '' }}</template>
+          <el-table-column :label="$t('storage.colAccount')" min-width="130" show-overflow-tooltip>
+            <template #default="{ row }">{{ row.username }}{{ row.hasPassword ? $t('storage.passwordSet') : '' }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90" align="center">
+          <el-table-column :label="$t('storage.colStatus')" width="90" align="center">
             <template #default="{ row }">
-              <el-tag :type="row.enabled ? 'success' : 'danger'" effect="light">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+              <el-tag :type="row.enabled ? 'success' : 'danger'" effect="light">{{ row.enabled ? $t('storage.enabled') : $t('storage.disabled') }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="备注" prop="remark" min-width="140" show-overflow-tooltip />
-          <el-table-column label="更新时间" prop="updateTime" width="160" />
-          <el-table-column label="操作" width="200" fixed="right">
+          <el-table-column :label="$t('storage.colRemark')" prop="remark" min-width="140" show-overflow-tooltip />
+          <el-table-column :label="$t('storage.colUpdateTime')" prop="updateTime" width="160" />
+          <el-table-column :label="$t('storage.colAction')" width="200" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" icon="Connection" @click="onTestRow(row)">测试</el-button>
-              <el-button link type="primary" icon="Edit" @click="openEdit(row)">编辑</el-button>
-              <el-button link type="danger" icon="Delete" @click="onRemove(row)">删除</el-button>
+              <el-button link type="primary" icon="Connection" @click="onTestRow(row)">{{ $t('storage.test') }}</el-button>
+              <el-button link type="primary" icon="Edit" @click="openEdit(row)">{{ $t('storage.edit') }}</el-button>
+              <el-button link type="danger" icon="Delete" @click="onRemove(row)">{{ $t('storage.delete') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -61,50 +61,50 @@
     </el-card>
 
     <!-- 新增/编辑弹窗：编辑时密码留空表示沿用旧密码 -->
-    <el-dialog v-model="formVisible" :title="form.configId ? '编辑存储配置' : '新增存储配置'" width="520px">
+    <el-dialog v-model="formVisible" :title="form.configId ? $t('storage.editTitle') : $t('storage.createTitle')" width="520px">
       <el-form ref="formRef" :model="form" :rules="formRules" label-width="100px">
-        <el-form-item label="名称" prop="storageName">
-          <el-input v-model="form.storageName" placeholder="如：审计数据SFTP" maxlength="64" />
+        <el-form-item :label="$t('storage.nameLabel')" prop="storageName">
+          <el-input v-model="form.storageName" :placeholder="$t('storage.namePlaceholder')" maxlength="64" />
         </el-form-item>
-        <el-form-item label="存储类型" prop="storageType">
+        <el-form-item :label="$t('storage.storageType')" prop="storageType">
           <el-select v-model="form.storageType" style="width: 100%">
             <el-option label="SFTP" value="sftp" />
           </el-select>
         </el-form-item>
         <template v-if="form.storageType === 'sftp'">
-          <el-form-item label="主机地址" prop="host">
-            <el-input v-model="form.host" placeholder="IP 或域名" maxlength="128" />
+          <el-form-item :label="$t('storage.host')" prop="host">
+            <el-input v-model="form.host" :placeholder="$t('storage.hostPlaceholder')" maxlength="128" />
           </el-form-item>
-          <el-form-item label="端口" prop="port">
+          <el-form-item :label="$t('storage.port')" prop="port">
             <el-input-number v-model="form.port" :min="1" :max="65535" controls-position="right" style="width: 100%" />
           </el-form-item>
-          <el-form-item label="登录账号" prop="username">
+          <el-form-item :label="$t('storage.username')" prop="username">
             <el-input v-model="form.username" maxlength="64" />
           </el-form-item>
-          <el-form-item label="登录密码" :prop="form.configId ? '' : 'password'">
+          <el-form-item :label="$t('storage.password')" :prop="form.configId ? '' : 'password'">
             <el-input
               v-model="form.password"
               type="password"
               show-password
-              :placeholder="form.configId ? '留空表示不修改密码' : '请输入密码'"
+              :placeholder="form.configId ? $t('storage.passwordKeepPlaceholder') : $t('storage.passwordPlaceholder')"
               maxlength="256"
             />
           </el-form-item>
-          <el-form-item label="基础目录">
-            <el-input v-model="form.baseDir" placeholder="如 /data/audit（业务上传路径的根前缀，留空为登录用户目录）" maxlength="256" />
+          <el-form-item :label="$t('storage.baseDir')">
+            <el-input v-model="form.baseDir" :placeholder="$t('storage.baseDirPlaceholder')" maxlength="256" />
           </el-form-item>
         </template>
-        <el-form-item label="启用">
+        <el-form-item :label="$t('storage.enabledLabel')">
           <el-switch v-model="form.enabled" />
         </el-form-item>
-        <el-form-item label="备注">
+        <el-form-item :label="$t('storage.remarkLabel')">
           <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="256" show-word-limit />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="formVisible = false">取消</el-button>
-        <el-button :loading="testing" @click="onTestForm">测试连接</el-button>
-        <el-button type="primary" :loading="saving" @click="onSave">保存</el-button>
+        <el-button @click="formVisible = false">{{ $t('storage.cancel') }}</el-button>
+        <el-button :loading="testing" @click="onTestForm">{{ $t('storage.testConnection') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="onSave">{{ $t('storage.save') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -112,6 +112,7 @@
 
 <script setup name="DataStorageConfig">
 import { getCurrentInstance, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import {
   createStorageConfig,
   listStorageConfigs,
@@ -121,6 +122,7 @@ import {
 } from '@/api/storage'
 
 const { proxy } = getCurrentInstance()
+const { t } = useI18n()
 
 const loading = ref(false)
 const saving = ref(false)
@@ -133,10 +135,10 @@ const formVisible = ref(false)
 const formRef = ref()
 const form = reactive(createForm())
 const formRules = {
-  storageName: [{ required: true, message: '请输入名称', trigger: 'blur' }],
-  host: [{ required: true, message: '请输入主机地址', trigger: 'blur' }],
-  username: [{ required: true, message: '请输入登录账号', trigger: 'blur' }],
-  password: [{ required: true, message: '请输入密码', trigger: 'blur' }],
+  storageName: [{ required: true, message: t('storage.ruleName'), trigger: 'blur' }],
+  host: [{ required: true, message: t('storage.ruleHost'), trigger: 'blur' }],
+  username: [{ required: true, message: t('storage.ruleUsername'), trigger: 'blur' }],
+  password: [{ required: true, message: t('storage.rulePassword'), trigger: 'blur' }],
 }
 
 function createForm() {
@@ -162,7 +164,7 @@ function loadPage(pageNo) {
       rows.value = response.data?.rows || []
       total.value = response.data?.total || 0
     })
-    .catch(error => proxy.$modal.msgError(error?.message || '加载存储配置失败'))
+    .catch(error => proxy.$modal.msgError(error?.message || t('storage.loadFailed')))
     .finally(() => {
       loading.value = false
     })
@@ -213,9 +215,9 @@ function onTestForm() {
     try {
       const response = await testStorageConnection(buildPayload())
       const data = response.data || {}
-      data.success ? proxy.$modal.msgSuccess('连接成功') : proxy.$modal.msgError(`连接失败：${data.message || '未知原因'}`)
+      data.success ? proxy.$modal.msgSuccess(t('storage.connectSuccess')) : proxy.$modal.msgError(t('storage.connectFailed', { reason: data.message || t('storage.connectFailedUnknown') }))
     } catch (error) {
-      proxy.$modal.msgError(error?.message || '测试连接失败')
+      proxy.$modal.msgError(error?.message || t('storage.testFailed'))
     } finally {
       testing.value = false
     }
@@ -224,7 +226,7 @@ function onTestForm() {
 
 function onTestRow(row) {
   proxy.$modal
-    .confirm(`测试「${row.storageName}」连通性（编辑态密码留空时沿用库存密码）？`)
+    .confirm(t('storage.testRowConfirm', { name: row.storageName }))
     .then(async () => {
       const response = await testStorageConnection({
         storageName: row.storageName,
@@ -234,7 +236,7 @@ function onTestRow(row) {
         configId: row.configId,
       })
       const data = response.data || {}
-      data.success ? proxy.$modal.msgSuccess('连接成功') : proxy.$modal.msgError(`连接失败：${data.message || '未知原因'}`)
+      data.success ? proxy.$modal.msgSuccess(t('storage.connectSuccess')) : proxy.$modal.msgError(t('storage.connectFailed', { reason: data.message || t('storage.connectFailedUnknown') }))
     })
     .catch(() => {})
 }
@@ -249,11 +251,11 @@ async function onSave() {
     } else {
       await createStorageConfig(buildPayload())
     }
-    proxy.$modal.msgSuccess('保存成功')
+    proxy.$modal.msgSuccess(t('storage.saveSuccess'))
     formVisible.value = false
     loadPage()
   } catch (error) {
-    proxy.$modal.msgError(error?.message || '保存失败')
+    proxy.$modal.msgError(error?.message || t('storage.saveFailed'))
   } finally {
     saving.value = false
   }
@@ -261,10 +263,10 @@ async function onSave() {
 
 function onRemove(row) {
   proxy.$modal
-    .confirm(`确认删除存储配置「${row.storageName}」？引用它的导数作业将无法投递。`)
+    .confirm(t('storage.deleteConfirm', { name: row.storageName }))
     .then(async () => {
       await removeStorageConfig(row.configId)
-      proxy.$modal.msgSuccess('删除成功')
+      proxy.$modal.msgSuccess(t('storage.deleteSuccess'))
       loadPage()
     })
     .catch(() => {})

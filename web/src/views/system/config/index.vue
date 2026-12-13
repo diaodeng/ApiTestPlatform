@@ -1,26 +1,26 @@
 <template>
    <div class="app-container">
       <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch" label-width="68px">
-         <el-form-item label="参数名称" prop="configName">
+         <el-form-item :label="$t('sysAdmin.config.name')" prop="configName">
             <el-input
                v-model="queryParams.configName"
-               placeholder="请输入参数名称"
+               :placeholder="$t('sysAdmin.config.namePlaceholder')"
                clearable
                style="width: 240px"
                @keyup.enter="handleQuery"
             />
          </el-form-item>
-         <el-form-item label="参数键名" prop="configKey">
+         <el-form-item :label="$t('sysAdmin.config.key')" prop="configKey">
             <el-input
                v-model="queryParams.configKey"
-               placeholder="请输入参数键名"
+               :placeholder="$t('sysAdmin.config.keyPlaceholder')"
                clearable
                style="width: 240px"
                @keyup.enter="handleQuery"
             />
          </el-form-item>
-         <el-form-item label="系统内置" prop="configType">
-            <el-select v-model="queryParams.configType" placeholder="系统内置" clearable>
+         <el-form-item :label="$t('sysAdmin.config.builtIn')" prop="configType">
+            <el-select v-model="queryParams.configType" :placeholder="$t('sysAdmin.config.builtIn')" clearable>
                <el-option
                   v-for="dict in sys_yes_no"
                   :key="dict.value"
@@ -29,19 +29,19 @@
                />
             </el-select>
          </el-form-item>
-         <el-form-item label="创建时间" style="width: 308px;">
+         <el-form-item :label="$t('sysAdmin.common.createTime')" style="width: 308px;">
             <el-date-picker
                v-model="dateRange"
                value-format="YYYY-MM-DD"
                type="daterange"
                range-separator="-"
-               start-placeholder="开始日期"
-               end-placeholder="结束日期"
+               :start-placeholder="$t('sysAdmin.common.startDate')"
+               :end-placeholder="$t('sysAdmin.common.endDate')"
             ></el-date-picker>
          </el-form-item>
          <el-form-item>
-            <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-            <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+            <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('sysAdmin.common.search') }}</el-button>
+            <el-button icon="Refresh" @click="resetQuery">{{ $t('sysAdmin.common.reset') }}</el-button>
          </el-form-item>
       </el-form>
 
@@ -53,7 +53,7 @@
                icon="Plus"
                @click="handleAdd"
                v-hasPermi="['system:config:add']"
-            >新增</el-button>
+            >{{ $t('sysAdmin.common.add') }}</el-button>
          </el-col>
          <el-col :span="1.5">
             <el-button
@@ -63,7 +63,7 @@
                :disabled="single"
                @click="handleUpdate"
                v-hasPermi="['system:config:edit']"
-            >修改</el-button>
+            >{{ $t('sysAdmin.common.edit') }}</el-button>
          </el-col>
          <el-col :span="1.5">
             <el-button
@@ -73,7 +73,7 @@
                :disabled="multiple"
                @click="handleDelete"
                v-hasPermi="['system:config:remove']"
-            >删除</el-button>
+            >{{ $t('sysAdmin.common.delete') }}</el-button>
          </el-col>
          <el-col :span="1.5">
             <el-button
@@ -82,7 +82,7 @@
                icon="Download"
                @click="handleExport"
                v-hasPermi="['system:config:export']"
-            >导出</el-button>
+            >{{ $t('sysAdmin.common.export') }}</el-button>
          </el-col>
          <el-col :span="1.5">
             <el-button
@@ -91,32 +91,32 @@
                icon="Refresh"
                @click="handleRefreshCache"
                v-hasPermi="['system:config:remove']"
-            >刷新缓存</el-button>
+            >{{ $t('sysAdmin.config.refreshCache') }}</el-button>
          </el-col>
          <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
       </el-row>
 
       <el-table v-loading="loading" :data="configList" @selection-change="handleSelectionChange">
          <el-table-column type="selection" width="55" align="center" />
-         <el-table-column label="参数主键" align="center" prop="configId" />
-         <el-table-column label="参数名称" align="center" prop="configName" :show-overflow-tooltip="true" />
-         <el-table-column label="参数键名" align="center" prop="configKey" :show-overflow-tooltip="true" />
-         <el-table-column label="参数键值" align="center" prop="configValue" :show-overflow-tooltip="true" />
-         <el-table-column label="系统内置" align="center" prop="configType">
+         <el-table-column :label="$t('sysAdmin.config.id')" align="center" prop="configId" />
+         <el-table-column :label="$t('sysAdmin.config.name')" align="center" prop="configName" :show-overflow-tooltip="true" />
+         <el-table-column :label="$t('sysAdmin.config.key')" align="center" prop="configKey" :show-overflow-tooltip="true" />
+         <el-table-column :label="$t('sysAdmin.config.value')" align="center" prop="configValue" :show-overflow-tooltip="true" />
+         <el-table-column :label="$t('sysAdmin.config.builtIn')" align="center" prop="configType">
             <template #default="scope">
                <dict-tag :options="sys_yes_no" :value="scope.row.configType" />
             </template>
          </el-table-column>
-         <el-table-column label="备注" align="center" prop="remark" :show-overflow-tooltip="true" />
-         <el-table-column label="创建时间" align="center" prop="createTime" width="180">
+         <el-table-column :label="$t('sysAdmin.common.remark')" align="center" prop="remark" :show-overflow-tooltip="true" />
+         <el-table-column :label="$t('sysAdmin.common.createTime')" align="center" prop="createTime" width="180">
             <template #default="scope">
                <span>{{ parseTime(scope.row.createTime) }}</span>
             </template>
          </el-table-column>
-         <el-table-column label="操作" align="center" width="150" class-name="small-padding fixed-width">
+         <el-table-column :label="$t('sysAdmin.common.operation')" align="center" width="150" class-name="small-padding fixed-width">
             <template #default="scope">
-               <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['system:config:edit']" >修改</el-button>
-               <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['system:config:remove']">删除</el-button>
+               <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['system:config:edit']" >{{ $t('sysAdmin.common.edit') }}</el-button>
+               <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['system:config:remove']">{{ $t('sysAdmin.common.delete') }}</el-button>
             </template>
          </el-table-column>
       </el-table>
@@ -132,21 +132,21 @@
       <!-- 添加或修改参数配置对话框 -->
       <el-dialog :title="title" v-model="open" width="720px" append-to-body>
          <el-form ref="configRef" :model="form" :rules="rules" label-width="80px">
-            <el-form-item label="参数名称" prop="configName">
-               <el-input v-model="form.configName" placeholder="请输入参数名称" />
+            <el-form-item :label="$t('sysAdmin.config.name')" prop="configName">
+               <el-input v-model="form.configName" :placeholder="$t('sysAdmin.config.namePlaceholder')" />
             </el-form-item>
-            <el-form-item label="参数键名" prop="configKey">
-               <el-input v-model="form.configKey" placeholder="请输入参数键名" />
+            <el-form-item :label="$t('sysAdmin.config.key')" prop="configKey">
+               <el-input v-model="form.configKey" :placeholder="$t('sysAdmin.config.keyPlaceholder')" />
             </el-form-item>
-            <el-form-item label="参数键值" prop="configValue">
+            <el-form-item :label="$t('sysAdmin.config.value')" prop="configValue">
                <el-input
                   v-model="form.configValue"
                   type="textarea"
                   :rows="10"
-                  placeholder="请输入参数键值，支持 JSON"
+                  :placeholder="$t('sysAdmin.config.valuePlaceholder')"
                />
             </el-form-item>
-            <el-form-item label="系统内置" prop="configType">
+            <el-form-item :label="$t('sysAdmin.config.builtIn')" prop="configType">
                <el-radio-group v-model="form.configType">
                   <el-radio
                      v-for="dict in sys_yes_no"
@@ -155,14 +155,14 @@
                   >{{ dict.label }}</el-radio>
                </el-radio-group>
             </el-form-item>
-            <el-form-item label="备注" prop="remark">
-               <el-input v-model="form.remark" type="textarea" placeholder="请输入内容" />
+            <el-form-item :label="$t('sysAdmin.common.remark')" prop="remark">
+               <el-input v-model="form.remark" type="textarea" :placeholder="$t('sysAdmin.common.inputPlaceholder')" />
             </el-form-item>
          </el-form>
          <template #footer>
             <div class="dialog-footer">
-               <el-button type="primary" @click="submitForm">确 定</el-button>
-               <el-button @click="cancel">取 消</el-button>
+               <el-button type="primary" @click="submitForm">{{ $t('sysAdmin.common.confirm') }}</el-button>
+               <el-button @click="cancel">{{ $t('sysAdmin.common.cancel') }}</el-button>
             </div>
          </template>
       </el-dialog>
@@ -171,7 +171,9 @@
 
 <script setup name="Config">
 import { listConfig, getConfig, delConfig, addConfig, updateConfig, refreshCache } from "@/api/system/config";
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const { proxy } = getCurrentInstance();
 const { sys_yes_no } = proxy.useDict("sys_yes_no");
 
@@ -196,9 +198,9 @@ const data = reactive({
     configType: undefined
   },
   rules: {
-    configName: [{ required: true, message: "参数名称不能为空", trigger: "blur" }],
-    configKey: [{ required: true, message: "参数键名不能为空", trigger: "blur" }],
-    configValue: [{ required: true, message: "参数键值不能为空", trigger: "blur" }]
+    configName: [{ required: true, message: t('sysAdmin.config.nameRequired'), trigger: "blur" }],
+    configKey: [{ required: true, message: t('sysAdmin.config.keyRequired'), trigger: "blur" }],
+    configValue: [{ required: true, message: t('sysAdmin.config.valueRequired'), trigger: "blur" }]
   }
 });
 
@@ -251,7 +253,7 @@ function handleSelectionChange(selection) {
 function handleAdd() {
   reset();
   open.value = true;
-  title.value = "添加参数";
+  title.value = t('sysAdmin.config.addTitle');
 }
 /** 修改按钮操作 */
 function handleUpdate(row) {
@@ -260,7 +262,7 @@ function handleUpdate(row) {
   getConfig(configId).then(response => {
     form.value = response.data;
     open.value = true;
-    title.value = "修改参数";
+    title.value = t('sysAdmin.config.editTitle');
   });
 }
 /** 提交按钮 */
@@ -269,13 +271,13 @@ function submitForm() {
     if (valid) {
       if (form.value.configId != undefined) {
         updateConfig(form.value).then(response => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t('sysAdmin.common.modifySuccess'));
           open.value = false;
           getList();
         });
       } else {
         addConfig(form.value).then(response => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t('sysAdmin.common.addSuccess'));
           open.value = false;
           getList();
         });
@@ -286,11 +288,11 @@ function submitForm() {
 /** 删除按钮操作 */
 function handleDelete(row) {
   const configIds = row.configId || ids.value;
-  proxy.$modal.confirm('是否确认删除参数编号为"' + configIds + '"的数据项？').then(function () {
+  proxy.$modal.confirm(t('sysAdmin.config.deleteConfirm', { id: configIds })).then(function () {
     return delConfig(configIds);
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t('sysAdmin.common.deleteSuccess'));
   }).catch(() => {});
 }
 /** 导出按钮操作 */
@@ -302,7 +304,7 @@ function handleExport() {
 /** 刷新缓存按钮操作 */
 function handleRefreshCache() {
   refreshCache().then(() => {
-    proxy.$modal.msgSuccess("刷新缓存成功");
+    proxy.$modal.msgSuccess(t('sysAdmin.config.refreshCacheSuccess'));
   });
 }
 

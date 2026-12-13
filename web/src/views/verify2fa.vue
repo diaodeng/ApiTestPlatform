@@ -1,7 +1,7 @@
 <template>
   <div class="verify2fa">
     <el-form ref="verifyRef" :model="verifyForm" :rules="verifyRules" class="verify-form">
-      <h3 class="verify-title">二次身份验证</h3>
+      <h3 class="verify-title">{{ $t('misc.verify2fa.title') }}</h3>
       <p class="verify-desc">{{ descText }}</p>
 
       <!-- 未绑定且允许多渠道时展示渠道选择 -->
@@ -16,7 +16,7 @@
         <el-input
           v-model="verifyForm.code"
           size="large"
-          :placeholder="useRecovery ? '请输入恢复码' : codePlaceholder"
+          :placeholder="useRecovery ? $t('misc.verify2fa.recoveryPlaceholder') : codePlaceholder"
           @keyup.enter="handleVerify"
         >
           <template #prefix>
@@ -33,8 +33,8 @@
           style="width: 100%"
           @click.prevent="handleVerify"
         >
-          <span v-if="!loading">验证并登录</span>
-          <span v-else>验证中...</span>
+          <span v-if="!loading">{{ $t('misc.verify2fa.verifyButton') }}</span>
+          <span v-else>{{ $t('misc.verify2fa.verifyingButton') }}</span>
         </el-button>
       </el-form-item>
 
@@ -47,21 +47,23 @@
           :disabled="resendCooldown > 0"
           @click="handleResend"
         >
-          {{ resendCooldown > 0 ? `${resendCooldown}秒后可重发` : '重新发送验证码' }}
+          {{ resendCooldown > 0 ? $t('misc.verify2fa.resendWithCooldown', { n: resendCooldown }) : $t('misc.verify2fa.resend') }}
         </el-button>
         <el-button link type="info" @click="toggleRecovery">
-          {{ useRecovery ? '使用验证码验证' : '使用恢复码验证' }}
+          {{ useRecovery ? $t('misc.verify2fa.useCodeVerify') : $t('misc.verify2fa.useRecoveryVerify') }}
         </el-button>
-        <el-button link type="info" @click="backToLogin">返回重新登录</el-button>
+        <el-button link type="info" @click="backToLogin">{{ $t('misc.verify2fa.backToLogin') }}</el-button>
       </div>
     </el-form>
   </div>
 </template>
 
 <script setup name="Verify2fa">
+import { useI18n } from 'vue-i18n';
 import { get2FALoginChallenge, resend2FALoginCode, verify2FALogin } from '@/api/2fa';
 import { remove2FAPendingToken } from '@/utils/auth';
 
+const { t } = useI18n();
 const router = useRouter();
 const route = useRoute();
 const {proxy} = getCurrentInstance();
@@ -78,14 +80,15 @@ const verifyForm = ref({
 });
 
 const verifyRules = {
-  method: [{required: true, trigger: 'change', message: '请选择验证方式'}],
-  code: [{required: true, trigger: 'blur', message: '请输入验证码'}]
+  method: [{required: true, trigger: 'change', message: t('misc.verify2fa.ruleMethod')}],
+  code: [{required: true, trigger: 'blur', message: t('misc.verify2fa.ruleCode')}]
 };
 
-const methodLabels = {totp: '动态口令', email: '邮箱验证码', sms: '短信', feishu: '飞书', wechat: '微信'};
+// 渠道展示名映射：值存 i18n key，展示时翻译
+const methodLabels = {totp: 'misc.verify2fa.methodTotp', email: 'misc.verify2fa.methodEmail', sms: 'misc.verify2fa.methodSms', feishu: 'misc.verify2fa.methodFeishu', wechat: 'misc.verify2fa.methodWechat'};
 
 function methodLabel(m) {
-  return methodLabels[m] || m;
+  return methodLabels[m] ? t(methodLabels[m]) : m;
 }
 
 const selectableMethods = computed(() => {
@@ -103,19 +106,19 @@ const currentMethod = computed(() => {
 });
 
 const descText = computed(() => {
-  if (useRecovery.value) return '请输入一个未使用过的恢复码完成验证';
+  if (useRecovery.value) return t('misc.verify2fa.descRecovery');
   if (challenge.value.boundMethod === 'email') {
-    return `验证码已发送至 ${challenge.value.targetMasked || '绑定邮箱'}`;
+    return t('misc.verify2fa.descEmail', { target: challenge.value.targetMasked || t('misc.verify2fa.descEmailFallback') });
   }
-  if (challenge.value.boundMethod === 'totp') return '请输入动态口令应用中的6位验证码';
-  if (challenge.value.boundMethod) return '请输入验证码完成验证';
-  return '该账号已启用强制二次认证，请选择验证方式完成绑定后登录（可稍后在个人中心管理）';
+  if (challenge.value.boundMethod === 'totp') return t('misc.verify2fa.descTotp');
+  if (challenge.value.boundMethod) return t('misc.verify2fa.descGeneric');
+  return t('misc.verify2fa.descEnforced');
 });
 
 const codePlaceholder = computed(() => {
-  if (currentMethod.value === 'totp') return '请输入6位动态口令';
-  if (currentMethod.value === 'email') return '请输入邮箱验证码';
-  return '请输入验证码';
+  if (currentMethod.value === 'totp') return t('misc.verify2fa.totpPlaceholder');
+  if (currentMethod.value === 'email') return t('misc.verify2fa.emailPlaceholder');
+  return t('misc.verify2fa.codePlaceholder');
 });
 
 function getChallenge() {
@@ -127,7 +130,7 @@ function getChallenge() {
     }
   }).catch(() => {
     // 中间态过期等情况：返回登录页重新登录
-    proxy.$modal.msgError('登录会话已过期，请重新登录');
+    proxy.$modal.msgError(t('misc.verify2fa.sessionExpired'));
     backToLogin();
   });
 }
@@ -158,7 +161,7 @@ function handleVerify() {
     if (!valid) return;
     const method = useRecovery.value ? (currentMethod.value || 'totp') : verifyForm.value.method;
     if (!useRecovery.value && !method) {
-      proxy.$modal.msgWarning('请选择验证方式');
+      proxy.$modal.msgWarning(t('misc.verify2fa.needMethod'));
       return;
     }
     loading.value = true;
@@ -179,7 +182,7 @@ function handleVerify() {
           });
         });
       } else {
-        proxy.$modal.msgError('验证响应异常，请重试');
+        proxy.$modal.msgError(t('misc.verify2fa.verifyResponseError'));
       }
     }).catch(() => {
       loading.value = false;
@@ -189,7 +192,7 @@ function handleVerify() {
 
 function handleResend() {
   resend2FALoginCode().then(() => {
-    proxy.$modal.msgSuccess('验证码已重新发送');
+    proxy.$modal.msgSuccess(t('misc.verify2fa.codeResent'));
     resendCooldown.value = 60;
     const timer = setInterval(() => {
       resendCooldown.value -= 1;

@@ -10,15 +10,15 @@
     />
 
     <!-- 状态卡 -->
-    <el-descriptions title="当前状态" :column="3" border style="margin-bottom: 24px">
-      <el-descriptions-item label="二次认证">
-        <el-tag v-if="status.enabled" type="success">已开启</el-tag>
-        <el-tag v-else type="info">未开启</el-tag>
+    <el-descriptions :title="$t('sysAdmin.security.currentStatus')" :column="3" border style="margin-bottom: 24px">
+      <el-descriptions-item :label="$t('sysAdmin.security.twoFactor')">
+        <el-tag v-if="status.enabled" type="success">{{ $t('sysAdmin.security.enabled') }}</el-tag>
+        <el-tag v-else type="info">{{ $t('sysAdmin.security.notEnabled') }}</el-tag>
       </el-descriptions-item>
-      <el-descriptions-item label="认证渠道">
+      <el-descriptions-item :label="$t('sysAdmin.security.authChannel')">
         {{ status.enabled ? (methodLabels[status.method] || status.method) : '—' }}
       </el-descriptions-item>
-      <el-descriptions-item label="绑定目标">
+      <el-descriptions-item :label="$t('sysAdmin.security.bindTarget')">
         {{ status.enabled ? (status.target || '—') : '—' }}
       </el-descriptions-item>
     </el-descriptions>
@@ -27,13 +27,13 @@
     <template v-if="!status.enabled">
       <el-alert
         v-if="!status.globalEnabled"
-        title="管理员未开启二次认证功能，如需使用请联系管理员。"
+        :title="$t('sysAdmin.security.notGlobalEnabled')"
         type="info"
         :closable="false"
       />
       <template v-else>
         <el-form label-width="120px" style="max-width: 460px">
-          <el-form-item label="选择渠道">
+          <el-form-item :label="$t('sysAdmin.security.selectChannel')">
             <el-radio-group v-model="setupMethod">
               <el-radio-button
                 v-for="m in status.allowedMethods"
@@ -44,42 +44,42 @@
           </el-form-item>
 
           <!-- 邮箱渠道：绑定邮箱 -->
-          <el-form-item v-if="setupMethod === 'email'" label="绑定邮箱">
-            <el-input v-model="emailTarget" :placeholder="userEmail ? userEmail : '请输入用于接收验证码的邮箱'" />
-            <div class="form-tip">{{ userEmail ? '默认使用个人资料中的邮箱，可修改' : '个人资料未填写邮箱，请在此填写' }}</div>
+          <el-form-item v-if="setupMethod === 'email'" :label="$t('sysAdmin.security.bindEmail')">
+            <el-input v-model="emailTarget" :placeholder="userEmail ? userEmail : $t('sysAdmin.security.emailPlaceholder')" />
+            <div class="form-tip">{{ userEmail ? $t('sysAdmin.security.emailFromProfile') : $t('sysAdmin.security.emailNotFilled') }}</div>
           </el-form-item>
 
           <el-form-item>
             <el-button type="primary" :loading="setupLoading" @click="handleSetup">
-              {{ setupMethod === 'totp' ? '生成绑定二维码' : '发送验证码' }}
+              {{ setupMethod === 'totp' ? $t('sysAdmin.security.genQrcode') : $t('sysAdmin.security.sendCode') }}
             </el-button>
           </el-form-item>
         </el-form>
 
         <!-- TOTP 绑定向导：二维码 + 输码确认 -->
-        <el-dialog v-model="totpDialogVisible" title="绑定动态口令" width="420px" append-to-body>
+        <el-dialog v-model="totpDialogVisible" :title="$t('sysAdmin.security.totpDialogTitle')" width="420px" append-to-body>
           <ol class="bind-steps">
-            <li>使用 Google Authenticator、飞书、微信小程序「腾讯身份验证器」等验证器 App 扫描下方二维码；</li>
-            <li>输入验证器显示的 6 位验证码完成绑定。</li>
+            <li>{{ $t('sysAdmin.security.totpStep1') }}</li>
+            <li>{{ $t('sysAdmin.security.totpStep2') }}</li>
           </ol>
           <div class="qrcode-box">
-            <img v-if="totpQrcodeDataUrl" :src="totpQrcodeDataUrl" alt="TOTP 二维码" />
+            <img v-if="totpQrcodeDataUrl" :src="totpQrcodeDataUrl" :alt="$t('sysAdmin.security.totpQrcodeAlt')" />
           </div>
-          <div class="secret-text">手动输入密钥：{{ totpSecret }}</div>
-          <el-input v-model="totpCode" placeholder="请输入6位验证码" maxlength="6" style="margin-top: 12px" />
+          <div class="secret-text">{{ $t('sysAdmin.security.manualSecret') }}{{ totpSecret }}</div>
+          <el-input v-model="totpCode" :placeholder="$t('sysAdmin.security.totpCodePlaceholder')" maxlength="6" style="margin-top: 12px" />
           <template #footer>
-            <el-button @click="totpDialogVisible = false">取消</el-button>
-            <el-button type="primary" :loading="confirmLoading" @click="handleConfirmTotp">确认绑定</el-button>
+            <el-button @click="totpDialogVisible = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
+            <el-button type="primary" :loading="confirmLoading" @click="handleConfirmTotp">{{ $t('sysAdmin.security.confirmBind') }}</el-button>
           </template>
         </el-dialog>
 
         <!-- 邮箱绑定：输码确认 -->
-        <el-dialog v-model="emailDialogVisible" title="输入邮箱验证码" width="420px" append-to-body>
-          <p>验证码已发送至 {{ maskedEmail }}，5分钟内有效。</p>
-          <el-input v-model="emailCode" placeholder="请输入验证码" maxlength="6" />
+        <el-dialog v-model="emailDialogVisible" :title="$t('sysAdmin.security.emailCodeDialogTitle')" width="420px" append-to-body>
+          <p>{{ $t('sysAdmin.security.codeSentTo') }} {{ maskedEmail }}，{{ $t('sysAdmin.security.codeValidMinutes') }}</p>
+          <el-input v-model="emailCode" :placeholder="$t('sysAdmin.security.codePlaceholder')" maxlength="6" />
           <template #footer>
-            <el-button @click="emailDialogVisible = false">取消</el-button>
-            <el-button type="primary" :loading="confirmLoading" @click="handleConfirmEmail">确认绑定</el-button>
+            <el-button @click="emailDialogVisible = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
+            <el-button type="primary" :loading="confirmLoading" @click="handleConfirmEmail">{{ $t('sysAdmin.security.confirmBind') }}</el-button>
           </template>
         </el-dialog>
       </template>
@@ -88,44 +88,44 @@
     <!-- 已开启：管理入口 -->
     <template v-else>
       <el-space wrap>
-        <el-button type="danger" plain icon="Lock" @click="disableDialogVisible = true">关闭二次认证</el-button>
-        <el-button plain icon="RefreshLeft" @click="regenDialogVisible = true">重新生成恢复码</el-button>
+        <el-button type="danger" plain icon="Lock" @click="disableDialogVisible = true">{{ $t('sysAdmin.security.disable2FA') }}</el-button>
+        <el-button plain icon="RefreshLeft" @click="regenDialogVisible = true">{{ $t('sysAdmin.security.regenerateRecovery') }}</el-button>
       </el-space>
       <div class="form-tip" style="margin-top: 12px">
-        剩余可用恢复码：{{ remainingRecoveryCount }} 个。关闭或重新生成恢复码均需通过当前渠道验证。
+        {{ $t('sysAdmin.security.remainingRecovery', { n: remainingRecoveryCount }) }}{{ $t('sysAdmin.security.recoveryVerifyTip') }}
       </div>
     </template>
 
     <!-- 关闭二次认证：验证码确认 -->
-    <el-dialog v-model="disableDialogVisible" title="关闭二次认证" width="420px" append-to-body>
-      <p>为防止会话被劫持后直接关闭二次认证，请输入当前渠道（{{ methodLabels[status.method] }}）的验证码确认关闭。</p>
+    <el-dialog v-model="disableDialogVisible" :title="$t('sysAdmin.security.disable2FA')" width="420px" append-to-body>
+      <p>{{ $t('sysAdmin.security.disableVerifyTipPrefix') }}（{{ methodLabels[status.method] }}）{{ $t('sysAdmin.security.disableVerifyTipSuffix') }}</p>
       <el-input
         v-model="operationCode"
-        :placeholder="status.method === 'totp' ? '请输入6位动态口令' : '请输入邮箱验证码'"
+        :placeholder="status.method === 'totp' ? $t('sysAdmin.security.totpCodePlaceholder') : $t('sysAdmin.security.emailCodePlaceholder')"
       />
       <template #footer>
-        <el-button @click="disableDialogVisible = false">取消</el-button>
-        <el-button type="danger" :loading="operationLoading" @click="handleDisable">确认关闭</el-button>
+        <el-button @click="disableDialogVisible = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
+        <el-button type="danger" :loading="operationLoading" @click="handleDisable">{{ $t('sysAdmin.security.confirmDisable') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 重新生成恢复码：验证码确认 -->
-    <el-dialog v-model="regenDialogVisible" title="重新生成恢复码" width="420px" append-to-body>
-      <p>旧恢复码将全部作废，请输入当前渠道（{{ methodLabels[status.method] }}）的验证码确认。</p>
+    <el-dialog v-model="regenDialogVisible" :title="$t('sysAdmin.security.regenerateRecovery')" width="420px" append-to-body>
+      <p>{{ $t('sysAdmin.security.regenVerifyTipPrefix') }}（{{ methodLabels[status.method] }}）{{ $t('sysAdmin.security.regenVerifyTipSuffix') }}</p>
       <el-input
         v-model="operationCode"
-        :placeholder="status.method === 'totp' ? '请输入6位动态口令' : '请输入邮箱验证码'"
+        :placeholder="status.method === 'totp' ? $t('sysAdmin.security.totpCodePlaceholder') : $t('sysAdmin.security.emailCodePlaceholder')"
       />
       <template #footer>
-        <el-button @click="regenDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="operationLoading" @click="handleRegenerate">确认重新生成</el-button>
+        <el-button @click="regenDialogVisible = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="operationLoading" @click="handleRegenerate">{{ $t('sysAdmin.security.confirmRegen') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 恢复码展示（仅一次） -->
-    <el-dialog v-model="recoveryDialogVisible" title="请保存恢复码" width="480px" append-to-body :close-on-click-modal="false">
+    <el-dialog v-model="recoveryDialogVisible" :title="$t('sysAdmin.security.saveRecoveryTitle')" width="480px" append-to-body :close-on-click-modal="false">
       <el-alert
-        title="恢复码仅本次展示，请立即复制保存到安全的地方。每个恢复码只能使用一次，用于无法获取验证码时登录。"
+        :title="$t('sysAdmin.security.recoveryAlert')"
         type="warning"
         :closable="false"
         show-icon
@@ -134,8 +134,8 @@
         <span v-for="code in recoveryCodes" :key="code" class="recovery-code">{{ code }}</span>
       </div>
       <template #footer>
-        <el-button @click="copyRecoveryCodes">复制全部</el-button>
-        <el-button type="primary" @click="recoveryDialogVisible = false">我已保存</el-button>
+        <el-button @click="copyRecoveryCodes">{{ $t('sysAdmin.security.copyAll') }}</el-button>
+        <el-button type="primary" @click="recoveryDialogVisible = false">{{ $t('sysAdmin.security.saved') }}</el-button>
       </template>
     </el-dialog>
   </div>
@@ -143,6 +143,7 @@
 
 <script setup name="ProfileSecurity">
 import QRCode from 'qrcode';
+import { useI18n } from 'vue-i18n';
 import {
   confirm2FA,
   disable2FA,
@@ -152,11 +153,12 @@ import {
 } from '@/api/2fa';
 
 const {proxy} = getCurrentInstance();
+const { t } = useI18n();
 import useUserStore from '@/store/modules/user';
 
 const userStore = useUserStore();
 
-const methodLabels = {totp: '动态口令（TOTP）', email: '邮箱验证码', sms: '短信', feishu: '飞书', wechat: '微信'};
+const methodLabels = {totp: t('sysAdmin.security.methodTotp'), email: t('sysAdmin.security.methodEmail'), sms: t('sysAdmin.security.methodSms'), feishu: t('sysAdmin.security.methodFeishu'), wechat: t('sysAdmin.security.methodWechat')};
 
 const loading = ref(false);
 const setupLoading = ref(false);
@@ -199,9 +201,9 @@ const maskedEmail = computed(() => status.value.target || emailTarget.value);
 
 const enforceAlertText = computed(() => {
   if (status.value.graceRemainingDays !== null && status.value.graceRemainingDays !== undefined) {
-    return `管理员已强制启用二次认证，剩余宽限期约 ${status.value.graceRemainingDays} 天，超期后将无法登录，请尽快绑定。`;
+    return t('sysAdmin.security.enforceGraceTip', { n: status.value.graceRemainingDays });
   }
-  return '管理员已强制启用二次认证，请尽快绑定。';
+  return t('sysAdmin.security.enforceTip');
 });
 
 function getStatus() {
@@ -234,7 +236,7 @@ function handleSetup() {
     ? (emailTarget.value.trim() || userEmail.value)
     : undefined;
   if (setupMethod.value === 'email' && !target) {
-    proxy.$modal.msgWarning('请填写绑定邮箱');
+    proxy.$modal.msgWarning(t('sysAdmin.security.emailRequired'));
     return;
   }
   setupLoading.value = true;
@@ -261,14 +263,14 @@ function handleSetup() {
 
 function handleConfirmTotp() {
   if (!totpCode.value.trim()) {
-    proxy.$modal.msgWarning('请输入验证码');
+    proxy.$modal.msgWarning(t('sysAdmin.security.codeRequired'));
     return;
   }
   confirmLoading.value = true;
   // TOTP：密钥通过 target 字段带回后端校验（绑定成功前不落库）
   confirm2FA({method: 'totp', code: totpCode.value.trim(), target: totpSecret.value}).then(res => {
     totpDialogVisible.value = false;
-    proxy.$modal.msgSuccess('绑定成功，请保存恢复码');
+    proxy.$modal.msgSuccess(t('sysAdmin.security.bindSuccessSaveRecovery'));
     showRecoveryCodes(res.recoveryCodes || []);
     getStatus();
   }).finally(() => {
@@ -278,13 +280,13 @@ function handleConfirmTotp() {
 
 function handleConfirmEmail() {
   if (!emailCode.value.trim()) {
-    proxy.$modal.msgWarning('请输入验证码');
+    proxy.$modal.msgWarning(t('sysAdmin.security.codeRequired'));
     return;
   }
   confirmLoading.value = true;
   confirm2FA({method: 'email', code: emailCode.value.trim(), target: emailTarget.value.trim()}).then(res => {
     emailDialogVisible.value = false;
-    proxy.$modal.msgSuccess('绑定成功，请保存恢复码');
+    proxy.$modal.msgSuccess(t('sysAdmin.security.bindSuccessSaveRecovery'));
     showRecoveryCodes(res.recoveryCodes || []);
     getStatus();
   }).finally(() => {
@@ -294,7 +296,7 @@ function handleConfirmEmail() {
 
 function verifyThenOperate(apiCall) {
   if (!operationCode.value.trim()) {
-    proxy.$modal.msgWarning('请输入验证码');
+    proxy.$modal.msgWarning(t('sysAdmin.security.codeRequired'));
     return;
   }
   operationLoading.value = true;
@@ -309,7 +311,7 @@ function verifyThenOperate(apiCall) {
 function handleDisable() {
   verifyThenOperate(code => disable2FA({code: code}).then(() => {
     disableDialogVisible.value = false;
-    proxy.$modal.msgSuccess('二次认证已关闭');
+    proxy.$modal.msgSuccess(t('sysAdmin.security.disabled2FA'));
     getStatus();
   }));
 }
@@ -317,14 +319,14 @@ function handleDisable() {
 function handleRegenerate() {
   verifyThenOperate(code => regenerate2FARecoveryCodes({code: code}).then(res => {
     regenDialogVisible.value = false;
-    proxy.$modal.msgSuccess('恢复码已重新生成，请保存');
+    proxy.$modal.msgSuccess(t('sysAdmin.security.regenSuccess'));
     showRecoveryCodes(res.recoveryCodes || []);
   }));
 }
 
 function copyRecoveryCodes() {
   navigator.clipboard.writeText(recoveryCodes.value.join('\n')).then(() => {
-    proxy.$modal.msgSuccess('已复制到剪贴板');
+    proxy.$modal.msgSuccess(t('sysAdmin.security.copiedToClipboard'));
   });
 }
 

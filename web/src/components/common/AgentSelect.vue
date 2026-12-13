@@ -1,7 +1,7 @@
 <template>
     <el-select
         :model-value="modelValue"
-        :placeholder="placeholder"
+        :placeholder="placeholderText"
         :clearable="clearable"
         :disabled="disabled"
         :filterable="true"
@@ -19,7 +19,7 @@
         >
             <span class="agent-option-name">{{ optionLabel(item) }}</span>
             <span class="agent-option-status" :class="isOnline(item) ? 'is-online' : 'is-offline'">
-                {{ isOnline(item) ? "在线" : "离线" }}
+                {{ isOnline(item) ? $t("commonWidgets.agentSelect.online") : $t("commonWidgets.agentSelect.offline") }}
             </span>
         </el-option>
     </el-select>
@@ -42,7 +42,10 @@
  * 需要立即刷新的场景（如打开弹窗时）可调用 ensureAgentOptions(true)。
  */
 import { computed, onMounted } from "vue";
+import { useI18n } from "vue-i18n";
 import { useAgentOptions } from "./useAgentOptions";
+
+const { t } = useI18n();
 
 const props = defineProps({
     /** 绑定值（agentId 或 agentCode，取决于 value-type） */
@@ -55,11 +58,15 @@ const props = defineProps({
     },
     /** 离线 Agent 是否置灰不可选（录制/资源上传等必须在线的场景开启） */
     onlyOnline: { type: Boolean, default: false },
-    placeholder: { type: String, default: "请选择 Agent" },
+    /** 占位文案；默认走 i18n（空串表示使用默认 i18n 文案） */
+    placeholder: { type: String, default: "" },
     clearable: { type: Boolean, default: false },
     disabled: { type: Boolean, default: false },
     width: { type: String, default: "100%" },
 });
+
+// 展示用占位文案：未传入时取 i18n 默认值
+const placeholderText = computed(() => props.placeholder || t("commonWidgets.agentSelect.placeholder"));
 
 const emit = defineEmits(["update:modelValue", "change"]);
 

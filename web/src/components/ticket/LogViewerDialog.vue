@@ -27,15 +27,15 @@
           type="textarea"
           :autosize="{ minRows: 1, maxRows: 2 }"
           clearable
-          placeholder="输入搜索关键字，多个用英文逗号或换行分隔"
+          :placeholder="$t('ticketMain.logViewer.searchPlaceholder')"
         />
         <el-radio-group v-model="form.searchMode" size="small">
-          <el-radio-button value="any">任一</el-radio-button>
-          <el-radio-button value="all">全部</el-radio-button>
+          <el-radio-button value="any">{{ $t('ticketMain.logViewer.modeAny') }}</el-radio-button>
+          <el-radio-button value="all">{{ $t('ticketMain.logViewer.modeAll') }}</el-radio-button>
         </el-radio-group>
-        <el-checkbox v-model="form.ignoreCase">忽略大小写</el-checkbox>
-        <el-checkbox v-model="form.wordRegexp">整词搜索</el-checkbox>
-        <el-button type="primary" :loading="searching" @click="searchKeyword">搜索</el-button>
+        <el-checkbox v-model="form.ignoreCase">{{ $t('ticketMain.logViewer.ignoreCase') }}</el-checkbox>
+        <el-checkbox v-model="form.wordRegexp">{{ $t('ticketMain.logViewer.wordRegexp') }}</el-checkbox>
+        <el-button type="primary" :loading="searching" @click="searchKeyword">{{ $t('ticketMain.logViewer.search') }}</el-button>
         <el-select
           v-model="form.files"
           class="log-file-scope-select"
@@ -44,12 +44,12 @@
           collapse-tags-tooltip
           clearable
           filterable
-          placeholder="全局搜索（可多选）"
+          :placeholder="$t('ticketMain.logViewer.globalSearchPlaceholder')"
         >
           <el-option v-for="file in fileOptions" :key="file" :label="file" :value="file" />
         </el-select>
-        <el-button v-if="form.files.length" link type="primary" @click="clearFileScope">清除文件范围</el-button>
-        <el-text>结果上限</el-text>
+        <el-button v-if="form.files.length" link type="primary" @click="clearFileScope">{{ $t('ticketMain.logViewer.clearFileScope') }}</el-button>
+        <el-text>{{ $t('ticketMain.logViewer.resultLimit') }}</el-text>
         <el-input-number
           v-model="form.limit"
           :min="1"
@@ -58,18 +58,18 @@
           controls-position="right"
         />
         <slot name="toolbar-actions" />
-        <el-button type="warning" :loading="searching" @click="loadErrors">异常提取</el-button>
-        <el-button type="success" :loading="memoryLoading" @click="toggleMemoryPanel">内存分析</el-button>
+        <el-button type="warning" :loading="searching" @click="loadErrors">{{ $t('ticketMain.logViewer.extractErrors') }}</el-button>
+        <el-button type="success" :loading="memoryLoading" @click="toggleMemoryPanel">{{ $t('ticketMain.logViewer.memoryAnalysis') }}</el-button>
       </div>
 
       <!-- 内存分析面板：展示日志中 Process cpu/mem/threads 监控曲线 -->
       <div v-if="memoryPanelVisible" class="log-view-panel log-memory-panel mb16">
         <div class="panel-header mb8 log-view-panel-header">
-          <span>内存分析（Process 资源监控）</span>
+          <span>{{ $t('ticketMain.logViewer.memoryPanelTitle') }}</span>
           <div class="panel-inline">
-            <el-button link type="primary" :loading="memoryLoading" @click="loadMemoryMetrics">刷新</el-button>
-            <el-button link type="primary" @click="memoryPanelVisible = false">收起图表</el-button>
-            <el-button link type="primary" @click="memoryPanelVisible = false">关闭</el-button>
+            <el-button link type="primary" :loading="memoryLoading" @click="loadMemoryMetrics">{{ $t('ticketMain.common.refresh') }}</el-button>
+            <el-button link type="primary" @click="memoryPanelVisible = false">{{ $t('ticketMain.logViewer.collapseChart') }}</el-button>
+            <el-button link type="primary" @click="memoryPanelVisible = false">{{ $t('ticketMain.common.close') }}</el-button>
           </div>
         </div>
         <div class="log-memory-panel-body">
@@ -84,17 +84,17 @@
             />
             <div class="log-memory-progress-text">
               <template v-if="memorySuccessVisible">
-                <span>内存分析完成，共提取 {{ memoryProgress.points }} 条监控数据</span>
-                <span>总耗时 {{ memoryElapsedText }}</span>
+                <span>{{ $t('ticketMain.logViewer.memoryDone', { n: memoryProgress.points }) }}</span>
+                <span>{{ $t('ticketMain.logViewer.memoryTotalElapsed', { time: memoryElapsedText }) }}</span>
               </template>
               <template v-else>
                 <span v-if="memoryFallbackNotice">{{ memoryFallbackNotice }}</span>
                 <span v-else-if="memoryProgress.fileCount">
-                  正在解析日志 {{ memoryProgress.fileIndex }}/{{ memoryProgress.fileCount }}：{{ memoryProgress.file }}
+                  {{ $t('ticketMain.logViewer.memoryParsing', { index: memoryProgress.fileIndex, count: memoryProgress.fileCount, file: memoryProgress.file }) }}
                 </span>
-                <span v-else>正在准备内存分析任务…</span>
-                <span>已提取 {{ memoryProgress.points }} 条监控数据</span>
-                <span>已耗时 {{ memoryElapsedText }}</span>
+                <span v-else>{{ $t('ticketMain.logViewer.memoryPreparing') }}</span>
+                <span>{{ $t('ticketMain.logViewer.memoryExtracted', { n: memoryProgress.points }) }}</span>
+                <span>{{ $t('ticketMain.logViewer.memoryElapsed', { time: memoryElapsedText }) }}</span>
                 <span v-if="memoryEtaText" class="log-memory-eta">{{ memoryEtaText }}</span>
               </template>
             </div>
@@ -111,7 +111,7 @@
               ref="memoryChartPanelRef"
               v-else
               :metrics="memoryMetrics"
-              :empty-text="memoryMetrics?.message || '当前日志中未找到 Process 资源监控数据'"
+              :empty-text="memoryMetrics?.message || $t('ticketMain.logViewer.noMemoryMetrics')"
               @point-click="handleMemoryPointClick"
             />
           </template>
@@ -133,7 +133,7 @@
         show-icon
         :closable="false"
         class="mb16 log-split-alert"
-        :title="`异常命中 ${errorSummary.total || 0} 条`"
+        :title="$t('ticketMain.logViewer.errorHitSummary', { n: errorSummary.total || 0 })"
       />
 
       <!-- 搜索结果面板 -->
@@ -153,7 +153,7 @@
         ]"
       >
         <div class="panel-header mb8 log-view-panel-header">
-          <span>搜索结果：{{ hits.length }} 条（当前上限 {{ form.limit }} 条）</span>
+          <span>{{ $t('ticketMain.logViewer.searchResultSummary', { n: hits.length, limit: form.limit }) }}</span>
           <div class="panel-inline">
             <el-button
               link
@@ -161,7 +161,7 @@
               :icon="resultViewMode === 'minimized' ? 'Plus' : 'Minus'"
               @click="toggleResultMode('minimized')"
             >
-              {{ resultViewMode === 'minimized' ? '展开' : '最小化' }}
+              {{ resultViewMode === 'minimized' ? $t('ticketMain.common.expand') : $t('ticketMain.logViewer.minimize') }}
             </el-button>
             <el-button
               link
@@ -169,7 +169,7 @@
               :icon="resultViewMode === 'fullscreen' ? 'FullScreen' : 'Rank'"
               @click="toggleResultMode('fullscreen')"
             >
-              {{ resultViewMode === 'fullscreen' ? '还原' : '放大全屏' }}
+              {{ resultViewMode === 'fullscreen' ? $t('ticketMain.logViewer.restore') : $t('ticketMain.logViewer.maximizeFullscreen') }}
             </el-button>
           </div>
         </div>
@@ -206,7 +206,7 @@
         <div class="panel-header mb8 log-view-panel-header">
           <span>{{ context.file }}:{{ context.line }}（{{ context.start }}-{{ context.end }}/{{ context.totalLines }}）</span>
           <div class="panel-inline">
-            <el-text style="flex: none">上下文</el-text>
+            <el-text style="flex: none">{{ $t('ticketMain.logViewer.contextLabel') }}</el-text>
             <el-input-number
               v-model="form.contextLines"
               class="log-context-lines-input"
@@ -226,7 +226,7 @@
               icon="Position"
               link
               type="primary"
-              title="跳转指定行"
+              :title="$t('ticketMain.logViewer.jumpToLine')"
               :disabled="searching"
               @click="jumpToContextLine"
             />
@@ -236,14 +236,14 @@
               type="textarea"
               :rows="1"
               clearable
-              placeholder="输入高亮文本，多个用英文逗号或换行分隔"
+              :placeholder="$t('ticketMain.logViewer.highlightPlaceholder')"
               @input="updateHighlightKeywords(highlightText)"
             />
             <el-switch
               v-model="wrapEnabled"
               inline-prompt
-              active-text="换行"
-              inactive-text="不换行"
+              :active-text="$t('ticketMain.logViewer.wrapOn')"
+              :inactive-text="$t('ticketMain.logViewer.wrapOff')"
             />
             <el-button
               icon="Delete"
@@ -251,13 +251,13 @@
               link
               type="primary"
               @click="clearHighlight"
-              title="清除高亮"
+              :title="$t('ticketMain.logViewer.clearHighlight')"
             />
             <el-button
               link
               type="primary"
               icon="ArrowLeftBold"
-              title="上一段"
+              :title="$t('ticketMain.logViewer.prevPage')"
               :disabled="!context.hasPrev || searching"
               @click="pageContext(-1)"
             />
@@ -265,7 +265,7 @@
               link
               type="primary"
               icon="ArrowRightBold"
-              title="下一段"
+              :title="$t('ticketMain.logViewer.nextPage')"
               :disabled="!context.hasNext || searching"
               @click="pageContext(1)"
             />
@@ -286,30 +286,30 @@
           <div
             ref="contextBlockRef"
             v-loading="contextLoading"
-            element-loading-text="加载上下文..."
+            :element-loading-text="$t('ticketMain.logViewer.loadingContext')"
             v-show="contextViewMode !== 'minimized'"
             :class="['log-content-block', 'log-context-block', { 'log-content-wrap': wrapEnabled }]"
             @mouseup="handleContextSelection"
             @keyup="handleContextSelection"
           >
           <template v-for="item in contextDisplayLines" :key="`${item.file}:${item.line}`">
-            <span class="log-context-line"><span class="log-context-line-no">{{ item.paddedLine }}</span><span v-if="item.lineExpandable && !isLineExpanded(item)" class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template> <button class="log-line-expand-btn" @click="expandLine(item)">展开完整内容（{{ item.expandSizeLabel }}）</button></span><span v-else-if="item.lineExpandable && isLineExpanded(item)" class="log-context-line-content log-context-line-content-ph">[已展开，见下方]</span><span v-else class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template></span></span>
+            <span class="log-context-line"><span class="log-context-line-no">{{ item.paddedLine }}</span><span v-if="item.lineExpandable && !isLineExpanded(item)" class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template> <button class="log-line-expand-btn" @click="expandLine(item)">{{ $t('ticketMain.logViewer.expandFullContent', { size: item.expandSizeLabel }) }}</button></span><span v-else-if="item.lineExpandable && isLineExpanded(item)" class="log-context-line-content log-context-line-content-ph">{{ $t('ticketMain.logViewer.expandedSeeBelow') }}</span><span v-else class="log-context-line-content"><template v-for="(part, partIndex) in item.parts" :key="partIndex"><mark v-if="part.highlight" :class="['log-context-highlight', part.highlightClass]">{{ part.text }}</mark><span v-else>{{ part.text }}</span></template></span></span>
             <div
               v-if="item.lineExpandable && isLineExpanded(item)"
               :ref="setExpandedBlockRef(item)"
               :class="['log-line-expanded-block', { 'log-line-expanded-block-fullwidth': getExpandedMode(item) === 'fullwidth', 'log-line-expanded-block-fullscreen': getExpandedMode(item) === 'fullscreen' }]"
             >
               <div class="log-line-expanded-header">
-                <span class="log-line-expanded-title">完整内容 · {{ item.file }}:{{ item.line }}</span>
+                <span class="log-line-expanded-title">{{ $t('ticketMain.logViewer.fullContentTitle', { file: item.file, line: item.line }) }}</span>
                 <div class="log-line-expanded-actions">
-                  <button class="log-line-action-btn" @click="copyLineContent(item)" :title="isCopySuccess(item) ? '已复制' : '复制内容'">
-                    {{ isCopySuccess(item) ? '✓ 已复制' : '复制' }}
+                  <button class="log-line-action-btn" @click="copyLineContent(item)" :title="isCopySuccess(item) ? $t('ticketMain.common.copied') : $t('ticketMain.logViewer.copyContent')">
+                    {{ isCopySuccess(item) ? $t('ticketMain.logViewer.copiedMark') : $t('ticketMain.common.copy') }}
                   </button>
-                  <button v-if="getExpandedMode(item) !== 'fullwidth'" class="log-line-action-btn" @click="toggleExpandedMode(item, 'fullwidth')" title="全宽阅读">全宽</button>
-                  <button v-else class="log-line-action-btn log-line-action-btn-active" @click="toggleExpandedMode(item, 'normal')" title="还原宽度">还原</button>
-                  <button v-if="getExpandedMode(item) !== 'fullscreen'" class="log-line-action-btn" @click="toggleExpandedMode(item, 'fullscreen')" title="全屏阅读">全屏</button>
-                  <button v-else class="log-line-action-btn log-line-action-btn-active" @click="toggleExpandedMode(item, 'normal')" title="退出全屏">退出全屏</button>
-                  <button class="log-line-collapse-btn" @click="collapseLine(item)">收起</button>
+                  <button v-if="getExpandedMode(item) !== 'fullwidth'" class="log-line-action-btn" @click="toggleExpandedMode(item, 'fullwidth')" :title="$t('ticketMain.logViewer.fullwidthRead')">{{ $t('ticketMain.logViewer.fullwidth') }}</button>
+                  <button v-else class="log-line-action-btn log-line-action-btn-active" @click="toggleExpandedMode(item, 'normal')" :title="$t('ticketMain.logViewer.restoreWidth')">{{ $t('ticketMain.logViewer.restore') }}</button>
+                  <button v-if="getExpandedMode(item) !== 'fullscreen'" class="log-line-action-btn" @click="toggleExpandedMode(item, 'fullscreen')" :title="$t('ticketMain.logViewer.fullscreenRead')">{{ $t('ticketMain.logViewer.fullscreen') }}</button>
+                  <button v-else class="log-line-action-btn log-line-action-btn-active" @click="toggleExpandedMode(item, 'normal')" :title="$t('ticketMain.logViewer.exitFullscreen')">{{ $t('ticketMain.logViewer.exitFullscreen') }}</button>
+                  <button class="log-line-collapse-btn" @click="collapseLine(item)">{{ $t('ticketMain.common.collapse') }}</button>
                 </div>
               </div>
               <pre class="log-line-expanded-content">{{ getExpandedContent(item) }}</pre>
@@ -322,9 +322,9 @@
       <div v-if="preparing" class="log-viewer-overlay">
         <div class="log-viewer-overlay-content">
           <el-icon class="log-viewer-overlay-spinner" :size="48"><Loading /></el-icon>
-          <span class="log-viewer-overlay-title">正在准备日志文件...</span>
+          <span class="log-viewer-overlay-title">{{ $t('ticketMain.logViewer.preparingLogs') }}</span>
           <el-progress :percentage="prepareProgress" :stroke-width="8" class="log-viewer-overlay-progress" />
-          <span class="log-viewer-overlay-hint">请稍候，可点击右上角关闭或按 ESC 取消</span>
+          <span class="log-viewer-overlay-hint">{{ $t('ticketMain.logViewer.prepareHint') }}</span>
         </div>
       </div>
     </div>
@@ -339,6 +339,7 @@
  * 时间截取逻辑与此组件无关，仅用于拉取任务创建时的配置。
  */
 import { computed, h, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { useWindowSize } from '@vueuse/core'
 import {
   prepareTicketLogs,
@@ -352,6 +353,8 @@ import {
 } from '@/api/ticket/ticket'
 import { useLogPrepareProgress } from '@/views/ticket/hooks/useLogPrepareProgress'
 import LogMemoryChartPanel from './LogMemoryChartPanel.vue'
+
+const { t } = useI18n()
 
 const props = defineProps({
   /** 控制弹窗可见性 */
@@ -374,10 +377,10 @@ const visible = computed({
 const dialogTitle = computed(() => {
   const ticketNo = String(props.record?.ticketNo || '').trim()
   const title = String(props.record?.title || props.record?.ticketTitle || '').trim()
-  if (ticketNo && title) return `日志查看 - ${ticketNo} - ${title}`
-  if (ticketNo) return `日志查看 - ${ticketNo}`
-  if (title) return `日志查看 - ${title}`
-  return '日志查看'
+  if (ticketNo && title) return `${t('ticketMain.logViewer.dialogTitle')} - ${ticketNo} - ${title}`
+  if (ticketNo) return `${t('ticketMain.logViewer.dialogTitle')} - ${ticketNo}`
+  if (title) return `${t('ticketMain.logViewer.dialogTitle')} - ${title}`
+  return t('ticketMain.logViewer.dialogTitle')
 })
 
 // ── 准备状态 ──
@@ -440,14 +443,14 @@ const memoryEtaText = computed(() => {
   if (percent < 3) return ''
   const etaSeconds = (memoryElapsedSeconds.value / percent) * (100 - percent)
   if (!Number.isFinite(etaSeconds) || etaSeconds <= 0) return ''
-  return `预计剩余 ${formatMemoryDuration(etaSeconds)}`
+  return t('ticketMain.logViewer.etaPrefix', { time: formatMemoryDuration(etaSeconds) })
 })
 
 /** 将秒数格式化为“x 秒 / x 分 y 秒”的可读文案。 */
 function formatMemoryDuration(seconds) {
   const value = Math.max(0, Math.round(Number(seconds) || 0))
-  if (value < 60) return `${value} 秒`
-  return `${Math.floor(value / 60)} 分 ${value % 60} 秒`
+  if (value < 60) return t('ticketMain.logViewer.durationSeconds', { n: value })
+  return t('ticketMain.logViewer.durationMinutesSeconds', { m: Math.floor(value / 60), s: value % 60 })
 }
 
 /** 启动内存分析耗时计时器。 */
@@ -914,8 +917,8 @@ function renderResultHeader(options) {
           class: 'log-hit-sort-header',
           role: 'button',
           tabindex: 0,
-          title: '点击按日志时间切换升序或降序',
-          'aria-label': '切换日志时间排序',
+          title: t('ticketMain.logViewer.sortTimeTip'),
+          'aria-label': t('ticketMain.logViewer.sortTimeAria'),
           onClick: toggleLogTimeSort,
           onKeydown: (event) => {
             if (event.key !== 'Enter' && event.key !== ' ') return
@@ -935,8 +938,8 @@ function renderResultHeader(options) {
       : h('span', {
           class: 'log-hit-resize-handle',
           role: 'separator',
-          title: '拖动调整列宽',
-          'aria-label': '拖动调整' + title + '列宽',
+          title: t('ticketMain.logViewer.resizeColumnTip'),
+          'aria-label': t('ticketMain.logViewer.resizeColumnAria', { title }),
           onPointerdown: (event) => startResultColumnResize(event, columnKey),
         })
   return h('div', { class: 'log-hit-header-cell' }, [titleNode, resizeHandle])
@@ -946,31 +949,31 @@ const resultTableColumns = computed(() => [
   {
     key: 'file',
     dataKey: 'file',
-    title: '文件',
+    title: t('ticketMain.logViewer.colFile'),
     width: getResultColumnWidth('file'),
     minWidth: RESULT_COLUMN_MIN_WIDTHS.file,
-    headerCellRenderer: () => renderResultHeader({ title: '文件', columnKey: 'file' }),
+    headerCellRenderer: () => renderResultHeader({ title: t('ticketMain.logViewer.colFile'), columnKey: 'file' }),
     cellRenderer: ({ rowData }) => renderHitTextCell('log-hit-cell log-hit-cell-file', rowData.file),
   },
   {
     key: 'line',
     dataKey: 'line',
-    title: '行号',
+    title: t('ticketMain.logViewer.colLine'),
     width: getResultColumnWidth('line'),
     minWidth: RESULT_COLUMN_MIN_WIDTHS.line,
     align: 'center',
-    headerCellRenderer: () => renderResultHeader({ title: '行号', columnKey: 'line' }),
+    headerCellRenderer: () => renderResultHeader({ title: t('ticketMain.logViewer.colLine'), columnKey: 'line' }),
     cellRenderer: ({ rowData }) => renderHitTextCell('log-hit-cell log-hit-cell-line', rowData.line),
   },
   {
     key: 'content',
     dataKey: 'content',
-    title: '日志内容',
+    title: t('ticketMain.logViewer.colContent'),
     width: getResultColumnWidth('content'),
     minWidth: RESULT_COLUMN_MIN_WIDTHS.content,
     flexGrow: 1,
     headerCellRenderer: () =>
-      renderResultHeader({ title: '日志内容', columnKey: 'content', sortable: true }),
+      renderResultHeader({ title: t('ticketMain.logViewer.colContent'), columnKey: 'content', sortable: true }),
     cellRenderer: ({ rowData }) =>
       renderHitTextCell(
         'log-hit-cell log-hit-cell-content',
@@ -987,25 +990,25 @@ const resultTableColumns = computed(() => [
   },
   {
     key: 'actions',
-    title: '操作',
+    title: t('ticketMain.index.actions'),
     width: getResultColumnWidth('actions'),
     minWidth: RESULT_COLUMN_MIN_WIDTHS.actions,
     fixed: 'right',
     align: 'center',
-    headerCellRenderer: () => renderResultHeader({ title: '操作', columnKey: 'actions' }),
+    headerCellRenderer: () => renderResultHeader({ title: t('ticketMain.index.actions'), columnKey: 'actions' }),
     cellRenderer: ({ rowData }) =>
       h(
         'el-button',
         {
           type: 'button',
           class: 'log-hit-action-btn',
-          title: '在此文件搜索',
+          title: t('ticketMain.logViewer.searchInFile'),
           onClick: (event) => {
             event.stopPropagation()
             searchInFile(rowData.file)
           },
         },
-        '在此文件搜索'
+        t('ticketMain.logViewer.searchInFile')
       ),
   },
 ])
@@ -1177,14 +1180,14 @@ function loadMemoryMetrics() {
       // 流式通道不可用（404 旧后端 / 613 等网关自定义码 / 网络错误）时，
       // 降级为一次性接口，保证图表功能不被网关阻断
       if (Number(error?.status) === 404 || Number(error?.status) === 613 || !Number(error?.status)) {
-        memoryFallbackNotice.value = '实时进度通道不可用（网关不支持流式转发），正在一次性分析（稍等片刻出图）…'
+        memoryFallbackNotice.value = t('ticketMain.logViewer.memoryFallbackNotice')
         try {
           const response = await getTicketLogMemoryMetrics({ ticketId, recordId, maxPoints: 2000, files: [...(form.files || [])] })
           memoryMetrics.value = response?.data || null
           showMemorySuccess()
         } catch (fallbackError) {
           memoryError.value = String(
-            fallbackError?.message || fallbackError || '内存分析数据加载失败'
+            fallbackError?.message || fallbackError || t('ticketMain.logViewer.msgMemoryLoadFailed')
           )
           memoryMetrics.value = null
         }
@@ -1192,7 +1195,7 @@ function loadMemoryMetrics() {
         finishLoading()
         return
       }
-      memoryError.value = String(error?.message || error || '内存分析数据加载失败')
+      memoryError.value = String(error?.message || error || t('ticketMain.logViewer.msgMemoryLoadFailed'))
       memoryMetrics.value = null
       finishLoading()
     })

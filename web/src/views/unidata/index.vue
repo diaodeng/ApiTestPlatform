@@ -4,8 +4,8 @@
     <el-card shadow="never" class="toolbar-card">
       <el-alert
         v-if="!sources.length && !sourcesLoading"
-        title="暂未配置数据查询数据源"
-        description="请到「大数据 → 数据查询配置」新增数据源（支持 Unidata 网关、执行节点与 MySQL / Oracle / OceanBase / Doris 直连），保存后刷新本页。"
+        :title="$t('unidata.index.noSourceTitle')"
+        :description="$t('unidata.index.noSourceDesc')"
         type="warning"
         show-icon
         :closable="false"
@@ -13,18 +13,18 @@
       />
       <div class="toolbar">
         <div class="toolbar-item">
-          <span class="toolbar-label">数据源</span>
+          <span class="toolbar-label">{{ $t('unidata.index.labelSource') }}</span>
           <el-select v-model="activeSource" size="small" style="width: 200px" @change="onSourceChange">
             <el-option v-for="item in sources" :key="item.code" :label="`${item.name}（${sourceTypeLabel(item.sourceType)}）`" :value="item.code" />
           </el-select>
           <!-- 开启代理的数据源：展示在线节点数，并可选「自动选择」或指定某台节点 -->
-          <el-tooltip v-if="isProxySource" content="查询请求由在线的 client_new 客户端代为执行，服务端不直连该网关" placement="top">
+          <el-tooltip v-if="isProxySource" :content="$t('unidata.index.agentTooltipOffline')" placement="top">
             <el-tag size="small" :type="gridOnlineWorkers > 0 ? 'success' : 'danger'" class="grid-badge">
-              执行节点在线 {{ gridOnlineWorkers }}
+              {{ $t('unidata.index.gridBadge', { n: gridOnlineWorkers }) }}
             </el-tag>
           </el-tooltip>
           <template v-if="isProxySource">
-            <span class="toolbar-label">执行节点</span>
+            <span class="toolbar-label">{{ $t('unidata.index.labelAgent') }}</span>
             <el-select
               v-model="selectedAgent"
               size="small"
@@ -33,19 +33,19 @@
               :placeholder="agentPlaceholder"
               @change="onAgentChange"
             >
-              <el-option label="自动选择（随机可用节点）" value="" />
+              <el-option :label="$t('unidata.index.agentAutoOption')" value="" />
               <el-option v-for="node in agentNodes" :key="node.agentCode" :label="node.label" :value="node.agentCode" />
             </el-select>
             <!-- 无可用节点时把原因说清楚：没客户端在线 vs 在线但版本过旧 -->
-            <el-tooltip v-if="!agentNodes.length && !agentNodesLoading" :content="unregisteredWorkers > 0 ? '客户端已连接但未上报执行节点能力，需要升级到支持执行节点的客户端版本' : '请先在需要代执行的电脑上启动并连接 client_new 客户端'" placement="top">
+            <el-tooltip v-if="!agentNodes.length && !agentNodesLoading" :content="unregisteredWorkers > 0 ? $t('unidata.index.agentTooltipUnregistered') : $t('unidata.index.agentTooltipOffline')" placement="top">
               <el-tag size="small" type="danger" effect="plain">
-                {{ unregisteredWorkers > 0 ? `需升级客户端（${unregisteredWorkers} 台在线）` : '请启动客户端' }}
+                {{ unregisteredWorkers > 0 ? $t('unidata.index.agentTagUpgrade', { n: unregisteredWorkers }) : $t('unidata.index.agentTagStartClient') }}
               </el-tag>
             </el-tooltip>
           </template>
         </div>
         <div v-if="isUnidataSource" class="toolbar-item">
-          <span class="toolbar-label">引擎</span>
+          <span class="toolbar-label">{{ $t('unidata.index.labelEngine') }}</span>
           <el-select v-model="engine" size="small" style="width: 150px" :disabled="engineLoading || !engineOptions.length" :loading="engineLoading">
             <el-option v-for="option in engineOptions" :key="option.value" :label="option.label" :value="option.value" />
           </el-select>
@@ -53,17 +53,17 @@
         <!-- 查询设置：最大行数/超时收进 Popover，顶部只保留高频项 -->
         <el-popover trigger="click" width="300" placement="bottom-start">
           <template #reference>
-            <el-button size="small" icon="Setting">查询设置</el-button>
+            <el-button size="small" icon="Setting">{{ $t('unidata.index.querySetting') }}</el-button>
           </template>
           <div class="query-setting-row">
-            <span class="toolbar-label">最大行数</span>
+            <span class="toolbar-label">{{ $t('unidata.index.maxRows') }}</span>
             <el-input-number v-model="maxRows" size="small" :min="1" :max="10000" :step="100" :controls="false" style="width: 110px" />
           </div>
           <div class="query-setting-row">
-            <span class="toolbar-label">超时(秒)</span>
+            <span class="toolbar-label">{{ $t('unidata.index.timeoutSeconds') }}</span>
             <el-input-number v-model="timeoutSeconds" size="small" :min="1" :max="600" :step="30" :controls="false" style="width: 110px" />
           </div>
-          <div class="query-setting-tip">最大行数上限 10000；有选区时只执行选中部分</div>
+          <div class="query-setting-tip">{{ $t('unidata.index.querySettingTip') }}</div>
         </el-popover>
       </div>
     </el-card>
@@ -73,18 +73,18 @@
       <el-card shadow="never" class="browser-card">
         <template #header>
           <div class="browser-header">
-            <span>库 / 表 / 字段</span>
+            <span>{{ $t('unidata.index.treeHeader') }}</span>
             <span class="browser-header-actions">
-              <el-tooltip content="折叠全部" placement="top">
+              <el-tooltip :content="$t('unidata.index.collapseAll')" placement="top">
                 <el-button link type="primary" icon="Fold" @click="collapseAllNodes" />
               </el-tooltip>
-              <el-tooltip content="重新加载库列表" placement="top">
+              <el-tooltip :content="$t('unidata.index.reloadDatabases')" placement="top">
                 <el-button link type="primary" icon="Refresh" @click="refreshTree" />
               </el-tooltip>
             </span>
           </div>
         </template>
-        <el-input v-model="dbFilter" placeholder="过滤库名" clearable size="small" class="db-filter" />
+        <el-input v-model="dbFilter" :placeholder="$t('unidata.index.filterDbPlaceholder')" clearable size="small" class="db-filter" />
         <div v-loading="dbLoading" class="tree-wrap">
           <el-tree
             ref="treeRef"
@@ -107,10 +107,10 @@
               <span v-else-if="data.type === 'table'" class="node-line">
                 <span class="node-main" :title="data.fullName">{{ data.label }}</span>
                 <span class="node-extra">{{ data.chineseName }}</span>
-                <el-button class="node-action" link type="primary" size="small" icon="Plus" title="插入查询模板到 SQL" @click.stop="insertTableToSql(data)" />
+                <el-button class="node-action" link type="primary" size="small" icon="Plus" :title="$t('unidata.index.insertTemplateTitle')" @click.stop="insertTableToSql(data)" />
               </span>
               <span v-else-if="data.type === 'more'" class="node-line node-more-line">
-                <span v-if="data.loading" class="node-extra">加载中…</span>
+                <span v-if="data.loading" class="node-extra">{{ $t('unidata.index.loadingMore') }}</span>
                 <span v-else class="node-more">{{ data.label }}</span>
               </span>
               <span v-else class="node-line">
@@ -137,7 +137,7 @@
           >
             <el-tab-pane v-for="tab in editorTabs" :key="tab.id" :name="tab.id" :closable="editorTabs.length > 1">
               <template #label>
-                <span class="editor-tab-label" title="双击重命名">{{ tab.name }}</span>
+                <span class="editor-tab-label" :title="$t('unidata.index.editorTabRenameTitle')">{{ tab.name }}</span>
               </template>
             </el-tab-pane>
           </el-tabs>
@@ -148,14 +148,14 @@
           v-model="sqlText"
           :height="`${editorHeight}px`"
           :words="editorWords"
-          placeholder="输入只读 SQL，例如：SELECT * FROM dim_dm.dim_supplier WHERE dt = '${dt}' LIMIT 10（支持 ${变量} 占位符，执行前自动替换；Ctrl+Enter 执行；选中部分语句可只执行选中内容）"
+          :placeholder="$t('unidata.index.editorPlaceholder')"
           @execute="runQuery"
           @format="formatSql"
           @save="saveCurrentSqlAsSnippet"
         />
         <!-- 变量区：SQL 中识别到 ${变量} 占位符时出现，一行一个变量；执行前全量替换 -->
         <div v-if="variableNames.length" class="sql-vars-panel">
-          <span class="sql-vars-title">识别到 {{ variableNames.length }} 个变量，填入后执行</span>
+          <span class="sql-vars-title">{{ $t('unidata.index.sqlVarsTitle', { n: variableNames.length }) }}</span>
           <div class="sql-vars-list">
             <el-input
               v-for="name in variableNames"
@@ -163,7 +163,7 @@
               v-model="variableValues[name]"
               size="small"
               class="sql-var-input"
-              :placeholder="`请输入 ${name} 的值`"
+              :placeholder="$t('unidata.index.sqlVarPlaceholder', { name })"
               @keydown.enter="onVariableEnter"
             >
               <template #prepend>{{ name }}</template>
@@ -171,30 +171,30 @@
           </div>
         </div>
         <div class="sql-actions">
-          <el-tooltip content="Ctrl+Enter 亦可执行；有选区时只执行选中部分" placement="top">
-            <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">执行查询</el-button>
+          <el-tooltip :content="$t('unidata.index.executeTooltip')" placement="top">
+            <el-button type="primary" icon="CaretRight" :loading="queryLoading" @click="runQuery">{{ $t('unidata.index.runQuery') }}</el-button>
           </el-tooltip>
-          <el-tooltip content="清空 SQL" placement="top">
+          <el-tooltip :content="$t('unidata.index.clearSqlTooltip')" placement="top">
             <el-button icon="Delete" @click="sqlText = ''" />
           </el-tooltip>
           <!-- 执行历史/常用 SQL 独立按钮：高频入口直接外显，不再藏进「查询记录」下拉 -->
-          <el-tooltip content="本机最近 200 条执行记录，可回填/复制" placement="top">
-            <el-button icon="Clock" @click="historyDialogVisible = true">执行历史</el-button>
+          <el-tooltip :content="$t('unidata.index.historyTooltip')" placement="top">
+            <el-button icon="Clock" @click="historyDialogVisible = true">{{ $t('unidata.index.historyButton') }}</el-button>
           </el-tooltip>
-          <el-tooltip content="个人常用 SQL 片段库，保存模板、一键写回编辑器" placement="top">
-            <el-button icon="Collection" @click="snippetDialogVisible = true">常用 SQL</el-button>
+          <el-tooltip :content="$t('unidata.index.snippetTooltip')" placement="top">
+            <el-button icon="Collection" @click="snippetDialogVisible = true">{{ $t('unidata.index.snippetButton') }}</el-button>
           </el-tooltip>
           <!-- 大批量导出常驻入口：与服务端任务相关、与是否查询出结果无关，不执行查询也能发起/查看任务 -->
           <el-dropdown trigger="click" @command="onBatchExportCommand">
-            <el-button icon="FolderOpened">大批量导出</el-button>
+            <el-button icon="FolderOpened">{{ $t('unidata.index.batchExportButton') }}</el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="batch" icon="Download">发起大批量导出（>1 万行）…</el-dropdown-item>
-                <el-dropdown-item command="tasks" icon="Tickets">我的导出任务</el-dropdown-item>
+                <el-dropdown-item command="batch" icon="Download">{{ $t('unidata.index.batchExportCreate') }}</el-dropdown-item>
+                <el-dropdown-item command="tasks" icon="Tickets">{{ $t('unidata.index.batchExportTasks') }}</el-dropdown-item>
               </el-dropdown-menu>
             </template>
           </el-dropdown>
-          <span class="shortcut-hint">Ctrl+Enter 执行 · Ctrl+Space 补全 · 右键树节点可复制名称</span>
+          <span class="shortcut-hint">{{ $t('unidata.index.shortcutHint') }}</span>
         </div>
         <!-- 查询错误面板：中文结论+建议置顶，原始堆栈默认折叠、可展开滚动、可复制 -->
         <div v-if="queryError" class="query-error-panel">
@@ -202,12 +202,12 @@
             <el-icon class="query-error-icon"><WarningFilled /></el-icon>
             <div class="query-error-main">
               <div class="query-error-summary">{{ errorInfo.summary }}</div>
-              <div v-if="errorInfo.advice" class="query-error-advice">建议：{{ errorInfo.advice }}</div>
+              <div v-if="errorInfo.advice" class="query-error-advice">{{ $t('unidata.index.errorAdvice', { advice: errorInfo.advice }) }}</div>
             </div>
             <div class="query-error-tools">
-              <el-button link size="small" icon="CopyDocument" @click="copyError">复制错误</el-button>
+              <el-button link size="small" icon="CopyDocument" @click="copyError">{{ $t('unidata.index.copyError') }}</el-button>
               <el-button link size="small" @click="errorRawVisible = !errorRawVisible">
-                {{ errorRawVisible ? '收起原始错误' : '查看原始错误' }}
+                {{ errorRawVisible ? $t('unidata.index.collapseRawError') : $t('unidata.index.showRawError') }}
               </el-button>
             </div>
           </div>
@@ -217,7 +217,7 @@
         <div
           class="split-bar"
           :class="{ 'split-bar-collapsed': editorCollapsed }"
-          title="拖动调整编辑器高度；双击折叠/展开"
+          :title="$t('unidata.index.splitBarTitle')"
           @mousedown="startEditorResize"
           @dblclick="toggleEditorCollapsed"
         >
@@ -227,7 +227,7 @@
             link
             size="small"
             :icon="editorCollapsed ? 'CaretBottom' : 'CaretTop'"
-            :title="editorCollapsed ? '展开编辑器' : '折叠编辑器'"
+            :title="editorCollapsed ? $t('unidata.index.expandEditor') : $t('unidata.index.collapseEditor')"
             @click.stop="toggleEditorCollapsed"
           />
         </div>
@@ -238,7 +238,7 @@
             :can-export="hasExportableResult"
             @export="onResultExport"
           />
-          <div v-else-if="!queryLoading && !queryError" class="empty-tip">执行查询后在这里查看列与结果</div>
+          <div v-else-if="!queryLoading && !queryError" class="empty-tip">{{ $t('unidata.index.emptyTip') }}</div>
         </div>
       </el-card>
     </div>
@@ -257,20 +257,20 @@
       @variables-change="updateVariableValues"
     />
     <!-- 表结构弹窗：右键表节点「查看表结构」时展示字段清单 -->
-    <el-dialog v-model="structureDialogVisible" :title="`表结构 · ${structureTable.label || ''}`" width="55%" append-to-body>
+    <el-dialog v-model="structureDialogVisible" :title="$t('unidata.index.structureDialogTitle', { table: structureTable.label || '' })" width="55%" append-to-body>
       <div class="structure-head">
         <span class="structure-fullname">{{ structureTable.fullName }}</span>
-        <span class="structure-count">共 {{ structureColumns.length }} 个字段</span>
+        <span class="structure-count">{{ $t('unidata.index.structureColumnCount', { n: structureColumns.length }) }}</span>
       </div>
       <el-table v-loading="structureLoading" :data="structureColumns" size="small" border max-height="56vh">
         <el-table-column type="index" label="#" width="50" />
-        <el-table-column prop="name" label="字段名" min-width="180" show-overflow-tooltip />
-        <el-table-column prop="type" label="类型" width="150" show-overflow-tooltip />
-        <el-table-column prop="comment" label="备注" min-width="220" show-overflow-tooltip>
+        <el-table-column prop="name" :label="$t('unidata.index.structureColName')" min-width="180" show-overflow-tooltip />
+        <el-table-column prop="type" :label="$t('unidata.index.structureColType')" width="150" show-overflow-tooltip />
+        <el-table-column prop="comment" :label="$t('unidata.index.structureColComment')" min-width="220" show-overflow-tooltip>
           <template #default="{ row }">{{ row.comment || '-' }}</template>
         </el-table-column>
       </el-table>
-      <el-empty v-if="!structureLoading && !structureColumns.length" description="暂无字段信息" :image-size="70" />
+      <el-empty v-if="!structureLoading && !structureColumns.length" :description="$t('unidata.index.structureEmpty')" :image-size="70" />
     </el-dialog>
     <!-- 树节点右键菜单：跟随鼠标定位，点击任意处关闭。
          Teleport 到 body：app-main 带 contain: layout，会让 position: fixed 相对内容区偏移 -->
@@ -280,11 +280,11 @@
         class="tree-context-menu"
         :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
       >
-        <div class="ctx-item" @click="onCtxCopyName">复制名称</div>
-        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">插入查询模板</div>
-        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">复制表全名</div>
-        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxViewStructure">查看表结构</div>
-        <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">复制 表.字段</div>
+        <div class="ctx-item" @click="onCtxCopyName">{{ $t('unidata.index.ctxCopyName') }}</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxInsertTemplate">{{ $t('unidata.index.ctxInsertTemplate') }}</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxCopyTableFullName">{{ $t('unidata.index.ctxCopyTableFullName') }}</div>
+        <div v-if="contextMenu.data?.type === 'table'" class="ctx-item" @click="onCtxViewStructure">{{ $t('unidata.index.ctxViewStructure') }}</div>
+        <div v-if="contextMenu.data?.type === 'column'" class="ctx-item" @click="onCtxCopyColumnWithTable">{{ $t('unidata.index.ctxCopyColumnWithTable') }}</div>
       </div>
     </Teleport>
   </div>
@@ -293,6 +293,7 @@
 <script setup name="Unidata">
 import { format } from 'sql-formatter'
 import { saveAs } from 'file-saver'
+import { useI18n } from 'vue-i18n'
 import { executeUnidataQuery, exportUnidataResult, listGridNodes, listUnidataColumns, listUnidataDatabases, listUnidataEngines, listUnidataSources, listUnidataTables } from '@/api/unidata'
 import { validateReadonlySql } from '@/utils/unidataSqlGuard'
 import { applySqlVariables, extractSqlVariables, validateSqlTemplate } from '@/utils/unidataSqlVariables'
@@ -305,6 +306,7 @@ import QueryHistoryDialog from './components/QueryHistoryDialog.vue'
 import BatchExportDialog from './components/BatchExportDialog.vue'
 
 const { proxy } = getCurrentInstance()
+const { t } = useI18n()
 
 const sources = ref([])
 const sourcesLoading = ref(false)
@@ -334,12 +336,12 @@ let gridOnlineTimer = null
 
 /* 执行节点下拉占位文案：把「没有节点」的原因直接说清楚（是否有客户端在线） */
 const agentPlaceholder = computed(() => {
-  if (agentNodesLoading.value) return '加载中…'
-  if (agentNodes.value.length) return '自动选择（随机可用节点）'
+  if (agentNodesLoading.value) return t('unidata.index.agentPlaceholderLoading')
+  if (agentNodes.value.length) return t('unidata.index.agentPlaceholderAuto')
   if (unregisteredWorkers.value > 0) {
-    return `有 ${unregisteredWorkers.value} 台客户端在线但未注册执行节点能力（请升级客户端）`
+    return t('unidata.index.agentPlaceholderUnregistered', { n: unregisteredWorkers.value })
   }
-  return '暂无在线客户端'
+  return t('unidata.index.agentPlaceholderEmpty')
 })
 
 function loadAgentNodes() {
@@ -394,8 +396,8 @@ function onAgentChange() {
 }
 
 function sourceTypeLabel(type) {
-  const labels = { unidata: '网关', unidata_grid: '执行节点', mysql: 'MySQL', oracle: 'Oracle', oceanbase: 'OB', doris: 'Doris' }
-  return labels[type] || type || '网关'
+  const labels = { unidata: t('unidata.index.sourceTypeGateway'), unidata_grid: t('unidata.index.sourceTypeGrid'), mysql: 'MySQL', oracle: 'Oracle', oceanbase: 'OB', doris: 'Doris' }
+  return labels[type] || type || t('unidata.index.sourceTypeGateway')
 }
 
 const databases = ref([])
@@ -485,14 +487,14 @@ function removeEditorTab(tabId) {
     doRemove()
     return undefined
   }
-  return proxy.$modal.confirm(`关闭标签「${tab.name}」？其中的 SQL 内容将丢失`).then(doRemove).catch(() => {})
+  return proxy.$modal.confirm(t('unidata.index.closeTabConfirm', { name: tab.name })).then(doRemove).catch(() => {})
 }
 
 /* 双击标签重命名：名称去空格、限 32 字符，避免超长名称撑爆标签栏 */
 function renameEditorTab(tab) {
-  ElMessageBox.prompt('输入新的标签名称', '重命名标签', {
+  ElMessageBox.prompt(t('unidata.index.renameTabPrompt'), t('unidata.index.renameTabTitle'), {
     inputValue: tab.name,
-    inputValidator: value => (String(value || '').trim() ? true : '名称不能为空'),
+    inputValidator: value => (String(value || '').trim() ? true : t('unidata.index.tabNameRequired')),
   })
     .then(({ value }) => { tab.name = String(value).trim().slice(0, 32) })
     .catch(() => {})
@@ -565,8 +567,8 @@ const errorInfo = computed(() => describeUnidataError(queryError.value))
 function copyError() {
   navigator.clipboard
     .writeText(queryError.value)
-    .then(() => proxy.$modal.msgSuccess('已复制原始错误信息'))
-    .catch(() => proxy.$modal.msgError('复制失败'))
+    .then(() => proxy.$modal.msgSuccess(t('unidata.index.copiedRawError')))
+    .catch(() => proxy.$modal.msgError(t('unidata.index.copyFailed')))
 }
 
 /* 是否存在可导出的结果：有列且有数据行时才允许导出。 */
@@ -659,9 +661,9 @@ function onResultExport(command) {
 function onBatchExportCommand(command) {
   if (command === 'batch') {
     if (!isUnidataSource.value) {
-      return proxy.$modal.msgWarning('大批量导出暂仅支持 Unidata 网关/执行节点类型数据源，直连数据库请使用已加载结果导出')
+      return proxy.$modal.msgWarning(t('unidata.index.batchExportOnlyGateway'))
     }
-    if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先在编辑器输入要导出的 SQL')
+    if (!sqlText.value.trim()) return proxy.$modal.msgWarning(t('unidata.index.batchExportNeedSql'))
     batchDialogVisible.value = true
     batchDialogRef.value?.open('create')
     return undefined
@@ -692,11 +694,11 @@ const formatLanguage = computed(() => {
 })
 
 function formatSql() {
-  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请输入 SQL')
+  if (!sqlText.value.trim()) return proxy.$modal.msgWarning(t('unidata.index.formatNeedSql'))
   try {
     sqlText.value = format(sqlText.value, { language: formatLanguage.value, keywordCase: 'upper', tabWidth: 2, linesBetweenQueries: 2 })
   } catch (error) {
-    proxy.$modal.msgError('格式化失败：' + (error?.message || '语法无法解析'))
+    proxy.$modal.msgError(t('unidata.index.formatFailed', { reason: error?.message || t('unidata.index.formatFailedUnknown') }))
   }
 }
 
@@ -708,11 +710,11 @@ function collectTreeWords() {
   const walk = treeNode => {
     const data = treeNode.data || {}
     if (data.type === 'db') {
-      words.push({ caption: data.label, value: data.label, meta: '库' })
+      words.push({ caption: data.label, value: data.label, meta: t('unidata.index.metaDb') })
     } else if (data.type === 'table') {
-      words.push({ caption: data.fullName || data.label, value: data.fullName || data.label, meta: '表' })
+      words.push({ caption: data.fullName || data.label, value: data.fullName || data.label, meta: t('unidata.index.metaTable') })
     } else if (data.type === 'column') {
-      words.push({ caption: data.label, value: data.label, meta: data.colType ? `字段·${data.colType}` : '字段' })
+      words.push({ caption: data.label, value: data.label, meta: data.colType ? t('unidata.index.metaColumnType', { type: data.colType }) : t('unidata.index.metaColumn') })
     }
     ;(treeNode.childNodes || []).forEach(walk)
   }
@@ -758,12 +760,12 @@ function findTableFullName(treeNode) {
 function copyText(text, tip) {
   navigator.clipboard
     .writeText(text)
-    .then(() => proxy.$modal.msgSuccess(tip || '已复制'))
-    .catch(() => proxy.$modal.msgError('复制失败'))
+    .then(() => proxy.$modal.msgSuccess(tip || t('unidata.index.copied')))
+    .catch(() => proxy.$modal.msgError(t('unidata.index.copyFailed')))
 }
 
 function onCtxCopyName() {
-  copyText(contextMenu.data?.label || '', '已复制名称')
+  copyText(contextMenu.data?.label || '', t('unidata.index.copiedName'))
   closeContextMenu()
 }
 
@@ -773,13 +775,13 @@ function onCtxInsertTemplate() {
 }
 
 function onCtxCopyTableFullName() {
-  copyText(contextMenu.data?.fullName || findTableFullName(contextMenu.treeNode), '已复制表全名')
+  copyText(contextMenu.data?.fullName || findTableFullName(contextMenu.treeNode), t('unidata.index.copiedTableFullName'))
   closeContextMenu()
 }
 
 function onCtxCopyColumnWithTable() {
   const tableFullName = findTableFullName(contextMenu.treeNode)
-  copyText(tableFullName ? `${tableFullName}.${contextMenu.data?.label || ''}` : contextMenu.data?.label || '', '已复制 表.字段')
+  copyText(tableFullName ? `${tableFullName}.${contextMenu.data?.label || ''}` : contextMenu.data?.label || '', t('unidata.index.copiedColumnWithTable'))
   closeContextMenu()
 }
 
@@ -801,7 +803,7 @@ function onCtxViewStructure() {
   structureLoading.value = true
   listUnidataColumns(activeSource.value, fullName, selectedAgent.value || undefined)
     .then(response => { structureColumns.value = response.data || [] })
-    .catch(error => { proxy.$modal.msgError(error?.message || '加载表结构失败') })
+    .catch(error => { proxy.$modal.msgError(error?.message || t('unidata.index.loadStructureFailed')) })
     .finally(() => { structureLoading.value = false })
 }
 
@@ -855,7 +857,7 @@ function startEditorResize(event) {
 }
 
 function saveCurrentSqlAsSnippet() {
-  if (!sqlText.value.trim()) return proxy.$modal.msgWarning('请先输入要保存的 SQL')
+  if (!sqlText.value.trim()) return proxy.$modal.msgWarning(t('unidata.index.saveSnippetNeedSql'))
   snippetDialogVisible.value = true
   snippetDialogRef.value?.openCreate(sqlText.value)
 }
@@ -866,12 +868,12 @@ function applySnippet(sql) {
 }
 
 /* 引擎标签映射：kyuubi 是 SQL 网关，实际执行引擎为 Spark SQL。 */
-const engineLabels = { kyuubi: 'kyuubi（Spark SQL）', starrocks: 'starrocks' }
+const engineLabels = computed(() => ({ kyuubi: t('unidata.index.engineKyuubiLabel'), starrocks: 'starrocks' }))
 
 /* 引擎下拉只展示探测可用的引擎，不可用（如 UAT 的 starrocks）不出现。 */
 const engineOptions = computed(() => engineStatuses.value
   .filter(item => item.available)
-  .map(item => ({ value: item.engine, label: engineLabels[item.engine] || item.engine })))
+  .map(item => ({ value: item.engine, label: engineLabels.value[item.engine] || item.engine })))
 
 /* 库名过滤：el-tree filter 只作用于已加载的库根节点，未展开的子树跟随父节点隐藏。 */
 watch(dbFilter, value => { treeRef.value?.filter(value) })
@@ -901,7 +903,7 @@ function loadSources() {
       refreshTree()
     }
   }).catch(error => {
-    proxy.$modal.msgError(error?.message || '加载数据源失败，请检查后端服务')
+    proxy.$modal.msgError(error?.message || t('unidata.index.loadSourcesFailed'))
   }).finally(() => { sourcesLoading.value = false })
 }
 
@@ -927,7 +929,7 @@ function loadEngines(forceRefresh = false) {
         const preferred = source?.defaultEngine
         engine.value = available.includes(preferred) ? preferred : (available[0] || '')
       }
-      if (!available.length) proxy.$modal.msgWarning(`数据源 ${activeSource.value} 暂无可用查询引擎`)
+      if (!available.length) proxy.$modal.msgWarning(t('unidata.index.noAvailableEngine', { source: activeSource.value }))
     })
     .finally(() => { engineLoading.value = false })
 }
@@ -985,7 +987,7 @@ function toTableNode(table) {
 }
 
 function moreTablesNode(dbName, loaded, total) {
-  return { key: `more:tb:${dbName}`, type: 'more', dbName, loaded, total, label: `加载更多表（剩 ${total - loaded}）`, isLeaf: true }
+  return { key: `more:tb:${dbName}`, type: 'more', dbName, loaded, total, label: t('unidata.index.loadMoreTables', { n: total - loaded }), isLeaf: true }
 }
 
 /* 点击「加载更多表」：拉取下一块并追加到该库节点下，保持已展开子树与滚动位置。 */
@@ -1009,7 +1011,7 @@ function onNodeClick(data) {
     })
     .catch(error => {
       data.loading = false
-      proxy.$modal.msgError(error?.message || '加载更多表失败')
+      proxy.$modal.msgError(error?.message || t('unidata.index.loadMoreTablesFailed'))
     })
 }
 
@@ -1033,15 +1035,15 @@ function onVariableEnter(event) {
    不合法直接报错不发请求。有选区时只执行选中部分（编辑器组件负责取选区），否则执行全部内容；
    本机查询历史保存实际提交的 SQL，便于确认当时的变量值。 */
 function runQuery() {
-  if (!activeSource.value) return proxy.$modal.msgWarning('请先选择数据源')
+  if (!activeSource.value) return proxy.$modal.msgWarning(t('unidata.index.needSource'))
   const templateSql = sqlEditorRef.value?.getExecSql() ?? sqlText.value.trim()
-  if (!templateSql) return proxy.$modal.msgWarning('请输入 SQL')
+  if (!templateSql) return proxy.$modal.msgWarning(t('unidata.index.needSql'))
   // 模板合法性：空占位符（${}）直接拦下
   const templateMessage = validateSqlTemplate(templateSql)
   if (templateMessage) return proxy.$modal.msgError(templateMessage)
   // 变量必填：只校验本次要执行的 SQL（有选区时可能不包含编辑器里的全部变量）
   const missing = extractSqlVariables(templateSql).filter(name => !String(variableValues.value[name] ?? '').trim())
-  if (missing.length) return proxy.$modal.msgWarning(`请先填写变量：${missing.join('、')}`)
+  if (missing.length) return proxy.$modal.msgWarning(t('unidata.index.needVariables', { names: missing.join('、') }))
   // 全量替换后本地只读预校验（后端仍会兜底）
   const sql = applySqlVariables(templateSql, variableValues.value)
   const validationMessage = validateReadonlySql(sql)
@@ -1069,11 +1071,11 @@ function runQuery() {
       pushHistory(true, sql, response.data)
     })
     .catch(error => {
-      requestState.error = error?.message || '查询失败'
+      requestState.error = error?.message || t('unidata.index.queryFailed')
       pushHistory(false, sql, null, requestState.error)
       // 全局 toast 已禁用（msg 可能是整段引擎堆栈）：这里只弹一句简要结论，完整错误看下方错误面板
       const brief = describeUnidataError(requestState.error)
-      proxy.$modal.msgWarning(brief.summary || '查询失败')
+      proxy.$modal.msgWarning(brief.summary || t('unidata.index.queryFailed'))
       // sqlglot 语法错误带 Line/Col：仅发起标签仍是当前标签时才跳转标注（Ace 实例共享，编辑的是当前标签内容）
       const match = /Line (\d+),\s*Col:?\s*(\d+)/.exec(requestState.error)
       if (match && activeEditorTabId.value === requestTabId) sqlEditorRef.value?.markError?.(Number(match[1]), Number(match[2]), requestState.error)
@@ -1091,7 +1093,7 @@ function exportTimestamp() {
 /* 导出当前查询结果为 Excel/CSV：blob 响应直接保存，异常响应（JSON Blob）解析 msg 后提示。 */
 function exportResult(format) {
   const result = queryResult.value
-  if (!hasExportableResult.value) return proxy.$modal.msgWarning('暂无可导出的查询结果')
+  if (!hasExportableResult.value) return proxy.$modal.msgWarning(t('unidata.index.noExportableResult'))
   exporting.value = true
   exportUnidataResult({ format, columns: result.columns || [], rows: result.rows || [] })
     .then(response => {
@@ -1104,16 +1106,16 @@ function exportResult(format) {
       if (blob.type.includes('application/json')) {
         // 后端业务错误在 Blob 请求下也会被封装成 JSON Blob，先解析错误再提示
         return blob.text().then(text => {
-          let message = '导出失败'
+          let message = t('unidata.index.exportFailed')
           try { message = JSON.parse(text).msg || message } catch (ignore) { /* 非 JSON 错误体保持默认提示 */ }
           throw new Error(message)
         })
       }
       const extension = format === 'xlsx' ? 'xlsx' : 'csv'
-      saveAs(blob, `大数据查询结果_${exportTimestamp()}.${extension}`)
-      proxy.$modal.msgSuccess('导出成功')
+      saveAs(blob, `${t('unidata.index.exportFileName', { timestamp: exportTimestamp() })}.${extension}`)
+      proxy.$modal.msgSuccess(t('unidata.index.exportSuccess'))
     })
-    .catch(error => { proxy.$modal.msgError(error?.message || '导出失败') })
+    .catch(error => { proxy.$modal.msgError(error?.message || t('unidata.index.exportFailed')) })
     .finally(() => { exporting.value = false })
 }
 

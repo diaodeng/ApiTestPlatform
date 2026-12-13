@@ -9,7 +9,7 @@
               icon="Plus"
               @click="handleAdd"
               v-hasPermi="['hrm:case:add']"
-          >新增
+          >{{ $t('hrmViews.common.add') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -20,7 +20,7 @@
               :disabled="multiple"
               @click="handleDelete"
               v-hasPermi="['hrm:case:remove']"
-          >删除
+          >{{ $t('hrmViews.common.delete') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -30,7 +30,7 @@
               icon="Download"
               @click="handleExport"
               v-hasPermi="['hrm:case:export']"
-          >导出
+          >{{ $t('hrmViews.common.export') }}
           </el-button>
         </el-col>
       </template>
@@ -48,19 +48,19 @@
       <template #tableOperate="{scope}">
         <el-button link type="primary" icon="Histogram" @click="showHistory(scope.row)"
                    v-hasPermi="['hrm:case:history']"
-                   title="执行历史" v-if="dataType === HrmDataTypeEnum.case">
+                   :title="$t('hrmViews.mock.runHistory')" v-if="dataType === HrmDataTypeEnum.case">
         </el-button>
         <el-button link type="warning" icon="Edit" :loading="loading.edite" @click="handleUpdate(scope.row)"
-                   v-hasPermi="['hrm:case:edit']" title="编辑">
+                   v-hasPermi="['hrm:case:edit']" :title="$t('hrmViews.common.edit')">
         </el-button>
         <el-button link type="primary" icon="Tickets" @click="showResponseListDialog(scope.row)"
-                   v-hasPermi="['hrm:mockManager:responseList']" title="响应列表">
+                   v-hasPermi="['hrm:mockManager:responseList']" :title="$t('hrmViews.mock.responseList')">
         </el-button>
         <el-button link type="warning" icon="CopyDocument" :loading="loading.copy" @click="showCopyDialog(scope.row)"
-                   v-hasPermi="['hrm:case:copy']" title="复制">
+                   v-hasPermi="['hrm:case:copy']" :title="$t('hrmViews.common.copy')">
         </el-button>
         <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)"
-                   v-hasPermi="['hrm:case:remove']" title="删除">
+                   v-hasPermi="['hrm:case:remove']" :title="$t('hrmViews.common.delete')">
         </el-button>
       </template>
     </MockTableQuery>
@@ -82,9 +82,9 @@
         <!--          <el-header height="20px" border="2px" style="border-bottom-color: #97a8be;text-align: right">-->
         <!--          </el-header>-->
         <el-main style="max-height: calc(100vh - 95px);">
-          <el-input placeholder="请输入名称" v-model="copyMockRuleInfo.name">
+          <el-input :placeholder="$t('hrmViews.common.namePlaceholder')" v-model="copyMockRuleInfo.name">
             <template #suffix>
-              <el-button @click="copyMockRuleHandle">保存</el-button>
+              <el-button @click="copyMockRuleHandle">{{ $t('hrmViews.common.save') }}</el-button>
             </template>
           </el-input>
         </el-main>
@@ -102,8 +102,11 @@ import MockResponseListDialog from "@/components/hrm/mock/response_list_dialog.v
 import { initMockRuleFormData } from "@/components/hrm/data-template.js";
 import { HrmDataTypeEnum } from "@/components/hrm/enum.js";
 import { ElMessage } from "element-plus";
+import { useI18n } from "vue-i18n";
 import MockTableQuery from "@/components/hrm/util-data-table/mock-table-query.vue";
 // import JsonEditorVue from "json-editor-vue3";
+
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 const {hrm_data_type} = proxy.useDict("hrm_data_type");
@@ -114,16 +117,12 @@ const props = defineProps({
   dataType: {type: Number, default: 2},
   formRules: {
     type: Object,
-    default: {
-      name: [{required: true, message: "mock规则名称不能为空", trigger: "blur"}],
-      projectId: [{required: true, message: "所属项目不能为空", trigger: "blur"}],
-      moduleId: [{required: true, message: "所属模块不能为空", trigger: "blur"}]
-    }
+    default: () => ({})
   }
 });
 
 const dataName = computed(() => {
-  return "mock规则";
+  return t("hrmViews.mock.ruleName");
 });
 
 provide("hrm_data_type", hrm_data_type);
@@ -181,17 +180,17 @@ const ruleEditDialogTitle = computed(() => {
 
 function lineStatusChange(selectValue, dataSource) {
   updateMockRuleInfo({ruleId: dataSource.ruleId, status: selectValue}).then((response) => {
-    ElMessage.success("修改成功");
+    ElMessage.success(t("hrmViews.common.updateSuccess"));
   }).catch(() => {
-    ElMessage.error("修改失败");
+    ElMessage.error(t("hrmViews.common.updateFailed"));
   });
 }
 
 function linePriorityChange(row) {
   updateMockRuleInfo({ruleId: row.ruleId, priority: row.priority}).then((response) => {
-    ElMessage.success("修改成功");
+    ElMessage.success(t("hrmViews.common.updateSuccess"));
   }).catch(() => {
-    ElMessage.error("修改失败");
+    ElMessage.error(t("hrmViews.common.updateFailed"));
   });
 }
 
@@ -214,7 +213,7 @@ function copyMockRuleHandle() {
     name: copyMockRuleInfo.value.name,
   }
   copyMockRule(data).then(response => {
-    ElMessage.success("复制成功");
+    ElMessage.success(t("hrmViews.mock.copySuccess"));
   }).finally(() => {
     copyDialog.value = false;
   });
@@ -223,7 +222,7 @@ function copyMockRuleHandle() {
 
 /** 新增按钮操作 */
 function handleAdd() {
-  title.value = "添加" + dataName.value;
+  title.value = t("hrmViews.mock.addTitle", { name: dataName.value });
   editingRuleId.value = null;
   isAdd.value = true;
   form.value = JSON.parse(JSON.stringify(initMockRuleFormData));
@@ -241,12 +240,12 @@ function handleUpdate(row) {
   return;
   getMockRule(ruleId).then((response) => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      ElMessage.warning("未查到对应数据！");
+      ElMessage.warning(t("hrmViews.common.notFound"));
       return;
     }
     form.value = response.data;
 
-    title.value = "修改" + dataName.value;
+    title.value = t("hrmViews.mock.editTitle", { name: dataName.value });
     open.value = true;
   }).finally(() => {
     loading.value.edite = false;
@@ -278,13 +277,13 @@ function handleDelete(row) {
     ruleIds = selectIds.value;
   }
 
-  proxy.$modal.confirm('是否确认删除ID为"' + ruleIds + '"的数据项？').then(function () {
+  proxy.$modal.confirm(t("hrmViews.mock.deleteConfirm", { ids: ruleIds })).then(function () {
     return delMockRule({ruleIds: ruleIds});
   }).then(() => {
     if (mockQueryViewRef.value) {
       mockQueryViewRef.value.handleQuery();
     }
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }

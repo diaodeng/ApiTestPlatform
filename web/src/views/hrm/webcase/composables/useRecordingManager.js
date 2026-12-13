@@ -1,4 +1,5 @@
 import { computed, onBeforeUnmount, ref, watch } from "vue";
+import i18n from "@/language/i18n";
 
 /**
  * 录制业务域组合式逻辑。
@@ -153,19 +154,19 @@ export function useRecordingManager(options) {
     });
 
     const recordingLinkedCaseLabel = computed(() => {
-        if (!recordingForm.value.webCaseId) return "独立录制";
+        if (!recordingForm.value.webCaseId) return i18n.global.t("hrmViews.recordingManager.standalone");
         return `${getCaseName(recordingForm.value.webCaseId) || recordingForm.value.webCaseId} [${recordingForm.value.webCaseId}]`;
     });
 
     const recordingDialogTitle = computed(() =>
         recordingForm.value.recordingId
-            ? `录制 Web 步骤 [${recordingForm.value.recordingId}]`
-            : "录制 Web 步骤",
+            ? i18n.global.t("hrmViews.recordingManager.dialogTitleWithId", { id: recordingForm.value.recordingId })
+            : i18n.global.t("hrmViews.recordingManager.dialogTitle"),
     );
 
     const recordingDetailTitle = computed(() => {
-        if (!recordingDetail.value) return "录制详情";
-        return `录制详情 - ${recordingDetail.value.sessionName || recordingDetail.value.recordingId}`;
+        if (!recordingDetail.value) return i18n.global.t("hrmViews.recordingManager.detailTitle");
+        return `${i18n.global.t("hrmViews.recordingManager.detailTitle")} - ${recordingDetail.value.sessionName || recordingDetail.value.recordingId}`;
     });
 
     const recordingPreviewSteps = computed(() =>
@@ -281,20 +282,20 @@ export function useRecordingManager(options) {
 
     const recordingAssertionTipText = computed(() => {
         if (!recordingForm.value.captureAssertions) {
-            return "当前已关闭断言录制，仅记录操作步骤。";
+            return i18n.global.t("hrmViews.recordingManager.tipDisabled");
         }
         const pickTip = recordingForm.value.attachAssertionsToPreviousStep
-            ? "按住 Alt 点击任意元素可把断言追加到上一步（不触发点击）。"
-            : "按住 Alt 点击任意元素会新增平级断言步骤（不触发点击）。";
+            ? i18n.global.t("hrmViews.recordingManager.tipAppendPrevious")
+            : i18n.global.t("hrmViews.recordingManager.tipAppendSameLevel");
         if (recordingForm.value.autoAssertTextOnClick) {
-            return `录制技巧：普通点击会先插入“断言文本包含”再执行点击；${pickTip}`;
+            return i18n.global.t("hrmViews.recordingManager.tipAutoAssert", { tip: pickTip });
         }
-        return `录制技巧：${pickTip} 适合新页面批量文案验收。`;
+        return i18n.global.t("hrmViews.recordingManager.tipBatchValidate", { tip: pickTip });
     });
 
     const recordingLiveStatusText = computed(() => {
         if (!recordingForm.value.recordingId) {
-            return "请先填写录制参数后启动录制。";
+            return i18n.global.t("hrmViews.recordingManager.fillParamsFirst");
         }
         if (recordingDetail.value?.status === 5) {
             const summaryPayload = getRecordingSummaryPayload(
@@ -304,14 +305,14 @@ export function useRecordingManager(options) {
                 .trim()
                 .toLowerCase();
             if (["cancelled", "canceled"].includes(summaryStatus)) {
-                return "录制已取消。";
+                return i18n.global.t("hrmViews.recordingManager.statusCancelled");
             }
             if (["stopped", "finished", "failed"].includes(summaryStatus)) {
-                return "录制已结束。";
+                return i18n.global.t("hrmViews.recordingManager.statusEnded");
             }
-            return "停止指令已发送，正在等待录制结果落盘。";
+            return i18n.global.t("hrmViews.recordingManager.statusStopSent");
         }
-        return `录制状态：${recordingLiveStatusMeta.value.label}`;
+        return i18n.global.t("hrmViews.recordingManager.statusWithLabel", { label: recordingLiveStatusMeta.value.label });
     });
 
     const recordingLiveStatusType = computed(
@@ -319,31 +320,33 @@ export function useRecordingManager(options) {
     );
 
     const recordingActionDialogTitle = computed(() => {
-        if (recordingActionMode.value === "create") return "将录制保存为新用例";
-        if (recordingActionMode.value === "append") return "将录制追加到用例";
-        return "使用录制覆盖用例步骤";
+        if (recordingActionMode.value === "create") return i18n.global.t("hrmViews.recordingManager.actionCreateTitle");
+        if (recordingActionMode.value === "append") return i18n.global.t("hrmViews.recordingManager.actionAppendTitle");
+        return i18n.global.t("hrmViews.recordingManager.actionReplaceTitle");
     });
 
     const recordingActionDialogTip = computed(() => {
         if (recordingActionMode.value === "create")
-            return "当前录制会保存成一个独立的新 Web 用例。";
+            return i18n.global.t("hrmViews.recordingManager.actionCreateTip");
         if (recordingActionMode.value === "append")
-            return "会把录制得到的步骤追加到目标用例尾部，不会覆盖原步骤。";
-        return "会使用当前录制步骤替换目标用例原有步骤，请确认后再执行。";
+            return i18n.global.t("hrmViews.recordingManager.actionAppendTip");
+        return i18n.global.t("hrmViews.recordingManager.actionReplaceTip");
     });
 
     const recordingActionSubmitText = computed(() =>
-        recordingActionMode.value === "create" ? "保存新用例" : "确认应用",
+        recordingActionMode.value === "create"
+            ? i18n.global.t("hrmViews.recordingManager.actionCreateSubmit")
+            : i18n.global.t("hrmViews.recordingManager.actionConfirmSubmit"),
     );
 
     const selectedReplayLabel = computed(() => {
         if (!selectedRecording.value) return "";
-        return `${selectedRecording.value.sessionName || "录制回放"} [${selectedRecording.value.recordingId}]`;
+        return `${selectedRecording.value.sessionName || i18n.global.t("hrmViews.recordingManager.replayFallbackName")} [${selectedRecording.value.recordingId}]`;
     });
 
     const replayResultTitle = computed(() => {
-        if (!replayResult.value) return "回放结果";
-        return `${replayResult.value.sessionName || "录制回放"} - ${replayResult.value.status === "passed" ? "成功" : "失败"}`;
+        if (!replayResult.value) return i18n.global.t("hrmViews.recordingManager.replayResultTitle");
+        return `${replayResult.value.sessionName || i18n.global.t("hrmViews.recordingManager.replayFallbackName")} - ${replayResult.value.status === "passed" ? i18n.global.t("hrmViews.runStatus.success") : i18n.global.t("hrmViews.runStatus.failed")}`;
     });
 
     const replayStepResults = computed(() =>
@@ -440,7 +443,7 @@ export function useRecordingManager(options) {
         );
         recordingForm.value = {
             webCaseId: row?.webCaseId,
-            sessionName: row ? `${row.caseName}-录制` : "",
+            sessionName: row ? i18n.global.t("hrmViews.recordingManager.sessionNameFromCase", { name: row.caseName }) : "",
             agentId: undefined,
             browserName: row?.browserName || "chromium",
             headless: false,
@@ -528,11 +531,11 @@ export function useRecordingManager(options) {
      */
     async function startRecording() {
         if (!recordingForm.value.agentId) {
-            ElMessage.error("请选择执行 Agent");
+            ElMessage.error(i18n.global.t("hrmViews.runManager.selectAgentRequired"));
             return;
         }
         if (!recordingForm.value.startUrl?.trim()) {
-            ElMessage.error("请填写录制起始地址");
+            ElMessage.error(i18n.global.t("hrmViews.recordingManager.startUrlRequired"));
             return;
         }
 
@@ -566,7 +569,7 @@ export function useRecordingManager(options) {
         );
         if (!windowMaximize && (hasWindowWidthInput || hasWindowHeightInput)) {
             if (!windowWidth || !windowHeight) {
-                ElMessage.error("录制窗口宽高必须同时为正整数，或清空后使用默认尺寸");
+                ElMessage.error(i18n.global.t("hrmViews.recordingManager.windowSizeInvalid"));
                 return;
             }
         }
@@ -578,7 +581,7 @@ export function useRecordingManager(options) {
         loading.value.recording = true;
         if (manualLoginEnabled && !manualLoginRequireConfirm) {
             ElMessage.info(
-                `浏览器启动后将预留 ${manualLoginWaitSec} 秒手动登录时间，再开始录制`,
+                i18n.global.t("hrmViews.recordingManager.manualLoginWaitHint", { seconds: manualLoginWaitSec }),
             );
         }
         try {
@@ -614,7 +617,7 @@ export function useRecordingManager(options) {
                 },
             });
             recordingForm.value.recordingId = response.data?.recordingId;
-            ElMessage.success(response.msg || "录制已启动");
+            ElMessage.success(response.msg || i18n.global.t("hrmViews.recordingManager.started"));
             refreshRecording();
             startRecordingPoll();
             await refreshRecordingTab();
@@ -624,13 +627,13 @@ export function useRecordingManager(options) {
                     agentId: recordingForm.value.agentId,
                     sessionName: recordingForm.value.sessionName,
                 });
-                ElMessage.success("已确认继续录制");
+                ElMessage.success(i18n.global.t("hrmViews.recordingManager.confirmedContinue"));
                 refreshRecording();
                 await refreshRecordingTab();
             }
         } catch (error) {
             const msg =
-                error?.response?.data?.msg || error?.message || "录制启动失败";
+                error?.response?.data?.msg || error?.message || i18n.global.t("hrmViews.recordingManager.startFailed");
             ElMessage.error(msg);
         } finally {
             loading.value.recording = false;
@@ -648,11 +651,11 @@ export function useRecordingManager(options) {
             agentId: recordingForm.value.agentId,
             closeBrowserOnStop: recordingForm.value.closeBrowserOnStop,
         }).then((response) => {
-            ElMessage.success(response.msg || "已发送停止录制指令");
+            ElMessage.success(response.msg || i18n.global.t("hrmViews.recordingManager.stopSent"));
             refreshRecording();
             refreshRecordingTab();
             if (recordingForm.value.saveCredentialAfterRecording) {
-                window.setTimeout(() => createCredentialFromWebRecording(recordingForm.value.recordingId, { credentialName: recordingForm.value.credentialName || `录制凭证-${recordingForm.value.recordingId}`, bindingName: recordingForm.value.credentialName || `录制凭证-${recordingForm.value.recordingId}`, targetUrl: recordingForm.value.startUrl }).then(() => ElMessage.success("已从录制登录状态创建统一凭证")).catch((error) => ElMessage.warning(error?.msg || "录制尚未上报最终状态，请稍后在录制详情中重试保存凭证")), 3000);
+                window.setTimeout(() => createCredentialFromWebRecording(recordingForm.value.recordingId, { credentialName: recordingForm.value.credentialName || i18n.global.t("hrmViews.recordingManager.credentialFallbackName", { id: recordingForm.value.recordingId }), bindingName: recordingForm.value.credentialName || i18n.global.t("hrmViews.recordingManager.credentialFallbackName", { id: recordingForm.value.recordingId }), targetUrl: recordingForm.value.startUrl }).then(() => ElMessage.success(i18n.global.t("hrmViews.recordingManager.credentialCreated"))).catch((error) => ElMessage.warning(error?.msg || i18n.global.t("hrmViews.recordingManager.credentialRetryHint"))), 3000);
             }
         });
     }
@@ -707,23 +710,23 @@ export function useRecordingManager(options) {
      */
     async function handleDeleteLiveRecordingStep(step) {
         if (!recordingForm.value.recordingId) {
-            ElMessage.warning("当前没有可删除的录制步骤");
+            ElMessage.warning(i18n.global.t("hrmViews.recordingManager.noStepToDelete"));
             return;
         }
-        const stepName = step?.stepName || step?.step_name || "未命名步骤";
+        const stepName = step?.stepName || step?.step_name || i18n.global.t("hrmViews.stageEditor.unnamedStep");
         const stepKey = getRecordingStepKey(step);
         if (!stepKey) {
-            ElMessage.warning("无法识别该步骤，暂时不能删除");
+            ElMessage.warning(i18n.global.t("hrmViews.recordingManager.stepNotRecognized"));
             return;
         }
 
         try {
             await ElMessageBox.confirm(
-                `确认从当前录制视图中删除步骤【${stepName}】吗？该操作只会隐藏列表中的这一步，不会中断录制。`,
-                "提示",
+                i18n.global.t("hrmViews.recordingManager.deleteStepConfirm", { name: stepName }),
+                i18n.global.t("hrmViews.common.notice"),
                 {
-                    confirmButtonText: "删除",
-                    cancelButtonText: "取消",
+                    confirmButtonText: i18n.global.t("hrmViews.common.delete"),
+                    cancelButtonText: i18n.global.t("hrmViews.common.cancel"),
                     type: "warning",
                 },
             );
@@ -748,12 +751,12 @@ export function useRecordingManager(options) {
             }
             syncVisibleRecordingDetail();
             await refreshRecording();
-            ElMessage.success(response.msg || "已删除录制步骤");
+            ElMessage.success(response.msg || i18n.global.t("hrmViews.recordingManager.stepDeleted"));
         } catch (error) {
             const msg =
                 error?.response?.data?.msg ||
                 error?.message ||
-                "删除录制步骤失败";
+                i18n.global.t("hrmViews.recordingManager.stepDeleteFailed");
             ElMessage.error(msg);
         } finally {
             loading.value.recordingDetail = false;
@@ -819,7 +822,7 @@ export function useRecordingManager(options) {
             webCaseId: normalizeIdValue(
                 detail.webCaseId || selectedCase.value?.webCaseId,
             ),
-            caseName: `${linkedCase?.caseName || detail.sessionName || "录制结果"}-${detail.recordingId}`,
+            caseName: i18n.global.t("hrmViews.recordingManager.caseNameFromRecording", { name: linkedCase?.caseName || detail.sessionName || i18n.global.t("hrmViews.recordingManager.recordingResultName"), id: detail.recordingId }),
             projectId: linkedCase?.projectId,
             moduleId: linkedCase?.moduleId,
             startUrl: detail.startUrl || linkedCase?.startUrl || "",
@@ -828,7 +831,7 @@ export function useRecordingManager(options) {
             headless: detail.headless ?? linkedCase?.headless ?? false,
             notes:
                 linkedCase?.notes ||
-                `由录制[${detail.sessionName || detail.recordingId}]生成`,
+                i18n.global.t("hrmViews.recordingManager.notesFromRecording", { name: detail.sessionName || detail.recordingId }),
         };
     }
 
@@ -863,15 +866,15 @@ export function useRecordingManager(options) {
     function openRecordingActionDialog(mode, recordingSource) {
         resolveRecordingSource(recordingSource).then((detail) => {
             if (!detail?.recordingId) {
-                ElMessage.error("未找到可用录制记录");
+                ElMessage.error(i18n.global.t("hrmViews.recordingManager.noUsableRecording"));
                 return;
             }
             if (!canUseRecordingResult(detail.status)) {
-                ElMessage.warning("录制仍在进行中，请先停止录制并等待结果生成");
+                ElMessage.warning(i18n.global.t("hrmViews.recordingManager.recordingStillRunning"));
                 return;
             }
             if (!Array.isArray(detail.steps) || !detail.steps.length) {
-                ElMessage.warning("当前录制记录中没有可保存的步骤");
+                ElMessage.warning(i18n.global.t("hrmViews.recordingManager.noStepsToSave"));
                 return;
             }
             recordingActionMode.value = mode;
@@ -887,17 +890,17 @@ export function useRecordingManager(options) {
      */
     function submitRecordingAction() {
         if (!recordingActionForm.value.recordingId) {
-            ElMessage.error("缺少录制会话ID");
+            ElMessage.error(i18n.global.t("hrmViews.recordingManager.missingRecordingId"));
             return;
         }
 
         const mode = recordingActionMode.value;
         if (mode === "create" && !recordingActionForm.value.caseName?.trim()) {
-            ElMessage.error("请输入新用例名称");
+            ElMessage.error(i18n.global.t("hrmViews.recordingManager.caseNameRequired"));
             return;
         }
         if (mode !== "create" && !recordingActionForm.value.webCaseId) {
-            ElMessage.error("请选择目标用例");
+            ElMessage.error(i18n.global.t("hrmViews.recordingManager.targetCaseRequired"));
             return;
         }
 
@@ -922,7 +925,7 @@ export function useRecordingManager(options) {
 
         promise
             .then(async (response) => {
-                ElMessage.success(response.msg || "操作成功");
+                ElMessage.success(response.msg || i18n.global.t("hrmViews.common.operationSuccess"));
                 showRecordingActionDialog.value = false;
                 await loadAllCaseOptions(true);
                 await refreshCaseTab();
@@ -945,15 +948,15 @@ export function useRecordingManager(options) {
     function openReplayDialog(recordingSource) {
         resolveRecordingSource(recordingSource).then((detail) => {
             if (!detail?.recordingId) {
-                ElMessage.error("未找到可用录制记录");
+                ElMessage.error(i18n.global.t("hrmViews.recordingManager.noUsableRecording"));
                 return;
             }
             if (!canUseRecordingResult(detail.status)) {
-                ElMessage.warning("录制仍在进行中，请先停止录制并等待结果生成");
+                ElMessage.warning(i18n.global.t("hrmViews.recordingManager.recordingStillRunning"));
                 return;
             }
             if (!Array.isArray(detail.steps) || !detail.steps.length) {
-                ElMessage.warning("当前录制记录中没有可回放的步骤");
+                ElMessage.warning(i18n.global.t("hrmViews.recordingManager.noStepsToReplay"));
                 return;
             }
             const recordingOptions = isPlainObject(detail.options)
@@ -1017,11 +1020,11 @@ export function useRecordingManager(options) {
      */
     function submitReplay() {
         if (!replayForm.value.recordingId) {
-            ElMessage.error("缺少录制会话ID");
+            ElMessage.error(i18n.global.t("hrmViews.recordingManager.missingRecordingId"));
             return;
         }
         if (!replayForm.value.agentId) {
-            ElMessage.error("请选择执行 Agent");
+            ElMessage.error(i18n.global.t("hrmViews.runManager.selectAgentRequired"));
             return;
         }
 
@@ -1054,7 +1057,7 @@ export function useRecordingManager(options) {
                 // 回放已异步化：接口只负责创建执行记录并立即返回，真正的执行
                 // 进度与结果由 Agent 事件推进，到「执行记录」里查看。
                 showReplayDialog.value = false;
-                ElMessage.success(response.msg || "回放已开始，请到执行记录中查看进度与结果");
+                ElMessage.success(response.msg || i18n.global.t("hrmViews.recordingManager.replayStarted"));
                 await refreshRecordingTab();
                 if (typeof refreshRunTab === "function") {
                     await refreshRunTab();
@@ -1065,8 +1068,8 @@ export function useRecordingManager(options) {
                 const message =
                     error?.message ||
                     error?.msg ||
-                    "回放请求失败，请检查 Agent 连接后重试";
-                ElMessage.error(`回放提交失败：${message}`);
+                    i18n.global.t("hrmViews.recordingManager.replayRequestFailed");
+                ElMessage.error(i18n.global.t("hrmViews.recordingManager.replaySubmitFailed", { message }));
             })
             .finally(() => {
                 loading.value.replay = false;

@@ -5,6 +5,7 @@
 import {ElMessage, ElMessageBox} from 'element-plus';
 import {inject, nextTick, onBeforeUnmount, onMounted, ref, toRaw, unref, useTemplateRef, watch} from "vue";
 import {useClipboard} from "@vueuse/core";
+import {useI18n} from "vue-i18n";
 import {Json, parseHeader} from "@/utils/tools.js";
 import Sortable from "sortablejs";
 import {ScopeEnum} from "@/components/hrm/enum.js";
@@ -23,6 +24,8 @@ const multipleTable = useTemplateRef("tableRef");
 
 const hrm_data_type = inject("hrm_data_type");
 const hrm_comparator_dict = inject("hrm_comparator_dict");
+
+const {t} = useI18n();
 
 const {copy, isSupported} = useClipboard({legacy: true});
 const editingCellKey = ref("");
@@ -112,8 +115,8 @@ function addRow() {
 function delRow() {
   const selectedRows = multipleTable.value?.getSelectionRows?.() || [];
   if (selectedRows.length === 0) {
-    ElMessageBox.alert('请选择要删除的行', '提示', {
-      confirmButtonText: '确定',
+    ElMessageBox.alert(t('hrmWidgets.configTable.selectRowsToDelete'), t('hrmWidgets.common.notice'), {
+      confirmButtonText: t('hrmWidgets.common.confirm'),
     });
     return;
   }
@@ -129,11 +132,11 @@ function delRow() {
 function copyData() {
   try {
     if (!isSupported.value) {
-      ElMessage.warning("您的浏览器不支持复制", "复制失败");
+      ElMessage.warning(t('hrmWidgets.configTable.browserNotSupportCopy'), t('hrmWidgets.configTable.copyFail'));
     }
     const selectedRows = multipleTable.value?.getSelectionRows?.() || [];
     if (selectedRows.length === 0) {
-      ElMessage.warning("请选择要复制的行");
+      ElMessage.warning(t('hrmWidgets.configTable.selectRowsToCopy'));
       return;
     }
     const copyRows = selectedRows.map((row) => {
@@ -142,9 +145,9 @@ function copyData() {
       return nextLine;
     });
     copy(Json.compressJson(copyRows));
-    ElMessage.success("复制成功");
+    ElMessage.success(t('hrmWidgets.configTable.copySuccess'));
   } catch (e) {
-    ElMessage.warning("复制失败");
+    ElMessage.warning(t('hrmWidgets.configTable.copyFail'));
   }
 }
 
@@ -159,7 +162,7 @@ function paste() {
     selfData.value.push(...data);
     stopEditCell();
   }).catch(() => {
-    ElMessage.warning("粘贴失败");
+    ElMessage.warning(t('hrmWidgets.configTable.pasteFail'));
   });
 }
 
@@ -212,7 +215,7 @@ function stopEditCell() {
 
 function displayCellValue(value) {
   if (value === undefined || value === null || value === "") {
-    return "点击编辑";
+    return t('hrmWidgets.configTable.clickToEdit');
   }
   return String(value);
 }
@@ -266,17 +269,17 @@ onBeforeUnmount(() => {
     <div>
       <el-text v-if="tableTitle"> {{ tableTitle }}</el-text>
       <div style="display: flex; justify-content: left; align-items: center; padding-bottom: 5px">
-        <el-tooltip placement="top" content="增加行">
+        <el-tooltip placement="top" :content="t('hrmWidgets.configTable.addRow')">
           <el-button size="small" @click="addRow" icon="CirclePlusFilled" type="success" circle></el-button>
         </el-tooltip>
-        <el-tooltip placement="top" content="删除选中行">
+        <el-tooltip placement="top" :content="t('hrmWidgets.configTable.deleteSelectedRows')">
           <el-button size="small" @click="delRow" icon="RemoveFilled" type="danger" circle></el-button>
         </el-tooltip>
-        <el-tooltip placement="top" content="复制选中行">
+        <el-tooltip placement="top" :content="t('hrmWidgets.configTable.copySelectedRows')">
           <el-button size="small" @click="copyData" icon="CopyDocument" type="warning" circle
                      :disabled="!isSupported"></el-button>
         </el-tooltip>
-        <el-tooltip placement="top" content="粘贴">
+        <el-tooltip placement="top" :content="t('hrmWidgets.configTable.paste')">
           <el-button size="small" @click="paste" icon="DocumentCopy" type="info" circle></el-button>
         </el-tooltip>
 
@@ -302,9 +305,9 @@ onBeforeUnmount(() => {
               <template #reference>
                 {{ col.name }}
               </template>
-              <el-button size="small" type="primary" circle @click="changeSwitch('open')">全开</el-button>
-              <el-button size="small" type="success" circle @click="changeSwitch('invert')">反选</el-button>
-              <el-button size="small" type="warning" circle @click="changeSwitch('close')">全关</el-button>
+              <el-button size="small" type="primary" circle @click="changeSwitch('open')">{{ t('hrmWidgets.configTable.allOn') }}</el-button>
+              <el-button size="small" type="success" circle @click="changeSwitch('invert')">{{ t('hrmWidgets.configTable.invert') }}</el-button>
+              <el-button size="small" type="warning" circle @click="changeSwitch('close')">{{ t('hrmWidgets.configTable.allOff') }}</el-button>
             </el-popover>
           </template>
         </template>
@@ -325,7 +328,7 @@ onBeforeUnmount(() => {
               </template>
               <div v-else class="config-table-cell__display" @click="startEditCell(row, col.prop)">
                 <el-tag size="small" :type="row[col.prop] ? 'success' : 'info'">
-                  {{ row[col.prop] ? '启用' : '禁用' }}
+                  {{ row[col.prop] ? t('hrmWidgets.common.enabled') : t('hrmWidgets.common.disabled') }}
                 </el-tag>
               </div>
             </div>

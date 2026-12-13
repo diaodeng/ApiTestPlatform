@@ -1,7 +1,12 @@
+import i18n from '@/language/i18n';
+
+// 纯 .js 领域模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key) => i18n.global.t(key);
+
 export function createEmptyCase() {
   return {
     webCaseId: undefined,
-    caseName: '新增 Web 用例',
+    caseName: gt('hrmCase.caseDefault.newCaseName'),
     projectId: undefined,
     moduleId: undefined,
     startUrl: '',

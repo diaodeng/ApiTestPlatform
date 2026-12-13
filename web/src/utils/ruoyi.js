@@ -5,6 +5,8 @@
  * Copyright (c) 2019 ruoyi
  */
 
+import i18n from '@/language/i18n'
+
 // 日期格式化
 export function parseTime(time, pattern) {
   if (arguments.length === 0 || !time) {
@@ -46,8 +48,12 @@ export function parseTime(time, pattern) {
   }
   const time_str = format.replace(/{(y|m|d|h|i|s|a)+}/g, (result, key) => {
     let value = formatObj[key]
-    // Note: getDay() returns 0 on Sunday
-    if (key === 'a') { return ['日', '一', '二', '三', '四', '五', '六'][value] }
+    // Note: getDay() returns 0 on Sunday；星期名按当前语言翻译（语言包为数组，兼容字符串形态）
+    if (key === 'a') {
+      const weekNames = i18n.global.t('utilsMsg.weekDays.days')
+      const weekArr = Array.isArray(weekNames) ? weekNames : String(weekNames).split('|')
+      return weekArr[value] || ''
+    }
     if (result.length > 0 && value < 10) {
       value = '0' + value
     }

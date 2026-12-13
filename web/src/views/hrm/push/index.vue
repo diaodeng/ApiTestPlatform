@@ -1,26 +1,26 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="推送配置ID" prop="pushId">
+      <el-form-item :label="$t('hrmViews.push.configId')" prop="pushId">
         <el-input
             v-model="queryParams.pushId"
-            placeholder="请输入推送配置Id"
+            :placeholder="$t('hrmViews.push.configIdPlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="推送配置名称" prop="name">
+      <el-form-item :label="$t('hrmViews.push.configName')" prop="name">
         <el-input
             v-model="queryParams.name"
-            placeholder="请输入推送配置名称"
+            :placeholder="$t('hrmViews.push.configNamePlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="推送类型" prop="type">
-        <el-select v-model="queryParams.type" placeholder="推送类型" clearable style="width: 100px">
+      <el-form-item :label="$t('hrmViews.push.type')" prop="type">
+        <el-select v-model="queryParams.type" :placeholder="$t('hrmViews.push.type')" clearable style="width: 100px">
           <el-option
               v-for="dict in qtr_push_type"
               :key="dict.value"
@@ -30,13 +30,13 @@
         </el-select>
       </el-form-item>
       <el-form-item v-if="false">
-        <el-checkbox v-model="queryParams.onlySelf" @change="handleQuery">仅自己的数据</el-checkbox>
+        <el-checkbox v-model="queryParams.onlySelf" @change="handleQuery">{{ $t('hrmViews.report.onlySelf') }}</el-checkbox>
       </el-form-item>
       <el-form-item>
         <el-button type="primary" icon="Search" @click="handleQuery" :loading="loading.page" :disabled="loading.page">
-          搜索
+          {{ $t('hrmViews.common.search') }}
         </el-button>
-        <el-button type="default" icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="default" icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -48,7 +48,7 @@
             icon="Plus"
             @click="handleAdd"
             v-hasPermi="['hrm:push:add']"
-        >新增
+        >{{ $t('hrmViews.common.add') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
@@ -59,7 +59,7 @@
             :disabled="multiple"
             @click="handleDelete"
             v-hasPermi="['hrm:push:delete']"
-        >删除
+        >{{ $t('hrmViews.common.delete') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
@@ -72,35 +72,35 @@
               max-height="calc(100vh - 280px)"
     >
       <el-table-column type="selection" width="55" align="center"/>
-      <el-table-column label="推送配置ID" prop="pushId" width="150px"/>
-      <el-table-column label="推送配置名称" prop="name" width="auto" min-width="200px"/>
+      <el-table-column :label="$t('hrmViews.push.configId')" prop="pushId" width="150px"/>
+      <el-table-column :label="$t('hrmViews.push.configName')" prop="name" width="auto" min-width="200px"/>
       <!--      <el-table-column label="推送类型" prop="type" width="auto" min-width="200px"/>-->
-      <el-table-column label="推送类型" align="center" prop="status" width="120">
+      <el-table-column :label="$t('hrmViews.push.type')" align="center" prop="status" width="120">
 
         <template #default="scope">
           <dict-tag :options="qtr_push_type" :value="scope.row.type"/>
         </template>
       </el-table-column>
-      <el-table-column label="创建人" align="center" prop="createBy" width="80px"></el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.common.creator')" align="center" prop="createBy" width="80px"></el-table-column>
+      <el-table-column :label="$t('hrmViews.common.createTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.common.updateTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.updateTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="170" align="center" class-name="small-padding fixed-width" fixed="right">
+      <el-table-column :label="$t('hrmViews.common.operate')" width="170" align="center" class-name="small-padding fixed-width" fixed="right">
         <template #default="scope">
           <el-button link type="warning" icon="Edit" :loading="loading.edite" @click="handleUpdate(scope.row)"
-                     v-hasPermi="['hrm:push:edite']" title="编辑">
+                     v-hasPermi="['hrm:push:edite']" :title="$t('hrmViews.common.edit')">
           </el-button>
           <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)"
-                     v-hasPermi="['hrm:push:delete']" title="删除">
+                     v-hasPermi="['hrm:push:delete']" :title="$t('hrmViews.common.delete')">
           </el-button>
         </template>
       </el-table-column>
@@ -125,27 +125,27 @@
         <el-main style="max-height: calc(100vh - 95px);">
 
           <el-form label-width="auto" :rules="rules" ref="pushInfoRef" :model="form">
-            <el-form-item label="推送名称：" prop="name">
+            <el-form-item :label="$t('hrmViews.push.nameLabel')" prop="name">
               <el-input v-model="form.name"></el-input>
             </el-form-item>
 
-            <el-form-item label="状态：" prop="allowPush">
-              <el-select v-model="form.allowPush" placeholder="状态" clearable style="width: 150px">
+            <el-form-item :label="$t('hrmViews.push.statusLabel')" prop="allowPush">
+              <el-select v-model="form.allowPush" :placeholder="$t('hrmViews.common.status')" clearable style="width: 150px">
                 <el-option
                     key="0"
-                    label="停用"
+                    :label="$t('hrmViews.common.disabled')"
                     :value="0"
                 />
                 <el-option
                     key="1"
-                    label="启用"
+                    :label="$t('hrmViews.common.enabled')"
                     :value="1"
                 />
               </el-select>
             </el-form-item>
 
-            <el-form-item label="推送类型：" prop="configContent.type">
-              <el-select v-model="form.type" placeholder="推送类型" clearable style="width: 150px">
+            <el-form-item :label="$t('hrmViews.push.typeLabel')" prop="configContent.type">
+              <el-select v-model="form.type" :placeholder="$t('hrmViews.push.type')" clearable style="width: 150px">
                 <el-option
                     v-for="dict in qtr_push_type"
                     :key="dict.value"
@@ -155,7 +155,7 @@
               </el-select>
             </el-form-item>
 
-            <el-form-item label="机器人地址：" prop="configContent.url">
+            <el-form-item :label="$t('hrmViews.push.botUrlLabel')" prop="configContent.url">
               <el-input v-model="form.configContent.url"></el-input>
             </el-form-item>
 
@@ -163,20 +163,20 @@
               <el-input v-model="form.configContent.secret"></el-input>
             </el-form-item>
 
-            <el-form-item label="消息内容：" prop="configContent.content">
+            <el-form-item :label="$t('hrmViews.push.contentLabel')" prop="configContent.content">
 
               <template #label>
-                <el-text>消息内容</el-text>
+                <el-text>{{ $t('hrmViews.push.contentLabel') }}</el-text>
                 <el-popover
-                    title="可以使用的变量"
+                    :title="$t('hrmViews.push.availableVariables')"
                     placement="right-start"
                     :width="500"
                 >
-                  <el-text>变量使用格式：${变量名}</el-text>
+                  <el-text>{{ $t('hrmViews.push.variableFormat') }}</el-text>
                   <el-table :data="gridData">
-                    <el-table-column width="150" property="name" label="变量名" />
-                    <el-table-column width="150" property="desc" label="描述" />
-                    <el-table-column width="200" property="example" label="示例" />
+                    <el-table-column width="150" property="name" :label="$t('hrmViews.push.variableName')" />
+                    <el-table-column width="150" property="desc" :label="$t('hrmViews.common.description')" />
+                    <el-table-column width="200" property="example" :label="$t('hrmViews.push.example')" />
                   </el-table>
                   <template #reference>
                     <el-text>
@@ -191,15 +191,15 @@
               <el-input type="textarea" v-model="form.configContent.content"></el-input>
             </el-form-item>
 
-            <el-form-item label="简要描述：">
+            <el-form-item :label="$t('hrmViews.project.simpleDescLabel')">
               <el-input type="textarea" v-model="form.desc"></el-input>
             </el-form-item>
           </el-form>
         </el-main>
         <el-footer>
           <div class="dialog-footer">
-            <el-button @click="showDetailDialog = false">取消</el-button>
-            <el-button type="primary" @click="saveForwardPush">保存</el-button>
+            <el-button @click="showDetailDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+            <el-button type="primary" @click="saveForwardPush">{{ $t('hrmViews.common.save') }}</el-button>
           </div>
 
         </el-footer>
@@ -217,6 +217,9 @@ import {initPushConfig} from "@/components/hrm/data-template";
 import {ElMessage, ElMessageBox} from "element-plus";
 import {Remove, View} from "@element-plus/icons-vue";
 import DictTag from "@/components/DictTag/index.vue";
+import { useI18n } from "vue-i18n";
+
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 const {qtr_push_type} = proxy.useDict("qtr_push_type");
@@ -259,50 +262,50 @@ const currentRuleId = computed(() => {
 
 const rules = reactive({
   name: [
-    {required: true, message: '请输入推送名称', trigger: 'blur'},
+    {required: true, message: t('hrmViews.push.nameRequired'), trigger: 'blur'},
     // { min: 3, max: 5, message: 'Length should be 3 to 5', trigger: 'blur' },
   ],
   configContent: {
     url: [
-      {required: true, message: '请输入飞书地址或者token', trigger: 'blur'}
+      {required: true, message: t('hrmViews.push.urlRequired'), trigger: 'blur'}
     ],
     content: [
-      {required: true, message: '请输入推送内容', trigger: 'blur'}
+      {required: true, message: t('hrmViews.push.contentRequired'), trigger: 'blur'}
     ]
   }
 });
 
-const gridData = [
+const gridData = computed(() => [
   {
-    example: '管理员',
+    example: t('hrmViews.push.exampleAdmin'),
     name: 'user',
-    desc: '用户名，执行账号',
+    desc: t('hrmViews.push.varUser'),
   },{
     example: '2026-01-04 01:00:00',
     name: 'start_at',
-    desc: '测试开始时间',
+    desc: t('hrmViews.push.varStartAt'),
   },{
     example: '100',
     name: 'total_count',
-    desc: '执行的总用例数',
+    desc: t('hrmViews.push.varTotalCount'),
   },{
     example: '99',
     name: 'success_count',
-    desc: '成功用例数',
+    desc: t('hrmViews.push.varSuccessCount'),
   },{
     example: '1',
     name: 'failed_count',
-    desc: '失败用例数',
+    desc: t('hrmViews.push.varFailedCount'),
   },{
     example: '1960446465473536',
     name: 'report_id',
-    desc: '报告ID',
+    desc: t('hrmViews.push.varReportId'),
   },{
-    example: '测试报告名称',
+    example: t('hrmViews.push.exampleReportName'),
     name: 'report_name',
-    desc: '报告名',
+    desc: t('hrmViews.push.varReportName'),
   },
-]
+])
 
 
 /*
@@ -348,7 +351,7 @@ function handleSelectionChange(selection) {
 /** 新增按钮操作 */
 function handleAdd() {
 
-  title.value = "添加推送配置";
+  title.value = t("hrmViews.push.addTitle");
   form.value = JSON.parse(JSON.stringify(initPushConfig));
   showDetailDialog.value = true;
 }
@@ -359,12 +362,12 @@ function handleUpdate(row) {
   const pushId = row.pushId || checkedIds.value;
   pushConfigApi.getPushConfig(pushId).then(response => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      ElMessage.warning("未查到对应数据！");
+      ElMessage.warning(t("hrmViews.common.notFound"));
       return;
     }
     form.value = response.data;
 
-    title.value = "修改推送配置";
+    title.value = t("hrmViews.push.editTitle");
     showDetailDialog.value = true;
   }).finally(() => {
     loading.value.edite = false;
@@ -375,11 +378,11 @@ function handleUpdate(row) {
 /** 删除按钮操作 */
 function handleDelete(row) {
   const pushIds = row.pushId ? [row.pushId] : checkedIds.value;
-  proxy.$modal.confirm('是否确认删除ID为"' + pushIds + '"的数据项？').then(function () {
+  proxy.$modal.confirm(t("hrmViews.mock.deleteConfirm", { ids: pushIds })).then(function () {
     return pushConfigApi.delPushConfig({"pushIds": pushIds});
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }
@@ -398,7 +401,7 @@ function saveForwardPush() {
           ElMessage.success(response.msg);
           showDetailDialog.value = false;
         }).catch((e) => {
-          ElMessage.error("操作失败：" + e);
+          ElMessage.error(t("hrmViews.agent.operateFailed", { error: e }));
         }).finally(() => {
           loading.value.edite = false;
         });
@@ -407,14 +410,14 @@ function saveForwardPush() {
           ElMessage.success(response.msg);
           showDetailDialog.value = false;
         }).catch((e) => {
-          ElMessage.error("操作失败：" + e);
+          ElMessage.error(t("hrmViews.agent.operateFailed", { error: e }));
         }).finally(() => {
           loading.value.edite = false;
         });
       }
     } else {
       console.log(valid, fields);
-      ElMessage.error("请填写必要字段");
+      ElMessage.error(t("hrmViews.push.fillRequired"));
     }
   });
 

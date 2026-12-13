@@ -2,19 +2,19 @@
   <el-form>
     <el-form-item>
       <el-radio :label="1" v-model='radioValue'>
-        不填，允许的通配符[, - * /]
+        {{ $t('misc.crontab.yearAny') }}
       </el-radio>
     </el-form-item>
 
     <el-form-item>
       <el-radio :label="2" v-model='radioValue'>
-        每年
+        {{ $t('misc.crontab.yearEvery') }}
       </el-radio>
     </el-form-item>
 
     <el-form-item>
       <el-radio :label="3" v-model='radioValue'>
-        周期从
+        {{ $t('misc.crontab.yearCyclePrefix') }}
         <el-input-number v-model='cycle01' :min='fullYear' :max="2098"/>
         -
         <el-input-number v-model='cycle02' :min="cycle01 ? cycle01 + 1 : fullYear + 1" :max="2099"/>
@@ -23,19 +23,19 @@
 
     <el-form-item>
       <el-radio :label="4" v-model='radioValue'>
-        从
+        {{ $t('misc.crontab.yearFromPrefix') }}
         <el-input-number v-model='average01' :min='fullYear' :max="2098"/>
-        年开始，每
+        {{ $t('misc.crontab.yearFromMiddle') }}
         <el-input-number v-model='average02' :min="1" :max="2099 - average01 || fullYear"/>
-        年执行一次
+        {{ $t('misc.crontab.yearEverySuffix') }}
       </el-radio>
 
     </el-form-item>
 
     <el-form-item>
       <el-radio :label="5" v-model='radioValue'>
-        指定
-        <el-select clearable v-model="checkboxList" placeholder="可多选" multiple :multiple-limit="8">
+        {{ $t('misc.crontab.yearAssign') }}
+        <el-select clearable v-model="checkboxList" :placeholder="$t('misc.crontab.multiSelectPlaceholder')" multiple :multiple-limit="8">
           <el-option v-for="item in 9" :key="item" :value="item - 1 + fullYear" :label="item -1 + fullYear"/>
         </el-select>
       </el-radio>

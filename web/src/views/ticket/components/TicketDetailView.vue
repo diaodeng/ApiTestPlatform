@@ -4,13 +4,13 @@
       <div class="detail-header-main">
         <div class="detail-title">{{ detail.ticketNo || '-' }} {{ detail.title || '' }}</div>
         <div class="detail-meta">
-          <span>{{ detail.projectName || detail.merchantName || '未填写项目' }}</span>
-          <span>{{ detail.moduleName || '未填写模块' }}</span>
+          <span>{{ detail.projectName || detail.merchantName || $t('ticketMain.detail.noProject') }}</span>
+          <span>{{ detail.moduleName || $t('ticketMain.detail.noModule') }}</span>
           <el-tag :type="getStatusTagType(detail.status)">{{ formatTicketStatus(detail.status) }}</el-tag>
           <!-- SN 侧状态补偿展示：内部改状态后 SN 未变化时守卫保留内部状态，两侧可能不一致 -->
           <el-tag
             v-if="detail.externalStatusText"
-            :title="`ServiceNow 侧当前状态文本：${detail.externalStatusText}`"
+            :title="$t('ticketMain.detail.snStatusTextTip', { text: detail.externalStatusText })"
             size="small"
             type="info"
             effect="plain"
@@ -20,38 +20,38 @@
         </div>
       </div>
       <div class="detail-actions">
-        <el-button icon="Refresh" @click="refreshDetailData">刷新</el-button>
+        <el-button icon="Refresh" @click="refreshDetailData">{{ $t('ticketMain.common.refresh') }}</el-button>
         <!-- 手机模式：完整信息收进弹窗（类似 App 详情页效果），点"详细信息"弹出全部字段 -->
-        <el-button v-if="isMobile" icon="InfoFilled" @click="mobileInfoDialogOpen = true">详细信息</el-button>
+        <el-button v-if="isMobile" icon="InfoFilled" @click="mobileInfoDialogOpen = true">{{ $t('ticketMain.detail.fullInfo') }}</el-button>
       </div>
     </div>
 
     <!-- 手机模式信息弹窗：展示全部基础信息字段（单列 descriptions），替代页内展开方式 -->
     <el-dialog
       v-model="mobileInfoDialogOpen"
-      title="工单详细信息"
+      :title="$t('ticketMain.detail.fullInfoTitle')"
       :fullscreen="true"
       append-to-body
       class="mobile-info-dialog"
     >
       <el-descriptions :column="1" border>
-        <el-descriptions-item label="工单编号">{{ detail.ticketNo || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="标题">
+        <el-descriptions-item :label="$t('ticketMain.index.ticketNo')">{{ detail.ticketNo || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.title')">
           <span class="pre-line">{{ detail.title || '-' }}</span>
         </el-descriptions-item>
-        <el-descriptions-item label="工单类型">{{ formatIssueType(detail) }}</el-descriptions-item>
-        <el-descriptions-item label="问题性质">{{ formatProblemFlag(detail.isProblem) }}</el-descriptions-item>
-        <el-descriptions-item label="当前处理人">{{ detail.currentAssigneeName || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="一线人员">{{ detail.firstLineAssigneeName || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="内部负责人">{{ detail.internalOwnerName || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="提交时间">{{ formatDateTime(detail.submitTime) }}</el-descriptions-item>
-        <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
-        <el-descriptions-item label="解决方式">{{ formatStatOption(solutionTypeOptions, detail.solutionType) }}</el-descriptions-item>
-        <el-descriptions-item label="关闭结果">{{ detail.resolutionName || detail.resolutionCode || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.ticketType')">{{ formatIssueType(detail) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.isProblem')">{{ formatProblemFlag(detail.isProblem) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.currentAssignee')">{{ detail.currentAssigneeName || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.detail.firstLineLabel')">{{ detail.firstLineAssigneeName || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.internalOwner')">{{ detail.internalOwnerName || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.submitTime')">{{ formatDateTime(detail.submitTime) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.rootCauseType')">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.solutionType')">{{ formatStatOption(solutionTypeOptions, detail.solutionType) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.resolution')">{{ detail.resolutionName || detail.resolutionCode || '-' }}</el-descriptions-item>
       </el-descriptions>
       <template #footer>
-        <el-button @click="mobileInfoDialogOpen = false">关闭</el-button>
-        <el-button type="primary" icon="Refresh" @click="refreshDetailData">刷新</el-button>
+        <el-button @click="mobileInfoDialogOpen = false">{{ $t('ticketMain.common.close') }}</el-button>
+        <el-button type="primary" icon="Refresh" @click="refreshDetailData">{{ $t('ticketMain.common.refresh') }}</el-button>
       </template>
     </el-dialog>
 
@@ -65,25 +65,25 @@
     </section>
 
     <el-tabs v-model="activeTab" class="detail-tabs" @tab-change="handleTabChange">
-      <el-tab-pane label="概览" name="overview">
+      <el-tab-pane :label="$t('ticketMain.detail.tabOverview')" name="overview">
         <el-row :gutter="16">
           <el-col :xs="24" :lg="12">
             <el-card shadow="never">
-              <template #header>最新AI结论</template>
+              <template #header>{{ $t('ticketMain.detail.latestAiConclusion') }}</template>
               <div class="pre-line">{{ latestSummary || '-' }}</div>
             </el-card>
           </el-col>
           <el-col :xs="24" :lg="12">
             <el-card shadow="never">
-              <template #header>最终处理</template>
-              <div class="kv-row"><span>根因</span><strong>{{ detail.rootCause || '-' }}</strong></div>
-              <div class="kv-row"><span>方案</span><strong>{{ detail.solution || '-' }}</strong></div>
+              <template #header>{{ $t('ticketMain.detail.finalHandling') }}</template>
+              <div class="kv-row"><span>{{ $t('ticketMain.index.rootCause') }}</span><strong>{{ detail.rootCause || '-' }}</strong></div>
+              <div class="kv-row"><span>{{ $t('ticketMain.detail.solutionShort') }}</span><strong>{{ detail.solution || '-' }}</strong></div>
             </el-card>
           </el-col>
         </el-row>
       </el-tab-pane>
 
-      <el-tab-pane label="相似工单" name="similar">
+      <el-tab-pane :label="$t('ticketMain.detail.tabSimilar')" name="similar">
         <TicketSimilarPanel
           :symptom-tickets="symptomTickets"
           :case-tickets="caseTickets"
@@ -96,7 +96,7 @@
         />
       </el-tab-pane>
 
-      <el-tab-pane label="AI分析" name="collab">
+      <el-tab-pane :label="$t('ticketMain.detail.tabAi')" name="collab">
         <TicketDetailCollabTab
           :ticket-id="props.ticketId"
           :active="activeTab === 'collab'"
@@ -107,7 +107,7 @@
         />
       </el-tab-pane>
 
-      <el-tab-pane label="评论" name="comments">
+      <el-tab-pane :label="$t('ticketMain.detail.tabComments')" name="comments">
         <TicketDetailCommentsTab
           :ticket-id="props.ticketId"
           :active="activeTab === 'comments'"
@@ -116,15 +116,15 @@
         />
       </el-tab-pane>
 
-      <el-tab-pane label="历史" name="history">
-        <el-empty v-if="!timelineRows.length" description="暂无历史记录" />
+      <el-tab-pane :label="$t('ticketMain.detail.tabHistory')" name="history">
+        <el-empty v-if="!timelineRows.length" :description="$t('ticketMain.detail.noHistory')" />
         <el-timeline>
           <el-timeline-item
             v-for="item in timelineRows"
             :key="item.id || `${item.type}-${item.createTime}`"
             :timestamp="formatDateTime(item.createTime || item.startedAt)"
           >
-            <div>{{ item.title || item.eventType || item.toStatus || item.type || '历史记录' }}</div>
+            <div>{{ item.title || item.eventType || item.toStatus || item.type || $t('ticketMain.detail.historyRecord') }}</div>
             <div class="pre-line muted">{{ item.comment || item.content || item.description || '-' }}</div>
           </el-timeline-item>
         </el-timeline>
@@ -135,6 +135,7 @@
 
 <script setup>
   import { computed, ref, watch } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import {
     getTicketSummary,
     getTicketSimilarTickets,
@@ -147,6 +148,8 @@
   import { useWorkflow } from '../hooks/useWorkflow';
   import { useOptions } from '../hooks/useOptions';
   import { useIsMobile } from '../hooks/useIsMobile';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     ticketId: {
@@ -206,12 +209,12 @@
   const timelineRows = computed(() => {
     const source = timeline.value || {};
     const rows = [
-      ...(Array.isArray(source.events) ? source.events.map((item) => ({ ...item, type: '事件' })) : []),
+      ...(Array.isArray(source.events) ? source.events.map((item) => ({ ...item, type: t('ticketMain.history.eventPrefix') })) : []),
       ...(Array.isArray(source.statusHistories)
-        ? source.statusHistories.map((item) => ({ ...item, type: '状态流转' }))
+        ? source.statusHistories.map((item) => ({ ...item, type: t('ticketMain.history.transitionPrefix') }))
         : []),
       ...(Array.isArray(source.assignHistories)
-        ? source.assignHistories.map((item) => ({ ...item, type: '指派' }))
+        ? source.assignHistories.map((item) => ({ ...item, type: t('ticketMain.history.assignPrefix') }))
         : []),
     ];
     return rows.sort(
@@ -227,7 +230,7 @@
    */
   function formatTicketStatus(value) {
     const statusValue = String(value || '').trim();
-    return ticketStatusOptions.value.find((item) => item.value === statusValue)?.label || statusValue || '未填写状态';
+    return ticketStatusOptions.value.find((item) => item.value === statusValue)?.label || statusValue || t('ticketMain.detail.noStatus');
   }
 
   /**
@@ -309,7 +312,7 @@
         symptomTickets.value = [];
         caseTickets.value = [];
         similarStatus.value = 'failed';
-        similarError.value = error?.message || '相似工单加载失败';
+        similarError.value = error?.message || t('ticketMain.detail.msgSimilarLoadFailed');
         similarLoadedTicketId.value = ticketId;
       })
       .finally(() => {
@@ -360,9 +363,9 @@
   }
 
   function formatProblemFlag(value) {
-    if (value === true) return '真实问题';
-    if (value === false) return '非问题';
-    return '未填写';
+    if (value === true) return t('ticketMain.index.realProblem');
+    if (value === false) return t('ticketMain.index.notProblem');
+    return t('ticketMain.index.notFilled');
   }
 
   function formatDateTime(value) {

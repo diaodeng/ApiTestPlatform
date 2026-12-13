@@ -1,7 +1,7 @@
 <template>
     <div>
         <el-tabs type="border-card">
-            <el-tab-pane label="分钟" v-if="shouldHide('min')">
+            <el-tab-pane :label="$t('misc.crontab.tabMin')" v-if="shouldHide('min')">
                 <CrontabMin
                     @update="updateCrontabValue"
                     :check="checkNumber"
@@ -10,7 +10,7 @@
                 />
             </el-tab-pane>
 
-            <el-tab-pane label="小时" v-if="shouldHide('hour')">
+            <el-tab-pane :label="$t('misc.crontab.tabHour')" v-if="shouldHide('hour')">
                 <CrontabHour
                     @update="updateCrontabValue"
                     :check="checkNumber"
@@ -19,7 +19,7 @@
                 />
             </el-tab-pane>
 
-            <el-tab-pane label="日" v-if="shouldHide('day')">
+            <el-tab-pane :label="$t('misc.crontab.tabDay')" v-if="shouldHide('day')">
                 <CrontabDay
                     @update="updateCrontabValue"
                     :check="checkNumber"
@@ -28,7 +28,7 @@
                 />
             </el-tab-pane>
 
-            <el-tab-pane label="月" v-if="shouldHide('month')">
+            <el-tab-pane :label="$t('misc.crontab.tabMonth')" v-if="shouldHide('month')">
                 <CrontabMonth
                     @update="updateCrontabValue"
                     :check="checkNumber"
@@ -37,7 +37,7 @@
                 />
             </el-tab-pane>
 
-            <el-tab-pane label="周" v-if="shouldHide('week')">
+            <el-tab-pane :label="$t('misc.crontab.tabWeek')" v-if="shouldHide('week')">
                 <CrontabWeek
                     @update="updateCrontabValue"
                     :check="checkNumber"
@@ -49,12 +49,12 @@
 
         <div class="popup-main">
             <div class="popup-result">
-                <p class="title">时间表达式</p>
+                <p class="title">{{ $t('misc.crontab.expressionTitle') }}</p>
                 <table>
                     <thead>
                     <tr>
                         <th v-for="item of tabTitles" :key="item">{{item}}</th>
-                        <th>Cron 表达式</th>
+                        <th>{{ $t('misc.crontab.cronExpressionColumn') }}</th>
                     </tr>
 
                     </thead>
@@ -92,21 +92,23 @@
             <CrontabResult :ex="crontabValueString"></CrontabResult>
 
             <div class="pop_btn">
-                <el-button type="primary" @click="submitFill">确定</el-button>
-                <el-button type="warning" @click="clearCron">重置</el-button>
-                <el-button @click="hidePopup">取消</el-button>
+                <el-button type="primary" @click="submitFill">{{ $t('misc.crontab.confirm') }}</el-button>
+                <el-button type="warning" @click="clearCron">{{ $t('misc.crontab.reset') }}</el-button>
+                <el-button @click="hidePopup">{{ $t('misc.crontab.cancel') }}</el-button>
             </div>
         </div>
     </div>
 </template>
 
 <script setup>
+import { useI18n } from 'vue-i18n'
 import CrontabMin from "./min.vue"
 import CrontabHour from "./hour.vue"
 import CrontabDay from "./day.vue"
 import CrontabMonth from "./month.vue"
 import CrontabWeek from "./week.vue"
 import CrontabResult from "./result.vue"
+const { t } = useI18n()
 const { proxy } = getCurrentInstance()
 const emit = defineEmits(['hide', 'fill'])
 const props = defineProps({
@@ -119,7 +121,14 @@ const props = defineProps({
         default: ""
     }
 })
-const tabTitles = ref(["分钟", "小时", "日", "月", "周"])
+// 表格列头：按 i18n 动态求值，语言切换后刷新
+const tabTitles = computed(() => [
+    t("misc.crontab.tabMin"),
+    t("misc.crontab.tabHour"),
+    t("misc.crontab.tabDay"),
+    t("misc.crontab.tabMonth"),
+    t("misc.crontab.tabWeek"),
+])
 const hideComponent = ref([])
 const expression = ref('')
 const unsupportedTokenPattern = /[LW#]/
@@ -256,10 +265,10 @@ function validateCeleryExpression() {
     const dayValue = crontabValueObj.value.day || "*"
     const weekValue = crontabValueObj.value.week || "*"
     if (unsupportedTokenPattern.test(dayValue)) {
-        return "日字段不支持 L/W/#，请改用普通 cron 语法"
+        return t("misc.crontab.dayLwhError")
     }
     if (unsupportedTokenPattern.test(weekValue)) {
-        return "周字段不支持 L/W/#，请改用普通 cron 语法"
+        return t("misc.crontab.weekLwhError")
     }
     return ""
 }

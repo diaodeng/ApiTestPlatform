@@ -1,34 +1,34 @@
 <template>
-    <el-dialog v-model="visible" :title="`阶段切分 v${version?.versionNo || ''}`" width="980px" append-to-body>
+    <el-dialog v-model="visible" :title="$t('hrmViews.stageEditor.title', { version: version?.versionNo || '' })" width="980px" append-to-body>
         <el-alert
             v-if="version && version.status !== 'DRAFT'"
-            title="仅草稿版本可修改阶段切分"
+            :title="$t('hrmViews.stageEditor.onlyDraftEditable')"
             type="warning"
             :closable="false"
             class="mb8"
         />
         <el-alert
-            title="阶段优先按稳定 stepId 关联；步骤索引仅用于兼容旧版本。保存前请确认每个步骤只属于一个阶段。"
+            :title="$t('hrmViews.stageEditor.stepRelationHint')"
             type="info"
             :closable="false"
             class="mb8"
         />
         <div v-for="(stage, index) in stages" :key="index" class="stage-card">
             <div class="stage-row">
-                <el-input v-model="stage.stageKey" placeholder="阶段标识" style="width: 140px" :disabled="!editable" />
-                <el-input v-model="stage.stageName" placeholder="阶段名称" style="width: 160px" :disabled="!editable" />
+                <el-input v-model="stage.stageKey" :placeholder="$t('hrmViews.stageEditor.stageKeyPlaceholder')" style="width: 140px" :disabled="!editable" />
+                <el-input v-model="stage.stageName" :placeholder="$t('hrmViews.stageEditor.stageNamePlaceholder')" style="width: 160px" :disabled="!editable" />
                 <el-select v-model="stage.mode" style="width: 150px" :disabled="!editable">
-                    <el-option label="READ（查询）" value="READ" />
-                    <el-option label="PREPARE_WRITE（填写）" value="PREPARE_WRITE" />
-                    <el-option label="WRITE（写入，需审批）" value="WRITE" />
-                    <el-option label="VERIFY（验证）" value="VERIFY" />
+                    <el-option :label="$t('hrmViews.stageEditor.modeRead')" value="READ" />
+                    <el-option :label="$t('hrmViews.stageEditor.modePrepareWrite')" value="PREPARE_WRITE" />
+                    <el-option :label="$t('hrmViews.stageEditor.modeWrite')" value="WRITE" />
+                    <el-option :label="$t('hrmViews.stageEditor.modeVerify')" value="VERIFY" />
                 </el-select>
                 <el-select
                     v-model="stage.systemKey"
                     style="width: 150px"
                     :disabled="!editable"
                     clearable
-                    placeholder="目标系统"
+                    :placeholder="$t('hrmViews.stageEditor.targetSystemPlaceholder')"
                 >
                     <el-option
                         v-for="item in systemOptions"
@@ -39,7 +39,7 @@
                 </el-select>
                 <el-input
                     :model-value="stepIndexesText(stage)"
-                    placeholder="自动生成兼容索引"
+                    :placeholder="$t('hrmViews.stageEditor.compatIndexPlaceholder')"
                     style="width: 150px"
                     disabled
                 />
@@ -64,7 +64,7 @@
                 />
             </div>
             <el-form label-width="110px" size="small" class="stage-policy-form">
-                <el-form-item label="阶段步骤">
+                <el-form-item :label="$t('hrmViews.stageEditor.stageSteps')">
                     <el-select
                         v-model="stage.stepIds"
                         multiple
@@ -72,7 +72,7 @@
                         collapse-tags
                         collapse-tags-tooltip
                         style="width: 100%"
-                        placeholder="请选择该阶段包含的步骤"
+                        :placeholder="$t('hrmViews.stageEditor.selectStepsPlaceholder')"
                         :disabled="!editable"
                     >
                         <el-option
@@ -84,20 +84,20 @@
                         />
                     </el-select>
                     <div v-if="stage.missingStepIds.length" class="step-selection-warning">
-                        已保存但当前版本不存在：{{ stage.missingStepIds.join("、") }}。请删除异常项或恢复对应步骤后再保存。
+                        {{ $t('hrmViews.stageEditor.missingStepsWarning', { ids: stage.missingStepIds.join("、") }) }}
                     </div>
                 </el-form-item>
-                <el-form-item label="证据模式">
+                <el-form-item :label="$t('hrmViews.stageEditor.evidenceMode')">
                     <el-radio-group v-model="stage.evidencePolicy.mode" :disabled="!editable">
-                        <el-radio-button label="NONE">不要求</el-radio-button>
-                        <el-radio-button label="OPTIONAL">可选</el-radio-button>
-                        <el-radio-button label="REQUIRED">必需</el-radio-button>
-                        <el-radio-button label="BEFORE_AFTER">前后对照</el-radio-button>
+                        <el-radio-button label="NONE">{{ $t('hrmViews.stageEditor.evidenceNone') }}</el-radio-button>
+                        <el-radio-button label="OPTIONAL">{{ $t('hrmViews.stageEditor.evidenceOptional') }}</el-radio-button>
+                        <el-radio-button label="REQUIRED">{{ $t('hrmViews.stageEditor.evidenceRequired') }}</el-radio-button>
+                        <el-radio-button label="BEFORE_AFTER">{{ $t('hrmViews.stageEditor.evidenceBeforeAfter') }}</el-radio-button>
                     </el-radio-group>
                 </el-form-item>
                 <el-row :gutter="12">
                     <el-col :span="12">
-                        <el-form-item label="必需类型">
+                        <el-form-item :label="$t('hrmViews.stageEditor.requiredTypes')">
                             <el-select
                                 v-model="stage.evidencePolicy.requiredTypes"
                                 multiple
@@ -105,68 +105,68 @@
                                 collapse-tags
                                 collapse-tags-tooltip
                                 style="width: 100%"
-                                placeholder="选择必需的截图类型"
+                                :placeholder="$t('hrmViews.stageEditor.requiredTypesPlaceholder')"
                             >
-                                <el-option label="检查点截图" value="checkpoint_screenshot" />
-                                <el-option label="修改前截图" value="before_screenshot" />
-                                <el-option label="修改后截图" value="after_screenshot" />
+                                <el-option :label="$t('hrmViews.stageEditor.evidenceTypeCheckpoint')" value="checkpoint_screenshot" />
+                                <el-option :label="$t('hrmViews.stageEditor.evidenceTypeBefore')" value="before_screenshot" />
+                                <el-option :label="$t('hrmViews.stageEditor.evidenceTypeAfter')" value="after_screenshot" />
                             </el-select>
                         </el-form-item>
                     </el-col>
                     <el-col :span="12">
-                        <el-form-item label="必需证据键">
+                        <el-form-item :label="$t('hrmViews.stageEditor.evidenceKeys')">
                             <el-input
                                 :model-value="stage.evidenceKeysText"
-                                placeholder="多个证据键用逗号分隔"
+                                :placeholder="$t('hrmViews.stageEditor.evidenceKeysPlaceholder')"
                                 :disabled="!editable"
                                 @update:model-value="(value) => (stage.evidenceKeysText = value)"
                             />
                         </el-form-item>
                     </el-col>
                     <el-col :span="8">
-                        <el-form-item label="完整性处理">
+                        <el-form-item :label="$t('hrmViews.stageEditor.completenessPolicy')">
                             <el-select v-model="stage.evidencePolicy.completenessPolicy" style="width: 100%" :disabled="!editable">
-                                <el-option label="仅提示（WARN）" value="WARN" />
-                                <el-option label="阻断验收" value="BLOCK_ACCEPTANCE" />
-                                <el-option label="阻断运行" value="BLOCK_RUN" />
+                                <el-option :label="$t('hrmViews.stageEditor.completenessWarn')" value="WARN" />
+                                <el-option :label="$t('hrmViews.stageEditor.completenessBlockAcceptance')" value="BLOCK_ACCEPTANCE" />
+                                <el-option :label="$t('hrmViews.stageEditor.completenessBlockRun')" value="BLOCK_RUN" />
                             </el-select>
                         </el-form-item>
                     </el-col>
                     <el-col :span="8">
-                        <el-form-item label="保留天数">
+                        <el-form-item :label="$t('hrmViews.stageEditor.retentionDays')">
                             <el-input-number v-model="stage.evidencePolicy.retentionDays" :min="1" :max="3650" controls-position="right" style="width: 100%" :disabled="!editable" />
                         </el-form-item>
                     </el-col>
                     <el-col :span="8">
-                        <el-form-item label="遮罩策略ID">
-                            <el-input v-model="stage.evidencePolicy.maskProfileId" placeholder="可选" :disabled="!editable" />
+                        <el-form-item :label="$t('hrmViews.stageEditor.maskProfileId')">
+                            <el-input v-model="stage.evidencePolicy.maskProfileId" :placeholder="$t('hrmViews.stageEditor.optional')" :disabled="!editable" />
                         </el-form-item>
                     </el-col>
                 </el-row>
             </el-form>
         </div>
         <div class="stage-actions">
-            <el-button icon="Plus" @click="addStage" :disabled="!editable">添加阶段</el-button>
-            <el-button icon="VideoCamera" @click="appendDialogVisible = true" :disabled="!editable">从录制追加</el-button>
+            <el-button icon="Plus" @click="addStage" :disabled="!editable">{{ $t('hrmViews.stageEditor.addStage') }}</el-button>
+            <el-button icon="VideoCamera" @click="appendDialogVisible = true" :disabled="!editable">{{ $t('hrmViews.stageEditor.appendFromRecording') }}</el-button>
         </div>
         <template #footer>
-            <el-button @click="visible = false">取消</el-button>
-            <el-button type="primary" :loading="saving" :disabled="!editable" @click="save">保存切分</el-button>
+            <el-button @click="visible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+            <el-button type="primary" :loading="saving" :disabled="!editable" @click="save">{{ $t('hrmViews.stageEditor.saveStages') }}</el-button>
         </template>
 
         <!-- 从录制追加：选一条录制会话追加为版本末尾的新阶段，立即生效无需再点保存切分 -->
-        <el-dialog v-model="appendDialogVisible" title="从录制追加阶段" width="640px" append-to-body>
+        <el-dialog v-model="appendDialogVisible" :title="$t('hrmViews.stageEditor.appendDialogTitle')" width="640px" append-to-body>
             <el-alert
-                title="追加会把所选录制的步骤拼接到版本步骤末尾，并立即生成一个新阶段（顺序在最后）；追加成功后无需再点“保存切分”。"
+                :title="$t('hrmViews.stageEditor.appendHint')"
                 type="info"
                 :closable="false"
                 class="mb8"
             />
             <el-form label-width="130px">
-                <el-form-item label="录制记录" required>
+                <el-form-item :label="$t('hrmViews.stageEditor.recordingRecord')" required>
                     <el-select
                         v-model="appendForm.recordingId"
-                        :placeholder="includeCaseRecordings ? '输入名称搜索或下拉选择录制记录（含用例录制）' : '输入名称搜索或下拉选择配置录制'"
+                        :placeholder="includeCaseRecordings ? $t('hrmViews.stageEditor.recordingPlaceholderWithCase') : $t('hrmViews.stageEditor.recordingPlaceholder')"
                         filterable
                         remote
                         :remote-method="searchRecordings"
@@ -185,34 +185,34 @@
                     </el-select>
                 </el-form-item>
                 <el-form-item>
-                    <el-checkbox v-model="includeCaseRecordings">包含用例录制</el-checkbox>
+                    <el-checkbox v-model="includeCaseRecordings">{{ $t('hrmViews.stageEditor.includeCaseRecordings') }}</el-checkbox>
                 </el-form-item>
-                <el-form-item label="阶段标识" required>
-                    <el-input v-model="appendForm.stageKey" placeholder="版本内唯一，如 logout" style="width: 240px" />
+                <el-form-item :label="$t('hrmViews.stageEditor.stageKeyLabel')" required>
+                    <el-input v-model="appendForm.stageKey" :placeholder="$t('hrmViews.stageEditor.stageKeyAppendPlaceholder')" style="width: 240px" />
                 </el-form-item>
-                <el-form-item label="阶段名称">
-                    <el-input v-model="appendForm.stageName" placeholder="可选，默认用阶段标识" style="width: 240px" />
+                <el-form-item :label="$t('hrmViews.stageEditor.stageNameLabel')">
+                    <el-input v-model="appendForm.stageName" :placeholder="$t('hrmViews.stageEditor.stageNameAppendPlaceholder')" style="width: 240px" />
                 </el-form-item>
-                <el-form-item label="阶段模式">
+                <el-form-item :label="$t('hrmViews.stageEditor.stageModeLabel')">
                     <el-select v-model="appendForm.mode" style="width: 240px">
-                        <el-option label="READ（查询）" value="READ" />
-                        <el-option label="PREPARE_WRITE（写前准备）" value="PREPARE_WRITE" />
-                        <el-option label="WRITE（写入，需审批）" value="WRITE" />
-                        <el-option label="VERIFY（校验）" value="VERIFY" />
+                        <el-option :label="$t('hrmViews.stageEditor.modeRead')" value="READ" />
+                        <el-option :label="$t('hrmViews.stageEditor.modePrepareWriteAppend')" value="PREPARE_WRITE" />
+                        <el-option :label="$t('hrmViews.stageEditor.modeWrite')" value="WRITE" />
+                        <el-option :label="$t('hrmViews.stageEditor.modeVerifyAppend')" value="VERIFY" />
                     </el-select>
                 </el-form-item>
                 <el-form-item>
                     <template #label>
                         <span class="form-label-with-help">
-                            变量标记
+                            {{ $t('hrmViews.stageEditor.variableMarks') }}
                             <PromptButton
-                                title="变量标记怎么填写"
+                                :title="$t('hrmViews.stageEditor.variableMarksHelpTitle')"
                                 width="460"
                                 placement="top-start"
                                 class="field-help"
                             >
-                                <div>格式为“本段步骤数组索引 → 变量名”，索引从 0 开始：第 1 步写 <code>0</code>。</div>
-                                <div>例如 <code>{"0": "store.id"}</code> 会把第 1 步的 <code>fill</code> 或 <code>select_option</code> 输入值替换为 <code>${store.id}</code> 占位符。</div>
+                                <div v-html="$t('hrmViews.stageEditor.variableMarksHelp1')"></div>
+                                <div v-html="$t('hrmViews.stageEditor.variableMarksHelp2')"></div>
                             </PromptButton>
                         </span>
                     </template>
@@ -220,21 +220,21 @@
                         v-model="appendForm.variablesText"
                         type="textarea"
                         :rows="3"
-                        placeholder='段内变量标记，如 {"0": "store.id"}（索引从 0 开始，只作用于本次追加的步骤）'
+                        :placeholder="$t('hrmViews.stageEditor.variablesPlaceholder')"
                     />
                 </el-form-item>
-                <el-form-item label="上传fileKey标记">
+                <el-form-item :label="$t('hrmViews.stageEditor.fileKeyMarks')">
                     <el-input
                         v-model="appendForm.fileKeysText"
                         type="textarea"
                         :rows="2"
-                        placeholder='段内 fileKey 标记，如 {"3": "price_tag"}（只作用于本次追加的上传步骤）'
+                        :placeholder="$t('hrmViews.stageEditor.fileKeysPlaceholder')"
                     />
                 </el-form-item>
             </el-form>
             <template #footer>
-                <el-button @click="appendDialogVisible = false">取消</el-button>
-                <el-button type="primary" :loading="appending" @click="appendRecording">追加</el-button>
+                <el-button @click="appendDialogVisible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+                <el-button type="primary" :loading="appending" @click="appendRecording">{{ $t('hrmViews.stageEditor.append') }}</el-button>
             </template>
         </el-dialog>
     </el-dialog>
@@ -243,6 +243,7 @@
 <script setup name="ConfigStageEditor">
 import { ref, reactive, watch, computed } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { useI18n } from "vue-i18n";
 import {
     listVersionStages,
     saveVersionStages,
@@ -252,6 +253,8 @@ import {
 } from "@/api/hrm/configuration_task";
 import { listWebRecording } from "@/api/hrm/web_case.js";
 import PromptButton from "@/components/PromptButton/index.vue";
+
+const { t } = useI18n();
 
 const props = defineProps({ modelValue: Boolean, version: Object });
 const emit = defineEmits(["update:modelValue"]);
@@ -272,19 +275,24 @@ const systemOptions = ref([]);
 
 const editable = computed(() => props.version?.status === "DRAFT");
 
-const ACTION_LABELS = {
-    goto: "打开页面",
-    click: "点击",
-    fill: "填写",
-    select_option: "下拉选择",
-    upload_file: "上传文件",
-    capture_screenshot: "截图",
-    wait: "等待",
-    sleep: "等待",
-    assert_page_contains: "页面断言",
-    assert_element: "元素断言",
-    press: "按键"
-};
+// 动作类型展示名映射：key 是动作标识（逻辑值，保留原样），value 走 i18n。
+function actionLabelOf(actionType) {
+    const labelKeys = {
+        goto: "hrmViews.stageEditor.actionGoto",
+        click: "hrmViews.stageEditor.actionClick",
+        fill: "hrmViews.stageEditor.actionFill",
+        select_option: "hrmViews.stageEditor.actionSelectOption",
+        upload_file: "hrmViews.stageEditor.actionUploadFile",
+        capture_screenshot: "hrmViews.stageEditor.actionCaptureScreenshot",
+        wait: "hrmViews.stageEditor.actionWait",
+        sleep: "hrmViews.stageEditor.actionWait",
+        assert_page_contains: "hrmViews.stageEditor.actionAssertPage",
+        assert_element: "hrmViews.stageEditor.actionAssertElement",
+        press: "hrmViews.stageEditor.actionPress"
+    };
+    const key = labelKeys[actionType];
+    return key ? t(key) : actionType;
+}
 
 const versionSteps = computed(() => (Array.isArray(props.version?.steps) ? props.version.steps : []));
 
@@ -294,11 +302,11 @@ const stepOptions = computed(() =>
             const value = stepIdOf(step);
             if (!value) return null;
             const actionType = String(step.actionType || step.action_type || "").trim();
-            const actionLabel = ACTION_LABELS[actionType] || actionType || "未知动作";
-            const stepName = String(step.stepName || step.step_name || "").trim() || "未命名步骤";
+            const actionLabel = actionLabelOf(actionType) || actionType || t("hrmViews.stageEditor.unknownAction");
+            const stepName = String(step.stepName || step.step_name || "").trim() || t("hrmViews.stageEditor.unnamedStep");
             return {
                 value,
-                label: `第${index + 1}步 · ${actionLabel} · ${stepName}`,
+                label: t("hrmViews.stageEditor.stepOptionLabel", { index: index + 1, action: actionLabel, name: stepName }),
                 stepIndex: index,
                 disabled: false
             };
@@ -327,7 +335,7 @@ function stepOptionsFor(stage) {
         ...stepOptions.value,
         ...missingIds.map((id) => ({
             value: id,
-            label: `已保存但当前版本不存在：${id}`,
+            label: t("hrmViews.stageEditor.missingStepLabel", { id }),
             disabled: true
         }))
     ];
@@ -440,18 +448,18 @@ async function removeStage(index) {
     const stage = stages.value[index];
     if (!stage) return;
     const stepCount = normalizeStringArray(stage.stepIds).length;
-    const stageName = stage.stageName || stage.stageKey || `第${index + 1}个阶段`;
+    const stageName = stage.stageName || stage.stageKey || t("hrmViews.stageEditor.stageOrdinal", { index: index + 1 });
     let removeSteps = false;
     try {
         await ElMessageBox.confirm(
-            `确定删除阶段「${stageName}」？默认仅解除步骤归属（${stepCount} 个步骤保留为未分组）。`,
-            "删除阶段",
+            t("hrmViews.stageEditor.removeStageConfirm", { name: stageName, count: stepCount }),
+            t("hrmViews.stageEditor.removeStageTitle"),
             {
                 type: "warning",
                 showCancelButton: true,
                 distinguishCancelAndClose: true,
-                confirmButtonText: "仅解除归属",
-                cancelButtonText: "同时删除步骤",
+                confirmButtonText: t("hrmViews.stageEditor.onlyUnassign"),
+                cancelButtonText: t("hrmViews.stageEditor.removeStepsToo"),
             }
         );
     } catch (action) {
@@ -477,17 +485,18 @@ const appendForm = reactive({ recordingId: "", stageKey: "", stageName: "", mode
 const recordingOptions = ref([]);
 const recordingsLoading = ref(false);
 
-// 录制状态枚举：与 Web 用例录制页一致（1 草稿 / 2 录制中 / 3 已完成 / 4 失败 / 5 已停止）。
-const RECORDING_STATUS = { 1: "草稿", 2: "录制中", 3: "已完成", 4: "失败", 5: "已停止" };
+// 录制状态展示名映射：key 是状态枚举值（逻辑值，保留原样），value 走 i18n。
+const RECORDING_STATUS_KEYS = { 1: "draft", 2: "running", 3: "done", 4: "failed", 5: "stopped" };
 
 function statusLabel(status) {
-    return RECORDING_STATUS[status] || `状态${status ?? "-"}`;
+    const key = RECORDING_STATUS_KEYS[status];
+    return key ? t(`hrmViews.recordingStatus.${key}`) : t("hrmViews.stageEditor.unknownStatus", { status: status ?? "-" });
 }
 
 function recordingLabel(item) {
-    const name = item.sessionName || `录制记录 ${item.recordingId}`;
+    const name = item.sessionName || t("hrmViews.stageEditor.recordingFallbackName", { id: item.recordingId });
     // 包含用例录制时在选项文本上标注来源，避免混选时误判
-    const sourceTag = `${item.source || "web_case"}` === "config_task" ? "" : " [用例]";
+    const sourceTag = `${item.source || "web_case"}` === "config_task" ? "" : ` ${t("hrmViews.stageEditor.caseSourceTag")}`;
     return `${name} (#${item.recordingId})${sourceTag}`;
 }
 
@@ -510,7 +519,7 @@ async function searchRecordings(keyword) {
         recordingOptions.value = rows.filter((row) => row.status !== 1 && row.status !== 2);
     } catch (e) {
         recordingOptions.value = [];
-        ElMessage.error(e.message || "录制记录查询失败");
+        ElMessage.error(e.message || t("hrmViews.stageEditor.recordingQueryFailed"));
     } finally {
         recordingsLoading.value = false;
     }
@@ -529,12 +538,12 @@ function parseMarks(text, label) {
     try {
         const parsed = JSON.parse(text);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            ElMessage.warning(`${label}必须是 JSON 对象`);
+            ElMessage.warning(t("hrmViews.stageEditor.marksMustBeObject", { label }));
             return null;
         }
         return parsed;
     } catch {
-        ElMessage.warning(`${label}必须是合法 JSON 对象`);
+        ElMessage.warning(t("hrmViews.stageEditor.marksMustBeValidJson", { label }));
         return null;
     }
 }
@@ -542,16 +551,16 @@ function parseMarks(text, label) {
 async function appendRecording() {
     if (!props.version) return;
     if (!appendForm.recordingId) {
-        ElMessage.warning("请选择录制记录");
+        ElMessage.warning(t("hrmViews.stageEditor.selectRecordingRequired"));
         return;
     }
     if (!appendForm.stageKey.trim()) {
-        ElMessage.warning("请填写阶段标识");
+        ElMessage.warning(t("hrmViews.stageEditor.stageKeyRequired"));
         return;
     }
-    const markVariables = parseMarks(appendForm.variablesText, "变量标记");
+    const markVariables = parseMarks(appendForm.variablesText, t("hrmViews.stageEditor.variableMarks"));
     if (markVariables === null) return;
-    const uploadFileKeys = parseMarks(appendForm.fileKeysText, "fileKey 标记");
+    const uploadFileKeys = parseMarks(appendForm.fileKeysText, t("hrmViews.stageEditor.fileKeyMarks"));
     if (uploadFileKeys === null) return;
     appending.value = true;
     try {
@@ -563,7 +572,7 @@ async function appendRecording() {
             markVariables,
             uploadFileKeys
         });
-        ElMessage.success("录制已追加为新阶段");
+        ElMessage.success(t("hrmViews.stageEditor.appendSuccess"));
         appendDialogVisible.value = false;
         // 追加已直接落库（步骤+阶段一个事务），重新拉取阶段与版本详情保持本地状态一致。
         Object.assign(appendForm, { recordingId: "", stageKey: "", stageName: "", mode: "READ", variablesText: "", fileKeysText: "" });
@@ -573,7 +582,7 @@ async function appendRecording() {
         ]);
         stages.value = (stageRes.data || []).map(stageFromResponse);
     } catch (e) {
-        ElMessage.error(e.message || "追加失败");
+        ElMessage.error(e.message || t("hrmViews.stageEditor.appendFailed"));
     } finally {
         appending.value = false;
     }
@@ -612,21 +621,21 @@ function validateEvidencePolicy() {
     });
     for (let i = 0; i < stages.value.length; i += 1) {
         const stage = stages.value[i];
-        const name = stage.stageName || stage.stageKey || `第${i + 1}个阶段`;
+        const name = stage.stageName || stage.stageKey || t("hrmViews.stageEditor.stageOrdinal", { index: i + 1 });
         const mode = stage.evidencePolicy.mode;
         const types = screenshotTypesByStage[i];
         if (mode === "NONE" && stage.evidencePolicy.requiredTypes.length) {
-            return `阶段「${name}」证据模式为“不要求”，不能声明必需类型，请清空必需类型或调整模式`;
+            return t("hrmViews.stageEditor.evidenceNoneWithTypes", { name });
         }
         if (mode === "REQUIRED" && !types.size) {
-            return `阶段「${name}」要求证据，请在该阶段包含的步骤中添加“截图 / 采集证据”步骤`;
+            return t("hrmViews.stageEditor.evidenceRequiredMissing", { name });
         }
         if (mode === "BEFORE_AFTER" && !(types.has("before_screenshot") && types.has("after_screenshot"))) {
-            return `阶段「${name}」为前后对照模式，必须同时包含修改前（before_screenshot）和修改后（after_screenshot）两类截图步骤`;
+            return t("hrmViews.stageEditor.evidenceBeforeAfterMissing", { name });
         }
         const missingTypes = stage.evidencePolicy.requiredTypes.filter((item) => !types.has(item));
         if (missingTypes.length) {
-            return `阶段「${name}」缺少证据类型：${missingTypes.join("、")}`;
+            return t("hrmViews.stageEditor.evidenceTypesMissing", { name, types: missingTypes.join("、") });
         }
     }
     return "";
@@ -649,11 +658,11 @@ async function save() {
         return stepIds.length === 0;
     });
     if (invalidStepIds.size) {
-        ElMessage.warning(`阶段包含当前版本不存在的步骤：${[...invalidStepIds].join("、")}`);
+        ElMessage.warning(t("hrmViews.stageEditor.invalidStepIds", { ids: [...invalidStepIds].join("、") }));
         return;
     }
     if (emptyStageIndex >= 0) {
-        ElMessage.warning(`第${emptyStageIndex + 1}个阶段至少选择一个步骤`);
+        ElMessage.warning(t("hrmViews.stageEditor.emptyStage", { index: emptyStageIndex + 1 }));
         return;
     }
     // stepIndexes 不再由前端提交：后端按 stepIds 在剔除被删步骤后的列表上
@@ -697,7 +706,7 @@ async function save() {
     saving.value = true;
     try {
         await saveVersionStages(props.version.versionId, payload);
-        ElMessage.success("阶段切分已保存");
+        ElMessage.success(t("hrmViews.stageEditor.saveSuccess"));
         removeStepStageKeys.value = new Set();
         deletedStagesSnapshot.value = [];
         // 后端保存时已按阶段顺序重排 steps_json，同步刷新本地的步骤快照，
@@ -705,7 +714,7 @@ async function save() {
         await refreshVersionSteps();
         visible.value = false;
     } catch (e) {
-        ElMessage.error(e.message || "保存失败");
+        ElMessage.error(e.message || t("hrmViews.common.saveFailed"));
     } finally {
         saving.value = false;
     }

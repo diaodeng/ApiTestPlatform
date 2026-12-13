@@ -1,4 +1,7 @@
 <script setup>
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 const tableDataList = ref([]);
 const loading = ref(true);
@@ -21,31 +24,31 @@ const queryParams = ref({
             border
   >
     <el-table-column type="selection" width="55" align="center"/>
-    <el-table-column label="用例ID" align="center" prop="caseId"/>
-    <el-table-column label="用例名称" align="center" prop="caseName"/>
-    <el-table-column label="所属项目" align="center" prop="projectName"/>
-    <el-table-column label="所属模块" align="center" prop="moduleName"/>
+    <el-table-column :label="t('hrmWidgets.dataTable.caseIdLabel')" align="center" prop="caseId"/>
+    <el-table-column :label="t('hrmWidgets.dataTable.caseNameLabel')" align="center" prop="caseName"/>
+    <el-table-column :label="t('hrmWidgets.dataTable.belongProjectLabel')" align="center" prop="projectName"/>
+    <el-table-column :label="t('hrmWidgets.dataTable.belongModuleLabel')" align="center" prop="moduleName"/>
     <!--         <el-table-column label="用例排序" align="center" prop="sort" />-->
-    <el-table-column label="状态" align="center" prop="status">
+    <el-table-column :label="t('hrmWidgets.common.status')" align="center" prop="status">
       <template #default="scope">
         <dict-tag :options="sys_normal_disable" :value="scope.row.status"/>
       </template>
     </el-table-column>
-    <el-table-column label="创建时间" align="center" prop="createTime" class-name="small-padding fixed-width">
+    <el-table-column :label="t('hrmWidgets.common.createTime')" align="center" prop="createTime" class-name="small-padding fixed-width">
       <template #default="scope">
         <span>{{ parseTime(scope.row.createTime) }}</span>
       </template>
     </el-table-column>
-    <el-table-column label="更新时间" align="center" prop="createTime" class-name="small-padding fixed-width">
+    <el-table-column :label="t('hrmWidgets.common.updateTime')" align="center" prop="createTime" class-name="small-padding fixed-width">
       <template #default="scope">
         <span>{{ parseTime(scope.row.updateTime) }}</span>
       </template>
     </el-table-column>
-    <el-table-column label="操作" width="200" align="center" class-name="small-padding fixed-width">
+    <el-table-column :label="t('hrmWidgets.common.operate')" width="200" align="center" class-name="small-padding fixed-width">
       <template #default="scope">
         <el-button link type="primary" icon="Histogram" @click="showHistory(scope.row)"
                    v-hasPermi="['hrm:case:history']"
-                   title="执行历史">
+                   :title="t('hrmWidgets.run.history')">
 
         </el-button>
         <!--          <el-button link type="primary" icon="View" @click="handleUpdate(scope.row)" v-hasPermi="['hrm:case:detail']"-->
@@ -53,13 +56,13 @@ const queryParams = ref({
 
         <!--          </el-button>-->
         <el-button link type="warning" icon="Edit" v-loading="loading" @click="handleUpdate(scope.row)"
-                   v-hasPermi="['hrm:case:edit']" title="编辑">
+                   v-hasPermi="['hrm:case:edit']" :title="t('hrmWidgets.common.edit')">
         </el-button>
         <el-button link type="warning" icon="CaretRight" v-loading="loading" @click="runTest(scope.row)"
-                   v-hasPermi="['hrm:case:edit']" title="运行">
+                   v-hasPermi="['hrm:case:edit']" :title="t('hrmWidgets.common.run')">
         </el-button>
         <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)"
-                   v-hasPermi="['hrm:case:remove']" title="删除">
+                   v-hasPermi="['hrm:case:remove']" :title="t('hrmWidgets.common.delete')">
         </el-button>
       </template>
     </el-table-column>

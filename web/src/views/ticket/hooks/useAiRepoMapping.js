@@ -12,6 +12,10 @@ import {
   listTicketAiRepoMappings,
   updateTicketAiRepoMapping
 } from '@/api/ticket/ticket'
+import i18n from '@/language/i18n'
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params)
 
 export function useAiRepoMapping(detail, proxy) {
   const aiRepoMappingOpen = ref(false)
@@ -36,10 +40,10 @@ export function useAiRepoMapping(detail, proxy) {
   })
 
   const aiRepoMappingRules = {
-    projectId: [{ required: true, message: '请选择项目', trigger: 'change' }],
-    versionId: [{ required: true, message: '请选择版本', trigger: 'change' }],
-    repoUrl: [{ required: true, message: '仓库地址不能为空', trigger: 'blur' }],
-    branchName: [{ required: true, message: '分支名称不能为空', trigger: 'blur' }]
+    projectId: [{ required: true, message: gt('ticketPages.aiRepoMapping.ruleProject'), trigger: 'change' }],
+    versionId: [{ required: true, message: gt('ticketPages.aiRepoMapping.ruleVersion'), trigger: 'change' }],
+    repoUrl: [{ required: true, message: gt('ticketPages.aiRepoMapping.ruleRepoUrl'), trigger: 'blur' }],
+    branchName: [{ required: true, message: gt('ticketPages.aiRepoMapping.ruleBranchName'), trigger: 'blur' }]
   }
 
   /** 创建默认仓库映射表单 */
@@ -95,7 +99,7 @@ export function useAiRepoMapping(detail, proxy) {
   /** 打开仓库映射对话框 */
   function openAiRepoMappingDialog(row) {
     if (!detail.value.projectId) {
-      proxy.$modal.msgWarning('当前工单缺少项目，无法维护映射')
+      proxy.$modal.msgWarning(gt('ticketPages.aiRepoMapping.noProject'))
       return
     }
     if (row) {
@@ -130,7 +134,7 @@ export function useAiRepoMapping(detail, proxy) {
         ? updateTicketAiRepoMapping(payload)
         : addTicketAiRepoMapping(payload)
       request.then(() => {
-        proxy.$modal.msgSuccess(payload.mappingId ? '映射更新成功' : '映射新增成功')
+        proxy.$modal.msgSuccess(payload.mappingId ? gt('ticketPages.aiRepoMapping.updateSuccess') : gt('ticketPages.aiRepoMapping.addSuccess'))
         aiRepoMappingOpen.value = false
         loadAiRepoMappings(true)
       }).finally(() => {
@@ -142,11 +146,11 @@ export function useAiRepoMapping(detail, proxy) {
   /** 删除仓库映射 */
   function deleteAiRepoMapping(row) {
     if (!row?.mappingId) return
-    proxy.$modal.confirm(`是否确认删除版本映射 "${row.versionName || row.versionKey || row.versionId}"？`).then(() => {
+    proxy.$modal.confirm(gt('ticketPages.aiRepoMapping.deleteConfirm', { name: row.versionName || row.versionKey || row.versionId })).then(() => {
       aiRepoMappingLoading.value = true
       return delTicketAiRepoMapping(row.mappingId)
     }).then(() => {
-      proxy.$modal.msgSuccess('删除成功')
+      proxy.$modal.msgSuccess(gt('ticketPages.aiRepoMapping.deleteSuccess'))
       loadAiRepoMappings(true)
     }).catch(() => {}).finally(() => {
       aiRepoMappingLoading.value = false

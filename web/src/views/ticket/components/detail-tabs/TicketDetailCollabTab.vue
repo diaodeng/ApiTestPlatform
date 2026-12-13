@@ -1,6 +1,7 @@
 <script setup name="TicketDetailCollabTab">
   import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import { Loading, Operation, Setting, VideoPause } from '@element-plus/icons-vue';
   import {
     addTicketMessage,
@@ -22,6 +23,8 @@
   import AiAnalysisResultOverview from '@/components/common/AiAnalysisResultOverview.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
   import { useIsMobile } from '../../hooks/useIsMobile';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     ticketId: {
@@ -132,9 +135,9 @@
   function resolveAiMessageStatus(item) {
     if (item.role !== 'ai') return null;
     const status = item.aiTaskStatus;
-    if (status === 'failed') return { label: '分析失败', tagType: 'danger' };
-    if (status === 'canceled') return { label: '已取消', tagType: 'info' };
-    return { label: '分析完成', tagType: 'success' };
+    if (status === 'failed') return { label: t('ticketMain.collab.aiStatusFailed'), tagType: 'danger' };
+    if (status === 'canceled') return { label: t('ticketMain.collab.aiStatusCanceled'), tagType: 'info' };
+    return { label: t('ticketMain.collab.aiStatusDone'), tagType: 'success' };
   }
 
   /**
@@ -149,22 +152,22 @@
       const owner = String(item.createdByName || '').trim();
       // 自动化链路任务无提交人，创建人为 system——展示"自动分析"标识
       const isAuto = !owner || owner.toLowerCase() === 'system';
-      return { name: isAuto ? '自动分析' : 'AI分析', isAuto };
+      return { name: isAuto ? t('ticketMain.collab.autoAnalysis') : t('ticketMain.collab.aiAnalysis'), isAuto };
     }
     const name = String(item.createdByName || '').trim();
-    return { name: name || '追问', isAuto: false };
+    return { name: name || t('ticketMain.collab.followUp'), isAuto: false };
   }
 
   // === 活跃AI任务状态跟踪 ===
   // AI 任务状态枚举与后端 TicketAiAnalysisStatus 对齐；终态集合用于判断轮询是否停止。
   const AI_TERMINAL_STATUSES = ['success', 'failed', 'canceled'];
   const AI_STATUS_META = {
-    created: { label: '等待执行', tagType: 'info' },
-    running: { label: '执行中', tagType: 'warning' },
-    pending_recovery: { label: '恢复中', tagType: 'warning' },
-    success: { label: '执行成功', tagType: 'success' },
-    failed: { label: '执行失败', tagType: 'danger' },
-    canceled: { label: '已取消', tagType: 'info' },
+    created: { label: t('ticketMain.collab.statusCreated'), tagType: 'info' },
+    running: { label: t('ticketMain.collab.statusRunning'), tagType: 'warning' },
+    pending_recovery: { label: t('ticketMain.collab.statusPendingRecovery'), tagType: 'warning' },
+    success: { label: t('ticketMain.collab.statusSuccess'), tagType: 'success' },
+    failed: { label: t('ticketMain.collab.statusFailed'), tagType: 'danger' },
+    canceled: { label: t('ticketMain.collab.statusCanceled'), tagType: 'info' },
   };
   // 轮询间隔（毫秒）：仅存在活跃任务时轮询，终态即停
   const AI_TASK_POLL_INTERVAL = 3000;
@@ -184,7 +187,7 @@
    * @returns {{label: string, tagType: string}} 状态元信息。
    */
   function resolveAiStatusMeta(status) {
-    return AI_STATUS_META[status] || { label: status || '未知', tagType: 'info' };
+    return AI_STATUS_META[status] || { label: status || t('ticketMain.common.unknown'), tagType: 'info' };
   }
 
   /**
@@ -270,13 +273,13 @@
     const task = activeAiTask.value;
     if (!task || cancelingAiTask.value) return;
     proxy.$modal
-      .confirm('确认停止当前AI分析？取消后执行中的分析将停止，已消耗的 Token 会计入统计。')
+      .confirm(t('ticketMain.collab.confirmCancelAi'))
       .then(() => {
         cancelingAiTask.value = true;
         return cancelTicketAiAnalysis(resolvedTicketId.value, task.taskId).then(() => {
-          proxy.$modal.msgSuccess('已停止AI分析');
+          proxy.$modal.msgSuccess(t('ticketMain.collab.msgAiStopped'));
           // 本地立即置为已取消展示，不等下一次轮询确认
-          activeAiTask.value = { ...task, status: 'canceled', statusDesc: '任务由用户手动取消' };
+          activeAiTask.value = { ...task, status: 'canceled', statusDesc: t('ticketMain.collab.canceledByUser') };
           stopAiTaskPolling();
           refreshDetail();
           emit('changed');
@@ -518,7 +521,7 @@
         }
       })
       .catch(() => {
-        proxy.$modal.msgWarning('加载更早记录失败，请重试');
+        proxy.$modal.msgWarning(t('ticketMain.collab.msgLoadEarlierFailed'));
       })
       .finally(() => {
         loadingEarlier.value = false;
@@ -553,7 +556,7 @@
    * @returns {void}
    */
   function openMessageDetail(item) {
-    detailDialogTitle.value = `消息详情 · ${item.roleLabel} · ${item.typeLabel}`;
+    detailDialogTitle.value = `${t('ticketMain.collab.messageDetail')} · ${item.roleLabel} · ${item.typeLabel}`;
     detailDialogItem.value = item;
     detailDialogContent.value = item.attachments ? formatJson(item.attachments) : item.content || '-';
     // 每次打开都回到概览页签，保持入口行为一致
@@ -570,7 +573,7 @@
     try {
       return JSON.parse(messageDataText.value);
     } catch (error) {
-      proxy.$modal.msgError('消息附件必须是合法 JSON');
+      proxy.$modal.msgError(t('ticketMain.collab.msgInvalidAttachmentsJson'));
       return null;
     }
   }
@@ -582,12 +585,12 @@
   function submitMessage() {
     if (messageSubmitting.value) return;
     if (!resolvedTicketId.value) {
-      proxy.$modal.msgWarning('工单ID无效，无法提交消息');
+      proxy.$modal.msgWarning(t('ticketMain.collab.msgInvalidTicketForMessage'));
       return;
     }
     const content = String(messageForm.value.content || '').trim();
     if (!content) {
-      proxy.$modal.msgWarning('请填写消息内容');
+      proxy.$modal.msgWarning(t('ticketMain.collab.msgContentRequired'));
       return;
     }
     messageForm.value.versionId = detail.value.affectedVersionId || messageForm.value.versionId;
@@ -615,10 +618,10 @@
       const aiResult = payload.result || {};
       if (!aiResult.aiSuccess) {
         proxy.$modal.msgWarning(
-          aiResult.aiMessage || payload.message || '消息已保存，但AI追问未发起'
+          aiResult.aiMessage || payload.message || t('ticketMain.collab.msgSavedButAiNotStarted')
         );
       } else {
-        proxy.$modal.msgSuccess(payload.message || '已发送，AI分析任务已提交');
+        proxy.$modal.msgSuccess(payload.message || t('ticketMain.collab.msgSentAiStarted'));
       }
       resetMessageForm();
       refreshAfterChanged();
@@ -638,7 +641,7 @@
   function saveSnapshotFromCurrentState() {
     if (snapshotSaving.value) return Promise.resolve();
     if (!resolvedTicketId.value) {
-      proxy.$modal.msgWarning('工单ID无效，无法保存快照');
+      proxy.$modal.msgWarning(t('ticketMain.collab.msgInvalidTicketForSnapshot'));
       return Promise.resolve();
     }
     snapshotSaving.value = true;
@@ -656,7 +659,7 @@
         solution: detail.value.solution,
       },
     }).then(() => {
-      proxy.$modal.msgSuccess('快照已保存');
+      proxy.$modal.msgSuccess(t('ticketMain.collab.msgSnapshotSaved'));
       refreshAfterChanged();
     }).finally(() => {
       snapshotSaving.value = false;
@@ -670,12 +673,12 @@
   function generateKnowledgeFromTicket() {
     if (knowledgeGenerating.value) return;
     if (!resolvedTicketId.value) {
-      proxy.$modal.msgWarning('工单ID无效，无法生成知识库案例');
+      proxy.$modal.msgWarning(t('ticketMain.collab.msgInvalidTicketForKnowledge'));
       return;
     }
     knowledgeGenerating.value = true;
     extractTicketKnowledge(resolvedTicketId.value).then(() => {
-      proxy.$modal.msgSuccess('知识库案例已生成');
+      proxy.$modal.msgSuccess(t('ticketMain.collab.msgKnowledgeGenerated'));
       refreshAfterChanged();
     }).finally(() => {
       knowledgeGenerating.value = false;
@@ -738,19 +741,19 @@
     <section class="ai-records-panel">
       <div class="ai-section-heading">
         <div>
-          <div class="ai-section-title">AI分析记录</div>
-          <div class="ai-section-caption">查看追问、分析结果和结构化结论，继续追问可发起新一轮分析</div>
+          <div class="ai-section-title">{{ $t('ticketMain.collab.recordsTitle') }}</div>
+          <div class="ai-section-caption">{{ $t('ticketMain.collab.recordsCaption') }}</div>
         </div>
       </div>
 
       <el-card shadow="never" class="ai-records-card">
         <!-- 消息流内嵌活跃任务占位行：紧跟最新追问之后，任务终态（含失败/取消）后被真实结果消息替换 -->
-        <el-empty v-if="!messageItems.length && !activeAiTask" description="暂无AI分析记录，输入追问后发送" />
+        <el-empty v-if="!messageItems.length && !activeAiTask" :description="$t('ticketMain.collab.noRecords')" />
         <div v-else class="ai-record-list">
           <!-- 加载更早记录：hasMore 时显示，beforeId 游标向前翻页 -->
           <div v-if="messagesHasMore" class="ai-record-load-more">
             <el-button link type="primary" size="small" :loading="loadingEarlier" @click="loadEarlierMessages">
-              加载更早记录
+              {{ $t('ticketMain.collab.loadEarlier') }}
             </el-button>
           </div>
           <article
@@ -762,7 +765,7 @@
               <!-- 追问显示真实发起人；AI 消息区分人工发起与自动化（自动分析标识） -->
               <span class="record-author">{{ resolveMessageAuthor(item).name }}</span>
               <el-tag v-if="resolveMessageAuthor(item).isAuto" size="small" type="info" effect="plain">
-                系统
+                {{ $t('ticketMain.collab.systemTag') }}
               </el-tag>
               <el-tag
                 v-if="resolveAiMessageStatus(item)"
@@ -778,7 +781,7 @@
                 type="primary"
                 effect="plain"
               >
-                追问
+                {{ $t('ticketMain.collab.followUpTag') }}
               </el-tag>
               <span class="record-time">{{ parseTime(item.createTime) }}</span>
               <el-button
@@ -788,7 +791,7 @@
                 size="small"
                 @click="openMessageDetail(item)"
               >
-                查看详情
+                {{ $t('ticketMain.collab.viewDetail') }}
               </el-button>
             </div>
             <!-- AI 结论按 Markdown 渲染；用户追问保持纯文本 -->
@@ -798,7 +801,7 @@
           <!-- 活跃任务占位行：作为最新一条 AI 消息的占位展示在流末尾，纯展示不承载停止操作 -->
           <article v-if="activeAiTask" ref="activeTaskRowRef" class="ai-record ai-record--assistant ai-record--pending">
             <div class="record-head">
-              <span class="record-author">AI分析</span>
+              <span class="record-author">{{ $t('ticketMain.collab.aiAnalysis') }}</span>
               <el-tag size="small" :type="resolveAiStatusMeta(activeAiTask.status).tagType" effect="light">
                 {{ resolveAiStatusMeta(activeAiTask.status).label }}
               </el-tag>
@@ -809,31 +812,31 @@
               </el-icon>
             </div>
             <div class="ai-active-task-desc">
-              <template v-if="activeAiTask.status === 'created'">分析任务已提交，等待执行…</template>
-              <template v-else-if="activeAiTask.status === 'running'">AI 正在分析，完成后结果将显示出来</template>
-              <template v-else-if="activeAiTask.status === 'pending_recovery'">连接中断，等待恢复…</template>
+              <template v-if="activeAiTask.status === 'created'">{{ $t('ticketMain.collab.taskCreatedHint') }}</template>
+              <template v-else-if="activeAiTask.status === 'running'">{{ $t('ticketMain.collab.taskRunningHint') }}</template>
+              <template v-else-if="activeAiTask.status === 'pending_recovery'">{{ $t('ticketMain.collab.taskRecoveringHint') }}</template>
             </div>
             <div v-if="activeAiTaskExtraCount > 0" class="ai-active-task-extra">
-              另有 {{ activeAiTaskExtraCount }} 条分析任务正在执行
+              {{ $t('ticketMain.collab.extraRunningHint', { n: activeAiTaskExtraCount }) }}
             </div>
           </article>
         </div>
       </el-card>
     </section>
 
-    <section v-if="!readOnly" class="ai-composer" aria-label="AI追问编辑区">
+    <section v-if="!readOnly" class="ai-composer" :aria-label="$t('ticketMain.collab.composerAria')">
       <div class="ai-config-bar">
         <div class="ai-config-heading">
           <el-icon><Setting /></el-icon>
-          <span>AI配置</span>
-          <span class="ai-config-hint">本次追问使用</span>
+          <span>{{ $t('ticketMain.collab.aiConfig') }}</span>
+          <span class="ai-config-hint">{{ $t('ticketMain.collab.aiConfigHint') }}</span>
         </div>
         <el-form :model="messageForm" class="ai-config-form" @submit.prevent>
-          <el-form-item label="版本">
+          <el-form-item :label="$t('ticketMain.collab.version')">
             <el-select
               v-model="messageForm.versionId"
               size="small"
-              placeholder="请选择版本"
+              :placeholder="$t('ticketMain.index.selectVersion')"
               filterable
               clearable
               class="ai-config-select ai-config-select--version"
@@ -846,21 +849,21 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item label="Agent">
+          <el-form-item :label="$t('ticketMain.collab.agent')">
             <AgentSelect
               v-model="messageForm.agentCode"
               value-type="agentCode"
-              placeholder="可选"
+              :placeholder="$t('ticketMain.collab.optional')"
               clearable
               class="ai-config-select"
               @change="handleMessageAgentChange"
             />
           </el-form-item>
-          <el-form-item label="Provider">
+          <el-form-item :label="$t('ticketMain.collab.provider')">
             <el-select
               v-model="messageForm.aiProviderCode"
               size="small"
-              placeholder="可选"
+              :placeholder="$t('ticketMain.collab.optional')"
               filterable
               clearable
               class="ai-config-select"
@@ -874,11 +877,11 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item label="模型">
+          <el-form-item :label="$t('ticketMain.collab.model')">
             <el-select
               v-model="messageForm.aiModelName"
               size="small"
-              placeholder="默认模型"
+              :placeholder="$t('ticketMain.collab.defaultModel')"
               filterable
               clearable
               class="ai-config-select"
@@ -893,11 +896,11 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item label="追加提示词">
+          <el-form-item :label="$t('ticketMain.collab.extraPrompts')">
             <el-select
               v-model="messageForm.promptTemplateCodes"
               size="small"
-              placeholder="与主弹窗一致，可选"
+              :placeholder="$t('ticketMain.collab.extraPromptsPlaceholder')"
               multiple
               filterable
               clearable
@@ -912,15 +915,15 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item label="MCP 自助取证">
+          <el-form-item :label="$t('ticketMain.collab.mcpSelfService')">
             <el-select
               v-model="messageForm.mcpEnabled"
               size="small"
               class="ai-config-select"
             >
-              <el-option label="沿用上轮（无上轮时按全局配置）" :value="undefined" />
-              <el-option label="开启" :value="true" />
-              <el-option label="关闭" :value="false" />
+              <el-option :label="$t('ticketMain.collab.mcpInherit')" :value="undefined" />
+              <el-option :label="$t('ticketMain.collab.mcpOn')" :value="true" />
+              <el-option :label="$t('ticketMain.collab.mcpOff')" :value="false" />
             </el-select>
           </el-form-item>
         </el-form>
@@ -934,30 +937,30 @@
           resize="none"
           maxlength="4000"
           show-word-limit
-          placeholder="输入本次分析重点或追问内容"
+          :placeholder="$t('ticketMain.collab.composerPlaceholder')"
           class="ai-composer-input"
           @keydown.meta.enter.prevent="submitMessage"
           @keydown.ctrl.enter.prevent="submitMessage"
         />
         <el-collapse v-model="advancedCollapse" class="collab-advanced">
-          <el-collapse-item name="advanced" title="分析上下文 JSON（可选）">
+          <el-collapse-item name="advanced" :title="$t('ticketMain.collab.contextJson')">
             <el-input
               v-model="messageDataText"
               type="textarea"
               :rows="3"
               resize="none"
-              placeholder='如 {"traceIds":["..."],"evidence":"..."}'
+              :placeholder="$t('ticketMain.collab.contextJsonPlaceholder')"
             />
           </el-collapse-item>
         </el-collapse>
         <div class="ai-composer-footer">
           <span class="ai-composer-tip">
-            {{ activeAiTask && activeAiTask.status !== 'canceled' ? 'AI 正在分析中，可停止后再发起新分析' : 'Enter 换行，Ctrl/⌘ + Enter 发送并分析' }}
+            {{ activeAiTask && activeAiTask.status !== 'canceled' ? $t('ticketMain.collab.tipAnalyzing') : $t('ticketMain.collab.tipEnterToSend') }}
           </span>
           <div class="ai-composer-actions">
             <!-- 默认不勾选：反复追问时不向工单群回帖；勾选后仅本次分析结果回帖工单群话题 -->
             <el-tooltip
-              content="勾选后，本次分析结果会回帖到该工单在工单群的话题；默认不勾选，适合在同一话题内反复追问而不打扰群"
+              :content="$t('ticketMain.collab.syncGroupTip')"
               placement="top"
             >
               <el-checkbox
@@ -965,10 +968,10 @@
                 :disabled="messageSubmitting"
                 class="sync-group-checkbox"
               >
-                同步工单群
+                {{ $t('ticketMain.collab.syncToGroup') }}
               </el-checkbox>
             </el-tooltip>
-            <el-button link :disabled="messageSubmitting" @click="resetMessageForm">重置</el-button>
+            <el-button link :disabled="messageSubmitting" @click="resetMessageForm">{{ $t('ticketMain.common.reset') }}</el-button>
             <!-- 有活跃分析任务时主按钮切换为"停止分析"，避免同一任务重复提交 -->
             <el-button
               v-if="activeAiTask && activeAiTask.status !== 'canceled'"
@@ -979,7 +982,7 @@
               @click="cancelActiveAiTask"
               v-hasPermi="['ticket:ai:analysis:cancel']"
             >
-              停止分析
+              {{ $t('ticketMain.collab.stopAnalysis') }}
             </el-button>
             <el-button
               v-else
@@ -990,7 +993,7 @@
               @click="submitMessage"
               v-hasPermi="['ticket:message:add']"
             >
-              发送并分析
+              {{ $t('ticketMain.collab.sendAndAnalyze') }}
             </el-button>
           </div>
         </div>
@@ -1000,7 +1003,7 @@
     <section v-if="!readOnly" class="ai-actions-bar">
       <div class="ai-actions-title">
         <el-icon><Operation /></el-icon>
-        <span>分析结果操作</span>
+        <span>{{ $t('ticketMain.collab.resultActions') }}</span>
       </div>
       <div class="ai-actions-buttons">
         <el-button
@@ -1012,7 +1015,7 @@
           @click="saveSnapshotFromCurrentState"
           v-hasPermi="['ticket:snapshot:add']"
         >
-          生成快照
+          {{ $t('ticketMain.collab.generateSnapshot') }}
         </el-button>
         <el-button
           type="warning"
@@ -1023,7 +1026,7 @@
           @click="generateKnowledgeFromTicket"
           v-hasPermi="['ticket:knowledge:add']"
         >
-          生成知识库
+          {{ $t('ticketMain.collab.generateKnowledge') }}
         </el-button>
         <el-button
           v-if="showAiHistory"
@@ -1033,7 +1036,7 @@
           @click="emit('open-ai-history')"
           v-hasPermi="['ticket:ai:analysis:list']"
         >
-          任务历史
+          {{ $t('ticketMain.collab.taskHistory') }}
         </el-button>
       </div>
     </section>
@@ -1047,7 +1050,7 @@
       append-to-body
     >
       <el-tabs v-model="detailDialogTab">
-        <el-tab-pane label="分析概览" name="overview">
+        <el-tab-pane :label="$t('ticketMain.collab.dialogTabOverview')" name="overview">
           <!-- 结构化概览：状态 + 摘要/根因/方案平铺 + 长尾字段折叠；无结构化结果时组件内提示 -->
           <div v-if="detailDialogItem?.attachments" class="dialog-overview-wrap">
             <AiAnalysisResultOverview :attachments="detailDialogItem.attachments" />
@@ -1055,12 +1058,12 @@
           <!-- 无附件的消息（老数据兜底）：直接展示消息正文 -->
           <div v-else class="dialog-content-plain">{{ detailDialogContent }}</div>
         </el-tab-pane>
-        <el-tab-pane label="原始JSON" name="raw">
+        <el-tab-pane :label="$t('ticketMain.collab.dialogTabRaw')" name="raw">
           <pre class="json-block">{{ detailDialogContent }}</pre>
         </el-tab-pane>
       </el-tabs>
       <template #footer>
-        <el-button @click="detailDialogVisible = false">关闭</el-button>
+        <el-button @click="detailDialogVisible = false">{{ $t('ticketMain.common.close') }}</el-button>
       </template>
     </el-dialog>
   </div>

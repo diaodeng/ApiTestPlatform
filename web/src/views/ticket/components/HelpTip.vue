@@ -8,7 +8,7 @@
     popper-class="help-tip-popover"
   >
     <template #reference>
-      <el-icon class="help-tip__icon" title="点击查看说明"><QuestionFilled /></el-icon>
+      <el-icon class="help-tip__icon" :title="$t('ticketMain.helpTip.clickToView')"><QuestionFilled /></el-icon>
     </template>
     <div class="help-tip__content">
       <slot />

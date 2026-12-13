@@ -1,20 +1,20 @@
 <template>
     <div class="case-tab-content">
         <el-form :inline="true" :model="queryParams" class="mb8">
-            <el-form-item label="用例名称">
+            <el-form-item :label="$t('hrmViews.webcase.caseName')">
                 <el-input
                     v-model="queryParams.caseName"
-                    placeholder="请输入 Web 用例名称"
+                    :placeholder="$t('hrmViews.caseTab.caseNamePlaceholder')"
                     clearable
                     @keyup.enter="getList"
                 />
             </el-form-item>
-            <el-form-item label="项目">
+            <el-form-item :label="$t('hrmViews.webcase.project')">
                 <el-select
                     v-model="queryParams.projectId"
                     clearable
                     filterable
-                    placeholder="全部项目"
+                    :placeholder="$t('hrmViews.caseTab.allProjects')"
                     style="width: 180px"
                 >
                     <el-option
@@ -25,12 +25,12 @@
                     />
                 </el-select>
             </el-form-item>
-            <el-form-item label="模块">
+            <el-form-item :label="$t('hrmViews.webcase.module')">
                 <el-select
                     v-model="queryParams.moduleId"
                     clearable
                     filterable
-                    placeholder="全部模块"
+                    :placeholder="$t('hrmViews.caseTab.allModules')"
                     style="width: 180px"
                 >
                     <el-option
@@ -43,9 +43,9 @@
             </el-form-item>
             <el-form-item>
                 <el-button type="primary" icon="Search" @click="getList"
-                    >搜索</el-button
+                    >{{ $t('hrmViews.common.search') }}</el-button
                 >
-                <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+                <el-button icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
             </el-form-item>
         </el-form>
 
@@ -57,7 +57,7 @@
                     icon="Plus"
                     @click="handleAdd"
                     v-hasPermi="['hrm:webCase:add']"
-                    >新增</el-button
+                    >{{ $t('hrmViews.common.add') }}</el-button
                 >
             </el-col>
             <el-col :span="1.5">
@@ -69,7 +69,7 @@
                     @click="openBatchRunDialog"
                     v-hasPermi="['hrm:webCase:run']"
                 >
-                    批量执行
+                    {{ $t('hrmViews.caseTab.batchRun') }}
                 </el-button>
             </el-col>
             <el-col :span="1.5">
@@ -79,7 +79,7 @@
                     icon="VideoPlay"
                     @click="openRecordingDialog()"
                     v-hasPermi="['hrm:webCase:record']"
-                    >独立录制</el-button
+                    >{{ $t('hrmViews.caseTab.standaloneRecording') }}</el-button
                 >
             </el-col>
             <el-col :span="1.5">
@@ -88,7 +88,7 @@
                     plain
                     icon="Refresh"
                     @click="getList"
-                    >刷新</el-button
+                    >{{ $t('hrmViews.common.refresh') }}</el-button
                 >
             </el-col>
         </el-row>
@@ -108,16 +108,16 @@
                 align="center"
                 :reserve-selection="true"
             />
-            <el-table-column label="Web用例ID" prop="webCaseId" width="170" />
-            <el-table-column label="用例名称" prop="caseName" min-width="220" />
-            <el-table-column label="项目" min-width="140">
+            <el-table-column :label="$t('hrmViews.caseTab.caseId')" prop="webCaseId" width="170" />
+            <el-table-column :label="$t('hrmViews.webcase.caseName')" prop="caseName" min-width="220" />
+            <el-table-column :label="$t('hrmViews.webcase.project')" min-width="140">
                 <template #default="scope">{{
                     getProjectName(scope.row.projectId) ||
                     scope.row.projectId ||
                     "-"
                 }}</template>
             </el-table-column>
-            <el-table-column label="模块" min-width="140">
+            <el-table-column :label="$t('hrmViews.webcase.module')" min-width="140">
                 <template #default="scope">{{
                     getModuleName(scope.row.moduleId) ||
                     scope.row.moduleId ||
@@ -125,23 +125,23 @@
                 }}</template>
             </el-table-column>
             <el-table-column
-                label="起始地址"
+                :label="$t('hrmViews.webcase.startUrl')"
                 prop="startUrl"
                 min-width="220"
                 show-overflow-tooltip
             />
-            <el-table-column label="浏览器" prop="browserName" width="120" />
-            <el-table-column label="无头" width="90">
+            <el-table-column :label="$t('hrmViews.webcase.browser')" prop="browserName" width="120" />
+            <el-table-column :label="$t('hrmViews.caseTab.headlessShort')" width="90">
                 <template #default="scope">{{
-                    scope.row.headless ? "是" : "否"
+                    scope.row.headless ? $t("hrmViews.common.yes") : $t("hrmViews.common.no")
                 }}</template>
             </el-table-column>
-            <el-table-column label="更新时间" min-width="170">
+            <el-table-column :label="$t('hrmViews.common.updateTime')" min-width="170">
                 <template #default="scope">{{
                     formatTime(scope.row.updateTime || scope.row.createTime)
                 }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="280" fixed="right">
+            <el-table-column :label="$t('hrmViews.common.operate')" width="280" fixed="right">
                 <template #default="scope">
                     <el-button
                         link
@@ -149,7 +149,7 @@
                         icon="Edit"
                         @click="handleEdit(scope.row)"
                         v-hasPermi="['hrm:webCase:edit']"
-                        >编辑</el-button
+                        >{{ $t('hrmViews.common.edit') }}</el-button
                     >
                     <el-button
                         link
@@ -157,7 +157,7 @@
                         icon="CaretRight"
                         @click="openRunDialog(scope.row)"
                         v-hasPermi="['hrm:webCase:run']"
-                        >执行</el-button
+                        >{{ $t('hrmViews.common.run') }}</el-button
                     >
                     <el-button
                         link
@@ -165,7 +165,7 @@
                         icon="Histogram"
                         @click="openRunHistory(scope.row)"
                         v-hasPermi="['hrm:webCase:history']"
-                        >记录</el-button
+                        >{{ $t('hrmViews.caseTab.records') }}</el-button
                     >
                     <el-button
                         link
@@ -173,7 +173,7 @@
                         icon="Delete"
                         @click="handleDelete(scope.row)"
                         v-hasPermi="['hrm:webCase:remove']"
-                        >删除</el-button
+                        >{{ $t('hrmViews.common.delete') }}</el-button
                     >
                 </template>
             </el-table-column>
@@ -196,12 +196,15 @@
 <script setup>
 import { computed, getCurrentInstance, onMounted, ref, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { useI18n } from "vue-i18n";
 import { delWebCase, listWebCase } from "@/api/hrm/web_case.js";
 import {
     isSameId,
     normalizeCaseOption,
     normalizeIdValue,
 } from "../utils/shared.js";
+
+const { t } = useI18n();
 
 /**
  * CaseTab 组件属性定义。
@@ -393,12 +396,12 @@ function handleEdit(row) {
  * @returns {void}
  */
 function handleDelete(row) {
-    ElMessageBox.confirm(`是否确认删除 Web 用例【${row.caseName}】？`, "提示", {
+    ElMessageBox.confirm(t('hrmViews.caseTab.deleteConfirm', { name: row.caseName }), t('hrmViews.common.notice'), {
         type: "warning",
     })
         .then(() => delWebCase(row.webCaseId))
         .then(async () => {
-            ElMessage.success("删除成功");
+            ElMessage.success(t("hrmViews.common.deleteSuccess"));
             selectedRows.value = selectedRows.value.filter(
                 (item) => !isSameId(item.webCaseId, row.webCaseId),
             );
@@ -423,7 +426,7 @@ function openRunDialog(row) {
  */
 function openBatchRunDialog() {
     if (!selectedRows.value.length) {
-        ElMessage.warning("请先勾选至少一条用例");
+        ElMessage.warning(t("hrmViews.caseTab.selectAtLeastOne"));
         return;
     }
     emit("open-batch-run-dialog", selectedRows.value);

@@ -1,4 +1,9 @@
 /** 枚举文本校验：每个非空行必须为「值=含义」，只按首个等号切分。 */
+import i18n from '@/language/i18n';
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params);
+
 export function parseEnumValues(text) {
   const rows = String(text ?? '').split(/\r?\n/);
   const items = [];
@@ -9,7 +14,7 @@ export function parseEnumValues(text) {
     const value = line.slice(0, separator).trim();
     const meaning = line.slice(separator + 1).trim();
     if (separator < 0 || !value || !meaning) {
-      throw new Error(`枚举值第 ${index + 1} 行无效，请按“值=含义”填写（两侧均不能为空）`);
+      throw new Error(gt('diagConfig.enumValues.invalidLine', { line: index + 1 }));
     }
     items.push({ value, meaning });
   }

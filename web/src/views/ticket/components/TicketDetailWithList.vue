@@ -1,5 +1,6 @@
 <script setup name="TicketDetailWithList">
   import { computed, getCurrentInstance, reactive, ref, toRefs, watch } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import TicketDetailOverviewTab from './detail-tabs/TicketDetailOverviewTab.vue';
   import TicketDetailLogPullTab from './detail-tabs/TicketDetailLogPullTab.vue';
   import TicketDetailCollabTab from './detail-tabs/TicketDetailCollabTab.vue';
@@ -47,6 +48,8 @@
   import MarkdownView from '@/components/common/MarkdownView.vue';
   import HelpTip from './HelpTip.vue';
 
+  const { t } = useI18n();
+
   const props = defineProps({
     open: {
       type: Boolean,
@@ -91,7 +94,7 @@
   function openIssueDetailDrawer() {
     const issueId = String(detail.value.issueId ?? '').trim();
     if (!/^\d+$/.test(issueId) || issueId === '0') {
-      proxy.$modal.msgWarning('当前工单未归属问题实例');
+      proxy.$modal.msgWarning(t('ticketMain.detail.noIssueBound'));
       return;
     }
     currentIssueId.value = issueId;
@@ -296,13 +299,13 @@
       versionId: [],
     },
     projectVendorMapRules: {
-      venderNo: [{ required: true, message: '商户编号不能为空', trigger: 'blur' }],
+      venderNo: [{ required: true, message: t('ticketMain.detail.ruleVendorNoRequired'), trigger: 'blur' }],
     },
   });
 
   const { aiAnalysisRules, projectVendorMapRules } = toRefs(data);
 
-  const detailTitle = computed(() => `工单详情：${detail.value.title || ''}`);
+  const detailTitle = computed(() => `${t('ticketMain.detail.detailPrefix')}${detail.value.title || ''}`);
   // 口径约定（2026-10-03 起）：description 即原始描述，译文在 aiTranslation 独立展示
   const detailOriginalDescription = computed(() => {
     const originalText = String(detail.value.originalDescription || '').trim();
@@ -326,9 +329,9 @@
   const externalStatusTooltip = computed(() => {
     const guard = detail.value.externalStatusGuard || {};
     if (guard.kept) {
-      return `SN 侧状态仍为「${detail.value.externalStatusText || guard.incomingStatusText || '-'}」，最近一次同步时已保留内部状态（内部修改不会被 SN 未变化的同步复写）`;
+      return t('ticketMain.detail.snGuardTooltip', { text: detail.value.externalStatusText || guard.incomingStatusText || '-' });
     }
-    return `ServiceNow 侧当前状态文本：${detail.value.externalStatusText}`;
+    return t('ticketMain.detail.snStatusTextTip', { text: detail.value.externalStatusText });
   });
 
   /**
@@ -367,20 +370,20 @@
   function formatIssueRelationType(value) {
     const relationType = String(value || '').trim();
     const labelMap = {
-      primary: '主问题',
-      similar: '相似确认',
-      manual: '手工归因',
-      duplicate: '重复问题',
-      related: '相关问题',
+      primary: t('ticketMain.issueDrawer.relPrimary'),
+      similar: t('ticketMain.issueDrawer.relSimilar'),
+      manual: t('ticketMain.issueDrawer.relManual'),
+      duplicate: t('ticketMain.detail.relDuplicate'),
+      related: t('ticketMain.issueDrawer.relRelated'),
     };
     return labelMap[relationType] || relationType || '-';
   }
   const aiTaskDetailPayload = computed(() => selectedAiTask.value || {});
   const aiPromptLayers = computed(() => detail.value.aiPromptLayers || {});
   const aiPromptLayerItems = computed(() => [
-    { key: 'project', label: '项目默认提示词', layer: aiPromptLayers.value.project },
-    { key: 'moduleCommon', label: '模块通用说明', layer: aiPromptLayers.value.moduleCommon },
-    { key: 'moduleProject', label: '项目模块说明', layer: aiPromptLayers.value.moduleProject },
+    { key: 'project', label: t('ticketMain.aiAnalysis.layerProject'), layer: aiPromptLayers.value.project },
+    { key: 'moduleCommon', label: t('ticketMain.aiAnalysis.layerModuleCommon'), layer: aiPromptLayers.value.moduleCommon },
+    { key: 'moduleProject', label: t('ticketMain.aiAnalysis.layerModuleProject'), layer: aiPromptLayers.value.moduleProject },
   ]);
   const aiPromptHintTitle = computed(() => {
     const projectName =
@@ -389,18 +392,18 @@
       aiPromptLayers.value?.moduleProject?.moduleName || detail.value.moduleName || '';
     const moduleCode =
       aiPromptLayers.value?.moduleCommon?.moduleCode || detail.value.moduleCode || '';
-    const parts = ['AI 分析会自动叠加默认提示词'];
-    if (projectName) parts.push(`项目：${projectName}`);
-    if (moduleName) parts.push(`模块：${moduleName}`);
-    if (moduleCode) parts.push(`编码：${moduleCode}`);
+    const parts = [t('ticketMain.aiAnalysis.promptHintBase')];
+    if (projectName) parts.push(`${t('ticketMain.index.project')}：${projectName}`);
+    if (moduleName) parts.push(`${t('ticketMain.index.module')}：${moduleName}`);
+    if (moduleCode) parts.push(`${t('ticketMain.aiAnalysis.promptHintCode')}：${moduleCode}`);
     return parts.join('，');
   });
   const aiPromptHintDesc = computed(() => {
     const hasDefaultPrompt = Boolean(aiPromptLayers.value?.hasDefaultPrompt);
     if (!hasDefaultPrompt) {
-      return '当前工单未读取到项目/模块默认提示词，仍可填写额外说明来补充本次分析重点。';
+      return t('ticketMain.aiAnalysis.promptHintNoDefault');
     }
-    return '项目和模块的默认提示词会自动参与本次分析，额外说明仅用于补充临时背景，不会覆盖系统约束和输出结构。';
+    return t('ticketMain.aiAnalysis.promptHintWithDefault');
   });
 
   // ticketStatusOptions / statusTransitionOptions 已提取到 hooks/useWorkflow.js
@@ -460,7 +463,7 @@
         symptomTickets.value = [];
         caseTickets.value = [];
         similarStatus.value = 'failed';
-        similarError.value = error?.message || '相似工单加载失败';
+        similarError.value = error?.message || t('ticketMain.detail.msgSimilarLoadFailed');
       })
       .finally(() => {
         if (isCurrentDetailRequest(ticketId, generation)) {
@@ -564,7 +567,7 @@
       const response = await generateTicketSuggestedReply(currentTicketId.value);
       const payload = response?.data || {};
       if (payload.success === false) {
-        suggestedReplyError.value = payload.errorMessage || '生成失败，请稍后重试';
+        suggestedReplyError.value = payload.errorMessage || t('ticketMain.detail.msgGenerateFailedRetry');
         suggestedReplyVisible.value = true;
         return;
       }
@@ -574,7 +577,7 @@
       suggestedReplyVisible.value = true;
     } catch (error) {
       // 兼容两种失败形态：后端 400 业务错误（msg 携带提示）与网络异常
-      suggestedReplyError.value = error?.msg || error?.message || '生成失败，请检查建议回复配置';
+      suggestedReplyError.value = error?.msg || error?.message || t('ticketMain.detail.msgGenerateFailedConfig');
       suggestedReplyVisible.value = true;
     } finally {
       suggestedReplyLoading.value = false;
@@ -607,22 +610,22 @@
   // 案例状态对应的确认文案；verified 需要说明确认知情，rejected 需要填写驳回原因
   const CASE_ACTION_CONFIRM = {
     verified: {
-      title: '确认案例',
-      tip: '确认后该工单处理经验将作为已验证案例参与“处理案例相似”召回。需要根因、解决方案以及证据或验证方式完整。',
+      title: t('ticketMain.similar.verifyCase'),
+      tip: t('ticketMain.detail.caseVerifyTip'),
       needRemark: false,
       remarkLabel: '',
     },
     draft: {
-      title: '回退草稿',
-      tip: '回退后该案例将以草稿状态参与召回，可重新编辑确认。',
+      title: t('ticketMain.similar.revertDraft'),
+      tip: t('ticketMain.detail.caseDraftTip'),
       needRemark: false,
       remarkLabel: '',
     },
     rejected: {
-      title: '驳回案例',
-      tip: '驳回后该案例不再参与相似召回，请填写驳回原因。',
+      title: t('ticketMain.similar.rejectCase'),
+      tip: t('ticketMain.detail.caseRejectTip'),
       needRemark: true,
-      remarkLabel: '驳回原因',
+      remarkLabel: t('ticketMain.detail.rejectReason'),
     },
   };
 
@@ -639,7 +642,7 @@
     }
     let remarkPromise = Promise.resolve('');
     if (action.needRemark) {
-      const input = window.prompt(action.remarkLabel || '请输入说明', '');
+      const input = window.prompt(action.remarkLabel || t('ticketMain.detail.inputRemark'), '');
       if (input === null) {
         return;
       }
@@ -648,7 +651,7 @@
     remarkPromise
       .then((remark) => {
         if (action.needRemark && !remark) {
-          proxy.$modal.msgWarning(`${action.remarkLabel || '说明'}不能为空`);
+          proxy.$modal.msgWarning(`${action.remarkLabel || t('ticketMain.detail.remarkFallback')}${t('ticketMain.detail.cannotBeEmpty')}`);
           return null;
         }
         return proxy.$modal
@@ -658,7 +661,7 @@
             return updateTicketSimilarityCaseStatus(currentTicketId.value, { status, remark });
           })
           .then((response) => {
-            proxy.$modal.msgSuccess(response?.msg || '案例状态更新成功');
+            proxy.$modal.msgSuccess(response?.msg || t('ticketMain.detail.msgCaseStatusUpdated'));
             // 案例状态变化影响相似召回，后端已失效相似缓存，这里同时刷新概览与相似结果
             return Promise.all([refreshDetail(), reloadSimilarTickets()]);
           })
@@ -686,7 +689,7 @@
 
   function openIssueBindExistingDialog() {
     if (!detail.value.ticketId) {
-      proxy.$modal.msgWarning('请先打开工单详情');
+      proxy.$modal.msgWarning(t('ticketMain.detail.msgOpenDetailFirst'));
       return;
     }
     issueBindExistingForm.value = buildIssueBindExistingForm();
@@ -735,7 +738,7 @@
   function submitIssueBindExisting() {
     const targetIssueId = issueBindExistingForm.value.issueId;
     if (!targetIssueId) {
-      proxy.$modal.msgWarning('请选择问题实例');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSelectTargetIssue'));
       return;
     }
     const currentIssueId = detail.value.issueId;
@@ -748,7 +751,7 @@
         remark: issueBindExistingForm.value.remark || '',
       })
         .then(() => {
-          proxy.$modal.msgSuccess(currentIssueId ? '问题实例已更换' : '问题实例关联成功');
+          proxy.$modal.msgSuccess(currentIssueId ? t('ticketMain.detail.msgIssueChanged') : t('ticketMain.detail.msgIssueLinked'));
           issueBindExistingOpen.value = false;
           return Promise.all([refreshDetail(), emitChanged()]);
         })
@@ -757,7 +760,7 @@
         });
     };
     if (currentIssueId && String(currentIssueId) !== String(targetIssueId)) {
-      proxy.$modal.confirm('当前工单已有问题归属，是否确认更换为所选问题？').then(execute);
+      proxy.$modal.confirm(t('ticketMain.detail.confirmChangeIssue')).then(execute);
       return;
     }
     execute();
@@ -786,7 +789,7 @@
 
   function openIssueCreateBindDialog() {
     if (!detail.value.ticketId) {
-      proxy.$modal.msgWarning('请先打开工单详情');
+      proxy.$modal.msgWarning(t('ticketMain.detail.msgOpenDetailFirst'));
       return;
     }
     issueCreateBindForm.value = buildIssueCreateBindForm();
@@ -796,7 +799,7 @@
   function submitIssueCreateBind() {
     const titleText = String(issueCreateBindForm.value.title || '').trim();
     if (!titleText) {
-      proxy.$modal.msgWarning('问题标题不能为空');
+      proxy.$modal.msgWarning(t('ticketMain.overview.msgIssueTitleRequired'));
       return;
     }
     issueActionLoading.value = true;
@@ -805,7 +808,7 @@
       title: titleText,
     })
       .then(() => {
-        proxy.$modal.msgSuccess('问题实例已创建并绑定');
+        proxy.$modal.msgSuccess(t('ticketMain.detail.msgIssueCreatedBound'));
         issueCreateBindOpen.value = false;
         return Promise.all([refreshDetail(), emitChanged()]);
       })
@@ -820,14 +823,14 @@
     }
     proxy.$modal
       .confirm(
-        `是否确认解除当前工单与问题实例 ${detail.value.issueNo || detail.value.issueId} 的归因？`
+        t('ticketMain.detail.confirmUnbindIssue', { issueNo: detail.value.issueNo || detail.value.issueId })
       )
       .then(() => {
         issueActionLoading.value = true;
         return unbindTicketIssue(detail.value.ticketId);
       })
       .then(() => {
-        proxy.$modal.msgSuccess('归因已解除');
+        proxy.$modal.msgSuccess(t('ticketMain.detail.msgUnbound'));
         return Promise.all([refreshDetail(), emitChanged()]);
       })
       .finally(() => {
@@ -857,7 +860,7 @@
 
   function openProjectVendorMapDialog() {
     if (!detail.value.projectId) {
-      proxy.$modal.msgWarning('当前工单缺少项目，无法维护商家映射');
+      proxy.$modal.msgWarning(t('ticketMain.detail.msgNoProjectForVendorMap'));
       return;
     }
     projectVendorMapLoading.value = true;
@@ -891,7 +894,7 @@
       };
       saveTicketLogPullProjectVendorMap(payload)
         .then(() => {
-          proxy.$modal.msgSuccess('商家映射保存成功');
+          proxy.$modal.msgSuccess(t('ticketMain.detail.msgVendorMapSaved'));
           projectVendorMapOpen.value = false;
           loadProjectVendorMapOptions();
         })
@@ -970,7 +973,7 @@
       return;
     }
     proxy.$modal
-      .confirm(`是否确认补发 AI 分析任务 #${row.taskId} 的结果到工单群话题？补发不会重新执行分析。`)
+      .confirm(t('ticketMain.aiAnalysis.confirmResend', { taskId: row.taskId }))
       .then(() => {
         aiReplyResendLoading.value = true;
         return resendTicketAiResultReply(currentTicketId.value, row.taskId);
@@ -978,15 +981,15 @@
       .then(async (response) => {
         const payload = response?.data || response || {};
         if (payload.is_success === false) {
-          proxy.$modal.msgError(payload.message || '补发失败');
+          proxy.$modal.msgError(payload.message || t('ticketMain.aiAnalysis.msgResendFailed'));
         } else {
-          proxy.$modal.msgSuccess('AI分析结果已补发到工单群话题');
+          proxy.$modal.msgSuccess(t('ticketMain.aiAnalysis.msgResendSuccess'));
         }
         return loadAiAnalysisTasks(true);
       })
       .catch((error) => {
         if (error !== 'cancel' && error !== 'close') {
-          proxy.$modal.msgError(extractReadableError(error, 'AI结果回帖补发失败'));
+          proxy.$modal.msgError(extractReadableError(error, t('ticketMain.aiAnalysis.msgResendReplyFailed')));
         }
       })
       .finally(() => {
@@ -1009,7 +1012,7 @@
    * @param {string} fallback 无法提取时的兜底文案
    * @returns {string} 可直接提示给用户的错误文案
    */
-  function extractReadableError(error, fallback = '操作失败') {
+  function extractReadableError(error, fallback = '') {
     if (!error) return fallback;
     if (typeof error === 'string') return error;
     if (error instanceof Error && error.message) return error.message;
@@ -1076,10 +1079,10 @@
   function showOutcomeMessage(response, successMessage) {
     const outcome = String(response?.data?.outcome || response?.outcome || '').toLowerCase();
     const outcomeMessages = {
-      created: 'AI分析任务已提交',
-      retried: 'AI分析任务已重新提交',
-      attached: '相同分析请求正在执行中，已为您关联原任务',
-      reused: '已命中历史成功结果，直接返回（未重新调用AI）',
+      created: t('ticketMain.aiAnalysis.outcomeCreated'),
+      retried: t('ticketMain.aiAnalysis.outcomeRetried'),
+      attached: t('ticketMain.aiAnalysis.outcomeAttached'),
+      reused: t('ticketMain.aiAnalysis.outcomeReused'),
     };
     const message = outcomeMessages[outcome] || successMessage;
     if (outcome === 'reused') {
@@ -1157,7 +1160,7 @@
       const message =
         terminalTask.errorMessage ||
         terminalTask.statusDesc ||
-        'AI分析任务执行失败，请查看任务历史';
+        t('ticketMain.aiAnalysis.msgTaskRunFailed');
       proxy.$modal.msgError(message);
       selectedAiTask.value = terminalTask;
     }
@@ -1180,7 +1183,7 @@
           const message =
             terminalTask.errorMessage ||
             terminalTask.statusDesc ||
-            'AI分析任务执行失败，请查看任务历史';
+            t('ticketMain.aiAnalysis.msgTaskRunFailed');
           proxy.$modal.msgError(message);
           selectedAiTask.value = terminalTask;
         }
@@ -1269,7 +1272,7 @@
    * @returns {string} 日志选择标签。
    */
   function formatAiAnalysisLogPullOption(record) {
-    const timeText = record.modifyTime || record.finishedAt || record.createTime || '无时间';
+    const timeText = record.modifyTime || record.finishedAt || record.createTime || t('ticketMain.aiAnalysis.noTime');
     const locationText = [record.storeId, record.posNo ? `POS${record.posNo}` : '']
       .filter(Boolean)
       .join(' / ');
@@ -1278,7 +1281,7 @@
 
   function openAiAnalysisDialog() {
     if (!detail.value.projectId) {
-      proxy.$modal.msgWarning('当前工单缺少项目，无法发起AI分析');
+      proxy.$modal.msgWarning(t('ticketMain.aiAnalysis.msgNoProjectForAnalysis'));
       return;
     }
     resetAiAnalysisDialog();
@@ -1308,7 +1311,7 @@
   function openAiTaskCallChain(row) {
     const executionId = row?.auditExecutionId;
     if (!executionId) {
-      proxy.$modal.msgWarning('该任务暂无关联的审计执行记录');
+      proxy.$modal.msgWarning(t('ticketMain.aiAnalysis.msgNoAuditExecution'));
       return;
     }
     callChainExecutionId.value = String(executionId);
@@ -1322,14 +1325,14 @@
         aiAnalysisTaskForm.value.logTimeMode === 'range' &&
         (!aiAnalysisTaskForm.value.logBeginTime || !aiAnalysisTaskForm.value.logEndTime)
       ) {
-        proxy.$modal.msgWarning('请填写日志开始和结束时间');
+        proxy.$modal.msgWarning(t('ticketMain.aiAnalysis.msgFillLogRange'));
         return;
       }
       if (
         aiAnalysisTaskForm.value.logTimeMode === 'point' &&
         !aiAnalysisTaskForm.value.logPointTime
       ) {
-        proxy.$modal.msgWarning('请选择问题发生时间点');
+        proxy.$modal.msgWarning(t('ticketMain.aiAnalysis.msgSelectPointTime'));
         return;
       }
       if (
@@ -1337,7 +1340,7 @@
         Number(aiAnalysisTaskForm.value.rangeBeforeMinutes || 0) === 0 &&
         Number(aiAnalysisTaskForm.value.rangeAfterMinutes || 0) === 0
       ) {
-        proxy.$modal.msgWarning('时间点前后分钟至少需要一侧大于 0');
+        proxy.$modal.msgWarning(t('ticketMain.aiAnalysis.msgMinutesRequired'));
         return;
       }
       aiAnalysisSubmitting.value = true;
@@ -1373,13 +1376,13 @@
       }
       addTicketAiAnalysis(currentTicketId.value, payload)
         .then((response) => {
-          showOutcomeMessage(response, 'AI分析任务已提交');
+          showOutcomeMessage(response, t('ticketMain.aiAnalysis.msgTaskSubmitted'));
           aiAnalysisOpen.value = false;
           refreshAiAnalysisData(true);
           watchAiTaskSubmitResult(response);
         })
         .catch((error) => {
-          proxy.$modal.msgError(extractReadableError(error, 'AI分析任务提交失败'));
+          proxy.$modal.msgError(extractReadableError(error, t('ticketMain.aiAnalysis.msgSubmitFailed')));
         })
         .finally(() => {
           aiAnalysisSubmitting.value = false;
@@ -1392,18 +1395,18 @@
       return;
     }
     proxy.$modal
-      .confirm(`是否确认重试 AI 分析任务 #${row.taskId}？`)
+      .confirm(t('ticketMain.aiAnalysis.confirmRetry', { taskId: row.taskId }))
       .then(() => {
         aiAnalysisRetryLoading.value = true;
         return retryTicketAiAnalysis(currentTicketId.value, row.taskId);
       })
       .then(async (response) => {
-        await notifyAiTaskSubmitResult(response, 'AI分析任务已重新提交', true);
+        await notifyAiTaskSubmitResult(response, t('ticketMain.aiAnalysis.msgTaskResubmitted'), true);
         return Promise.all([loadAiAnalysisTasks(true), refreshDetail(), emitChanged()]);
       })
       .catch((error) => {
         if (error !== 'cancel' && error !== 'close') {
-          proxy.$modal.msgError(extractReadableError(error, 'AI分析任务重试失败'));
+          proxy.$modal.msgError(extractReadableError(error, t('ticketMain.aiAnalysis.msgRetryFailed')));
         }
       })
       .finally(() => {
@@ -1424,7 +1427,7 @@
     }
     proxy.$modal
       .confirm(
-        `是否确认取消 AI 分析任务 #${row.taskId}？取消后执行中的分析将停止，已消耗的 Token 会计入统计。`
+        t('ticketMain.aiAnalysis.confirmCancel', { taskId: row.taskId })
       )
       .then(() => {
         aiAnalysisCancelLoading.value = true;
@@ -1433,15 +1436,15 @@
       .then(async (response) => {
         const payload = response?.data || response || {};
         if (payload.is_success === false) {
-          proxy.$modal.msgError(payload.message || '取消失败');
+          proxy.$modal.msgError(payload.message || t('ticketMain.aiAnalysis.msgCancelFailed'));
         } else {
-          proxy.$modal.msgSuccess(payload.message || 'AI分析任务已取消');
+          proxy.$modal.msgSuccess(payload.message || t('ticketMain.aiAnalysis.msgCanceled'));
         }
         return Promise.all([loadAiAnalysisTasks(true), refreshDetail(), emitChanged()]);
       })
       .catch((error) => {
         if (error !== 'cancel' && error !== 'close') {
-          proxy.$modal.msgError(extractReadableError(error, 'AI分析任务取消失败'));
+          proxy.$modal.msgError(extractReadableError(error, t('ticketMain.aiAnalysis.msgCancelError')));
         }
       })
       .finally(() => {
@@ -1452,7 +1455,7 @@
   function openDetail(row) {
     const ticketId = Number(row?.ticketId || row?.ticket_id || row);
     if (!Number.isFinite(ticketId) || ticketId <= 0) {
-      proxy.$modal.msgWarning('工单ID无效，无法打开详情');
+      proxy.$modal.msgWarning(t('ticketMain.detail.msgInvalidTicketId'));
       return Promise.resolve();
     }
     stopAiTaskPolling();
@@ -1480,14 +1483,14 @@
       return;
     }
     if (!detailOriginalDescription.value) {
-      proxy.$modal.msgWarning('当前工单描述为空，无法翻译');
+      proxy.$modal.msgWarning(t('ticketMain.descBlock.msgEmptyDescription'));
       return;
     }
     descriptionTranslateLoading.value = true;
     translateTicketDescription(detail.value.ticketId)
       .then((response) => {
         syncDetailBundle(response.data || detail.value);
-        proxy.$modal.msgSuccess(response.msg || '翻译成功');
+        proxy.$modal.msgSuccess(response.msg || t('ticketMain.descBlock.msgTranslateSuccess'));
         emitChanged();
       })
       .finally(() => {
@@ -1548,21 +1551,21 @@
 
   function getAiStatusLabel(value) {
     const status = String(value || '');
-    if (status === 'success') return '成功';
-    if (status === 'failed') return '失败';
-    if (status === 'running') return '执行中';
-    if (status === 'pending_recovery') return '恢复中（等待Agent补交）';
-    if (status === 'created') return '待执行';
+    if (status === 'success') return t('ticketMain.aiAnalysis.statusSuccess');
+    if (status === 'failed') return t('ticketMain.aiAnalysis.statusFailed');
+    if (status === 'running') return t('ticketMain.aiAnalysis.statusRunning');
+    if (status === 'pending_recovery') return t('ticketMain.aiAnalysis.statusPendingRecovery');
+    if (status === 'created') return t('ticketMain.aiAnalysis.statusCreated');
     return status || '-';
   }
 
   // ref 来源徽标文案：与 Agent 回传 resolvedRefSource 对应（2026-12-03 一期回传）
   function resolvedRefSourceLabel(value) {
     const source = String(value || '');
-    if (source === 'explicit') return '映射指定';
-    if (source === 'version_branch') return '按版本匹配';
-    if (source === 'version_tag') return '按版本匹配tag';
-    if (source === 'default') return '默认分支';
+    if (source === 'explicit') return t('ticketMain.aiAnalysis.refSourceExplicit');
+    if (source === 'version_branch') return t('ticketMain.aiAnalysis.refSourceVersionBranch');
+    if (source === 'version_tag') return t('ticketMain.aiAnalysis.refSourceVersionTag');
+    if (source === 'default') return t('ticketMain.aiAnalysis.refSourceDefault');
     return '';
   }
 
@@ -1571,7 +1574,7 @@
     const hour = Math.floor(seconds / 3600);
     const minute = Math.floor((seconds % 3600) / 60);
     const second = seconds % 60;
-    return `${hour}小时${minute}分${second}秒`;
+    return t('ticketMain.aiAnalysis.durationFormat', { h: hour, m: minute, s: second });
   }
 
   /**
@@ -1622,15 +1625,15 @@
       <div class="ticket-detail-dialog__header">
         <span class="ticket-detail-dialog__title">{{ detailTitle }}</span>
         <el-button link type="primary" @click="detailMoreInfoExpanded = !detailMoreInfoExpanded">
-          {{ detailMoreInfoExpanded ? '收起更多信息' : '展开更多信息' }}
+          {{ detailMoreInfoExpanded ? $t('ticketMain.detail.collapseMoreInfo') : $t('ticketMain.detail.expandMoreInfo') }}
         </el-button>
       </div>
     </template>
     <template v-if="detail.ticketId">
       <div class="ticket-detail-scroll">
         <el-descriptions :column="3" border>
-          <el-descriptions-item label="编号">{{ detail.ticketNo }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldTicketNo')">{{ detail.ticketNo }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.status')">
             <el-tag :type="getStatusTagType(detail.status)">
               {{ getOptionLabel(ticketStatusOptions, detail.status) }}
             </el-tag>
@@ -1645,45 +1648,45 @@
               </el-tag>
             </el-tooltip>
           </el-descriptions-item>
-          <el-descriptions-item label="外部链接">
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldExternalLink')">
             <el-link
               v-if="resolveTicketDetailUrl(detail)"
               :href="resolveTicketDetailUrl(detail)"
               target="_blank"
               type="primary"
             >
-              打开详情
+              {{ $t('ticketMain.detail.openExternalDetail') }}
             </el-link>
             <span v-else>-</span>
           </el-descriptions-item>
-          <el-descriptions-item label="一线人员">{{
+          <el-descriptions-item :label="$t('ticketMain.index.firstLineAssignee')">{{
             detail.firstLineAssigneeName || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="当前处理人">{{
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldCurrentAssignee')">{{
             detail.currentAssigneeName || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="内部优先级">{{
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldInternalPriority')">{{
             detail.internalPriority || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="所属项目">{{
+          <el-descriptions-item :label="$t('ticketMain.index.project')">{{
             detail.projectName || detail.merchantName || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="所属模块">{{
+          <el-descriptions-item :label="$t('ticketMain.index.module')">{{
             detail.moduleName || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="工单类型">{{
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldTicketType')">{{
             formatIssueType(detail)
           }}</el-descriptions-item>
-          <el-descriptions-item label="根因分类">{{
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldRootCauseCategory')">{{
             formatStatOption(rootCauseTypeOptions, detail.rootCauseType)
           }}</el-descriptions-item>
-          <el-descriptions-item label="提交时间">{{
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldSubmitTime')">{{
             parseTime(detail.submitTime) || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="创建时间">{{
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldCreateTime')">{{
             parseTime(detail.createTime) || '-'
           }}</el-descriptions-item>
-          <el-descriptions-item label="问题实例操作" :span="3">
+          <el-descriptions-item :label="$t('ticketMain.detail.fieldIssueActions')" :span="3">
             <!-- 已归因时展示问题标题链接，点击在新标签页打开问题实例详情（含相关工单列表） -->
             <div v-if="detail.issueId" class="issue-summary-inline issue-detail-link-row">
               <el-tag type="primary">{{ detail.issueNo || detail.issueId }}</el-tag>
@@ -1693,7 +1696,7 @@
                 :underline="false"
                 @click="openIssueDetailDrawer"
               >
-                {{ detail.issueTitle || detail.issueNo || '打开问题详情' }}
+                {{ detail.issueTitle || detail.issueNo || $t('ticketMain.detail.openIssueDetail') }}
               </el-link>
               <span v-else>{{ detail.issueTitle || '-' }}</span>
             </div>
@@ -1704,7 +1707,7 @@
               @click="openIssueCreateBindDialog"
               v-hasPermi="['ticket:issue:add']"
             >
-              新建问题实例并绑定
+              {{ $t('ticketMain.detail.createBindIssue') }}
             </el-button>
             <el-button
               v-if="!detail.issueId"
@@ -1713,7 +1716,7 @@
               @click="openIssueBindExistingDialog"
               v-hasPermi="['ticket:issue:bind']"
             >
-              关联已有问题
+              {{ $t('ticketMain.detail.linkExistingIssue') }}
             </el-button>
             <el-button
               v-if="detail.issueId"
@@ -1722,7 +1725,7 @@
               @click="openIssueBindExistingDialog"
               v-hasPermi="['ticket:issue:bind']"
             >
-              更换问题
+              {{ $t('ticketMain.detail.changeIssue') }}
             </el-button>
             <el-button
               v-if="detail.issueId"
@@ -1731,37 +1734,37 @@
               @click="handleUnbindIssue"
               v-hasPermi="['ticket:issue:remove']"
             >
-              解除归因
+              {{ $t('ticketMain.detail.unbindAttribution') }}
             </el-button>
           </el-descriptions-item>
           <template v-if="detailMoreInfoExpanded">
-            <el-descriptions-item label="1线人员">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldFirstLineAssignee')">{{
               detail.firstLineAssigneeName || '-'
             }}</el-descriptions-item>
-            <el-descriptions-item label="内部负责人">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldInternalOwner')">{{
               detail.internalOwnerName || '-'
             }}</el-descriptions-item>
 
-            <el-descriptions-item label="问题性质">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldProblemNature')">{{
               formatProblemFlag(detail.isProblem)
             }}</el-descriptions-item>
-            <el-descriptions-item label="解决方式">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldSolutionType')">{{
               formatStatOption(solutionTypeOptions, detail.solutionType)
             }}</el-descriptions-item>
-            <el-descriptions-item label="关闭结果">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldCloseResult')">{{
               formatResolution(detail)
             }}</el-descriptions-item>
-            <el-descriptions-item label="细分问题">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldDetailedIssue')">{{
               formatProblemPattern(detail)
             }}</el-descriptions-item>
-            <el-descriptions-item label="细分确认">
-              <el-tag v-if="detail.problemPatternVerified === true" type="success">已确认</el-tag>
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldDetailedConfirm')">
+              <el-tag v-if="detail.problemPatternVerified === true" type="success">{{ $t('ticketMain.detail.confirmed') }}</el-tag>
               <el-tag v-else-if="detail.problemPatternVerified === false" type="warning"
-                >待确认</el-tag
+                >{{ $t('ticketMain.detail.pendingConfirm') }}</el-tag
               >
               <span v-else>-</span>
             </el-descriptions-item>
-            <el-descriptions-item label="所属问题">
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldBoundIssue')">
               <template v-if="detail.issueId">
                 <div class="issue-summary-inline">
                   <el-tag type="primary">{{ detail.issueNo || detail.issueId }}</el-tag>
@@ -1778,18 +1781,18 @@
               </template>
               <span v-else>-</span>
             </el-descriptions-item>
-            <el-descriptions-item label="归因确认">
-              <el-tag v-if="detail.issueId && detail.issueConfirmed" type="success">已确认</el-tag>
-              <el-tag v-else-if="detail.issueId" type="warning">待确认</el-tag>
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldAttributionConfirm')">
+              <el-tag v-if="detail.issueId && detail.issueConfirmed" type="success">{{ $t('ticketMain.detail.confirmed') }}</el-tag>
+              <el-tag v-else-if="detail.issueId" type="warning">{{ $t('ticketMain.detail.pendingConfirm') }}</el-tag>
               <span v-else>-</span>
             </el-descriptions-item>
-            <el-descriptions-item label="归因类型">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldRelationType')">{{
               formatIssueRelationType(detail.issueRelationType)
             }}</el-descriptions-item>
-            <el-descriptions-item label="问题发生版本">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldAffectedVersion')">{{
               detail.affectedVersion || '-'
             }}</el-descriptions-item>
-            <el-descriptions-item label="日志拉取状态">
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldLogPullStatus')">
               <el-tag
                 v-if="detail.latestLogPull?.status"
                 :type="getLogPullStatusTagType(detail.latestLogPull.status)"
@@ -1801,20 +1804,20 @@
               </el-tag>
               <span v-else>-</span>
             </el-descriptions-item>
-            <el-descriptions-item label="来源">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldSource')">{{
               getOptionLabel(sourceOptions, detail.source)
             }}</el-descriptions-item>
-            <el-descriptions-item label="对方优先级">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldCustomerPriority')">{{
               detail.customerPriority || '-'
             }}</el-descriptions-item>
 
-            <el-descriptions-item label="总耗时">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldTotalDuration')">{{
               formatSeconds(detail.totalProcessSeconds)
             }}</el-descriptions-item>
-            <el-descriptions-item label="根因" :span="3">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldRootCause')" :span="3">{{
               detail.rootCause || '-'
             }}</el-descriptions-item>
-            <el-descriptions-item label="解决方案" :span="3">{{
+            <el-descriptions-item :label="$t('ticketMain.detail.fieldSolution')" :span="3">{{
               detail.solution || '-'
             }}</el-descriptions-item>
           </template>
@@ -1830,7 +1833,7 @@
         />
 
         <el-tabs v-model="detailMainTab" class="detail-main-tabs">
-          <el-tab-pane label="概览" name="overview" lazy>
+          <el-tab-pane :label="$t('ticketMain.detail.tabOverview')" name="overview" lazy>
             <TicketDetailOverviewTab
               :ticket-id="currentTicketId"
               :active="detailMainTab === 'overview'"
@@ -1855,7 +1858,7 @@
             />
           </el-tab-pane>
 
-          <el-tab-pane label="日志拉取" name="logPull" lazy>
+          <el-tab-pane :label="$t('ticketMain.logPull.tabTitle')" name="logPull" lazy>
             <TicketDetailLogPullTab
               :ticket-id="currentTicketId"
               :active="detailMainTab === 'logPull'"
@@ -1865,7 +1868,7 @@
             />
           </el-tab-pane>
 
-          <el-tab-pane label="AI分析" name="collab" lazy>
+          <el-tab-pane :label="$t('ticketMain.detail.tabAiAnalysis')" name="collab" lazy>
             <TicketDetailCollabTab
               :ticket-id="currentTicketId"
               :active="detailMainTab === 'collab'"
@@ -1875,7 +1878,7 @@
             />
           </el-tab-pane>
 
-          <el-tab-pane label="评论" name="comments" lazy>
+          <el-tab-pane :label="$t('ticketMain.detail.tabComments')" name="comments" lazy>
             <TicketDetailCommentsTab
               :ticket-id="currentTicketId"
               :active="detailMainTab === 'comments'"
@@ -1885,7 +1888,7 @@
             />
           </el-tab-pane>
 
-          <el-tab-pane label="历史" name="history" lazy>
+          <el-tab-pane :label="$t('ticketMain.detail.tabHistory')" name="history" lazy>
             <TicketDetailHistoryTab
               :ticket-id="currentTicketId"
               :active="detailMainTab === 'history'"
@@ -1897,13 +1900,13 @@
       </div>
     </template>
     <div v-else v-loading="detailLoading" class="ticket-detail-loading">
-      <el-empty description="正在加载工单详情" />
+      <el-empty :description="$t('ticketMain.detail.loadingDetail')" />
     </div>
   </el-dialog>
 
   <el-dialog
     v-model="aiAnalysisOpen"
-    title="发起AI分析"
+    :title="$t('ticketMain.aiAnalysis.dialogTitle')"
     width="620px"
     append-to-body
     destroy-on-close
@@ -1917,19 +1920,19 @@
       :rules="aiAnalysisRules"
       label-width="110px"
     >
-      <el-form-item label="Agent">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldAgent')">
         <AgentSelect
           v-model="aiAnalysisTaskForm.agentCode"
           value-type="agentCode"
-          placeholder="可选，优先使用指定Agent"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderAgentOptional')"
           clearable
           @change="handleAiAnalysisAgentChange"
         />
       </el-form-item>
-      <el-form-item label="Provider">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldProvider')">
         <el-select
           v-model="aiAnalysisTaskForm.aiProviderCode"
-          placeholder="可选，优先使用指定Provider"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderProviderOptional')"
           filterable
           clearable
           style="width: 100%"
@@ -1943,10 +1946,10 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="模型">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldModel')">
         <el-select
           v-model="aiAnalysisTaskForm.aiModelName"
-          placeholder="留空使用Provider默认模型"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderModelDefault')"
           filterable
           clearable
           style="width: 100%"
@@ -1961,10 +1964,10 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="执行器">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldExecutor')">
         <el-select
           v-model="aiAnalysisTaskForm.executor"
-          placeholder="可选，默认取 Provider 配置的执行器"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderExecutorDefault')"
           filterable
           clearable
           style="width: 100%"
@@ -1978,13 +1981,13 @@
           />
         </el-select>
         <HelpTip :width="440">
-          <p>仅展示当前 Provider 支持的分析执行器；不选择时按 Provider 默认执行器执行。</p>
+          <p>{{ $t('ticketMain.aiAnalysis.helpExecutor') }}</p>
         </HelpTip>
       </el-form-item>
-      <el-form-item label="版本" prop="versionId">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldVersion')" prop="versionId">
         <el-select
           v-model="aiAnalysisTaskForm.versionId"
-          placeholder="请选择版本"
+          :placeholder="$t('ticketMain.index.placeholderSelectVersion')"
           filterable
           clearable
           style="width: 100%"
@@ -1997,14 +2000,14 @@
           />
         </el-select>
         <HelpTip :width="440">
-          <p>系统将按版本中心 ID 匹配仓库映射，供 AI 分析时代码定位使用。</p>
+          <p>{{ $t('ticketMain.aiAnalysis.helpVersion') }}</p>
         </HelpTip>
       </el-form-item>
-      <el-form-item label="分析日志">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldAnalysisLog')">
         <el-select
           v-model="aiAnalysisTaskForm.logPullRecordId"
           :loading="aiAnalysisLogPullLoading"
-          placeholder="默认使用最新成功日志"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderLatestLog')"
           clearable
           filterable
           style="width: 100%"
@@ -2017,125 +2020,124 @@
           />
         </el-select>
         <HelpTip :width="440">
-          <p>不选择时使用最新成功日志；选择后本次分析只使用指定日志。</p>
+          <p>{{ $t('ticketMain.aiAnalysis.helpAnalysisLog') }}</p>
         </HelpTip>
       </el-form-item>
-      <el-form-item label="强制刷新">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldForceRefresh')">
         <el-switch v-model="aiAnalysisTaskForm.forceRefresh" />
         <HelpTip :width="480">
           <p>
-            开启：新建分析任务并绕过历史成功结果缓存，不再复用已有结论；同时提交后 Agent
-            会把候选后端仓库更新到远端最新提交（更新失败时使用本地代码并在执行记录中标注）。
+            {{ $t('ticketMain.aiAnalysis.helpForceRefreshOn') }}
           </p>
-          <p>关闭：使用本地已同步的代码且不发起仓库网络请求，历史结果命中时直接复用。</p>
+          <p>{{ $t('ticketMain.aiAnalysis.helpForceRefreshOff') }}</p>
         </HelpTip>
       </el-form-item>
-      <el-form-item label="MCP 自助取证">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldMcp')">
         <el-switch v-model="aiAnalysisTaskForm.mcpEnabled" />
         <HelpTip :width="480">
           <p>
-            开启后 AI 可在分析过程中通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识与查询已授权数据库；
+            {{ $t('ticketMain.aiAnalysis.helpMcpOn') }}
           </p>
-          <p>关闭时 AI 只使用预拉取日志与本地检索。</p>
+          <p>{{ $t('ticketMain.aiAnalysis.helpMcpOff') }}</p>
         </HelpTip>
       </el-form-item>
-      <el-form-item label="结果回帖工单群">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldResultFollowUp')">
         <el-select
           v-model="aiAnalysisTaskForm.aiResultFollowUp"
-          placeholder="分析完成后是否回帖工单群话题"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderResultFollowUp')"
           style="width: 100%"
         >
-          <el-option label="跟随全局配置（同步自动化 · 群推送）" value="follow" />
-          <el-option label="本次回帖" value="on" />
-          <el-option label="本次不回帖" value="off" />
+          <el-option :label="$t('ticketMain.aiAnalysis.followUpFollow')" value="follow" />
+          <el-option :label="$t('ticketMain.aiAnalysis.followUpOn')" value="on" />
+          <el-option :label="$t('ticketMain.aiAnalysis.followUpOff')" value="off" />
         </el-select>
         <HelpTip :width="440">
           <p>
-            分析完成后把 AI 结果回帖到该工单在工单群的话题；需在同步自动化群推送中启用并按推送时机发送。
+            {{ $t('ticketMain.aiAnalysis.helpResultFollowUp') }}
           </p>
         </HelpTip>
       </el-form-item>
-      <el-form-item label="日志模式">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldLogMode')">
         <el-select
           v-model="aiAnalysisTaskForm.logAnalysisMode"
-          placeholder="请选择日志分析模式"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderLogMode')"
           style="width: 100%"
         >
-          <el-option label="生成摘要" value="digest" />
-          <el-option label="完整目录" value="full_directory" />
-          <el-option label="摘要 + 完整目录" value="hybrid" />
+          <el-option :label="$t('ticketMain.aiAnalysis.logModeDigest')" value="digest" />
+          <el-option :label="$t('ticketMain.aiAnalysis.logModeFullDirectory')" value="full_directory" />
+          <el-option :label="$t('ticketMain.aiAnalysis.logModeHybrid')" value="hybrid" />
         </el-select>
       </el-form-item>
-      <el-form-item label="日志时间">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldLogTime')">
         <el-radio-group v-model="aiAnalysisTaskForm.logTimeMode">
-          <el-radio-button label="none">不指定</el-radio-button>
-          <el-radio-button label="range">开始/结束</el-radio-button>
-          <el-radio-button label="point">时间点前后</el-radio-button>
+          <el-radio-button label="none">{{ $t('ticketMain.aiAnalysis.logTimeNone') }}</el-radio-button>
+          <el-radio-button label="range">{{ $t('ticketMain.aiAnalysis.logTimeRange') }}</el-radio-button>
+          <el-radio-button label="point">{{ $t('ticketMain.aiAnalysis.logTimePoint') }}</el-radio-button>
         </el-radio-group>
       </el-form-item>
       <template v-if="aiAnalysisTaskForm.logTimeMode === 'range'">
-        <el-form-item label="开始时间">
+        <el-form-item :label="$t('ticketMain.aiAnalysis.fieldBeginTime')">
           <el-date-picker
             v-model="aiAnalysisTaskForm.logBeginTime"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            placeholder="选择日志开始时间"
+            :placeholder="$t('ticketMain.aiAnalysis.placeholderBeginTime')"
             style="width: 100%"
           />
         </el-form-item>
-        <el-form-item label="结束时间">
+        <el-form-item :label="$t('ticketMain.aiAnalysis.fieldEndTime')">
           <el-date-picker
             v-model="aiAnalysisTaskForm.logEndTime"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            placeholder="选择日志结束时间"
+            :placeholder="$t('ticketMain.aiAnalysis.placeholderEndTime')"
             style="width: 100%"
           />
         </el-form-item>
       </template>
       <template v-if="aiAnalysisTaskForm.logTimeMode === 'point'">
-        <el-form-item label="问题时间点">
+        <el-form-item :label="$t('ticketMain.aiAnalysis.fieldPointTime')">
           <el-date-picker
             v-model="aiAnalysisTaskForm.logPointTime"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            placeholder="选择问题发生时间"
+            :placeholder="$t('ticketMain.aiAnalysis.placeholderPointTime')"
             style="width: 100%"
           />
         </el-form-item>
-        <el-form-item label="前后分钟">
+        <el-form-item :label="$t('ticketMain.aiAnalysis.fieldRangeMinutes')">
           <div class="inline-inputs">
             <el-input-number v-model="aiAnalysisTaskForm.rangeBeforeMinutes" :min="0" :step="1" />
-            <span class="inline-separator">前</span>
+            <span class="inline-separator">{{ $t('ticketMain.aiAnalysis.beforeSuffix') }}</span>
             <el-input-number v-model="aiAnalysisTaskForm.rangeAfterMinutes" :min="0" :step="1" />
-            <span class="inline-separator">后</span>
+            <span class="inline-separator">{{ $t('ticketMain.aiAnalysis.afterSuffix') }}</span>
           </div>
         </el-form-item>
       </template>
-      <el-form-item v-if="aiAnalysisTaskForm.logTimeMode !== 'none'" label="缺失策略">
+      <el-form-item v-if="aiAnalysisTaskForm.logTimeMode !== 'none'" :label="$t('ticketMain.aiAnalysis.fieldMissingStrategy')">
         <el-select
           v-model="aiAnalysisTaskForm.logWindowMissingStrategy"
-          placeholder="数据库没有截取正文时怎么处理"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderMissingStrategy')"
           style="width: 100%"
         >
-          <el-option label="Agent 本地截取" value="agent_extract" />
-          <el-option label="服务端实时截取" value="server_extract" />
+          <el-option :label="$t('ticketMain.aiAnalysis.missingAgentExtract')" value="agent_extract" />
+          <el-option :label="$t('ticketMain.aiAnalysis.missingServerExtract')" value="server_extract" />
         </el-select>
       </el-form-item>
-      <el-form-item label="额外说明">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldExtraInstruction')">
         <el-input
           v-model="aiAnalysisTaskForm.extraInstruction"
           type="textarea"
           :rows="4"
           maxlength="2000"
           show-word-limit
-          placeholder="可填写本次分析的额外重点，例如优先排查的链路、已知异常现象、需要忽略的噪声等"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderExtraInstruction')"
         />
       </el-form-item>
-      <el-form-item label="追加提示词">
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldPromptTemplates')">
         <el-select
           v-model="aiAnalysisTaskForm.promptTemplateCodes"
-          placeholder="可选，选择后会追加到当前分析提示词中"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderPromptTemplates')"
           multiple
           filterable
           clearable
@@ -2154,7 +2156,7 @@
         <el-collapse-item name="prompt-layers">
           <template #title>
             <span class="ai-prompt-layer-trigger">
-              查看本次自动加载的提示词层
+              {{ $t('ticketMain.aiAnalysis.viewPromptLayers') }}
               <span class="ai-prompt-layer-help" @click.stop>
                 <HelpTip :width="440">
                   <p>{{ aiPromptHintTitle }}</p>
@@ -2166,38 +2168,38 @@
           <div v-for="item in aiPromptLayerItems" :key="item.key" class="ai-prompt-layer-item">
             <div class="ai-prompt-layer-title">
               <span>{{ item.label }}</span>
-              <el-tag v-if="item.layer?.matched" type="success" size="small">已加载</el-tag>
-              <el-tag v-else type="info" size="small">未配置</el-tag>
+              <el-tag v-if="item.layer?.matched" type="success" size="small">{{ $t('ticketMain.aiAnalysis.layerLoaded') }}</el-tag>
+              <el-tag v-else type="info" size="small">{{ $t('ticketMain.aiAnalysis.layerNotConfigured') }}</el-tag>
             </div>
             <div v-if="item.layer?.moduleCode" class="ai-prompt-layer-meta">
-              模块编码：{{ item.layer.moduleCode }}
+              {{ $t('ticketMain.aiAnalysis.moduleCodePrefix') }}{{ item.layer.moduleCode }}
             </div>
             <pre v-if="item.layer?.promptText" class="ai-prompt-layer-content">{{
               item.layer.promptText
             }}</pre>
             <div v-else class="ai-prompt-layer-meta">
-              {{ item.layer?.reason || '当前没有可用说明' }}
+              {{ item.layer?.reason || $t('ticketMain.aiAnalysis.noLayerReason') }}
             </div>
           </div>
         </el-collapse-item>
       </el-collapse>
     </el-form>
     <template #footer>
-      <el-button @click="aiAnalysisOpen = false">取消</el-button>
+      <el-button @click="aiAnalysisOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       <el-button
         type="primary"
         :loading="aiAnalysisSubmitting"
         @click="submitAiAnalysis"
         v-hasPermi="['ticket:ai:analysis:run']"
       >
-        提交分析
+        {{ $t('ticketMain.aiAnalysis.submitAnalysis') }}
       </el-button>
     </template>
   </el-dialog>
 
   <el-dialog
     v-model="aiTaskHistoryOpen"
-    title="AI任务历史"
+    :title="$t('ticketMain.aiAnalysis.historyDialogTitle')"
     width="min(1380px, 94vw)"
     append-to-body
     destroy-on-close
@@ -2205,48 +2207,48 @@
   >
     <div class="panel-header mb16">
       <div class="panel-inline">
-        <span>任务列表</span>
-        <el-tag v-if="aiTaskTotal">{{ aiTaskTotal }} 条</el-tag>
+        <span>{{ $t('ticketMain.aiAnalysis.taskList') }}</span>
+        <el-tag v-if="aiTaskTotal">{{ $t('ticketMain.aiAnalysis.taskCount', { n: aiTaskTotal }) }}</el-tag>
       </div>
       <el-button link type="primary" @click="loadAiAnalysisTasks" :loading="aiTaskLoading"
-        >刷新</el-button
+        >{{ $t('ticketMain.common.refresh') }}</el-button
       >
     </div>
     <el-table v-loading="aiTaskLoading" :data="aiTaskList" row-key="taskId">
-      <el-table-column label="提交时间" prop="createTime" width="170">
+      <el-table-column :label="$t('ticketMain.index.submitTime')" prop="createTime" width="170">
         <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="110" align="center">
+      <el-table-column :label="$t('ticketMain.index.status')" width="110" align="center">
         <template #default="scope">
           <el-tag :type="getAiStatusTagType(scope.row.status)">{{
             getAiStatusLabel(scope.row.status)
           }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="版本" prop="versionKey" width="120" show-overflow-tooltip />
-      <el-table-column label="提交人" prop="submittedByName" width="120" show-overflow-tooltip />
-      <el-table-column label="完成时间" prop="finishedAt" width="170">
+      <el-table-column :label="$t('ticketMain.aiAnalysis.fieldVersion')" prop="versionKey" width="120" show-overflow-tooltip />
+      <el-table-column :label="$t('ticketMain.aiAnalysis.colSubmitter')" prop="submittedByName" width="120" show-overflow-tooltip />
+      <el-table-column :label="$t('ticketMain.aiAnalysis.colFinishTime')" prop="finishedAt" width="170">
         <template #default="scope">{{ parseTime(scope.row.finishedAt) }}</template>
       </el-table-column>
-      <el-table-column label="输入 Token" width="120" align="center">
+      <el-table-column :label="$t('ticketMain.aiAnalysis.colInputToken')" width="120" align="center">
         <template #default="scope">{{ formatTokenCount(scope.row.inputTokenCount) }}</template>
       </el-table-column>
-      <el-table-column label="输出 Token" width="120" align="center">
+      <el-table-column :label="$t('ticketMain.aiAnalysis.colOutputToken')" width="120" align="center">
         <template #default="scope">{{ formatTokenCount(scope.row.outputTokenCount) }}</template>
       </el-table-column>
-      <el-table-column label="总 Token" width="120" align="center">
+      <el-table-column :label="$t('ticketMain.aiAnalysis.colTotalToken')" width="120" align="center">
         <template #default="scope">{{ formatTokenCount(scope.row.totalTokenCount) }}</template>
       </el-table-column>
-      <el-table-column label="操作" width="290" align="center" fixed="right">
+      <el-table-column :label="$t('ticketMain.index.actions')" width="290" align="center" fixed="right">
         <template #default="scope">
-          <el-button link type="primary" @click="openAiTaskDetail(scope.row)">查看原文</el-button>
+          <el-button link type="primary" @click="openAiTaskDetail(scope.row)">{{ $t('ticketMain.aiAnalysis.viewRaw') }}</el-button>
           <el-button
             v-if="scope.row.auditExecutionId"
             link
             type="primary"
             @click="openAiTaskCallChain(scope.row)"
           >
-            调用链
+            {{ $t('ticketMain.aiAnalysis.callChain') }}
           </el-button>
           <el-button
             v-if="canResendAiReply(scope.row)"
@@ -2256,7 +2258,7 @@
             @click="resendAiResultReply(scope.row)"
             v-hasPermi="['ticket:ai:analysis:run']"
           >
-            补发回帖
+            {{ $t('ticketMain.aiAnalysis.resendReply') }}
           </el-button>
           <el-button
             v-if="canRetryAiTask(scope.row)"
@@ -2266,7 +2268,7 @@
             @click="retryAiAnalysisTask(scope.row)"
             v-hasPermi="['ticket:ai:analysis:run']"
           >
-            重试
+            {{ $t('ticketMain.common.retry') }}
           </el-button>
           <el-button
             v-if="canCancelAiTask(scope.row)"
@@ -2276,7 +2278,7 @@
             @click="cancelAiAnalysisTask(scope.row)"
             v-hasPermi="['ticket:ai:analysis:run']"
           >
-            取消
+            {{ $t('ticketMain.common.cancel') }}
           </el-button>
         </template>
       </el-table-column>
@@ -2289,7 +2291,7 @@
       @pagination="loadAiAnalysisTasks"
     />
     <template #footer>
-      <el-button @click="aiTaskHistoryOpen = false">关闭</el-button>
+      <el-button @click="aiTaskHistoryOpen = false">{{ $t('ticketMain.common.close') }}</el-button>
     </template>
   </el-dialog>
 
@@ -2298,7 +2300,7 @@
 
   <el-dialog
     v-model="aiTaskDetailOpen"
-    title="AI任务原文"
+    :title="$t('ticketMain.aiAnalysis.detailDialogTitle')"
     width="980px"
     top="4vh"
     append-to-body
@@ -2306,10 +2308,10 @@
     :close-on-click-modal="false"
   >
     <el-descriptions :column="2" border class="mb16">
-      <el-descriptions-item label="任务ID">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.fieldTaskId')">{{
         aiTaskDetailPayload.taskId || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="状态">
+      <el-descriptions-item :label="$t('ticketMain.index.status')">
         <el-tag
           v-if="aiTaskDetailPayload.status"
           :type="getAiStatusTagType(aiTaskDetailPayload.status)"
@@ -2318,34 +2320,34 @@
         </el-tag>
         <span v-else>-</span>
       </el-descriptions-item>
-      <el-descriptions-item label="审计ID">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.fieldAuditId')">{{
         aiTaskDetailPayload.auditExecutionId || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="版本">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.fieldVersion')">{{
         aiTaskDetailPayload.versionKey || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="Agent">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.fieldAgent')">{{
         aiTaskDetailPayload.agentCode || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="提交时间">{{
+      <el-descriptions-item :label="$t('ticketMain.index.submitTime')">{{
         parseTime(aiTaskDetailPayload.createTime) || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="完成时间">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.colFinishTime')">{{
         parseTime(aiTaskDetailPayload.finishedAt || aiTaskDetailPayload.updateTime) || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="输入 Token">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.colInputToken')">{{
         formatTokenCount(aiTaskDetailPayload.inputTokenCount)
       }}</el-descriptions-item>
-      <el-descriptions-item label="输出 Token">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.colOutputToken')">{{
         formatTokenCount(aiTaskDetailPayload.outputTokenCount)
       }}</el-descriptions-item>
-      <el-descriptions-item label="总 Token">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.colTotalToken')">{{
         formatTokenCount(aiTaskDetailPayload.totalTokenCount)
       }}</el-descriptions-item>
-      <el-descriptions-item label="仓库地址" :span="2">{{
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.fieldRepoUrl')" :span="2">{{
         aiTaskDetailPayload.repoUrl || '-'
       }}</el-descriptions-item>
-      <el-descriptions-item label="分支/tag" :span="2">
+      <el-descriptions-item :label="$t('ticketMain.aiAnalysis.fieldBranchTag')" :span="2">
         <template v-if="aiTaskDetailPayload.resolvedBranchName">
           <span>{{ aiTaskDetailPayload.resolvedBranchName }}</span>
           <el-tag
@@ -2368,9 +2370,9 @@
       </el-descriptions-item>
       <el-descriptions-item
         v-if="aiTaskDetailPayload.resolvedBranchName && aiTaskDetailPayload.branchName && aiTaskDetailPayload.resolvedBranchName !== aiTaskDetailPayload.branchName"
-        label="映射配置分支"
+        :label="$t('ticketMain.aiAnalysis.fieldMappedBranch')"
         :span="2"
-        >{{ aiTaskDetailPayload.branchName || '（留空，自动匹配）' }}</el-descriptions-item
+        >{{ aiTaskDetailPayload.branchName || $t('ticketMain.aiAnalysis.autoMatchPlaceholder') }}</el-descriptions-item
       >
     </el-descriptions>
     <el-alert
@@ -2381,16 +2383,16 @@
       class="mb16"
     />
     <el-tabs class="task-detail-tabs">
-      <el-tab-pane label="提示词">
+      <el-tab-pane :label="$t('ticketMain.aiAnalysis.tabPrompt')">
         <pre class="json-block task-detail-block">{{ aiTaskDetailPayload.promptText || '-' }}</pre>
       </el-tab-pane>
-      <el-tab-pane label="原始输出">
+      <el-tab-pane :label="$t('ticketMain.aiAnalysis.tabRawOutput')">
         <MarkdownView
           class="task-detail-markdown"
           :content="aiTaskDetailPayload.rawOutput || '-'"
         />
       </el-tab-pane>
-      <el-tab-pane label="分析结果">
+      <el-tab-pane :label="$t('ticketMain.aiAnalysis.tabResult')">
         <!-- 结构化结果复用 AI 分析记录详情的概览组件（主结论平铺+长尾折叠）；
              任务弹窗顶部 descriptions/el-alert 已展示状态与失败原因，故关元信息行、不传 errorMessage；
              纯 JSON 视图保留在"原始JSON"页签 -->
@@ -2405,12 +2407,12 @@
         </div>
         <pre v-else class="json-block task-detail-block">-</pre>
       </el-tab-pane>
-      <el-tab-pane label="原始JSON">
+      <el-tab-pane :label="$t('ticketMain.aiAnalysis.tabRawJson')">
         <pre class="json-block task-detail-block">{{
           aiTaskDetailPayload.analysisResult ? formatJson(aiTaskDetailPayload.analysisResult) : '-'
         }}</pre>
       </el-tab-pane>
-      <el-tab-pane label="上下文">
+      <el-tab-pane :label="$t('ticketMain.aiAnalysis.tabContext')">
         <pre class="json-block task-detail-block">{{
           aiTaskDetailPayload.analysisContext
             ? formatJson(aiTaskDetailPayload.analysisContext)
@@ -2419,13 +2421,13 @@
       </el-tab-pane>
     </el-tabs>
     <template #footer>
-      <el-button @click="aiTaskDetailOpen = false">关闭</el-button>
+      <el-button @click="aiTaskDetailOpen = false">{{ $t('ticketMain.common.close') }}</el-button>
     </template>
   </el-dialog>
 
   <el-dialog
     v-model="aiRepoMappingOpen"
-    title="仓库映射"
+    :title="$t('ticketMain.aiAnalysis.repoMappingDialogTitle')"
     width="760px"
     append-to-body
     destroy-on-close
@@ -2440,10 +2442,10 @@
     >
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="项目" prop="projectId">
+          <el-form-item :label="$t('ticketMain.index.project')" prop="projectId">
             <el-select
               v-model="aiRepoMappingForm.projectId"
-              placeholder="请选择项目"
+              :placeholder="$t('ticketMain.index.placeholderSelectProject')"
               filterable
               style="width: 100%"
               @change="handleAiRepoMappingProjectChange"
@@ -2458,10 +2460,10 @@
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="关联版本" prop="versionId">
+          <el-form-item :label="$t('ticketMain.aiAnalysis.fieldRelatedVersion')" prop="versionId">
             <el-select
               v-model="aiRepoMappingForm.versionId"
-              placeholder="请选择版本"
+              :placeholder="$t('ticketMain.index.placeholderSelectVersion')"
               filterable
               style="width: 100%"
             >
@@ -2475,7 +2477,7 @@
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="仓库地址" prop="repoUrl">
+          <el-form-item :label="$t('ticketMain.aiAnalysis.fieldRepoUrl')" prop="repoUrl">
             <el-input
               v-model="aiRepoMappingForm.repoUrl"
               placeholder="git@gitlab.xxx/project.git"
@@ -2483,62 +2485,62 @@
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="分支名称" prop="branchName">
+          <el-form-item :label="$t('ticketMain.aiAnalysis.fieldBranchName')" prop="branchName">
             <el-input v-model="aiRepoMappingForm.branchName" placeholder="release/2.1.3" />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="本地仓库" prop="localRepoPath">
+          <el-form-item :label="$t('ticketMain.aiAnalysis.fieldLocalRepo')" prop="localRepoPath">
             <el-input
               v-model="aiRepoMappingForm.localRepoPath"
-              placeholder="留空则使用 Agent 本地配置"
+              :placeholder="$t('ticketMain.aiAnalysis.placeholderAgentLocal')"
             />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="工作区根目录">
+          <el-form-item :label="$t('ticketMain.aiAnalysis.fieldWorkspaceRoot')">
             <el-input
               v-model="aiRepoMappingForm.workspaceRoot"
-              placeholder="留空则使用 Agent 本地配置"
+              :placeholder="$t('ticketMain.aiAnalysis.placeholderAgentLocal')"
             />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="Worker命令">
+          <el-form-item :label="$t('ticketMain.aiAnalysis.fieldWorkerCommand')">
             <el-input
               v-model="aiRepoMappingForm.workerCommand"
-              placeholder="留空则使用系统默认 codex exec"
+              :placeholder="$t('ticketMain.aiAnalysis.placeholderWorkerCommand')"
             />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="默认映射">
+          <el-form-item :label="$t('ticketMain.aiAnalysis.fieldDefaultMapping')">
             <el-switch v-model="aiRepoMappingForm.isDefault" />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="启用状态">
+          <el-form-item :label="$t('ticketMain.index.enabled')">
             <el-switch v-model="aiRepoMappingForm.enabled" />
           </el-form-item>
         </el-col>
         <el-col :span="24">
-          <el-form-item label="备注">
+          <el-form-item :label="$t('ticketMain.index.remark')">
             <el-input v-model="aiRepoMappingForm.remark" type="textarea" :rows="3" />
           </el-form-item>
         </el-col>
       </el-row>
     </el-form>
     <template #footer>
-      <el-button @click="aiRepoMappingOpen = false">取消</el-button>
+      <el-button @click="aiRepoMappingOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       <el-button type="primary" :loading="aiRepoMappingSubmitting" @click="submitAiRepoMapping">
-        保存
+        {{ $t('ticketMain.common.save') }}
       </el-button>
     </template>
   </el-dialog>
 
   <el-dialog
     v-model="projectVendorMapOpen"
-    title="商家映射"
+    :title="$t('ticketMain.detail.vendorMapDialogTitle')"
     width="520px"
     append-to-body
     destroy-on-close
@@ -2552,10 +2554,10 @@
         :rules="projectVendorMapRules"
         label-width="110px"
       >
-        <el-form-item label="项目">
+        <el-form-item :label="$t('ticketMain.index.project')">
           <el-select
             v-model="projectVendorMapForm.projectId"
-            placeholder="项目"
+            :placeholder="$t('ticketMain.index.project')"
             filterable
             style="width: 100%"
             disabled
@@ -2568,56 +2570,56 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="项目名称">
+        <el-form-item :label="$t('ticketMain.detail.fieldProjectName')">
           <el-input v-model="projectVendorMapForm.projectName" disabled />
         </el-form-item>
-        <el-form-item label="商户编号" prop="venderNo">
+        <el-form-item :label="$t('ticketMain.detail.fieldVenderNo')" prop="venderNo">
           <el-input
             v-model="projectVendorMapForm.venderNo"
-            placeholder="请输入 vender_no"
+            :placeholder="$t('ticketMain.detail.placeholderVenderNo')"
             maxlength="30"
           />
         </el-form-item>
       </el-form>
     </div>
     <template #footer>
-      <el-button @click="projectVendorMapOpen = false">取消</el-button>
+      <el-button @click="projectVendorMapOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       <el-button
         type="primary"
         :loading="projectVendorMapSubmitting"
         @click="submitProjectVendorMap"
-        >保存</el-button
+        >{{ $t('ticketMain.common.save') }}</el-button
       >
     </template>
   </el-dialog>
 
   <el-dialog
     v-model="issueCreateBindOpen"
-    title="新建问题实例并绑定"
+    :title="$t('ticketMain.overview.dialogCreateBindTitle')"
     width="720px"
     append-to-body
     destroy-on-close
   >
     <el-form :model="issueCreateBindForm" label-width="110px">
-      <el-form-item label="问题标题" required>
+      <el-form-item :label="$t('ticketMain.overview.issueTitle')" required>
         <el-input v-model="issueCreateBindForm.title" maxlength="500" show-word-limit />
       </el-form-item>
-      <el-form-item label="问题摘要">
+      <el-form-item :label="$t('ticketMain.overview.issueSummary')">
         <el-input v-model="issueCreateBindForm.summary" type="textarea" :rows="4" />
       </el-form-item>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="状态">
+          <el-form-item :label="$t('ticketMain.index.status')">
             <el-select v-model="issueCreateBindForm.status" style="width: 100%">
-              <el-option label="待处理" value="open" />
-              <el-option label="处理中" value="processing" />
-              <el-option label="已解决" value="resolved" />
-              <el-option label="已关闭" value="closed" />
+              <el-option :label="$t('ticketMain.overview.issueStatusOpen')" value="open" />
+              <el-option :label="$t('ticketMain.overview.issueStatusProcessing')" value="processing" />
+              <el-option :label="$t('ticketMain.overview.issueStatusResolved')" value="resolved" />
+              <el-option :label="$t('ticketMain.overview.issueStatusClosed')" value="closed" />
             </el-select>
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="严重等级">
+          <el-form-item :label="$t('ticketMain.overview.issueSeverity')">
             <el-select v-model="issueCreateBindForm.severity" clearable style="width: 100%">
               <el-option
                 v-for="item in severityOptions"
@@ -2631,15 +2633,15 @@
       </el-row>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="项目">{{ issueCreateBindForm.projectName || '-' }}</el-form-item>
+          <el-form-item :label="$t('ticketMain.index.project')">{{ issueCreateBindForm.projectName || '-' }}</el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="模块">{{ issueCreateBindForm.moduleName || '-' }}</el-form-item>
+          <el-form-item :label="$t('ticketMain.index.module')">{{ issueCreateBindForm.moduleName || '-' }}</el-form-item>
         </el-col>
       </el-row>
       <el-row :gutter="16">
         <el-col :span="12">
-          <el-form-item label="根因分类">
+          <el-form-item :label="$t('ticketMain.detail.fieldRootCauseCategory')">
             <el-select v-model="issueCreateBindForm.rootCauseType" clearable style="width: 100%">
               <el-option
                 v-for="item in rootCauseTypeOptions"
@@ -2651,34 +2653,34 @@
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="负责人">{{ issueCreateBindForm.ownerName || '-' }}</el-form-item>
+          <el-form-item :label="$t('ticketMain.overview.issueOwner')">{{ issueCreateBindForm.ownerName || '-' }}</el-form-item>
         </el-col>
       </el-row>
     </el-form>
     <template #footer>
-      <el-button @click="issueCreateBindOpen = false">取消</el-button>
+      <el-button @click="issueCreateBindOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       <el-button type="primary" :loading="issueActionLoading" @click="submitIssueCreateBind">
-        确认创建并绑定
+        {{ $t('ticketMain.overview.confirmCreateAndBind') }}
       </el-button>
     </template>
   </el-dialog>
 
   <el-dialog
     v-model="issueBindExistingOpen"
-    :title="detail.issueId ? '更换问题实例' : '关联已有问题实例'"
+    :title="detail.issueId ? $t('ticketMain.overview.dialogChangeIssueTitle') : $t('ticketMain.overview.dialogLinkIssueTitle')"
     width="720px"
     append-to-body
     destroy-on-close
   >
     <el-form :model="issueBindExistingForm" label-width="110px">
-      <el-form-item label="问题实例" required>
+      <el-form-item :label="$t('ticketMain.issueDrawer.fieldIssue')" required>
         <el-select
           v-model="issueBindExistingForm.issueId"
           filterable
           remote
           reserve-keyword
           clearable
-          placeholder="输入问题编号或标题搜索"
+          :placeholder="$t('ticketMain.overview.placeholderSearchIssue')"
           :remote-method="searchIssuesForBind"
           :loading="issueBindExistingLoading"
           style="width: 100%"
@@ -2692,18 +2694,18 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="归因类型">
+      <el-form-item :label="$t('ticketMain.issueDrawer.fieldRelationType')">
         <el-select v-model="issueBindExistingForm.relationType" style="width: 100%">
-          <el-option label="手工归因" value="manual" />
-          <el-option label="主问题" value="primary" />
-          <el-option label="重复工单" value="duplicate" />
-          <el-option label="相关工单" value="related" />
+          <el-option :label="$t('ticketMain.issueDrawer.relManual')" value="manual" />
+          <el-option :label="$t('ticketMain.issueDrawer.relPrimary')" value="primary" />
+          <el-option :label="$t('ticketMain.issueDrawer.relDuplicate')" value="duplicate" />
+          <el-option :label="$t('ticketMain.issueDrawer.relRelated')" value="related" />
         </el-select>
       </el-form-item>
-      <el-form-item label="已确认">
+      <el-form-item :label="$t('ticketMain.detail.confirmed')">
         <el-switch v-model="issueBindExistingForm.confirmed" />
       </el-form-item>
-      <el-form-item label="备注">
+      <el-form-item :label="$t('ticketMain.index.remark')">
         <el-input
           v-model="issueBindExistingForm.remark"
           type="textarea"
@@ -2713,9 +2715,9 @@
       </el-form-item>
     </el-form>
     <template #footer>
-      <el-button @click="issueBindExistingOpen = false">取消</el-button>
+      <el-button @click="issueBindExistingOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       <el-button type="primary" :loading="issueActionLoading" @click="submitIssueBindExisting">
-        确认关联
+        {{ $t('ticketMain.overview.confirmLink') }}
       </el-button>
     </template>
   </el-dialog>

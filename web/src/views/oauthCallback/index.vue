@@ -8,12 +8,12 @@
       <template v-else-if="state.status === 'success'">
         <el-icon class="status-icon success" :size="36"><CircleCheckFilled /></el-icon>
         <div class="status-text">{{ state.statusText }}</div>
-        <el-button v-if="!state.autoRedirecting" type="primary" class="action-btn" @click="goNext">{{ state.successIsBind ? '返回账号绑定' : '进入系统' }}</el-button>
+        <el-button v-if="!state.autoRedirecting" type="primary" class="action-btn" @click="goNext">{{ state.successIsBind ? $t('misc.oauthCallback.backToBind') : $t('misc.oauthCallback.enterSystem') }}</el-button>
       </template>
       <template v-else>
         <el-icon class="status-icon error" :size="36"><CircleCloseFilled /></el-icon>
         <div class="status-text error-text">{{ state.statusText }}</div>
-        <el-button type="primary" class="action-btn" @click="goLogin">返回登录页</el-button>
+        <el-button type="primary" class="action-btn" @click="goLogin">{{ $t('misc.oauthCallback.backToLogin') }}</el-button>
       </template>
     </div>
   </div>
@@ -26,9 +26,12 @@
 //    （后端从 state 解析的 redirect 优先 → sessionStorage 暂存兜底 → 首页；自动发起场景无需手动点击）；
 // 2. 已登录（有 token）：调 POST /account/oauth/bind 完成账号绑定，成功后返回个人中心（保持手动确认）。
 // 注意：本页不显示品牌壳层，仅展示处理状态；错误码 OAUTH_EMAIL_EXISTS 等以后端 msg 为准。
+import { useI18n } from 'vue-i18n'
 import { bindOauth, loginByOauth } from '@/api/oauth'
 import { getToken, setToken } from '@/utils/auth'
 import { clearAutoRedirectMark } from '@/utils/oauthAutoLogin'
+
+const { t } = useI18n()
 
 // 三方登录回跳暂存键：与登录页 login.vue 保持一致。
 // 三方授权前登录页会把原目标页存入 sessionStorage，扫码登录成功后在这里消费续接
@@ -64,11 +67,14 @@ const router = useRouter()
 
 const state = reactive({
   status: 'processing', // processing | success | error
-  statusText: '正在处理登录信息...',
+  statusText: '',
   successIsBind: false,
   // 登录成功且解析到回跳目标时为 true：按钮隐藏、自动跳转
   autoRedirecting: false
 })
+
+// 初始状态文案：走 i18n（reactive 初始化时不能直接依赖 t 的响应性，先求值一次）
+state.statusText = t('misc.oauthCallback.processing')
 
 // 读取路由参数：/oauth/callback/wecom?code=xxx&state=yyy
 const provider = String(route.params.provider || '')
@@ -97,28 +103,28 @@ function goLogin() {
 async function handleCallback() {
   if (!provider || !code || !stateParam) {
     state.status = 'error'
-    state.statusText = '回调参数缺失（code/state），请返回登录页重新扫码'
+    state.statusText = t('misc.oauthCallback.missingParams')
     return
   }
   try {
     if (getToken()) {
       // 已登录：执行绑定（个人中心发起的绑定流程回跳到这里）
-      state.statusText = '正在绑定账号...'
+      state.statusText = t('misc.oauthCallback.binding')
       await bindOauth({provider, code, state: stateParam})
       state.status = 'success'
       state.successIsBind = true
-      state.statusText = '绑定成功'
+      state.statusText = t('misc.oauthCallback.bindSuccess')
       return
     }
     // 未登录：执行三方登录；fromUrl 传原始完整地址供服务端兜底解析回跳目标
-    state.statusText = '正在登录...'
+    state.statusText = t('misc.oauthCallback.loggingIn')
     const res = await loginByOauth({provider, code, state: stateParam, fromUrl: window.location.href})
     setToken(res.token)
     // 登录成功清除自动发起标记：本会话后续 token 过期时守卫可再次自动发起授权
     clearAutoRedirectMark()
     state.status = 'success'
     state.successIsBind = false
-    state.statusText = '登录成功'
+    state.statusText = t('misc.oauthCallback.loginSuccess')
     // 回跳目标解析：state 内 redirect（后端响应透出）优先，sessionStorage 暂存兜底
     const redirectTarget = sanitizeRedirectTarget(res.redirect) || consumeStashedRedirect()
     if (redirectTarget) {
@@ -131,7 +137,7 @@ async function handleCallback() {
   } catch (error) {
     state.status = 'error'
     // 请求封装对 601 会 reject new Error(msg)，后端业务文案在 error.message
-    state.statusText = (error && (error.message || error.msg)) || '处理失败，请返回登录页重试'
+    state.statusText = (error && (error.message || error.msg)) || t('misc.oauthCallback.handleFailed')
   }
 }
 

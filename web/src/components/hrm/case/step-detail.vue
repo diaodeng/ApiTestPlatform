@@ -56,38 +56,38 @@ const websocketStepData = computed({
     <el-tab-pane :label="$t('message.caseDetail.tabNames.request_base')" name="stepRunCondition" lazy>
       <div>
         <div>
-          <el-text style="font-weight: bold">是否执行步骤：</el-text>
+          <el-text style="font-weight: bold">{{ $t('hrmCase.stepDetail.runSwitch') }}</el-text>
           <el-switch v-model="currentStepDataRef.run_condition.isRunInfo.enable"
                      inline-prompt
-                     active-text="启用"
-                     inactive-text="禁用"
+                     :active-text="$t('hrmCase.common.enable')"
+                     :inactive-text="$t('hrmCase.common.disable')"
           ></el-switch>
         </div>
         <div>
           <el-input v-model="currentStepDataRef.run_condition.isRunInfo.conditionSource">
-            <template #prepend>判断条件：</template>
+            <template #prepend>{{ $t('hrmCase.stepDetail.conditionLabel') }}</template>
           </el-input>
         </div>
       </div>
       <div style="margin-top: 10px">
         <div>
-          <el-text style="font-weight: bold">循环执行步骤：</el-text>
+          <el-text style="font-weight: bold">{{ $t('hrmCase.stepDetail.loopSwitch') }}</el-text>
           <el-switch v-model="currentStepDataRef.run_condition.loopRunInfo.enable"
                      inline-prompt
-                     active-text="启用"
-                     inactive-text="禁用"
+                     :active-text="$t('hrmCase.common.enable')"
+                     :inactive-text="$t('hrmCase.common.disable')"
           ></el-switch>
         </div>
 
         <div style="margin-bottom: 10px">
 
           <el-input v-model="currentStepDataRef.run_condition.loopRunInfo.conditionSource">
-            <template #prepend>循环条件：</template>
+            <template #prepend>{{ $t('hrmCase.stepDetail.loopConditionLabel') }}</template>
           </el-input>
         </div>
         <div>
           <el-input v-model="currentStepDataRef.run_condition.loopRunInfo.loopVar">
-            <template #prepend>过程变量名：</template>
+            <template #prepend>{{ $t('hrmCase.stepDetail.loopVarLabel') }}</template>
           </el-input>
         </div>
       </div>
@@ -127,13 +127,13 @@ const websocketStepData = computed({
           <TableHooks v-model="currentStepDataRef.setup_hooks"
                       :table-title="$t('message.configTable.header.setup_hooks')"
                       :editor-key="`step-${currentStepDataRef.step_id}-setup-hooks`"
-                      :editor-title="`${currentStepDataRef.name || currentStepDataRef.step_id || '当前步骤'} - 前置回调脚本`"></TableHooks>
+                      :editor-title="`${currentStepDataRef.name || currentStepDataRef.step_id || $t('hrmCase.common.currentStep')} - ${$t('hrmCase.options.hooks.setup')}`"></TableHooks>
         </el-card>
         <el-card style="margin-top: 10px">
           <TableHooks v-model="currentStepDataRef.teardown_hooks"
                       :table-title="$t('message.configTable.header.teardown_hooks')"
                       :editor-key="`step-${currentStepDataRef.step_id}-teardown-hooks`"
-                      :editor-title="`${currentStepDataRef.name || currentStepDataRef.step_id || '当前步骤'} - 后置回调脚本`"></TableHooks>
+                      :editor-title="`${currentStepDataRef.name || currentStepDataRef.step_id || $t('hrmCase.common.currentStep')} - ${$t('hrmCase.options.hooks.teardown')}`"></TableHooks>
         </el-card>
       </el-scrollbar>
     </el-tab-pane>

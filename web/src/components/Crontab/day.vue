@@ -2,36 +2,36 @@
     <el-form>
         <el-form-item>
             <el-radio v-model='radioValue' :label="1">
-                日，允许的通配符[, - * /]
+                {{ $t('misc.crontab.dayAny') }}
             </el-radio>
         </el-form-item>
 
         <el-form-item>
             <el-radio v-model='radioValue' :label="2">
-                不指定
+                {{ $t('misc.crontab.dayUnspecified') }}
             </el-radio>
         </el-form-item>
 
         <el-form-item>
             <el-radio v-model='radioValue' :label="3">
-                周期从
+                {{ $t('misc.crontab.minCyclePrefix') }}
                 <el-input-number v-model='cycle01' :min="1" :max="30" /> -
-                <el-input-number v-model='cycle02' :min="cycle01 + 1" :max="31" /> 日
+                <el-input-number v-model='cycle02' :min="cycle01 + 1" :max="31" /> {{ $t('misc.crontab.dayCycleSuffix') }}
             </el-radio>
         </el-form-item>
 
         <el-form-item>
             <el-radio v-model='radioValue' :label="4">
-                从
-                <el-input-number v-model='average01' :min="1" :max="30" /> 号开始，每
-                <el-input-number v-model='average02' :min="1" :max="31 - average01" /> 日执行一次
+                {{ $t('misc.crontab.minFromPrefix') }}
+                <el-input-number v-model='average01' :min="1" :max="30" /> {{ $t('misc.crontab.dayFromMiddle') }}
+                <el-input-number v-model='average02' :min="1" :max="31 - average01" /> {{ $t('misc.crontab.dayEverySuffix') }}
             </el-radio>
         </el-form-item>
 
         <el-form-item>
             <el-radio v-model='radioValue' :label="5">
-                指定
-                <el-select clearable v-model="checkboxList" placeholder="可多选" multiple :multiple-limit="10">
+                {{ $t('misc.crontab.dayAssign') }}
+                <el-select clearable v-model="checkboxList" :placeholder="$t('misc.crontab.multiSelectPlaceholder')" multiple :multiple-limit="10">
                     <el-option v-for="item in 31" :key="item" :label="item" :value="item" />
                 </el-select>
             </el-radio>

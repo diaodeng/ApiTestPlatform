@@ -1,9 +1,11 @@
 <script setup>
 
 import {CirclePlus, EditPen, Remove, Plus, CirclePlusFilled, CopyDocument} from "@element-plus/icons-vue";
+import {useI18n} from "vue-i18n";
 import {CaseStepTypeEnum} from "@/components/hrm/enum.js";
 import RequestTypeDropdown from "@/components/hrm/case/request-type-dropdown.vue"
 
+const {t} = useI18n();
 const props = defineProps(["indexKey", "type", "isShow", "notify"]);
 const labelName = defineModel("nameText");
 const labelEnable = defineModel("enable");
@@ -25,14 +27,14 @@ function selectedType(indexKey, type, stepData) {
       <el-badge is-dot :offset="[0, 5]" v-if="notify">
         <el-switch v-model="labelEnable"
                    inline-prompt
-                   active-text="启用"
-                   inactive-text="禁用"
+                   :active-text="t('hrmWidgets.common.enabled')"
+                   :inactive-text="t('hrmWidgets.common.disabled')"
         ></el-switch>
       </el-badge>
       <el-switch v-model="labelEnable"
                  inline-prompt
-                 active-text="启用"
-                 inactive-text="禁用"
+                 :active-text="t('hrmWidgets.common.enabled')"
+                 :inactive-text="t('hrmWidgets.common.disabled')"
                  v-if="!notify"
       ></el-switch>
 
@@ -50,7 +52,7 @@ function selectedType(indexKey, type, stepData) {
       <!--      <el-icon :size="15" color="blue" @click="() => {edit=true}" v-show="!edit"><EditPen/></el-icon>-->
       <!--      <el-icon :size="15" @click="() => {edit=false}" v-show="edit"><Select/></el-icon>-->
       <!--      <el-icon :size="15" color="green" @click.stop="$emit('editElement', indexKey, 'add')"><CirclePlus/></el-icon>-->
-      <el-popconfirm title="确认复制？"
+      <el-popconfirm :title="t('hrmWidgets.stepLabel.copyConfirm')"
                      @confirm="$emit('editElement', 'copy', indexKey)"
       >
         <template #reference>
@@ -59,7 +61,7 @@ function selectedType(indexKey, type, stepData) {
       </el-popconfirm>
 
       <RequestTypeDropdown :index-key="indexKey" @type-selected="selectedType"></RequestTypeDropdown>
-      <el-popconfirm title="确定删除当前步骤?"
+      <el-popconfirm :title="t('hrmWidgets.stepLabel.deleteStepConfirm')"
                      @confirm="$emit('editElement', 'remove', indexKey)"
       >
         <template #reference>

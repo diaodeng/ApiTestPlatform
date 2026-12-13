@@ -1,5 +1,8 @@
 <script setup>
 
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 const selectedValue = defineModel("selectedValue");
 const props = defineProps({
@@ -18,7 +21,7 @@ const selectedClass = computed(() => {
 </script>
 
 <template>
-  <el-select placeholder="请选择"
+  <el-select :placeholder="t('hrmWidgets.common.selectPlaceholder')"
              v-model="selectedValue"
              :style="{width: selectorWidth}"
              :disabled="disable"
@@ -28,7 +31,7 @@ const selectedClass = computed(() => {
     <template #label="{ label, value }">
       <el-tag round size="small" :type="selectedClass">{{ label }}</el-tag>
     </template>
-    <template #loading>加载中。。。</template>
+    <template #loading>{{ t('hrmWidgets.common.loading') }}</template>
     <el-option
         v-for="option in options"
         :key="option.value * 1"

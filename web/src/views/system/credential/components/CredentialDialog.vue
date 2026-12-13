@@ -11,29 +11,29 @@
     <div class="credential-editor">
       <div class="editor-head">
         <div class="editor-head-main">
-          <div class="editor-kicker">统一凭证管理</div>
+          <div class="editor-kicker">{{ $t('sysAdmin.credentialDialog.kicker') }}</div>
           <div class="editor-title">
-            {{ form.credentialId ? '编辑凭证' : '新增凭证' }}
-            <el-tag v-if="form.enabled" size="small" type="success">已启用</el-tag>
-            <el-tag v-else size="small" type="info">已停用</el-tag>
+            {{ form.credentialId ? $t('sysAdmin.credential.editTitle') : $t('sysAdmin.credential.addTitle') }}
+            <el-tag v-if="form.enabled" size="small" type="success">{{ $t('sysAdmin.credentialDialog.enabledTag') }}</el-tag>
+            <el-tag v-else size="small" type="info">{{ $t('sysAdmin.credentialDialog.disabledTag') }}</el-tag>
           </div>
           <div class="editor-subtitle">
-            配置凭证内容、认证流程和生命周期。现有后端字段与保存逻辑保持不变。
+            {{ $t('sysAdmin.credentialDialog.subtitle') }}
           </div>
         </div>
         <div class="editor-head-meta">
           <span v-if="form.credentialId">Revision {{ form.revision }}</span>
-          <span v-else>新建凭证</span>
+          <span v-else>{{ $t('sysAdmin.credentialDialog.newCredential') }}</span>
         </div>
       </div>
 
       <div class="editor-steps">
         <button
           v-for="item in [
-            { key: 'basic', no: '1', title: '基本信息', desc: '名称与凭证类型' },
-            { key: 'auth', no: '2', title: '认证方式', desc: '账号、OTP 与认证流程' },
-            { key: 'request', no: '3', title: '获取 / 刷新', desc: '请求、断言与响应提取' },
-            { key: 'lifecycle', no: '4', title: '生命周期', desc: '自动维护与使用策略' },
+            { key: 'basic', no: '1', title: $t('sysAdmin.credentialDialog.stepBasicTitle'), desc: $t('sysAdmin.credentialDialog.stepBasicDesc') },
+            { key: 'auth', no: '2', title: $t('sysAdmin.credentialDialog.stepAuthTitle'), desc: $t('sysAdmin.credentialDialog.stepAuthDesc') },
+            { key: 'request', no: '3', title: $t('sysAdmin.credentialDialog.stepRequestTitle'), desc: $t('sysAdmin.credentialDialog.stepRequestDesc') },
+            { key: 'lifecycle', no: '4', title: $t('sysAdmin.credentialDialog.stepLifecycleTitle'), desc: $t('sysAdmin.credentialDialog.stepLifecycleDesc') },
           ]"
           :key="item.key"
           type="button"
@@ -54,18 +54,18 @@
         <section v-show="activeSection === 'basic'" class="editor-section">
           <div class="section-heading">
             <div>
-              <h3>基本信息</h3>
-              <p>先确定这份凭证是什么，以及它保存什么类型的认证信息。</p>
+              <h3>{{ $t('sysAdmin.credentialDialog.sectionBasic') }}</h3>
+              <p>{{ $t('sysAdmin.credentialDialog.sectionBasicDesc') }}</p>
             </div>
           </div>
 
           <el-form :model="form" label-position="top" class="clean-form">
             <div class="field-card">
-              <el-form-item label="凭证名称" required>
+              <el-form-item :label="$t('sysAdmin.credential.credentialName')" required>
                 <el-input
                   v-model="form.credentialName"
                   size="large"
-                  placeholder="例如：ERP 生产环境登录凭证"
+                  :placeholder="$t('sysAdmin.credentialDialog.namePlaceholder')"
                   maxlength="100"
                   show-word-limit
                 />
@@ -73,7 +73,7 @@
             </div>
 
             <div class="field-card">
-              <div class="field-label">凭证类型</div>
+              <div class="field-label">{{ $t('sysAdmin.credentialDialog.credentialType') }}</div>
               <div class="choice-grid credential-type-grid">
                 <button
                   v-for="item in credentialTypes"
@@ -89,12 +89,12 @@
                     <small>
                       {{
                         {
-                          browser_storage: 'Playwright 浏览器会话状态',
-                          http_cookie: 'Cookie 会话凭证',
-                          http_token: 'JWT / Bearer 等 Token',
-                          http_api_key: '固定 API Key',
-                          http_header: '自定义 Header 凭证',
-                          basic_auth: '用户名 + 密码/Token（Basic Base64）',
+                          browser_storage: $t('sysAdmin.credentialDialog.typeBrowserStorageDesc'),
+                          http_cookie: $t('sysAdmin.credentialDialog.typeHttpCookieDesc'),
+                          http_token: $t('sysAdmin.credentialDialog.typeHttpTokenDesc'),
+                          http_api_key: $t('sysAdmin.credentialDialog.typeApiKeyDesc'),
+                          http_header: $t('sysAdmin.credentialDialog.typeHttpHeaderDesc'),
+                          basic_auth: $t('sysAdmin.credentialDialog.typeBasicAuthDesc'),
                         }[item.value]
                       }}
                     </small>
@@ -106,8 +106,8 @@
             <div class="field-card">
               <div class="field-card-head">
                 <div>
-                  <div class="field-label">凭证内容</div>
-                  <div class="field-hint">敏感值会按现有逻辑加密保存，编辑时支持掩码回显。</div>
+                  <div class="field-label">{{ $t('sysAdmin.credentialDialog.credentialContent') }}</div>
+                  <div class="field-hint">{{ $t('sysAdmin.credentialDialog.credentialContentHint') }}</div>
                 </div>
               </div>
 
@@ -117,7 +117,7 @@
                     v-model="sensitive.cookie"
                     type="textarea"
                     :rows="3"
-                    placeholder="例如 SESSION=xxx; tenant=prod"
+                    :placeholder="$t('sysAdmin.credentialDialog.cookiePlaceholder')"
                   />
                 </el-form-item>
               </template>
@@ -128,19 +128,19 @@
                 "
               >
                 <div class="two-col">
-                  <el-form-item label="Header 名称">
+                  <el-form-item :label="$t('sysAdmin.credentialDialog.headerName')">
                     <el-input
                       v-model="sensitive.headerName"
-                      placeholder="例如 X-API-Key / Authorization"
+                      :placeholder="$t('sysAdmin.credentialDialog.headerNamePlaceholder')"
                     />
                   </el-form-item>
-                  <el-form-item label="Header 值">
+                  <el-form-item :label="$t('sysAdmin.credentialDialog.headerValue')">
                     <el-input
                       v-model="sensitive.headerValue"
                       type="password"
                       show-password
                       autocomplete="new-password"
-                      placeholder="密钥或令牌内容"
+                      :placeholder="$t('sysAdmin.credentialDialog.headerValuePlaceholder')"
                     />
                   </el-form-item>
                 </div>
@@ -148,10 +148,10 @@
 
               <template v-else-if="form.credentialType === 'http_token'">
                 <div class="three-col">
-                  <el-form-item label="Header 名称">
+                  <el-form-item :label="$t('sysAdmin.credentialDialog.headerName')">
                     <el-input v-model="sensitive.headerName" placeholder="Authorization" />
                   </el-form-item>
-                  <el-form-item label="值前缀">
+                  <el-form-item :label="$t('sysAdmin.credentialDialog.valuePrefix')">
                     <el-input v-model="sensitive.valuePrefix" placeholder="Bearer " />
                   </el-form-item>
                   <el-form-item label="Token">
@@ -160,7 +160,7 @@
                       type="password"
                       show-password
                       autocomplete="new-password"
-                      placeholder="Token 值"
+                      :placeholder="$t('sysAdmin.credentialDialog.tokenPlaceholder')"
                     />
                   </el-form-item>
                 </div>
@@ -168,16 +168,16 @@
 
               <template v-else-if="form.credentialType === 'basic_auth'">
                 <div class="two-col">
-                  <el-form-item label="用户名">
-                    <el-input v-model="sensitive.username" placeholder="Jenkins 登录用户名" />
+                  <el-form-item :label="$t('sysAdmin.credentialDialog.username')">
+                    <el-input v-model="sensitive.username" :placeholder="$t('sysAdmin.credentialDialog.basicUsernamePlaceholder')" />
                   </el-form-item>
-                  <el-form-item label="密码 / API Token">
+                  <el-form-item :label="$t('sysAdmin.credentialDialog.passwordOrToken')">
                     <el-input
                       v-model="sensitive.password"
                       type="password"
                       show-password
                       autocomplete="new-password"
-                      placeholder="密码或 API Token（Basic Auth）"
+                      :placeholder="$t('sysAdmin.credentialDialog.basicPasswordPlaceholder')"
                     />
                   </el-form-item>
                 </div>
@@ -189,7 +189,7 @@
                     v-model="storageStateText"
                     type="textarea"
                     :rows="6"
-                    placeholder='Playwright storageState，例如 {"cookies":[],"origins":[]}'
+                    :placeholder="$t('sysAdmin.credentialDialog.storageStatePlaceholder')"
                   />
                 </el-form-item>
               </template>
@@ -202,10 +202,10 @@
                 @click="advancedVisible.basic = !advancedVisible.basic"
               >
                 <span>
-                  <b>附加认证信息</b>
-                  <small>CSRF、租户 Header / Cookie、refreshToken 等固定敏感字段</small>
+                  <b>{{ $t('sysAdmin.credentialDialog.additionalAuth') }}</b>
+                  <small>{{ $t('sysAdmin.credentialDialog.additionalAuthDesc') }}</small>
                 </span>
-                <span class="advanced-toggle">{{ advancedVisible.basic ? '收起' : '展开' }}</span>
+                <span class="advanced-toggle">{{ advancedVisible.basic ? $t('sysAdmin.credentialDialog.collapse') : $t('sysAdmin.credentialDialog.expand') }}</span>
               </button>
 
               <div v-show="advancedVisible.basic" class="advanced-body">
@@ -214,43 +214,43 @@
                   type="warning"
                   :closable="false"
                   show-icon
-                  title="主 Header 已使用 Cookie，不能同时配置结构化附加 Cookie。"
+                  :title="$t('sysAdmin.credentialDialog.cookieHeaderConflict')"
                   class="compact-alert"
                 />
 
-                <el-form-item label="附加 Header">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.additionalHeaders')">
                   <div class="kv-list">
                     <div
                       v-for="(item, index) in additionalHeaders"
                       :key="`header-${index}`"
                       class="kv-row"
                     >
-                      <el-input v-model="item.name" placeholder="名称，例如 X-CSRF-Token" />
+                      <el-input v-model="item.name" :placeholder="$t('sysAdmin.credentialDialog.headerNameExample')" />
                       <el-input
                         v-model="item.value"
                         type="password"
                         show-password
                         autocomplete="new-password"
-                        placeholder="值"
+                        :placeholder="$t('sysAdmin.credentialDialog.valuePlaceholder')"
                       />
                       <el-button
                         :icon="Delete"
                         text
                         type="danger"
                         @click="additionalHeaders.splice(index, 1)"
-                        >删除</el-button
+                        >{{ $t('sysAdmin.common.delete') }}</el-button
                       >
                     </div>
                     <el-button
                       :icon="Plus"
                       plain
                       @click="additionalHeaders.push({ name: '', value: '' })"
-                      >添加 Header</el-button
+                      >{{ $t('sysAdmin.credentialDialog.addHeader') }}</el-button
                     >
                   </div>
                 </el-form-item>
 
-                <el-form-item label="附加 Cookie">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.additionalCookies')">
                   <div class="kv-list">
                     <div
                       v-for="(item, index) in additionalCookies"
@@ -259,7 +259,7 @@
                     >
                       <el-input
                         v-model="item.name"
-                        placeholder="名称，例如 CSRF-TOKEN"
+                        :placeholder="$t('sysAdmin.credentialDialog.cookieNameExample')"
                         :disabled="hasCookieHeaderPrimary"
                       />
                       <el-input
@@ -267,7 +267,7 @@
                         type="password"
                         show-password
                         autocomplete="new-password"
-                        placeholder="值"
+                        :placeholder="$t('sysAdmin.credentialDialog.valuePlaceholder')"
                         :disabled="hasCookieHeaderPrimary"
                       />
                       <el-button
@@ -275,7 +275,7 @@
                         text
                         type="danger"
                         @click="additionalCookies.splice(index, 1)"
-                        >删除</el-button
+                        >{{ $t('sysAdmin.common.delete') }}</el-button
                       >
                     </div>
                     <el-button
@@ -283,19 +283,19 @@
                       plain
                       :disabled="hasCookieHeaderPrimary"
                       @click="additionalCookies.push({ name: '', value: '' })"
-                      >添加 Cookie</el-button
+                      >{{ $t('sysAdmin.credentialDialog.addCookie') }}</el-button
                     >
                   </div>
                 </el-form-item>
 
-                <el-form-item label="其他敏感字段 JSON">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.extraSecretJson')">
                   <el-input
                     v-model="advancedSecretText"
                     type="textarea"
                     :rows="4"
-                    placeholder='例如 {"refreshToken":"...","clientSecret":"..."}'
+                    :placeholder="$t('sysAdmin.credentialDialog.extraSecretPlaceholder')"
                   />
-                  <div class="field-hint">请求模板可通过 ${secret.refreshToken} 等变量引用。</div>
+                  <div class="field-hint">{{ $t('sysAdmin.credentialDialog.extraSecretHint') }}</div>
                 </el-form-item>
               </div>
             </div>
@@ -306,16 +306,16 @@
         <section v-show="activeSection === 'auth'" class="editor-section">
           <div class="section-heading">
             <div>
-              <h3>认证方式</h3>
+              <h3>{{ $t('sysAdmin.credentialDialog.sectionAuth') }}</h3>
               <p>
-                选择凭证如何获得。HTTP 登录可以配置多步认证链，例如“账密 → ticket → OTP → Cookie”。
+                {{ $t('sysAdmin.credentialDialog.sectionAuthDesc') }}
               </p>
             </div>
           </div>
 
           <el-form :model="form" label-position="top" class="clean-form">
             <div class="field-card">
-              <div class="field-label">更新方式</div>
+              <div class="field-label">{{ $t('sysAdmin.credentialDialog.updateMode') }}</div>
               <div class="choice-grid auth-grid">
                 <button
                   v-for="item in authModes"
@@ -337,7 +337,7 @@
             <div v-if="showLoginConfig" class="field-card">
               <div class="field-card-head">
                 <div>
-                  <div class="field-label">登录账号</div>
+                  <div class="field-label">{{ $t('sysAdmin.credentialDialog.loginAccount') }}</div>
                   <div class="field-hint">
                     {{ loginAccountHint }}
                   </div>
@@ -345,26 +345,26 @@
               </div>
 
               <div class="two-col">
-                <el-form-item label="用户名">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.username')">
                   <el-input
                     v-model="sensitive.username"
                     autocomplete="off"
-                    placeholder="目标系统登录账号"
+                    :placeholder="$t('sysAdmin.credentialDialog.loginUsernamePlaceholder')"
                   />
                 </el-form-item>
-                <el-form-item label="密码">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.password')">
                   <el-input
                     v-model="sensitive.password"
                     type="password"
                     show-password
                     autocomplete="new-password"
-                    placeholder="目标系统登录密码"
+                    :placeholder="$t('sysAdmin.credentialDialog.loginPasswordPlaceholder')"
                   />
                 </el-form-item>
               </div>
 
               <div class="two-col">
-                <el-form-item label="OTP 类型">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.otpType')">
                   <el-select v-model="form.authConfig.otpType" style="width: 100%">
                     <el-option
                       v-for="item in otpTypes"
@@ -374,23 +374,23 @@
                     />
                   </el-select>
                 </el-form-item>
-                <el-form-item v-if="form.authConfig.otpType === 'totp'" label="TOTP 密钥">
+                <el-form-item v-if="form.authConfig.otpType === 'totp'" :label="$t('sysAdmin.credentialDialog.totpSecret')">
                   <el-input
                     v-model="sensitive.otpSecret"
                     type="password"
                     show-password
                     autocomplete="new-password"
-                    placeholder="Base32，例如 JBSWY3DPEHPK3PXP"
+                    :placeholder="$t('sysAdmin.credentialDialog.totpSecretPlaceholder')"
                   />
                 </el-form-item>
               </div>
 
               <div class="variable-hint">
-                <span>可在请求模板中使用</span>
+                <span>{{ $t('sysAdmin.credentialDialog.useVariablesInTemplate') }}</span>
                 <code>${secret.username}</code>
                 <code>${secret.password}</code>
                 <code>${secret.otp}</code>
-                <span>；接口参数名与变量名是两回事，如 rta-os 的参数应写
+                <span>{{ $t('sysAdmin.credentialDialog.variableNameHintPrefix') }}
                 <code>"pwd": "${secret.password}"</code></span>
               </div>
             </div>
@@ -399,13 +399,13 @@
               <div class="flow-intro-icon">↳</div>
               <div>
                 <b>{{
-                  form.authMode === 'http_refresh' ? '刷新优先，登录兜底' : 'HTTP 认证流程'
+                  form.authMode === 'http_refresh' ? $t('sysAdmin.credentialDialog.refreshFirstLoginFallback') : $t('sysAdmin.credentialDialog.httpAuthFlow')
                 }}</b>
                 <p>
                   {{
                     form.authMode === 'http_refresh'
-                      ? '刷新失败时会执行登录配置；登录成功后可重新获取并重试刷新。'
-                      : '单接口模式适合简单登录，多步模式适合 OTP、ticket、二次验证等有状态认证。'
+                      ? $t('sysAdmin.credentialDialog.refreshFirstDesc')
+                      : $t('sysAdmin.credentialDialog.httpFlowDesc')
                   }}
                 </p>
               </div>
@@ -417,8 +417,8 @@
         <section v-show="activeSection === 'request'" class="editor-section">
           <div class="section-heading">
             <div>
-              <h3>获取 / 刷新</h3>
-              <p>把“请求 → 成功判断 → 输出”放在同一个认证单元里，减少来回查找。</p>
+              <h3>{{ $t('sysAdmin.credentialDialog.sectionRequest') }}</h3>
+              <p>{{ $t('sysAdmin.credentialDialog.sectionRequestDesc') }}</p>
             </div>
           </div>
 
@@ -430,32 +430,30 @@
                   <div>
                     <b>{{ editor.label }}</b>
                     <small>{{
-                      editor.kind === 'login' ? '获取新的登录凭证' : '使用当前凭证续期'
+                      editor.kind === 'login' ? $t('sysAdmin.credentialDialog.getLoginCredential') : $t('sysAdmin.credentialDialog.renewCurrentCredential')
                     }}</small>
                   </div>
                 </div>
                 <el-tag v-if="chainEnabled[editor.kind]" type="success" size="small"
-                  >多步认证链</el-tag
+                  >{{ $t('sysAdmin.credentialDialog.chainEnabledTag') }}</el-tag
                 >
-                <el-tag v-else type="info" size="small">单接口</el-tag>
+                <el-tag v-else type="info" size="small">{{ $t('sysAdmin.credentialDialog.singleApiTag') }}</el-tag>
               </div>
 
-              <template v-if="editor.label === '兜底登录接口'">
+              <template v-if="editor.label === $t('sysAdmin.credentialDialog.editorFallbackLogin')">
                 <div class="fallback-note">
-                  兜底登录与主登录共用上方账号、OTP 配置，不需要重复填写；兜底登录同样支持多步认证链（与
-                  HTTP 登录共用同一份多步链配置），刷新失败时按链式流程重新登录。账号、密码、TOTP
-                  密钥请在上方"登录账号"卡片填写（加密保存），步骤请求体中用
+                  {{ $t('sysAdmin.credentialDialog.fallbackNotePrefix') }}
                   <code>${secret.username}</code>、<code>${secret.password}</code>、<code
                     >${secret.otp}</code
                   >
-                  引用，不要在步骤配置里写明文密码——保存后明文会被脱敏且无法正确还原。
+                  {{ $t('sysAdmin.credentialDialog.fallbackNoteSuffix') }}
                 </div>
               </template>
 
               <div class="chain-switch-row">
                 <div>
-                  <b>使用多步认证链</b>
-                  <span>适用于“账密登录 → ticket → OTP → Cookie”等流程</span>
+                  <b>{{ $t('sysAdmin.credentialDialog.useAuthChain') }}</b>
+                  <span>{{ $t('sysAdmin.credentialDialog.useAuthChainDesc') }}</span>
                 </div>
                 <el-switch v-model="chainEnabled[editor.kind]" />
               </div>
@@ -464,7 +462,7 @@
                 v-show="chainEnabled[editor.kind]"
                 :ref="(element) => setStepsEditorRef(editor.kind, element)"
                 v-model:enabled="chainEnabled[editor.kind]"
-                :kind-label="editor.kind === 'login' ? '登录' : '刷新'"
+                :kind-label="editor.kind === 'login' ? $t('sysAdmin.credentialSteps.kindLogin') : $t('sysAdmin.credentialSteps.kindRefresh')"
               />
 
               <div v-if="chainEnabled[editor.kind] && form.credentialId" class="flow-test-row">
@@ -474,12 +472,12 @@
                   :loading="flowTesting"
                   @click="testAuthFlow(editor.kind)"
                 >
-                  测试{{ editor.kind === 'login' ? '登录' : '刷新' }}流程
+                  {{ editor.kind === 'login' ? $t('sysAdmin.credentialDialog.testLoginFlow') : $t('sysAdmin.credentialDialog.testRefreshFlow') }}
                 </el-button>
                 <el-input
                   v-if="['sms', 'email', 'manual'].includes(form.authConfig.otpType)"
                   v-model="flowTestOtpCode"
-                  placeholder="本次测试验证码"
+                  :placeholder="$t('sysAdmin.credentialDialog.testOtpPlaceholder')"
                   style="width: 220px"
                 />
               </div>
@@ -491,32 +489,32 @@
                     :class="{ active: requestTabs[editor.kind] === 'request' }"
                     @click="setRequestTab(editor.kind, 'request')"
                   >
-                    请求
+                    {{ $t('sysAdmin.credentialSteps.tabRequest') }}
                   </button>
                   <button
                     type="button"
                     :class="{ active: requestTabs[editor.kind] === 'assertions' }"
                     @click="setRequestTab(editor.kind, 'assertions')"
                   >
-                    成功判断 <em>{{ editor.request.assertions.length }}</em>
+                    {{ $t('sysAdmin.credentialSteps.tabAssertions') }} <em>{{ editor.request.assertions.length }}</em>
                   </button>
                   <button
                     type="button"
                     :class="{ active: requestTabs[editor.kind] === 'mappings' }"
                     @click="setRequestTab(editor.kind, 'mappings')"
                   >
-                    响应提取 <em>{{ editor.request.mappings.length }}</em>
+                    {{ $t('sysAdmin.credentialDialog.tabMappings') }} <em>{{ editor.request.mappings.length }}</em>
                   </button>
                 </div>
 
                 <div v-show="requestTabs[editor.kind] === 'request'" class="request-panel">
                   <div class="two-col request-top">
-                    <el-form-item label="请求方法">
+                    <el-form-item :label="$t('sysAdmin.credentialSteps.method')">
                       <el-select v-model="editor.request.method" style="width: 100%">
                         <el-option v-for="method in requestMethods" :key="method" :value="method" />
                       </el-select>
                     </el-form-item>
-                    <el-form-item label="接口地址" required>
+                    <el-form-item :label="$t('sysAdmin.credentialSteps.url')" required>
                       <div class="url-editor">
                         <el-input
                           v-model="editor.request.url"
@@ -530,14 +528,14 @@
                           v-if="editor.kind === 'login'"
                           plain
                           @click="restoreLoginBodyTemplate"
-                          >恢复模板</el-button
+                          >{{ $t('sysAdmin.credentialDialog.restoreTemplate') }}</el-button
                         >
                       </div>
                     </el-form-item>
                   </div>
 
                   <div class="template-block">
-                    <div class="template-label">请求 Header</div>
+                    <div class="template-label">{{ $t('sysAdmin.credentialSteps.headers') }}</div>
                     <div class="template-editor">
                       <el-input
                         :ref="
@@ -546,7 +544,7 @@
                         v-model="editor.request.headersText"
                         type="textarea"
                         :rows="3"
-                        placeholder='JSON，例如 {"Content-Type":"application/json"}'
+                        :placeholder="$t('sysAdmin.credentialSteps.headersPlaceholder')"
                       />
                       <el-dropdown
                         trigger="click"
@@ -555,7 +553,7 @@
                             insertTemplateVariable(`${editor.kind}:headersText`, variable)
                         "
                       >
-                        <el-button plain>插入变量</el-button>
+                        <el-button plain>{{ $t('sysAdmin.credentialDialog.insertVariable') }}</el-button>
                         <template #dropdown>
                           <el-dropdown-menu>
                             <el-dropdown-item
@@ -573,14 +571,14 @@
                   </div>
 
                   <div class="template-block">
-                    <div class="template-label">查询参数</div>
+                    <div class="template-label">{{ $t('sysAdmin.credentialDialog.queryParams') }}</div>
                     <div class="template-editor">
                       <el-input
                         :ref="(element) => setTemplateInputRef(`${editor.kind}:queryText`, element)"
                         v-model="editor.request.queryText"
                         type="textarea"
                         :rows="3"
-                        placeholder='JSON，例如 {"tenant":"prod"}'
+                        :placeholder="$t('sysAdmin.credentialDialog.queryPlaceholder')"
                       />
                       <el-dropdown
                         trigger="click"
@@ -588,7 +586,7 @@
                           (variable) => insertTemplateVariable(`${editor.kind}:queryText`, variable)
                         "
                       >
-                        <el-button plain>插入变量</el-button>
+                        <el-button plain>{{ $t('sysAdmin.credentialDialog.insertVariable') }}</el-button>
                         <template #dropdown>
                           <el-dropdown-menu>
                             <el-dropdown-item
@@ -606,16 +604,16 @@
                   </div>
 
                   <div class="template-block">
-                    <div class="template-label">请求体类型</div>
+                    <div class="template-label">{{ $t('sysAdmin.credentialDialog.bodyType') }}</div>
                     <el-radio-group v-model="editor.request.bodyKind" size="small">
                       <el-radio-button value="json">JSON</el-radio-button>
-                      <el-radio-button value="form">表单</el-radio-button>
-                      <el-radio-button value="none">无请求体</el-radio-button>
+                      <el-radio-button value="form">{{ $t('sysAdmin.credentialDialog.bodyForm') }}</el-radio-button>
+                      <el-radio-button value="none">{{ $t('sysAdmin.credentialSteps.bodyNone') }}</el-radio-button>
                     </el-radio-group>
                   </div>
 
                   <div v-if="editor.request.bodyKind === 'json'" class="template-block">
-                    <div class="template-label">JSON 请求体</div>
+                    <div class="template-label">{{ $t('sysAdmin.credentialDialog.jsonBody') }}</div>
                     <div class="template-editor">
                       <el-input
                         :ref="(element) => setTemplateInputRef(`${editor.kind}:bodyText`, element)"
@@ -631,7 +629,7 @@
                             insertTemplateVariable(`${editor.kind}:bodyText`, variable)
                         "
                       >
-                        <el-button plain>插入变量</el-button>
+                        <el-button plain>{{ $t('sysAdmin.credentialDialog.insertVariable') }}</el-button>
                         <template #dropdown>
                           <el-dropdown-menu>
                             <el-dropdown-item
@@ -649,14 +647,14 @@
                   </div>
 
                   <div v-if="editor.request.bodyKind === 'form'" class="template-block">
-                    <div class="template-label">表单请求体</div>
+                    <div class="template-label">{{ $t('sysAdmin.credentialDialog.formBody') }}</div>
                     <div class="template-editor">
                       <el-input
                         :ref="(element) => setTemplateInputRef(`${editor.kind}:dataText`, element)"
                         v-model="editor.request.dataText"
                         type="textarea"
                         :rows="4"
-                        placeholder='application/x-www-form-urlencoded 键值对，例如 {"username":"${secret.username}"}'
+                        :placeholder="$t('sysAdmin.credentialDialog.formBodyPlaceholder')"
                       />
                       <el-dropdown
                         trigger="click"
@@ -665,7 +663,7 @@
                             insertTemplateVariable(`${editor.kind}:dataText`, variable)
                         "
                       >
-                        <el-button plain>插入变量</el-button>
+                        <el-button plain>{{ $t('sysAdmin.credentialDialog.insertVariable') }}</el-button>
                         <template #dropdown>
                           <el-dropdown-menu>
                             <el-dropdown-item
@@ -685,7 +683,7 @@
 
                 <div v-show="requestTabs[editor.kind] === 'assertions'" class="request-panel">
                   <div class="panel-tip">
-                    HTTP 状态码为 2xx 后，所有配置的断言必须通过，才会提取并写回凭证。
+                    {{ $t('sysAdmin.credentialDialog.assertionsTip') }}
                   </div>
                   <div
                     v-for="(item, index) in editor.request.assertions"
@@ -694,9 +692,9 @@
                   >
                     <el-input
                       v-model="item.source"
-                      placeholder="来源，如 json:code、status、cookie:SESSION"
+                      :placeholder="$t('sysAdmin.credentialDialog.assertionSourcePlaceholder')"
                     />
-                    <el-select v-model="item.operator" placeholder="操作符">
+                    <el-select v-model="item.operator" :placeholder="$t('sysAdmin.credentialSteps.conditionOperator')">
                       <el-option
                         v-for="operator in assertionOperators"
                         :key="operator.value"
@@ -707,28 +705,28 @@
                     <el-input
                       v-model="item.expectedText"
                       :disabled="['exists', 'not_empty'].includes(item.operator)"
-                      placeholder='期望值，例如 "success"、true'
+                      :placeholder="$t('sysAdmin.credentialSteps.expectedPlaceholder')"
                     />
-                    <el-input v-model="item.message" placeholder="失败提示（可选）" />
+                    <el-input v-model="item.message" :placeholder="$t('sysAdmin.credentialSteps.failMessagePlaceholder')" />
                     <el-button
                       :icon="Delete"
                       text
                       type="danger"
                       @click="editor.request.assertions.splice(index, 1)"
-                      >删除</el-button
+                      >{{ $t('sysAdmin.common.delete') }}</el-button
                     >
                   </div>
                   <el-button
                     :icon="Plus"
                     plain
                     @click="editor.request.assertions.push(emptyAssertion())"
-                    >添加成功断言</el-button
+                    >{{ $t('sysAdmin.credentialDialog.addSuccessAssertion') }}</el-button
                   >
                 </div>
 
                 <div v-show="requestTabs[editor.kind] === 'mappings'" class="request-panel">
                   <div class="panel-tip">
-                    只配置需要更新的字段。未配置字段保留旧值；优先使用结构化 Cookie 单项更新。
+                    {{ $t('sysAdmin.credentialDialog.mappingsTip') }}
                   </div>
                   <div
                     v-for="(item, index) in editor.request.mappings"
@@ -738,32 +736,32 @@
                     <div>
                       <el-input
                         v-model="item.target"
-                        placeholder="凭证字段，如 token / header.cookie.SESSION / cookies.SESSION"
+                        :placeholder="$t('sysAdmin.credentialDialog.mappingTargetPlaceholder')"
                       />
                       <el-tag
                         v-if="item.target.trim() === 'header.cookie'"
                         type="danger"
                         size="small"
-                        >覆盖整串 Cookie</el-tag
+                        >{{ $t('sysAdmin.credentialDialog.overwriteCookieTag') }}</el-tag
                       >
                     </div>
                     <el-input
                       v-model="item.source"
-                      placeholder="来源，如 json:data.accessToken / cookie:SESSION / cookies"
+                      :placeholder="$t('sysAdmin.credentialDialog.mappingSourcePlaceholder')"
                     />
                     <el-button
                       :icon="Delete"
                       text
                       type="danger"
                       @click="editor.request.mappings.splice(index, 1)"
-                      >删除</el-button
+                      >{{ $t('sysAdmin.common.delete') }}</el-button
                     >
                   </div>
                   <el-button
                     :icon="Plus"
                     plain
                     @click="editor.request.mappings.push({ target: '', source: '' })"
-                    >添加提取规则</el-button
+                    >{{ $t('sysAdmin.credentialDialog.addMapping') }}</el-button
                   >
                 </div>
 
@@ -774,17 +772,16 @@
                       requestAdvancedVisible[editor.kind] = !requestAdvancedVisible[editor.kind]
                     "
                   >
-                    <span>变量与 Cookie 高级说明</span>
-                    <span>{{ requestAdvancedVisible[editor.kind] ? '收起' : '展开' }}</span>
+                    <span>{{ $t('sysAdmin.credentialDialog.advancedHelp') }}</span>
+                    <span>{{ requestAdvancedVisible[editor.kind] ? $t('sysAdmin.credentialDialog.collapse') : $t('sysAdmin.credentialDialog.expand') }}</span>
                   </button>
                   <div v-show="requestAdvancedVisible[editor.kind]" class="request-advanced-body">
                     <p>
-                      凭证变量：<code>${secret.username}</code>、<code>${secret.password}</code>、<code>${secret.otp}</code>、<code>${secret.token}</code>、<code>${secret.cookie}</code>。
+                      {{ $t('sysAdmin.credentialDialog.credentialVariables') }}<code>${secret.username}</code>、<code>${secret.password}</code>、<code>${secret.otp}</code>、<code>${secret.token}</code>、<code>${secret.cookie}</code>。
                     </p>
                     <p>
-                      多条 Set-Cookie 可使用 <code>cookie:名称</code> 或
-                      <code>header:set-cookie[n]</code> 提取；<code>header.cookie</code> 会覆盖整个
-                      Cookie Header，属于高风险写法。
+                      {{ $t('sysAdmin.credentialDialog.setCookieHelpPrefix') }} <code>cookie:xxx</code> {{ $t('sysAdmin.credentialDialog.setCookieHelpOr') }}
+                      <code>header:set-cookie[n]</code> {{ $t('sysAdmin.credentialDialog.setCookieHelpSuffix') }}
                     </p>
                   </div>
                 </div>
@@ -794,8 +791,8 @@
 
           <div v-else class="empty-request">
             <div class="empty-request-icon">✓</div>
-            <b>当前认证方式不需要 HTTP 请求</b>
-            <p>浏览器人工登录、浏览器刷新和手工录入在生命周期区域统一管理。</p>
+            <b>{{ $t('sysAdmin.credentialDialog.noHttpRequestTitle') }}</b>
+            <p>{{ $t('sysAdmin.credentialDialog.noHttpRequestDesc') }}</p>
           </div>
         </section>
 
@@ -803,32 +800,32 @@
         <section v-show="activeSection === 'lifecycle'" class="editor-section">
           <div class="section-heading">
             <div>
-              <h3>生命周期</h3>
-              <p>定义凭证多久维护一次、谁可以同时使用，以及允许投影到哪些目标。</p>
+              <h3>{{ $t('sysAdmin.credentialDialog.sectionLifecycle') }}</h3>
+              <p>{{ $t('sysAdmin.credentialDialog.sectionLifecycleDesc') }}</p>
             </div>
           </div>
 
           <el-form :model="form" label-position="top" class="clean-form">
             <div class="summary-card">
-              <div class="summary-label">当前生命周期策略</div>
+              <div class="summary-label">{{ $t('sysAdmin.credentialDialog.currentStrategy') }}</div>
               <div class="summary-title">{{ lifecycleStrategy.label }}</div>
               <div class="summary-desc">{{ lifecycleStrategy.desc }}</div>
             </div>
 
             <div class="field-card">
               <div class="two-col">
-                <el-form-item label="自动维护登录状态">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.autoMaintain')">
                   <div class="switch-line">
                     <el-switch v-model="form.autoRefreshEnabled" :disabled="!supportsAutoRefresh" />
                     <span>{{
-                      supportsAutoRefresh ? '按周期执行认证流程' : '当前更新方式不支持自动维护'
+                      supportsAutoRefresh ? $t('sysAdmin.credentialDialog.autoMaintainOn') : $t('sysAdmin.credentialDialog.autoMaintainUnsupported')
                     }}</span>
                   </div>
                 </el-form-item>
-                <el-form-item v-if="form.autoRefreshEnabled" label="维护间隔">
+                <el-form-item v-if="form.autoRefreshEnabled" :label="$t('sysAdmin.credentialDialog.refreshInterval')">
                   <div class="number-line">
                     <el-input-number v-model="form.refreshIntervalSec" :min="60" />
-                    <span>秒</span>
+                    <span>{{ $t('sysAdmin.credentialDialog.secondsUnit') }}</span>
                   </div>
                 </el-form-item>
               </div>
@@ -836,7 +833,7 @@
 
             <div v-if="isBrowserRefreshMode && form.autoRefreshEnabled" class="field-card">
               <div class="two-col">
-                <el-form-item label="浏览器刷新方式">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.browserRefreshMode')">
                   <el-select v-model="form.authConfig.refreshExecutionMode" style="width: 100%">
                     <el-option
                       v-for="item in refreshExecutionModes"
@@ -846,28 +843,25 @@
                     />
                   </el-select>
                 </el-form-item>
-                <el-form-item label="浏览器起始地址">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.browserStartUrl')">
                   <el-input
                     v-model="form.authConfig.browserStartUrl"
-                    placeholder="页面兜底与探活推导用，如 https://xxx.example.com/"
+                    :placeholder="$t('sysAdmin.credentialDialog.browserStartUrlPlaceholder')"
                   />
                 </el-form-item>
               </div>
-              <el-form-item label="探活 URL 列表">
+              <el-form-item :label="$t('sysAdmin.credentialDialog.probeUrls')">
                 <el-input
                   v-model="refreshProbeUrlsText"
                   type="textarea"
                   :rows="2"
-                  placeholder="可选。纯请求模式顺序访问的只读接口，逗号分隔；留空时按起始地址/登录态来源自动推导"
+                  :placeholder="$t('sysAdmin.credentialDialog.probeUrlsPlaceholder')"
                 />
               </el-form-item>
-              <el-form-item label="探活有效性校验">
+              <el-form-item :label="$t('sysAdmin.credentialDialog.probeAssertions')">
                 <div class="probe-assertion-block">
                   <div class="panel-tip">
-                    可选。探活返回 200 只代表网络可达（SPA 静态壳也返回 200）；配置断言后，服务端按探活响应摘要
-                    （状态码 / Set-Cookie / 响应头 / JSON 字段）二次校验会话有效性，防止 200 假阳性。来源语法：
-                    <code>status</code>、<code>cookie:名称</code>、<code>json:字段路径</code>、<code>header:名称</code>。
-                    多个探活 URL 时任意一个通过全部断言即有效；留空保持旧行为（仅看 200）。
+                    {{ $t('sysAdmin.credentialDialog.probeAssertionsTip') }}
                   </div>
                   <div
                     v-for="(item, index) in probeAssertions"
@@ -876,9 +870,9 @@
                   >
                     <el-input
                       v-model="item.source"
-                      placeholder="来源，如 cookie:__token_、json:code、status"
+                      :placeholder="$t('sysAdmin.credentialDialog.probeSourcePlaceholder')"
                     />
-                    <el-select v-model="item.operator" placeholder="操作符">
+                    <el-select v-model="item.operator" :placeholder="$t('sysAdmin.credentialSteps.conditionOperator')">
                       <el-option
                         v-for="operator in assertionOperators"
                         :key="operator.value"
@@ -889,22 +883,22 @@
                     <el-input
                       v-model="item.expectedText"
                       :disabled="['exists', 'not_empty'].includes(item.operator)"
-                      placeholder='期望值，例如 "success"、true'
+                      :placeholder="$t('sysAdmin.credentialSteps.expectedPlaceholder')"
                     />
-                    <el-input v-model="item.message" placeholder="失败提示（可选）" />
+                    <el-input v-model="item.message" :placeholder="$t('sysAdmin.credentialSteps.failMessagePlaceholder')" />
                     <el-button
                       :icon="Delete"
                       text
                       type="danger"
                       @click="probeAssertions.splice(index, 1)"
-                      >删除</el-button
+                      >{{ $t('sysAdmin.common.delete') }}</el-button
                     >
                   </div>
                   <el-button
                     :icon="Plus"
                     plain
                     @click="probeAssertions.push(emptyAssertion())"
-                    >添加探活断言</el-button
+                    >{{ $t('sysAdmin.credentialDialog.addProbeAssertion') }}</el-button
                   >
                 </div>
               </el-form-item>
@@ -912,7 +906,7 @@
 
             <div class="field-card">
               <div class="two-col">
-                <el-form-item label="并发策略">
+                <el-form-item :label="$t('sysAdmin.credential.sharingMode')">
                   <el-select v-model="form.sharingMode" style="width: 100%">
                     <el-option
                       v-for="item in sharingModes"
@@ -922,20 +916,20 @@
                     />
                   </el-select>
                 </el-form-item>
-                <el-form-item label="到期时间">
+                <el-form-item :label="$t('sysAdmin.credentialDialog.expireTime')">
                   <el-date-picker
                     v-model="form.expireTime"
                     type="datetime"
-                    placeholder="留空表示不设置"
+                    :placeholder="$t('sysAdmin.credentialDialog.expireTimePlaceholder')"
                     value-format="YYYY-MM-DD HH:mm:ss"
                     style="width: 100%"
                   />
                 </el-form-item>
               </div>
-              <el-form-item label="允许域名">
+              <el-form-item :label="$t('sysAdmin.credential.allowedHosts')">
                 <el-input
                   v-model="targetHostsText"
-                  placeholder="多个域名用英文逗号分隔，例如 *.example.com, api.example.com"
+                  :placeholder="$t('sysAdmin.credentialDialog.allowedHostsPlaceholder')"
                 />
               </el-form-item>
             </div>
@@ -947,23 +941,23 @@
                 @click="advancedVisible.lifecycle = !advancedVisible.lifecycle"
               >
                 <span>
-                  <b>其他设置</b>
-                  <small>启用状态与备注</small>
+                  <b>{{ $t('sysAdmin.credentialDialog.otherSettings') }}</b>
+                  <small>{{ $t('sysAdmin.credentialDialog.otherSettingsDesc') }}</small>
                 </span>
                 <span class="advanced-toggle">{{
-                  advancedVisible.lifecycle ? '收起' : '展开'
+                  advancedVisible.lifecycle ? $t('sysAdmin.credentialDialog.collapse') : $t('sysAdmin.credentialDialog.expand')
                 }}</span>
               </button>
               <div v-show="advancedVisible.lifecycle" class="advanced-body">
-                <el-form-item label="启用">
+                <el-form-item :label="$t('sysAdmin.common.enabled')">
                   <el-switch v-model="form.enabled" />
                 </el-form-item>
-                <el-form-item label="备注">
+                <el-form-item :label="$t('sysAdmin.common.remark')">
                   <el-input
                     v-model="form.remark"
                     type="textarea"
                     :rows="3"
-                    placeholder="记录凭证用途、账号范围或维护注意事项"
+                    :placeholder="$t('sysAdmin.credentialDialog.remarkPlaceholder')"
                   />
                 </el-form-item>
               </div>
@@ -974,11 +968,11 @@
 
       <!-- 最近刷新记录：编辑已保存凭证时展示操作审计（手动/自动刷新、回写、版本冲突等） -->
       <el-collapse v-if="form.credentialId && refreshLogs.length" v-model="refreshLogsOpen" class="refresh-logs">
-        <el-collapse-item name="logs" :title="`最近刷新记录（${refreshLogs.length}）`">
+        <el-collapse-item name="logs" :title="$t('sysAdmin.credentialDialog.recentLogs', { n: refreshLogs.length })">
           <div v-for="log in refreshLogs" :key="log.operationId" class="refresh-log-row">
             <span class="refresh-log-time">{{ formatLogTime(log.createTime) }}</span>
             <el-tag size="small" :type="log.status === 'success' ? 'success' : log.status === 'conflict' ? 'warning' : 'danger'">
-              {{ log.operationType === 'refresh' ? '刷新' : log.operationType === 'writeback' ? '回写' : log.operationType }}
+              {{ log.operationType === 'refresh' ? $t('sysAdmin.credentialDialog.logRefresh') : log.operationType === 'writeback' ? $t('sysAdmin.credentialDialog.logWriteback') : log.operationType }}
             </el-tag>
             <span class="refresh-log-message" :class="{ failed: log.status === 'failed' }">{{ log.message || '-' }}</span>
             <span class="refresh-log-operator">{{ log.operator || '-' }}</span>
@@ -992,18 +986,18 @@
             v-if="form.authMode === 'http_login' && chainEnabled.login"
             type="success"
             size="small"
-            >登录链已启用</el-tag
+            >{{ $t('sysAdmin.credentialDialog.loginChainOn') }}</el-tag
           >
           <el-tag
             v-if="form.authMode === 'http_refresh' && chainEnabled.refresh"
             type="success"
             size="small"
-            >刷新链已启用</el-tag
+            >{{ $t('sysAdmin.credentialDialog.refreshChainOn') }}</el-tag
           >
           <span class="footer-summary">{{ credentialResultSummary }}</span>
         </div>
         <div class="footer-actions">
-          <el-button @click="visible = false">取消</el-button>
+          <el-button @click="visible = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
           <el-button
             v-if="
               form.credentialId &&
@@ -1014,14 +1008,14 @@
             plain
             :loading="flowTesting"
             @click="testAuthFlow(form.authMode === 'http_login' ? 'login' : 'refresh')"
-            >测试认证流程</el-button
+            >{{ $t('sysAdmin.credentialDialog.testAuthFlow') }}</el-button
           >
-          <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+          <el-button type="primary" :loading="saving" @click="save">{{ $t('sysAdmin.common.save') }}</el-button>
         </div>
       </div>
 
       <!-- 流程测试结果 -->
-      <el-dialog v-model="flowTestVisible" title="认证流程测试结果" width="680px" append-to-body>
+      <el-dialog v-model="flowTestVisible" :title="$t('sysAdmin.credentialDialog.flowTestResultTitle')" width="680px" append-to-body>
         <template v-if="flowTestResult">
           <el-alert type="success" :closable="false" show-icon :title="flowTestResult.message" />
           <div class="test-timeline">
@@ -1029,10 +1023,10 @@
               <span class="test-step-no">{{ row.index }}</span>
               <div class="test-step-main">
                 <b>{{ row.name }}</b>
-                <span v-if="row.skipped">已跳过（{{ row.skipReason }}）</span>
+                <span v-if="row.skipped">{{ $t('sysAdmin.credentialDialog.stepSkipped', { reason: row.skipReason }) }}</span>
                 <span v-else>HTTP {{ row.status }} · {{ row.elapsedMs }}ms</span>
                 <small v-if="row.outputs && row.outputs.length"
-                  >{{ row.persistOutputs ? '写回' : '输出' }}：{{ row.outputs.join('、') }}</small
+                  >{{ row.persistOutputs ? $t('sysAdmin.credentialDialog.outputWriteback') : $t('sysAdmin.credentialDialog.outputPlain') }}：{{ row.outputs.join('、') }}</small
                 >
               </div>
             </div>
@@ -1041,11 +1035,11 @@
             v-if="flowTestResult.updatedFields && flowTestResult.updatedFields.length"
             class="test-fields"
           >
-            本次将更新：{{ flowTestResult.updatedFields.join('、') }}（测试不会实际写回凭证）
+            {{ $t('sysAdmin.credentialDialog.willUpdateFields', { fields: flowTestResult.updatedFields.join('、') }) }}
           </div>
         </template>
         <template #footer>
-          <el-button @click="flowTestVisible = false">关闭</el-button>
+          <el-button @click="flowTestVisible = false">{{ $t('sysAdmin.common.close') }}</el-button>
         </template>
       </el-dialog>
     </div>
@@ -1062,7 +1056,9 @@
     updateCredential,
   } from '@/api/system/credential';
   import CredentialStepsEditor from './CredentialStepsEditor.vue';
+  import { useI18n } from 'vue-i18n';
 
+  const { t } = useI18n();
   const emit = defineEmits(['saved']);
   const { proxy } = getCurrentInstance();
   const visible = ref(false);
@@ -1094,66 +1090,67 @@
     otpSecret: '',
   });
   const requestMethods = ['GET', 'POST', 'PUT', 'PATCH'];
-  const credentialTypes = [
-    { value: 'browser_storage', label: '浏览器状态' },
-    { value: 'http_cookie', label: 'HTTP Cookie' },
-    { value: 'http_token', label: 'HTTP Token' },
-    { value: 'http_api_key', label: 'API Key' },
-    { value: 'http_header', label: 'HTTP Header' },
-    { value: 'basic_auth', label: 'Basic 认证' },
-  ];
-  const authModes = [
+  // 凭证类型选项（label 为展示文案走 i18n，value 保持原样）
+  const credentialTypes = computed(() => [
+    { value: 'browser_storage', label: t('sysAdmin.credential.typeBrowserStorage') },
+    { value: 'http_cookie', label: t('sysAdmin.credential.typeHttpCookie') },
+    { value: 'http_token', label: t('sysAdmin.credential.typeHttpToken') },
+    { value: 'http_api_key', label: t('sysAdmin.credential.typeApiKey') },
+    { value: 'http_header', label: t('sysAdmin.credential.typeHttpHeader') },
+    { value: 'basic_auth', label: t('sysAdmin.credential.typeBasicAuth') },
+  ]);
+  const authModes = computed(() => [
     {
       value: 'manual',
-      label: '手工录入，不自动更新',
-      title: '手工录入',
-      desc: '固定 Token / API Key，不自动更新',
+      label: t('sysAdmin.credentialDialog.modeManualLabel'),
+      title: t('sysAdmin.credential.modeManual'),
+      desc: t('sysAdmin.credentialDialog.modeManualDesc'),
     },
     {
       value: 'http_login',
-      label: 'HTTP 登录重新获取',
-      title: 'HTTP 自动登录',
-      desc: '调用登录接口获取凭证，支持多步认证链与 TOTP',
+      label: t('sysAdmin.credentialDialog.modeHttpLoginLabel'),
+      title: t('sysAdmin.credential.modeHttpLogin'),
+      desc: t('sysAdmin.credentialDialog.modeHttpLoginDesc'),
     },
     {
       value: 'http_refresh',
-      label: 'HTTP 刷新（可配兜底登录）',
-      title: 'HTTP 刷新',
-      desc: '用现有 Cookie/Header 调接口续期，可配兜底登录',
+      label: t('sysAdmin.credentialDialog.modeHttpRefreshLabel'),
+      title: t('sysAdmin.credential.modeHttpRefresh'),
+      desc: t('sysAdmin.credentialDialog.modeHttpRefreshDesc'),
     },
     {
       value: 'browser_login',
-      label: '浏览器人工登录',
-      title: '浏览器人工登录',
-      desc: 'Agent 打开页面人工登录后回写状态',
+      label: t('sysAdmin.credentialDialog.modeBrowserLoginLabel'),
+      title: t('sysAdmin.credential.modeBrowserLogin'),
+      desc: t('sysAdmin.credentialDialog.modeBrowserLoginDesc'),
     },
     {
       value: 'browser_refresh',
-      label: '浏览器刷新',
-      title: '浏览器刷新',
-      desc: 'Agent 定期以有头浏览器会话访问目标站点续期并回写（支持自动维护）',
+      label: t('sysAdmin.credential.modeBrowserRefresh'),
+      title: t('sysAdmin.credential.modeBrowserRefresh'),
+      desc: t('sysAdmin.credentialDialog.modeBrowserRefreshDesc'),
     },
-  ];
-  const otpTypes = [
-    { value: 'none', label: '不需要' },
-    { value: 'totp', label: 'TOTP 自动生成' },
-    { value: 'sms', label: '短信验证码（需人工/外部服务）' },
-    { value: 'email', label: '邮箱验证码（需人工/外部服务）' },
-    { value: 'manual', label: '人工确认' },
-  ];
-  const sharingModes = [
-    { value: 'shared_read', label: '共享读取' },
-    { value: 'exclusive_refresh', label: '刷新时独占' },
-    { value: 'exclusive_use', label: '使用期间独占' },
-  ];
-  const assertionOperators = [
-    { value: 'equals', label: '等于' },
-    { value: 'not_equals', label: '不等于' },
-    { value: 'exists', label: '存在' },
-    { value: 'not_empty', label: '非空' },
-    { value: 'contains', label: '包含' },
-    { value: 'in', label: '属于' },
-  ];
+  ]);
+  const otpTypes = computed(() => [
+    { value: 'none', label: t('sysAdmin.credentialDialog.otpNone') },
+    { value: 'totp', label: t('sysAdmin.credentialDialog.otpTotp') },
+    { value: 'sms', label: t('sysAdmin.credentialDialog.otpSms') },
+    { value: 'email', label: t('sysAdmin.credentialDialog.otpEmail') },
+    { value: 'manual', label: t('sysAdmin.credentialDialog.otpManual') },
+  ]);
+  const sharingModes = computed(() => [
+    { value: 'shared_read', label: t('sysAdmin.credential.shareSharedRead') },
+    { value: 'exclusive_refresh', label: t('sysAdmin.credentialDialog.shareExclusiveRefresh') },
+    { value: 'exclusive_use', label: t('sysAdmin.credentialDialog.shareExclusiveUse') },
+  ]);
+  const assertionOperators = computed(() => [
+    { value: 'equals', label: t('sysAdmin.credentialSteps.opEquals') },
+    { value: 'not_equals', label: t('sysAdmin.credentialSteps.opNotEquals') },
+    { value: 'exists', label: t('sysAdmin.credentialSteps.opExists') },
+    { value: 'not_empty', label: t('sysAdmin.credentialSteps.opNotEmpty') },
+    { value: 'contains', label: t('sysAdmin.credentialSteps.opContains') },
+    { value: 'in', label: t('sysAdmin.credentialSteps.opIn') },
+  ]);
   const additionalHeaders = reactive([]);
   const additionalCookies = reactive([]);
   const emptyAssertion = () => ({ source: '', operator: 'equals', expectedText: '', message: '' });
@@ -1219,7 +1216,7 @@
       flowTestResult.value = response?.data || null;
       flowTestVisible.value = true;
     } catch (error) {
-      proxy.$modal.msgError(error?.message || '认证流程测试失败');
+      proxy.$modal.msgError(error?.message || t('sysAdmin.credentialDialog.flowTestFailed'));
     } finally {
       flowTesting.value = false;
     }
@@ -1251,67 +1248,68 @@
   );
   const isBrowserRefreshMode = computed(() => form.authMode === 'browser_refresh');
   /* 浏览器刷新执行形态：probe=有头纯请求（秒级、不加载页面）；page=完整页面会话；auto=先纯请求失败后页面兜底。 */
-  const refreshExecutionModes = [
-    { value: 'auto', label: '自动（纯请求优先，页面兜底）' },
-    { value: 'probe', label: '仅纯请求（有头，秒级）' },
-    { value: 'page', label: '仅完整页面会话（有头）' },
-  ];
+  const refreshExecutionModes = computed(() => [
+    { value: 'auto', label: t('sysAdmin.credentialDialog.refreshModeAuto') },
+    { value: 'probe', label: t('sysAdmin.credentialDialog.refreshModeProbe') },
+    { value: 'page', label: t('sysAdmin.credentialDialog.refreshModePage') },
+  ]);
   /* 生命周期策略：由"获取方式 + 是否自动维护"共同决定，向用户解释当前组合的实际行为。 */
   const lifecycleStrategy = computed(() => {
     if (!supportsAutoRefresh.value)
       return {
-        label: '人工维护',
-        desc: '凭证由人工录入或浏览器人工登录获取，平台不自动更新，请注意凭证有效期。',
+        label: t('sysAdmin.credentialDialog.strategyManual'),
+        desc: t('sysAdmin.credentialDialog.strategyManualDesc'),
       };
     if (!form.autoRefreshEnabled)
       return {
-        label: '仅手工获取',
-        desc: '可在编辑保存或手工刷新时更新凭证；未开启自动维护时到期后业务将无法使用。',
+        label: t('sysAdmin.credentialDialog.strategyManualOnly'),
+        desc: t('sysAdmin.credentialDialog.strategyManualOnlyDesc'),
       };
     if (form.authMode === 'http_login')
       return {
-        label: '定时重新认证',
-        desc: `每 ${form.refreshIntervalSec || 0} 秒重新执行登录流程（含多步认证链），适合无刷新接口的系统。`,
+        label: t('sysAdmin.credentialDialog.strategyScheduledLogin'),
+        desc: t('sysAdmin.credentialDialog.strategyScheduledLoginDesc', { n: form.refreshIntervalSec || 0 }),
       };
     if (form.authMode === 'browser_refresh')
       return {
-        label: '定时浏览器续期',
-        desc: `每 ${form.refreshIntervalSec || 0} 秒由 Agent 以有头浏览器会话访问目标站点完成续期并回写；业务运行结束的自动回写同样会计入续期。`,
+        label: t('sysAdmin.credentialDialog.strategyScheduledBrowser'),
+        desc: t('sysAdmin.credentialDialog.strategyScheduledBrowserDesc', { n: form.refreshIntervalSec || 0 }),
       };
     return {
-      label: '刷新优先，登录兜底',
-      desc: `每 ${form.refreshIntervalSec || 0} 秒先执行刷新${
-        chainEnabled.refresh ? '链' : ''
-      }，失败后自动执行登录${chainEnabled.login ? '链' : ''}再重试刷新。`,
+      label: t('sysAdmin.credentialDialog.refreshFirstLoginFallback'),
+      desc: t('sysAdmin.credentialDialog.strategyRefreshFirstDesc', {
+        refreshChain: chainEnabled.refresh ? t('sysAdmin.credentialDialog.chainWord') : '',
+        loginChain: chainEnabled.login ? t('sysAdmin.credentialDialog.chainWord') : ''
+      }),
     };
   });
   /* 凭证结果摘要：告诉用户认证成功后系统实际保存哪些内容。 */
   const credentialResultSummary = computed(() => {
     if (form.authMode === 'http_login') {
-      if (chainEnabled.login) return '按认证流程中开启"写回凭证"的步骤输出保存（见流程预览）';
+      if (chainEnabled.login) return t('sysAdmin.credentialDialog.summaryChainSave');
       const targets = loginRequest.mappings
         .filter((item) => item.target.trim())
         .map((item) => item.target.trim());
-      return targets.length ? targets.join('、') : '未配置响应提取规则（登录后不会更新凭证内容）';
+      return targets.length ? targets.join('、') : t('sysAdmin.credentialDialog.summaryNoMappingLogin');
     }
     if (form.authMode === 'http_refresh') {
-      if (chainEnabled.refresh) return '按刷新流程中开启"写回凭证"的步骤输出保存（见流程预览）';
+      if (chainEnabled.refresh) return t('sysAdmin.credentialDialog.summaryChainSaveRefresh');
       const targets = refreshRequest.mappings
         .filter((item) => item.target.trim())
         .map((item) => item.target.trim());
-      return targets.length ? targets.join('、') : '未配置响应提取规则（刷新后不会更新凭证内容）';
+      return targets.length ? targets.join('、') : t('sysAdmin.credentialDialog.summaryNoMappingRefresh');
     }
     if (form.credentialType === 'browser_storage')
-      return '浏览器 storageState（由 Agent 登录后回写）';
-    return '凭证内容区手工录入的字段';
+      return t('sysAdmin.credentialDialog.summaryStorageState');
+    return t('sysAdmin.credentialDialog.summaryManualFields');
   });
   // HTTP 登录与 HTTP 刷新都需要账号/OTP 配置：http_login 供主登录接口，http_refresh 供兜底登录。
   const showLoginConfig = computed(() => isHttpMode.value);
   /* 账号卡片文案按模式区分，明确这些变量供哪个接口使用。 */
   const loginAccountHint = computed(() =>
     form.authMode === 'http_refresh'
-      ? '账号信息只配置一次（加密保存），兜底登录接口使用这些变量；业务使用凭证时不会携带账号信息。'
-      : '账号信息只配置一次（加密保存），登录接口使用这些变量。'
+      ? t('sysAdmin.credentialDialog.loginHintRefresh')
+      : t('sysAdmin.credentialDialog.loginHintLogin')
   );
   // HTTP 登录和 HTTP 刷新都复用同一组请求编辑器；http_refresh 会同时展示刷新接口和兜底登录接口。
   const requestEditors = computed(() => {
@@ -1319,7 +1317,7 @@
       return [
         {
           kind: 'login',
-          label: '登录接口',
+          label: t('sysAdmin.credentialDialog.editorLogin'),
           bodyPlaceholder: '{"username":"${secret.username}","password":"${secret.password}"}',
           request: loginRequest,
         },
@@ -1329,13 +1327,13 @@
       return [
         {
           kind: 'refresh',
-          label: '刷新接口',
-          bodyPlaceholder: '{}，刷新时当前 Cookie/Header 会自动携带',
+          label: t('sysAdmin.credentialDialog.editorRefresh'),
+          bodyPlaceholder: t('sysAdmin.credentialDialog.editorRefreshBodyPlaceholder'),
           request: refreshRequest,
         },
         {
           kind: 'login',
-          label: '兜底登录接口',
+          label: t('sysAdmin.credentialDialog.editorFallbackLogin'),
           bodyPlaceholder: '{"username":"${secret.username}","password":"${secret.password}"}',
           request: loginRequest,
         },
@@ -1348,14 +1346,14 @@
       ['http_header', 'http_api_key'].includes(form.credentialType) &&
       sensitive.headerName.trim().toLowerCase() === 'cookie'
   );
-  const templateVariables = [
-    { value: '${secret.username}', label: '登录用户名' },
-    { value: '${secret.password}', label: '登录密码' },
-    { value: '${secret.otp}', label: 'OTP 验证码' },
-    { value: '${secret.token}', label: '当前 Token' },
-    { value: '${secret.cookie}', label: '当前完整 Cookie' },
-    { value: '${secret.headerValue}', label: '主 Header 值', advanced: true },
-  ];
+  const templateVariables = computed(() => [
+    { value: '${secret.username}', label: t('sysAdmin.credentialDialog.varUsername') },
+    { value: '${secret.password}', label: t('sysAdmin.credentialDialog.varPassword') },
+    { value: '${secret.otp}', label: t('sysAdmin.credentialDialog.varOtp') },
+    { value: '${secret.token}', label: t('sysAdmin.credentialDialog.varToken') },
+    { value: '${secret.cookie}', label: t('sysAdmin.credentialDialog.varCookie') },
+    { value: '${secret.headerValue}', label: t('sysAdmin.credentialDialog.varHeaderValue'), advanced: true },
+  ]);
   const templateVariableNamePattern = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
   watch([() => form.authMode, () => form.authConfig.otpType], ([mode]) => {
@@ -1471,7 +1469,7 @@
     }
     if (form.authConfig.otpType !== 'totp') return;
     try {
-      const body = parseObject(loginRequest.bodyText, 'JSON 请求体');
+      const body = parseObject(loginRequest.bodyText, t('sysAdmin.credentialDialog.labelJsonBody'));
       if (!Object.values(body).includes('${secret.otp}'))
         loginRequest.bodyText = jsonText({ ...body, otp: '${secret.otp}' });
     } catch (_) {
@@ -1574,7 +1572,7 @@
   function parseObject(text, label) {
     const value = JSON.parse(text || '{}');
     if (!value || Array.isArray(value) || typeof value !== 'object')
-      throw new Error(`${label}必须是 JSON 对象`);
+      throw new Error(t('sysAdmin.credentialSteps.jsonObjectRequired', { label: label }));
     return value;
   }
   function setTemplateInputRef(field, component) {
@@ -1622,10 +1620,10 @@
     /* 请求体类型选择器：json/form 互斥（后端渲染 data 优先于 body，双端有值会产生二义），none 全清。 */
     const bodyKind = request.bodyKind || 'json';
     return {
-      headers: parseObject(request.headersText, '请求 Header'),
-      query: parseObject(request.queryText, '查询参数'),
-      body: bodyKind === 'json' ? parseObject(request.bodyText, 'JSON 请求体') : {},
-      data: bodyKind === 'form' ? parseObject(request.dataText, '表单请求体') : {},
+      headers: parseObject(request.headersText, t('sysAdmin.credentialSteps.headers')),
+      query: parseObject(request.queryText, t('sysAdmin.credentialDialog.queryParams')),
+      body: bodyKind === 'json' ? parseObject(request.bodyText, t('sysAdmin.credentialDialog.labelJsonBody')) : {},
+      data: bodyKind === 'form' ? parseObject(request.dataText, t('sysAdmin.credentialDialog.formBody')) : {},
     };
   }
   function availableTemplateVariableKeys(secret) {
@@ -1640,7 +1638,7 @@
     if (typeof value === 'string') {
       const expressions = [...value.matchAll(/\$\{secret\.([^}]*)\}/g)];
       if ((value.match(/\$\{secret\./g) || []).length !== expressions.length)
-        throw new Error(`${location}存在未闭合的凭证变量`);
+        throw new Error(t('sysAdmin.credentialDialog.unclosedVariable', { location: location }));
       for (const expression of expressions)
         variables.push({ expression: expression[0], name: expression[1], location });
       return;
@@ -1661,10 +1659,10 @@
     /* 单步模板与多步链步骤（url/headers/body）统一校验 ${secret.*} 引用，
        防止引用不存在的凭证字段（如把密码写成 ${secret.pwd} 但密文里只有 password）静默落库。 */
     const templates = [
-      ['登录请求模板', authConfig.loginRequestTemplate],
-      ['刷新请求模板', authConfig.refreshRequestTemplate],
-      ...buildChainTemplates(authConfig.loginSteps, '登录链'),
-      ...buildChainTemplates(authConfig.refreshSteps, '刷新链'),
+      [t('sysAdmin.credentialDialog.labelLoginTemplate'), authConfig.loginRequestTemplate],
+      [t('sysAdmin.credentialDialog.labelRefreshTemplate'), authConfig.refreshRequestTemplate],
+      ...buildChainTemplates(authConfig.loginSteps, t('sysAdmin.credentialDialog.labelLoginChain')),
+      ...buildChainTemplates(authConfig.refreshSteps, t('sysAdmin.credentialDialog.labelRefreshChain')),
     ];
     for (const [label, template] of templates) {
       const variables = [];
@@ -1672,11 +1670,11 @@
       for (const variable of variables) {
         if (!templateVariableNamePattern.test(variable.name))
           throw new Error(
-            `${variable.location}中的变量 ${variable.expression} 格式错误；仅支持 ${'${secret.字段名}'}，字段名只能包含字母、数字和下划线`
+            t('sysAdmin.credentialDialog.variableNameInvalid', { location: variable.location, expression: variable.expression })
           );
         if (!availableKeys.has(variable.name))
           throw new Error(
-            `${variable.location}引用了 ${variable.expression}，但当前凭证没有填写对应的 ${variable.name} 字段；请在登录账号区域填写，或点击"恢复默认模板"后补填账号，不需要账号时请清空该模板中的账号密码变量`
+            t('sysAdmin.credentialDialog.variableNotAvailable', { location: variable.location, expression: variable.expression, name: variable.name })
           );
       }
     }
@@ -1684,7 +1682,7 @@
   /** 把多步链每个步骤的 url/headers/body 包装成可校验模板，location 带步骤定位。 */
   function buildChainTemplates(steps, chainLabel) {
     return (steps || []).map((step, index) => {
-      const position = `${chainLabel}步骤 ${index + 1}`;
+      const position = t('sysAdmin.credentialDialog.chainStepPosition', { chain: chainLabel, n: index + 1 });
       return [
         position,
         {
@@ -1698,15 +1696,15 @@
   function validateResponseMappingTargets(authConfig) {
     if (!hasCookieHeaderPrimary.value) return;
     for (const [label, mapping] of [
-      ['登录响应提取规则', authConfig.loginResponseMapping],
-      ['刷新响应提取规则', authConfig.refreshResponseMapping],
+      [t('sysAdmin.credentialDialog.labelLoginMapping'), authConfig.loginResponseMapping],
+      [t('sysAdmin.credentialDialog.labelRefreshMapping'), authConfig.refreshResponseMapping],
     ]) {
       const target = Object.keys(mapping || {}).find(
         (item) => item === 'cookies' || item.startsWith('cookies.')
       );
       if (target)
         throw new Error(
-          `${label}不能使用 ${target}：主 Header 名称为 Cookie 时，请使用 header.cookie 或 header.cookie.<名称> 写回 Cookie`
+          t('sysAdmin.credentialDialog.cookieMappingForbidden', { label: label, target: target })
         );
     }
   }
@@ -1724,29 +1722,30 @@
       const name = item.name.trim();
       const value = item.value;
       if (!name && !value) continue;
-      if (!name) throw new Error(`${label}名称不能为空`);
+      if (!name) throw new Error(t('sysAdmin.credentialDialog.keyNameRequired', { label: label }));
       const uniqueName = caseInsensitive ? name.toLowerCase() : name;
-      if (seen.has(uniqueName)) throw new Error(`${label}名称不能重复：${name}`);
+      if (seen.has(uniqueName)) throw new Error(t('sysAdmin.credentialDialog.keyNameDuplicate', { label: label, name: name }));
       seen.add(uniqueName);
       result[name] = value;
     }
     return result;
   }
-  function buildAssertions(request, label = '成功断言') {
+  function buildAssertions(request, label = '') {
     return request.assertions
       .filter((item) => item.source.trim() || item.expectedText.trim() || item.message.trim())
       .map((item, index) => {
+        const positionLabel = label ? `${t('sysAdmin.credentialDialog.itemAt', { n: index + 1 })}${label}` : '';
         const source = item.source.trim();
-        if (!source) throw new Error(`第 ${index + 1} 条${label}未填写来源`);
+        if (!source) throw new Error(t('sysAdmin.credentialDialog.assertionSourceMissing', { position: positionLabel }));
         const requiresExpected = !['exists', 'not_empty'].includes(item.operator);
         if (requiresExpected && !item.expectedText.trim())
-          throw new Error(`第 ${index + 1} 条${label}未填写期望值`);
+          throw new Error(t('sysAdmin.credentialDialog.assertionExpectedMissing', { position: positionLabel }));
         let expected = null;
         if (requiresExpected) {
           try {
             expected = JSON.parse(item.expectedText);
           } catch (_) {
-            throw new Error(`第 ${index + 1} 条${label}的期望值必须是合法 JSON`);
+            throw new Error(t('sysAdmin.credentialDialog.assertionExpectedJson', { position: positionLabel }));
           }
         }
         return { source, operator: item.operator, expected, message: item.message.trim() };
@@ -1775,19 +1774,19 @@
     if (storageStateText.value.trim())
       secret.storageState = parseObject(storageStateText.value, 'storageState');
     else if (savedSecretKeys.value.has('storageState')) secret.storageState = '';
-    const headers = buildKeyValue(additionalHeaders, '附加 Header', true);
-    const cookies = buildKeyValue(additionalCookies, '附加 Cookie');
+    const headers = buildKeyValue(additionalHeaders, t('sysAdmin.credentialDialog.labelAdditionalHeaders'), true);
+    const cookies = buildKeyValue(additionalCookies, t('sysAdmin.credentialDialog.labelAdditionalCookies'));
     const hasCookieHeader =
       hasCookieHeaderPrimary.value ||
       Object.keys(headers).some((name) => name.toLowerCase() === 'cookie');
     if (hasCookieHeader && Object.keys(cookies).length)
-      throw new Error('Cookie Header 与结构化附加 Cookie 不能同时配置');
+      throw new Error(t('sysAdmin.credentialDialog.cookieHeaderConflictSave'));
     if (Object.keys(headers).length || additionalAuthLoaded.value) secret.headers = headers;
     if (Object.keys(cookies).length || additionalAuthLoaded.value) secret.cookies = cookies;
     if (advancedSecretText.value.trim()) {
-      const advanced = parseObject(advancedSecretText.value, '其他敏感字段');
+      const advanced = parseObject(advancedSecretText.value, t('sysAdmin.credentialDialog.labelExtraSecret'));
       if ('headers' in advanced || 'cookies' in advanced)
-        throw new Error('额外 Header 和 Cookie 请使用附加认证信息区域配置');
+        throw new Error(t('sysAdmin.credentialDialog.extraHeadersForbidden'));
       Object.assign(secret, advanced);
     }
     for (const key of ['username', 'password', 'otpSecret']) {
@@ -1798,9 +1797,9 @@
   }
   async function save() {
     try {
-      if (!form.credentialName.trim()) return proxy.$modal.msgError('请填写凭证名称');
+      if (!form.credentialName.trim()) return proxy.$modal.msgError(t('sysAdmin.credentialDialog.nameRequired'));
       if (form.autoRefreshEnabled && !supportsAutoRefresh.value)
-        return proxy.$modal.msgError('当前更新方式不支持自动刷新');
+        return proxy.$modal.msgError(t('sysAdmin.credentialDialog.autoRefreshUnsupported'));
       const secret = buildSecret();
       /* 多步链开启时段的单接口配置整体置空，避免两套配置同时存在产生歧义；关闭后恢复编辑器原值。 */
       /* 多步链开启时段的单接口配置整体置空，避免两套配置同时存在产生歧义；关闭后恢复编辑器原值。
@@ -1833,7 +1832,7 @@
           .split(',')
           .map((v) => v.trim())
           .filter(Boolean),
-        refreshProbeAssertions: buildAssertions({ assertions: probeAssertions }, '探活断言'),
+        refreshProbeAssertions: buildAssertions({ assertions: probeAssertions }, t('sysAdmin.credentialDialog.labelProbeAssertion')),
       };
       validateRequestTemplateVariables(authConfig, secret);
       validateResponseMappingTargets(authConfig);
@@ -1843,11 +1842,11 @@
         ? updateCredential(form.credentialId, { ...data, expectedRevision: form.revision })
         : addCredential(data);
       await request;
-      proxy.$modal.msgSuccess('保存成功');
+      proxy.$modal.msgSuccess(t('sysAdmin.common.saveSuccess'));
       visible.value = false;
       emit('saved');
     } catch (error) {
-      proxy.$modal.msgError(error?.message || '配置格式错误');
+      proxy.$modal.msgError(error?.message || t('sysAdmin.credentialDialog.configFormatError'));
     } finally {
       saving.value = false;
     }

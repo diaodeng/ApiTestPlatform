@@ -6,7 +6,10 @@ import {Setting, Search} from "@element-plus/icons-vue";
 import {Json} from "@/utils/tools.js";
 import {VAceEditor} from 'vue3-ace-editor';
 import {search as jmespath} from '@metrichor/jmespath';
+import {useI18n} from "vue-i18n";
 import FullscreenComponent from "@/components/hrm/common/fullscreen-component.vue";
+
+const {t} = useI18n();
 
 onErrorCaptured((error) => {
 
@@ -207,17 +210,17 @@ function jmespathSearch() {
   let dataObj = null;
   const rex = jmespathRex.value;
   if (!rex) {
-    ElMessage.warning("请输入jmespath表达式");
+    ElMessage.warning(t('hrmWidgets.editor.jmespathRequired'));
     return;
   }
   if (!data) {
-    ElMessage.warning("没有可查询的数据");
+    ElMessage.warning(t('hrmWidgets.editor.noSearchData'));
     return;
   } else {
     try {
       dataObj = Json.parse(data)
     } catch (e) {
-      ElMessage.error("被查询数据不是合法的json数据");
+      ElMessage.error(t('hrmWidgets.editor.invalidJson'));
       return;
     }
   }
@@ -227,7 +230,7 @@ function jmespathSearch() {
     console.log("搜索结果：" + result);
     modelContent.value = result;
   } catch (e) {
-    ElMessage.error("查询异常" + e);
+    ElMessage.error(t('hrmWidgets.editor.searchFail', {error: e}));
   }
 }
 
@@ -348,16 +351,16 @@ function changeFullScreenStatus(currentStatus) {
       <div>
         <el-row align="middle">
           <div v-if="languageValue === 'json'">
-            <el-tooltip content="格式化JSON" placement="top-start" effect="light">
+            <el-tooltip :content="t('hrmWidgets.editor.formatJson')" placement="top-start" effect="light">
               <el-button type="primary" size="small" circle @click="jsonFormat">B</el-button>
             </el-tooltip>
-            <el-tooltip content="压缩JSON" placement="top-start" effect="light">
+            <el-tooltip :content="t('hrmWidgets.editor.compressJson')" placement="top-start" effect="light">
               <el-button type="success" size="small" circle @click="jsonCompress">C</el-button>
             </el-tooltip>
-            <el-tooltip content="移除转义符并格式化JSON" placement="top-start" effect="light">
+            <el-tooltip :content="t('hrmWidgets.editor.removeEscapeAndFormat')" placement="top-start" effect="light">
               <el-button type="info" size="small" circle @click="jsonRemoveEscapeAndBeautiful">RB</el-button>
             </el-tooltip>
-            <el-tooltip content="压缩并转义JSON" placement="top-start" effect="light">
+            <el-tooltip :content="t('hrmWidgets.editor.compressAndEscape')" placement="top-start" effect="light">
               <el-button type="warning" size="small" circle @click="jsonCompressAndEscape">CE</el-button>
             </el-tooltip>
           </div>
@@ -366,11 +369,11 @@ function changeFullScreenStatus(currentStatus) {
             <el-input size="small"
                       v-if="canSearch && languageValue === 'json'"
                       v-model="jmespathRex"
-                      placeholder="jmespath表达式"
+                      :placeholder="t('hrmWidgets.editor.jmespathPlaceholder')"
                       style="padding-left: 5px;padding-right: 5px"
             >
               <template #append>
-                <el-tooltip content="使用jmespath搜索" placement="top-start" effect="light">
+                <el-tooltip :content="t('hrmWidgets.editor.jmespathSearch')" placement="top-start" effect="light">
                   <el-button :icon="Search" @click="jmespathSearch"></el-button>
                 </el-tooltip>
               </template>
@@ -379,7 +382,7 @@ function changeFullScreenStatus(currentStatus) {
 
           <el-popover v-if="canSet"
                       placement="top-start"
-                      title="设置"
+                      :title="t('hrmWidgets.editor.settings')"
                       :width="200"
                       trigger="click"
                       content="this is content, this is content, this is content"
@@ -389,7 +392,7 @@ function changeFullScreenStatus(currentStatus) {
             </template>
             <template #default>
               <el-row v-if="canSet" class="editor-row">
-                <el-text>语言：</el-text>
+                <el-text>{{ t('hrmWidgets.editor.languageLabel') }}</el-text>
                 <el-col>
                   <el-select v-model="languageValue">
                     <el-option v-for="item in language"
@@ -404,7 +407,7 @@ function changeFullScreenStatus(currentStatus) {
               </el-row>
               <el-row>
                 <el-col>
-                  <el-text>主题：</el-text>
+                  <el-text>{{ t('hrmWidgets.editor.themeLabel') }}</el-text>
                   <el-select v-model="themesValue">
                     <el-option v-for="item in themes"
                                :key="item.value"

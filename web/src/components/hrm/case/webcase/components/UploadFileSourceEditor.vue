@@ -5,17 +5,17 @@
     <el-select
       v-if="agentCode"
       :model-value="sourceMode"
-      placeholder="文件来源"
+      :placeholder="t('hrmCase.uploadSource.modePlaceholder')"
       @change="onModeChange"
     >
-      <el-option label="暂不指定（用输入绑定换文件）" value="none" />
-      <el-option label="资源绑定" value="resource" />
-      <el-option label="Agent 目录文件" value="agent" />
+      <el-option :label="t('hrmCase.uploadSource.modeNone')" value="none" />
+      <el-option :label="t('hrmCase.uploadSource.modeResource')" value="resource" />
+      <el-option :label="t('hrmCase.uploadSource.modeAgent')" value="agent" />
     </el-select>
     <el-input
       v-if="sourceMode === 'none'"
       :model-value="fileKeyValue"
-      placeholder="资源键（可选，配合输入绑定在运行时换文件）"
+      :placeholder="t('hrmCase.uploadSource.fileKeyPlaceholder')"
       @update:model-value="onFileKeyInput"
     />
     <el-select
@@ -26,7 +26,7 @@
       collapse-tags
       collapse-tags-tooltip
       :loading="resourceLoading"
-      :placeholder="`选择资源（READY，限 ${agentCode}）`"
+      :placeholder="t('hrmCase.uploadSource.resourcePlaceholder', { agent: agentCode })"
       @visible-change="onResourceDropdownVisible"
       @change="onResourceChange"
     >
@@ -42,7 +42,7 @@
       :model-value="agentPathValue"
       filterable
       :loading="agentFileLoading"
-      :placeholder="`选择 Agent 上传目录文件（${agentCode}）`"
+      :placeholder="t('hrmCase.uploadSource.agentFilePlaceholder', { agent: agentCode })"
       @visible-change="onAgentFileDropdownVisible"
       @change="onAgentFilePick"
     >
@@ -54,7 +54,7 @@
       />
     </el-select>
     <div v-if="sampleNames.length" class="upload-sample">
-      样本：{{ sampleNames.join('、') }}（仅占位展示，运行时使用所选文件来源）
+      {{ t('hrmCase.uploadSource.sampleLine', { names: sampleNames.join('、') }) }}
     </div>
     <!-- 内容插值：上传副本中的 ${var} 占位符按运行时变量渲染，受控原件不变；
          仅 xlsx/csv 支持且需要已有文件来源（暂不指定时无文件可渲染） -->
@@ -62,8 +62,8 @@
       <el-checkbox
         :model-value="interpolateContent"
         @update:model-value="onInterpolateChange"
-      >内容插值</el-checkbox>
-      <span class="upload-interpolate-hint">上传前按运行时变量替换文件内 ${var} 占位符（仅 xlsx/csv，原件不变）</span>
+      >{{ t('hrmCase.uploadSource.interpolate') }}</el-checkbox>
+      <span class="upload-interpolate-hint">{{ t('hrmCase.uploadSource.interpolateHint') }}</span>
     </div>
   </div>
 </template>
@@ -74,7 +74,10 @@
 // params.agentPath（与步骤编辑器整体风格一致），修改后 emit('change') 通知调用方。
 // 未传 agentCode 时降级为只展示样本（Web 用例编辑器场景无执行 Agent 概念）。
 import { computed, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { listResources, listAgentUploadFiles } from '@/api/hrm/configuration_task';
+
+const { t } = useI18n();
 
 const props = defineProps({
   // 上传步骤的 params 对象（调用方持有，组件原地改写）
@@ -210,7 +213,7 @@ async function loadAgentFileOptions() {
     const entries = (response.data && response.data.entries) || [];
     const items = [];
     if (agentFilePrefix.value) {
-      items.push({ path: '__qtr_parent__', type: 'parent', label: '← 上级目录' });
+      items.push({ path: '__qtr_parent__', type: 'parent', label: t('hrmCase.uploadSource.parentDir') });
     }
     for (const item of entries) {
       const name = String(item.path || '').split('/').pop();

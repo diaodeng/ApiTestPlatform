@@ -1,7 +1,7 @@
 <template>
   <el-drawer
     v-model="visible"
-    :title="detail.issueNo || detail.title || '问题实例详情'"
+    :title="detail.issueNo || detail.title || $t('ticketMain.issueDrawer.title')"
     size="78%"
     append-to-body
     @closed="handleClosed"
@@ -9,36 +9,36 @@
     <el-skeleton :loading="detailLoading" animated :rows="8">
       <template #default>
         <el-descriptions :column="3" border>
-          <el-descriptions-item label="问题编号">{{ detail.issueNo || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
+          <el-descriptions-item :label="$t('ticketMain.index.issueNo')">{{ detail.issueNo || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.status')">
             <el-tag :type="getIssueStatusTagType(detail.status)">{{ formatIssueStatus(detail.status) }}</el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="影响工单数">{{ detail.affectedTicketCount ?? 0 }}</el-descriptions-item>
-          <el-descriptions-item label="标题" :span="2">{{ detail.title || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="严重等级">{{ formatIssueSeverity(detail.severity) }}</el-descriptions-item>
-          <el-descriptions-item label="项目">{{ detail.projectName || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="模块">{{ detail.moduleName || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="根因分类">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
-          <el-descriptions-item label="细分问题">{{ detail.problemPatternName || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="负责人">{{ detail.ownerName || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="首张工单">
+          <el-descriptions-item :label="$t('ticketMain.issueDrawer.affectedTicketCount')">{{ detail.affectedTicketCount ?? 0 }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.title')" :span="2">{{ detail.title || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.severity')">{{ formatIssueSeverity(detail.severity) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.project')">{{ detail.projectName || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.module')">{{ detail.moduleName || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.rootCauseType')">{{ formatStatOption(rootCauseTypeOptions, detail.rootCauseType) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.problemPattern')">{{ detail.problemPatternName || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.issueDrawer.owner')">{{ detail.ownerName || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.issueDrawer.firstTicket')">
             <el-link v-if="detail.firstTicketNo" type="primary" @click="openTicketDetail(detail.firstTicketId)">
               {{ detail.firstTicketNo }}
             </el-link>
             <span v-else>-</span>
           </el-descriptions-item>
-          <el-descriptions-item label="创建时间">{{ parseTime(detail.createTime) }}</el-descriptions-item>
-          <el-descriptions-item label="更新时间">{{ parseTime(detail.updateTime) }}</el-descriptions-item>
-          <el-descriptions-item label="摘要" :span="3">{{ detail.summary || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.createTime')">{{ parseTime(detail.createTime) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.issueDrawer.updateTime')">{{ parseTime(detail.updateTime) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.issueDrawer.summary')" :span="3">{{ detail.summary || '-' }}</el-descriptions-item>
         </el-descriptions>
 
         <!-- 主归因（绑定工单）与工单间辅助关系（补充关系）按操作频次分 tab 展示 -->
         <el-tabs v-model="activeTab" class="issue-detail-tabs mt16">
           <!-- Tab1 工单绑定：绑定表单在上（操作入口），已绑定列表在下（结果） -->
-          <el-tab-pane label="绑定工单" name="tickets">
+          <el-tab-pane :label="$t('ticketMain.issueDrawer.tabBind')" name="tickets">
             <el-card shadow="never" class="issue-panel">
               <template #header>
-                <span>绑定已有工单</span>
+                <span>{{ $t('ticketMain.issueDrawer.bindExisting') }}</span>
               </template>
               <TicketIssueBindForm
                 :issue-id="detail.issueId"
@@ -50,34 +50,34 @@
 
             <el-card shadow="never" class="issue-panel mt16">
               <template #header>
-                <span>绑定工单</span>
+                <span>{{ $t('ticketMain.issueDrawer.boundTickets') }}</span>
               </template>
-              <el-table :data="detail.tickets || []" row-key="ticketId" empty-text="暂无绑定工单">
-                <el-table-column label="工单编号" prop="ticketNo" width="180" show-overflow-tooltip />
-                <el-table-column label="标题" prop="title" min-width="220" show-overflow-tooltip />
-                <el-table-column label="所属门店" min-width="140" show-overflow-tooltip>
+              <el-table :data="detail.tickets || []" row-key="ticketId" :empty-text="$t('ticketMain.issueDrawer.noBoundTickets')">
+                <el-table-column :label="$t('ticketMain.index.ticketNo')" prop="ticketNo" width="180" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.index.title')" prop="title" min-width="220" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.issueDrawer.store')" min-width="140" show-overflow-tooltip>
                   <template #default="scope">
                     <!-- 门店取自工单扩展字段（外部同步快照/日志拉取提示），手工创建或未同步的工单无此数据 -->
                     {{ scope.row.storeName || scope.row.storeId || '-' }}
                   </template>
                 </el-table-column>
-                <el-table-column label="状态" prop="status" width="120">
+                <el-table-column :label="$t('ticketMain.index.status')" prop="status" width="120">
                   <template #default="scope">
                     <el-tag :type="getTicketStatusTagType(scope.row.status)">{{ formatTicketStatus(scope.row.status) }}</el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="发生版本" prop="affectedVersion" width="130" show-overflow-tooltip />
-                <el-table-column label="计划修复版本" prop="plannedFixVersion" width="130" show-overflow-tooltip />
-                <el-table-column label="实际修复版本" prop="fixedVersion" width="130" show-overflow-tooltip />
-                <el-table-column label="实际发版版本" prop="releasedVersion" width="130" show-overflow-tooltip />
-                <el-table-column label="当前处理人" prop="currentAssigneeName" min-width="140" show-overflow-tooltip />
-                <el-table-column label="提交时间" prop="submitTime" width="170">
+                <el-table-column :label="$t('ticketMain.index.affectedVersion')" prop="affectedVersion" width="130" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.index.plannedFixVersion')" prop="plannedFixVersion" width="130" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.index.fixedVersion')" prop="fixedVersion" width="130" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.index.releasedVersion')" prop="releasedVersion" width="130" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.index.currentAssignee')" prop="currentAssigneeName" min-width="140" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.index.submitTime')" prop="submitTime" width="170">
                   <template #default="scope">{{ parseTime(scope.row.submitTime) }}</template>
                 </el-table-column>
-                <el-table-column label="操作" width="260" fixed="right">
+                <el-table-column :label="$t('ticketMain.common.actions')" width="260" fixed="right">
                   <template #default="scope">
                     <el-button link type="primary" icon="View" @click="openTicketDetail(scope.row.ticketId)">
-                      打开工单
+                      {{ $t('ticketMain.issueDrawer.openTicket') }}
                     </el-button>
                     <el-button
                       v-if="resolveTicketDetailUrl(scope.row)"
@@ -86,7 +86,7 @@
                       icon="Link"
                       @click="openExternalTicketLink(scope.row)"
                     >
-                      外部地址
+                      {{ $t('ticketMain.issueDrawer.externalUrl') }}
                     </el-button>
                     <el-button
                       link
@@ -95,7 +95,7 @@
                       @click="handleUnbindTicket(scope.row.ticketId)"
                       v-hasPermi="['ticket:issue:remove']"
                     >
-                      解绑
+                      {{ $t('ticketMain.issueDrawer.unbind') }}
                     </el-button>
                   </template>
                 </el-table-column>
@@ -104,21 +104,21 @@
           </el-tab-pane>
 
           <!-- Tab2 补充关系：关系维护表单在上，关系列表在下 -->
-          <el-tab-pane label="补充关系" name="relations">
+          <el-tab-pane :label="$t('ticketMain.issueDrawer.tabRelations')" name="relations">
             <el-card shadow="never" class="issue-panel">
               <template #header>
-                <span>补充关系维护</span>
+                <span>{{ $t('ticketMain.issueDrawer.relationMaintain') }}</span>
               </template>
               <el-alert
                 v-if="(detail.tickets || []).length < 2"
-                title="当前问题实例下的工单少于 2 个，建议先绑定更多工单后再维护补充关系。"
+                :title="$t('ticketMain.issueDrawer.relationNeedMoreTickets')"
                 type="info"
                 show-icon
                 class="mb12"
               />
               <el-form :inline="true" :model="relationForm" label-width="90px">
-                <el-form-item label="源工单">
-                  <el-select v-model="relationForm.sourceTicketId" filterable placeholder="请选择" style="width: 220px">
+                <el-form-item :label="$t('ticketMain.issueDrawer.sourceTicket')">
+                  <el-select v-model="relationForm.sourceTicketId" filterable :placeholder="$t('ticketMain.index.pleaseSelect')" style="width: 220px">
                     <el-option
                       v-for="item in detailTicketOptions"
                       :key="item.ticketId"
@@ -127,8 +127,8 @@
                     />
                   </el-select>
                 </el-form-item>
-                <el-form-item label="目标工单">
-                  <el-select v-model="relationForm.targetTicketId" filterable placeholder="请选择" style="width: 220px">
+                <el-form-item :label="$t('ticketMain.issueDrawer.targetTicket')">
+                  <el-select v-model="relationForm.targetTicketId" filterable :placeholder="$t('ticketMain.index.pleaseSelect')" style="width: 220px">
                     <el-option
                       v-for="item in detailTicketOptions"
                       :key="item.ticketId"
@@ -137,61 +137,61 @@
                     />
                   </el-select>
                 </el-form-item>
-                <el-form-item label="关系类型">
+                <el-form-item :label="$t('ticketMain.issueDrawer.relationType')">
                   <el-select v-model="relationForm.relationType" style="width: 150px">
                     <el-option v-for="item in relationTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
                   </el-select>
                 </el-form-item>
-                <el-form-item label="置信度">
+                <el-form-item :label="$t('ticketMain.issueDrawer.confidence')">
                   <el-input-number v-model="relationForm.confidence" :min="0" :max="1" :step="0.05" :precision="2" style="width: 160px" />
                 </el-form-item>
-                <el-form-item label="来源">
+                <el-form-item :label="$t('ticketMain.index.source')">
                   <el-select v-model="relationForm.source" style="width: 140px">
                     <el-option v-for="item in relationSourceOptions" :key="item.value" :label="item.label" :value="item.value" />
                   </el-select>
                 </el-form-item>
-                <el-form-item label="确认">
+                <el-form-item :label="$t('ticketMain.issueDrawer.confirmSwitch')">
                   <el-switch v-model="relationForm.confirmed" />
                 </el-form-item>
-                <el-form-item label="备注">
-                  <el-input v-model="relationForm.remark" placeholder="可选" style="width: 260px" />
+                <el-form-item :label="$t('ticketMain.issueDrawer.remarkLabel')">
+                  <el-input v-model="relationForm.remark" :placeholder="$t('ticketMain.issueDrawer.optional')" style="width: 260px" />
                 </el-form-item>
                 <el-form-item>
-                  <el-button type="primary" :loading="relationSaving" @click="handleAddRelation">新增关系</el-button>
+                  <el-button type="primary" :loading="relationSaving" @click="handleAddRelation">{{ $t('ticketMain.issueDrawer.addRelation') }}</el-button>
                 </el-form-item>
               </el-form>
             </el-card>
 
             <el-card shadow="never" class="issue-panel mt16">
               <template #header>
-                <span>补充关系列表</span>
+                <span>{{ $t('ticketMain.issueDrawer.relationList') }}</span>
               </template>
-              <el-table :data="detail.relations || []" row-key="relationId" empty-text="暂无补充关系">
-                <el-table-column label="关系类型" prop="relationType" width="120">
+              <el-table :data="detail.relations || []" row-key="relationId" :empty-text="$t('ticketMain.issueDrawer.noRelations')">
+                <el-table-column :label="$t('ticketMain.issueDrawer.relationType')" prop="relationType" width="120">
                   <template #default="scope">{{ formatRelationType(scope.row.relationType) }}</template>
                 </el-table-column>
-                <el-table-column label="源工单" min-width="220">
+                <el-table-column :label="$t('ticketMain.issueDrawer.sourceTicket')" min-width="220">
                   <template #default="scope">{{ formatRelationTicket(scope.row.sourceTicketNo, scope.row.sourceTicketTitle) }}</template>
                 </el-table-column>
-                <el-table-column label="目标工单" min-width="220">
+                <el-table-column :label="$t('ticketMain.issueDrawer.targetTicket')" min-width="220">
                   <template #default="scope">{{ formatRelationTicket(scope.row.targetTicketNo, scope.row.targetTicketTitle) }}</template>
                 </el-table-column>
-                <el-table-column label="置信度" width="100" align="center">
+                <el-table-column :label="$t('ticketMain.issueDrawer.confidence')" width="100" align="center">
                   <template #default="scope">{{ formatConfidence(scope.row.confidence) }}</template>
                 </el-table-column>
-                <el-table-column label="来源" width="130" align="center">
+                <el-table-column :label="$t('ticketMain.index.source')" width="130" align="center">
                   <template #default="scope">
-                    <el-tag v-if="formatRelationSource(scope.row) === 'attribution'" type="info" size="small">归因留痕</el-tag>
+                    <el-tag v-if="formatRelationSource(scope.row) === 'attribution'" type="info" size="small">{{ $t('ticketMain.issueDrawer.attributionTrace') }}</el-tag>
                     <span v-else>{{ scope.row.source || '-' }}</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="确认" width="90" align="center">
+                <el-table-column :label="$t('ticketMain.issueDrawer.confirmSwitch')" width="90" align="center">
                   <template #default="scope">
-                    <el-tag :type="scope.row.confirmed ? 'success' : 'warning'">{{ scope.row.confirmed ? '已确认' : '待确认' }}</el-tag>
+                    <el-tag :type="scope.row.confirmed ? 'success' : 'warning'">{{ scope.row.confirmed ? $t('ticketMain.index.confirmed') : $t('ticketMain.index.pendingConfirm') }}</el-tag>
                   </template>
                 </el-table-column>
-                <el-table-column label="备注" prop="remark" min-width="160" show-overflow-tooltip />
-                <el-table-column label="操作" width="170" fixed="right">
+                <el-table-column :label="$t('ticketMain.issueDrawer.remarkLabel')" prop="remark" min-width="160" show-overflow-tooltip />
+                <el-table-column :label="$t('ticketMain.common.actions')" width="170" fixed="right">
                   <template #default="scope">
                     <el-button
                       v-if="!scope.row.confirmed"
@@ -201,7 +201,7 @@
                       @click="handleConfirmRelation(scope.row.relationId)"
                       v-hasPermi="['ticket:relation:edit']"
                     >
-                      确认
+                      {{ $t('ticketMain.common.confirm') }}
                     </el-button>
                     <el-button
                       link
@@ -210,7 +210,7 @@
                       @click="handleDeleteRelation(scope.row.relationId)"
                       v-hasPermi="['ticket:relation:remove']"
                     >
-                      删除
+                      {{ $t('ticketMain.common.delete') }}
                     </el-button>
                   </template>
                 </el-table-column>
@@ -234,7 +234,10 @@ import {
 import { resolveTicketDetailUrl, severityOptions } from '../constants'
 import { useWorkflow } from '../hooks/useWorkflow'
 import { useOptions } from '../hooks/useOptions'
+import { useI18n } from 'vue-i18n'
 import TicketIssueBindForm from './detail-shared/TicketIssueBindForm.vue'
+
+const { t } = useI18n()
 
 const props = defineProps({
   // 是否打开抽屉（v-model）
@@ -269,24 +272,24 @@ const relationForm = ref(createDefaultRelationForm())
 const { ticketStatusOptions, loadWorkflowConfig } = useWorkflow(ref(''))
 
 const issueStatusOptions = [
-  { label: '未开始', value: 'open', type: 'info' },
-  { label: '处理中', value: 'processing', type: 'warning' },
-  { label: '已解决', value: 'resolved', type: 'success' },
-  { label: '已关闭', value: 'closed', type: 'success' },
+  { label: t('ticketMain.issueDrawer.statusOpen'), value: 'open', type: 'info' },
+  { label: t('ticketMain.issueDrawer.statusProcessing'), value: 'processing', type: 'warning' },
+  { label: t('ticketMain.issueDrawer.statusResolved'), value: 'resolved', type: 'success' },
+  { label: t('ticketMain.issueDrawer.statusClosed'), value: 'closed', type: 'success' },
 ]
 
 const relationTypeOptions = [
-  { label: '主归因', value: 'primary' },
-  { label: '相似确认', value: 'similar' },
-  { label: '重复工单', value: 'duplicate' },
-  { label: '相关工单', value: 'related' },
-  { label: '手工归因', value: 'manual' },
+  { label: t('ticketMain.issueDrawer.relPrimary'), value: 'primary' },
+  { label: t('ticketMain.issueDrawer.relSimilar'), value: 'similar' },
+  { label: t('ticketMain.issueDrawer.relDuplicate'), value: 'duplicate' },
+  { label: t('ticketMain.issueDrawer.relRelated'), value: 'related' },
+  { label: t('ticketMain.issueDrawer.relManual'), value: 'manual' },
 ]
 
 const relationSourceOptions = [
-  { label: '手工', value: 'manual' },
-  { label: 'AI', value: 'ai' },
-  { label: '系统', value: 'system' },
+  { label: t('ticketMain.issueDrawer.srcManual'), value: 'manual' },
+  { label: t('ticketMain.issueDrawer.srcAi'), value: 'ai' },
+  { label: t('ticketMain.issueDrawer.srcSystem'), value: 'system' },
 ]
 
 const visible = computed({
@@ -399,7 +402,7 @@ function loadDetail(targetIssueId) {
   // 雪花ID超出JS安全整数范围时后端以字符串透传，这里只做字符串校验，不做 Number() 转换避免精度丢失
   const resolvedIssueId = String(targetIssueId ?? props.issueId ?? '').trim()
   if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
-    proxy.$modal.msgWarning('问题实例ID无效')
+    proxy.$modal.msgWarning(t('ticketMain.index.msgInvalidIssueId'))
     return
   }
   lastLoadedIssueId = resolvedIssueId
@@ -427,7 +430,7 @@ let lastLoadedIssueId = ''
 function open(targetIssueId) {
   const resolvedIssueId = String(targetIssueId || '').trim()
   if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
-    proxy.$modal.msgWarning('问题实例ID无效')
+    proxy.$modal.msgWarning(t('ticketMain.index.msgInvalidIssueId'))
     return
   }
   emit('update:issueId', resolvedIssueId)
@@ -475,7 +478,7 @@ function handleAddRelation() {
   const sourceTicketId = String(relationForm.value.sourceTicketId || '').trim()
   const targetTicketId = String(relationForm.value.targetTicketId || '').trim()
   if (!/^\d+$/.test(sourceTicketId) || !/^\d+$/.test(targetTicketId) || sourceTicketId === '0' || targetTicketId === '0') {
-    proxy.$modal.msgWarning('请选择有效的源工单和目标工单')
+    proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgInvalidSourceTarget'))
     return
   }
   relationSaving.value = true
@@ -488,7 +491,7 @@ function handleAddRelation() {
     confirmed: relationForm.value.confirmed === true,
     remark: relationForm.value.remark || '',
   }).then(() => {
-    proxy.$modal.msgSuccess('补充关系创建成功')
+    proxy.$modal.msgSuccess(t('ticketMain.issueDrawer.msgRelationCreated'))
     relationForm.value = createDefaultRelationForm()
     loadDetail()
     emit('changed')
@@ -499,11 +502,11 @@ function handleAddRelation() {
 
 function handleConfirmRelation(relationId) {
   if (!relationId) {
-    proxy.$modal.msgWarning('关系ID无效')
+    proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgInvalidRelationId'))
     return
   }
   confirmTicketRelation(relationId).then(() => {
-    proxy.$modal.msgSuccess('关系已确认')
+    proxy.$modal.msgSuccess(t('ticketMain.issueDrawer.msgRelationConfirmed'))
     loadDetail()
     emit('changed')
   })
@@ -511,13 +514,13 @@ function handleConfirmRelation(relationId) {
 
 function handleDeleteRelation(relationId) {
   if (!relationId) {
-    proxy.$modal.msgWarning('关系ID无效')
+    proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgInvalidRelationId'))
     return
   }
-  proxy.$modal.confirm('是否确认删除该补充关系？').then(() => {
+  proxy.$modal.confirm(t('ticketMain.issueDrawer.confirmDeleteRelation')).then(() => {
     return delTicketRelation(relationId)
   }).then(() => {
-    proxy.$modal.msgSuccess('关系已删除')
+    proxy.$modal.msgSuccess(t('ticketMain.issueDrawer.msgRelationDeleted'))
     loadDetail()
     emit('changed')
   })
@@ -527,13 +530,13 @@ function handleUnbindTicket(ticketId) {
   // 雪花ID以字符串校验后直接提交，避免 Number() 转换丢精度
   const resolvedTicketId = String(ticketId || '').trim()
   if (!/^\d+$/.test(resolvedTicketId) || resolvedTicketId === '0') {
-    proxy.$modal.msgWarning('工单ID无效')
+    proxy.$modal.msgWarning(t('ticketMain.index.msgInvalidTicketId'))
     return
   }
-  proxy.$modal.confirm('是否确认解除该工单与当前问题实例的归因？').then(() => {
+  proxy.$modal.confirm(t('ticketMain.issueDrawer.confirmUnbind')).then(() => {
     return unbindTicketIssue(resolvedTicketId)
   }).then(() => {
-    proxy.$modal.msgSuccess('工单已解绑')
+    proxy.$modal.msgSuccess(t('ticketMain.issueDrawer.msgUnbound'))
     loadDetail()
     emit('changed')
   })
@@ -542,7 +545,7 @@ function handleUnbindTicket(ticketId) {
 function openTicketDetail(ticketId) {
   const resolvedTicketId = String(ticketId || '').trim()
   if (!/^\d+$/.test(resolvedTicketId) || resolvedTicketId === '0') {
-    proxy.$modal.msgWarning('工单号无效')
+    proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgInvalidTicketNo'))
     return
   }
   // 项目使用 hash 路由，直接拼 hash 地址在新标签页打开工单详情，避免组件内再注入 router
@@ -557,7 +560,7 @@ function openTicketDetail(ticketId) {
 function openExternalTicketLink(ticketRow) {
   const url = resolveTicketDetailUrl(ticketRow)
   if (!url) {
-    proxy.$modal.msgWarning('当前工单未配置外部详情链接')
+    proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgNoExternalUrl'))
     return
   }
   window.open(url, '_blank', 'noopener')

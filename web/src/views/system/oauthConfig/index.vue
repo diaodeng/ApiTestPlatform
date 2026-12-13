@@ -3,16 +3,16 @@
     <el-card v-loading="loading" class="box-card">
       <template #header>
         <div class="card-header">
-          <span>三方登录配置</span>
+          <span>{{ $t('sysAdmin.oauth.title') }}</span>
           <div class="card-header-actions">
-            <el-button type="primary" icon="Check" :loading="saving" @click="handleSave">保存配置</el-button>
+            <el-button type="primary" icon="Check" :loading="saving" @click="handleSave">{{ $t('sysAdmin.oauth.saveConfig') }}</el-button>
           </div>
         </div>
       </template>
 
       <el-alert
         v-if="!config.wecom.enabled && !config.feishu.enabled"
-        title="所有三方登录渠道当前均为关闭状态，登录页不展示任何三方入口；开启任一渠道并保存后用户可使用对应方式登录。"
+        :title="$t('sysAdmin.oauth.allDisabledAlert')"
         type="info"
         :closable="false"
         show-icon
@@ -20,67 +20,67 @@
       />
 
       <el-form label-width="180px" style="max-width: 760px">
-        <el-divider content-position="left">企业微信扫码登录</el-divider>
+        <el-divider content-position="left">{{ $t('sysAdmin.oauth.wecomSection') }}</el-divider>
 
-        <el-form-item label="企业微信扫码登录">
+        <el-form-item :label="$t('sysAdmin.oauth.wecomLogin')">
           <el-switch v-model="config.wecom.enabled" />
-          <span class="form-tip">关闭后登录页不展示企业微信入口，/oauth 相关接口直接拒绝</span>
+          <span class="form-tip">{{ $t('sysAdmin.oauth.wecomDisableTip') }}</span>
         </el-form-item>
 
         <template v-if="config.wecom.enabled">
-          <el-form-item label="企业ID（CorpId）">
-            <el-input v-model="config.wecom.corpId" placeholder="企业微信管理后台「我的企业」页获取" />
+          <el-form-item :label="$t('sysAdmin.oauth.corpId')">
+            <el-input v-model="config.wecom.corpId" :placeholder="$t('sysAdmin.oauth.corpIdPlaceholder')" />
           </el-form-item>
-          <el-form-item label="AgentId">
-            <el-input v-model="config.wecom.agentId" placeholder="自建应用的 AgentId" />
+          <el-form-item :label="$t('sysAdmin.oauth.agentId')">
+            <el-input v-model="config.wecom.agentId" :placeholder="$t('sysAdmin.oauth.agentIdPlaceholder')" />
           </el-form-item>
-          <el-form-item label="应用 Secret">
+          <el-form-item :label="$t('sysAdmin.oauth.appSecret')">
             <el-input v-model="config.wecom.appSecret" type="password" show-password
                       :placeholder="wecomSecretPlaceholder" />
             <span class="form-tip">{{ wecomSecretHint }}</span>
           </el-form-item>
-          <el-form-item label="回调地址（redirectUri）">
-            <el-input v-model="config.wecom.redirectUri" placeholder="https://你的域名/oauth/callback/wecom" />
-            <span class="form-tip">完整回调 URL，路径固定为 /oauth/callback/wecom；域名必须配置在企业微信应用的「可信域名」中</span>
+          <el-form-item :label="$t('sysAdmin.oauth.redirectUri')">
+            <el-input v-model="config.wecom.redirectUri" :placeholder="$t('sysAdmin.oauth.wecomRedirectPlaceholder')" />
+            <span class="form-tip">{{ $t('sysAdmin.oauth.wecomRedirectTip') }}</span>
           </el-form-item>
         </template>
 
-        <el-divider content-position="left">飞书扫码登录</el-divider>
+        <el-divider content-position="left">{{ $t('sysAdmin.oauth.feishuSection') }}</el-divider>
 
-        <el-form-item label="飞书扫码登录">
+        <el-form-item :label="$t('sysAdmin.oauth.feishuLogin')">
           <el-switch v-model="config.feishu.enabled" />
-          <span class="form-tip">开启后登录页展示飞书入口，且飞书客户端内打开平台时支持免登自动进入</span>
+          <span class="form-tip">{{ $t('sysAdmin.oauth.feishuEnableTip') }}</span>
         </el-form-item>
 
         <template v-if="config.feishu.enabled">
-          <el-form-item label="App ID">
-            <el-input v-model="config.feishu.appId" placeholder="飞书开放平台应用的 App ID（cli_ 开头）" />
+          <el-form-item :label="$t('sysAdmin.oauth.appId')">
+            <el-input v-model="config.feishu.appId" :placeholder="$t('sysAdmin.oauth.feishuAppIdPlaceholder')" />
           </el-form-item>
-          <el-form-item label="App Secret">
+          <el-form-item :label="$t('sysAdmin.oauth.appSecret')">
             <el-input v-model="config.feishu.appSecret" type="password" show-password
                       :placeholder="feishuSecretPlaceholder" />
             <span class="form-tip">{{ feishuSecretHint }}</span>
           </el-form-item>
-          <el-form-item label="回调地址（redirectUri）">
-            <el-input v-model="config.feishu.redirectUri" placeholder="https://你的域名/oauth/callback/feishu" />
-            <span class="form-tip">完整回调 URL，路径固定为 /oauth/callback/feishu；必须配置在飞书开放平台应用的「重定向 URL」列表中</span>
+          <el-form-item :label="$t('sysAdmin.oauth.redirectUri')">
+            <el-input v-model="config.feishu.redirectUri" :placeholder="$t('sysAdmin.oauth.feishuRedirectPlaceholder')" />
+            <span class="form-tip">{{ $t('sysAdmin.oauth.feishuRedirectTip') }}</span>
           </el-form-item>
         </template>
 
-        <el-divider content-position="left">首次登录策略</el-divider>
+        <el-divider content-position="left">{{ $t('sysAdmin.oauth.firstLoginSection') }}</el-divider>
 
-        <el-form-item label="自动注册新账号">
+        <el-form-item :label="$t('sysAdmin.oauth.autoRegister')">
           <el-switch v-model="config.autoRegister" />
-          <span class="form-tip">首次扫码且邮箱未匹配到已有账号时自动创建新系统账号（部门/角色沿用注册默认值配置）；邮箱匹配到已有账号时一律提示「先登录后绑定」，不会自动绑定</span>
+          <span class="form-tip">{{ $t('sysAdmin.oauth.autoRegisterTip') }}</span>
         </el-form-item>
 
         <el-alert
           type="warning"
           :closable="false"
           show-icon
-          title="注意事项"
+          :title="$t('sysAdmin.oauth.notesTitle')"
           style="margin-top: 8px"
-          description="1. 企业微信侧需具备自建应用并开通「企业微信授权登录」，回调域名加入可信域名；2. 飞书侧需在开放平台应用开通「网页应用」能力、配置重定向 URL 并申请获取用户基本身份信息的权限，邮箱字段权限未开通时无法自动匹配/注册，只能先登录后在个人中心手动绑定；3. 自动注册的账号密码为随机值，不可密码登录，需管理员或用户本人重置密码后才能使用账号密码登录。"
+          :description="$t('sysAdmin.oauth.notesDescription')"
         />
       </el-form>
     </el-card>
@@ -91,7 +91,9 @@
 // 三方登录配置页（管理员）：企业微信/飞书扫码登录凭证、回调地址与首次登录自动注册开关。
 // 后端 sys.login.oauth 单 JSON 键存储；Secret 回显为掩码，保持占位提交时沿用原值。
 import { getOauthAdminConfig, saveOauthAdminConfig } from '@/api/oauth';
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const {proxy} = getCurrentInstance();
 
 const loading = ref(false);
@@ -118,19 +120,19 @@ const config = ref({
 });
 
 const wecomSecretPlaceholder = computed(() =>
-  hasSavedWecomSecret.value ? '已配置（输入新值可修改）' : '请输入自建应用的 Secret'
+  hasSavedWecomSecret.value ? t('sysAdmin.oauth.secretConfigured') : t('sysAdmin.oauth.wecomSecretPlaceholder')
 );
 
 const wecomSecretHint = computed(() =>
-  hasSavedWecomSecret.value ? '保持占位不变则沿用已保存的 Secret' : 'Secret 仅存储于服务端，页面回显为掩码'
+  hasSavedWecomSecret.value ? t('sysAdmin.oauth.secretKeepPlaceholder') : t('sysAdmin.oauth.secretMaskHint')
 );
 
 const feishuSecretPlaceholder = computed(() =>
-  hasSavedFeishuSecret.value ? '已配置（输入新值可修改）' : '请输入飞书应用的 App Secret'
+  hasSavedFeishuSecret.value ? t('sysAdmin.oauth.secretConfigured') : t('sysAdmin.oauth.feishuSecretPlaceholder')
 );
 
 const feishuSecretHint = computed(() =>
-  hasSavedFeishuSecret.value ? '保持占位不变则沿用已保存的 Secret' : 'Secret 仅存储于服务端，页面回显为掩码'
+  hasSavedFeishuSecret.value ? t('sysAdmin.oauth.secretKeepPlaceholder') : t('sysAdmin.oauth.secretMaskHint')
 );
 
 function getConfig() {
@@ -165,20 +167,20 @@ function getConfig() {
 function handleSave() {
   const wecom = config.value.wecom;
   if (wecom.enabled && (!wecom.corpId || !wecom.agentId || !wecom.redirectUri)) {
-    proxy.$modal.msgWarning('开启企业微信扫码登录需完整填写企业ID、AgentId 与回调地址');
+    proxy.$modal.msgWarning(t('sysAdmin.oauth.wecomFieldsRequired'));
     return;
   }
   if (wecom.enabled && !wecom.appSecret) {
-    proxy.$modal.msgWarning('开启企业微信扫码登录需填写应用 Secret');
+    proxy.$modal.msgWarning(t('sysAdmin.oauth.wecomSecretRequired'));
     return;
   }
   const feishu = config.value.feishu;
   if (feishu.enabled && (!feishu.appId || !feishu.redirectUri)) {
-    proxy.$modal.msgWarning('开启飞书扫码登录需完整填写 App ID 与回调地址');
+    proxy.$modal.msgWarning(t('sysAdmin.oauth.feishuFieldsRequired'));
     return;
   }
   if (feishu.enabled && !feishu.appSecret) {
-    proxy.$modal.msgWarning('开启飞书扫码登录需填写 App Secret');
+    proxy.$modal.msgWarning(t('sysAdmin.oauth.feishuSecretRequired'));
     return;
   }
   saving.value = true;
@@ -187,7 +189,7 @@ function handleSave() {
     feishu: {...config.value.feishu},
     autoRegister: config.value.autoRegister
   }).then(() => {
-    proxy.$modal.msgSuccess('保存成功');
+    proxy.$modal.msgSuccess(t('sysAdmin.common.saveSuccess'));
     getConfig();
   }).finally(() => {
     saving.value = false;

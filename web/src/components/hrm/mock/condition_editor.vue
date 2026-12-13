@@ -1,7 +1,7 @@
 <template>
   <el-card class="condition-editor" shadow="never">
     <template #header>
-      <span>{{ title }}</span>
+      <span>{{ resolvedTitle }}</span>
       <slot name="header-extra"></slot>
       <el-button
         v-if="editable"
@@ -9,36 +9,36 @@
         type="primary"
         icon="Plus"
         @click="addCondition"
-      >{{ addButtonText }}</el-button>
+      >{{ resolvedAddButtonText }}</el-button>
     </template>
 
-    <div v-if="conditionList.length === 0" class="empty-text">{{ emptyText }}</div>
+    <div v-if="conditionList.length === 0" class="empty-text">{{ resolvedEmptyText }}</div>
 
     <div v-for="(cond, idx) in conditionList" :key="idx" class="condition-item">
       <el-row :gutter="10">
         <el-col :span="5">
-          <el-select v-model="cond.source" :disabled="!editable" placeholder="参数来源">
-            <el-option label="Query参数" value="query" />
-            <el-option label="请求头" value="header" />
-            <el-option label="请求体" value="body" />
-            <el-option label="路径参数" value="path" />
+          <el-select v-model="cond.source" :disabled="!editable" :placeholder="t('hrmWidgets.mock.condition.sourcePlaceholder')">
+            <el-option :label="t('hrmWidgets.mock.condition.sourceQuery')" value="query" />
+            <el-option :label="t('hrmWidgets.mock.condition.sourceHeader')" value="header" />
+            <el-option :label="t('hrmWidgets.mock.condition.sourceBody')" value="body" />
+            <el-option :label="t('hrmWidgets.mock.condition.sourcePath')" value="path" />
           </el-select>
         </el-col>
 
         <el-col :span="5">
-          <el-input v-model="cond.key" :disabled="!editable" placeholder="参数名" />
+          <el-input v-model="cond.key" :disabled="!editable" :placeholder="t('hrmWidgets.mock.condition.keyPlaceholder')" />
         </el-col>
 
         <el-col :span="4">
-          <el-select v-model="cond.operator" :disabled="!editable" placeholder="操作符">
-            <el-option label="等于 =" value="=" />
-            <el-option label="不等于 !=" value="!=" />
-            <el-option label="大于 >" value=">" />
-            <el-option label="小于 <" value="<" />
-            <el-option label="包含 contains" value="contains" />
-            <el-option label="正则 regex" value="regex" />
-            <el-option label="正则 regex_search" value="regex_search" />
-            <el-option label="存在 exists" value="exists" />
+          <el-select v-model="cond.operator" :disabled="!editable" :placeholder="t('hrmWidgets.mock.condition.operatorPlaceholder')">
+            <el-option :label="t('hrmWidgets.mock.condition.opEqual')" value="=" />
+            <el-option :label="t('hrmWidgets.mock.condition.opNotEqual')" value="!=" />
+            <el-option :label="t('hrmWidgets.mock.condition.opGreaterThan')" value=">" />
+            <el-option :label="t('hrmWidgets.mock.condition.opLessThan')" value="<" />
+            <el-option :label="t('hrmWidgets.mock.condition.opContains')" value="contains" />
+            <el-option :label="t('hrmWidgets.mock.condition.opRegex')" value="regex" />
+            <el-option :label="t('hrmWidgets.mock.condition.opRegexSearch')" value="regex_search" />
+            <el-option :label="t('hrmWidgets.mock.condition.opExists')" value="exists" />
           </el-select>
         </el-col>
 
@@ -46,15 +46,15 @@
           <el-input
             v-model="cond.value"
             :disabled="!editable || cond.operator === 'exists'"
-            placeholder="匹配值"
+            :placeholder="t('hrmWidgets.mock.condition.valuePlaceholder')"
           />
         </el-col>
 
         <el-col :span="3">
-          <el-select v-model="cond.data_type" :disabled="!editable" placeholder="类型">
-            <el-option label="字符串" value="str" />
-            <el-option label="数字" value="number" />
-            <el-option label="布尔值" value="bool" />
+          <el-select v-model="cond.data_type" :disabled="!editable" :placeholder="t('hrmWidgets.mock.condition.typePlaceholder')">
+            <el-option :label="t('hrmWidgets.mock.condition.typeStr')" value="str" />
+            <el-option :label="t('hrmWidgets.mock.condition.typeNumber')" value="number" />
+            <el-option :label="t('hrmWidgets.mock.condition.typeBool')" value="bool" />
           </el-select>
         </el-col>
 
@@ -73,15 +73,22 @@
 
 <script setup>
   import { computed, watchEffect } from 'vue';
+  import { useI18n } from 'vue-i18n';
 
+  const { t } = useI18n();
   const conditionList = defineModel({ type: Array, default: () => [] });
 
   const props = defineProps({
-    title: { type: String, default: '条件配置' },
-    addButtonText: { type: String, default: '添加条件' },
+    title: { type: String, default: undefined },
+    addButtonText: { type: String, default: undefined },
     editable: { type: Boolean, default: true },
-    emptyText: { type: String, default: '暂无条件' },
+    emptyText: { type: String, default: undefined },
   });
+
+  // 展示默认文案走 i18n，调用方传入了自定义文案则优先使用
+  const resolvedTitle = computed(() => props.title ?? t('hrmWidgets.mock.condition.conditionTitle'));
+  const resolvedAddButtonText = computed(() => props.addButtonText ?? t('hrmWidgets.mock.condition.addCondition'));
+  const resolvedEmptyText = computed(() => props.emptyText ?? t('hrmWidgets.mock.condition.noCondition'));
 
   const editable = computed(() => props.editable);
 

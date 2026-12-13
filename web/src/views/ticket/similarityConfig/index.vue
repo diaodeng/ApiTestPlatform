@@ -1,45 +1,45 @@
 <template>
   <div class="app-container ticket-similarity-config-page" v-loading="loading">
     <section class="page-intro">
-      <div class="page-intro__eyebrow">相似工单检索</div>
-      <h2 class="page-intro__title">配置向量检索、Embedding 和自动刷新场景</h2>
+      <div class="page-intro__eyebrow">{{ $t('ticketPages.similarity.eyebrow') }}</div>
+      <h2 class="page-intro__title">{{ $t('ticketPages.similarity.title') }}</h2>
       <p class="page-intro__desc">
-        配置保存后立即影响相似工单查询；Provider 配置为本地哈希或 Embedding 时向量存入数据库 embedding_record，配置为 Qdrant 时只查询 Qdrant。
+        {{ $t('ticketPages.similarity.desc') }}
       </p>
     </section>
 
     <el-card shadow="never" class="config-card">
       <template #header>
         <div class="card-header">
-          <span>检索基础配置</span>
+          <span>{{ $t('ticketPages.similarity.basic.title') }}</span>
           <el-tag :type="form.enabled ? 'success' : 'info'" effect="plain">{{
-            form.enabled ? '启用' : '停用'
+            form.enabled ? $t('ticketPages.common.enabled') : $t('ticketPages.common.disabled')
           }}</el-tag>
         </div>
       </template>
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="150px">
+      <el-form ref="formRef" :model="form" :rules="rules" :label-width="labelWidth">
         <el-row :gutter="16">
           <el-col :xs="24" :md="8">
-            <el-form-item label="启用检索">
-              <el-switch v-model="form.enabled" inline-prompt active-text="开" inactive-text="关" />
+            <el-form-item :label="$t('ticketPages.similarity.basic.enable')">
+              <el-switch v-model="form.enabled" inline-prompt :active-text="$t('ticketPages.common.on')" :inactive-text="$t('ticketPages.common.off')" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="检索 Provider" prop="provider">
+            <el-form-item :label="$t('ticketPages.similarity.basic.provider')" prop="provider">
               <el-select v-model="form.provider" style="width: 100%">
-                <el-option label="本地哈希 local_hash（数据库）" value="local_hash" />
-                <el-option label="Embedding（数据库）" value="embedding" />
-                <el-option label="Qdrant（向量库）" value="qdrant" />
+                <el-option :label="$t('ticketPages.similarity.provider.localHash')" value="local_hash" />
+                <el-option :label="$t('ticketPages.similarity.provider.embedding')" value="embedding" />
+                <el-option :label="$t('ticketPages.similarity.provider.qdrant')" value="qdrant" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="默认召回数">
+            <el-form-item :label="$t('ticketPages.similarity.basic.topK')">
               <el-input-number v-model="form.topK" :min="1" :max="100" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="相似度阈值">
+            <el-form-item :label="$t('ticketPages.similarity.basic.threshold')">
               <el-input-number
                 v-model="form.threshold"
                 :min="-1"
@@ -51,7 +51,7 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="16">
-            <el-form-item label="向量化字段">
+            <el-form-item :label="$t('ticketPages.similarity.basic.fields')">
               <el-select
                 v-model="form.fields"
                 multiple
@@ -75,29 +75,29 @@
     <el-card shadow="never" class="config-card mt16">
       <template #header>
         <div class="card-header">
-          <span>{{ usesExternalEmbedding ? 'Embedding 服务' : '本地哈希参数' }}</span>
+          <span>{{ usesExternalEmbedding ? $t('ticketPages.similarity.embedding.title') : $t('ticketPages.similarity.localHash.title') }}</span>
           <el-tag effect="plain">{{ embeddingProviderLabel }}</el-tag>
         </div>
       </template>
-      <el-form :model="form.embedding" label-width="150px">
+      <el-form :model="form.embedding" :label-width="labelWidth">
         <el-row :gutter="16">
           <el-col :xs="24" :md="8">
-            <el-form-item label="生成方式">
+            <el-form-item :label="$t('ticketPages.similarity.embedding.generateMode')">
               <el-tag effect="plain">{{ embeddingProviderLabel }}</el-tag>
             </el-form-item>
           </el-col>
           <el-col v-if="usesExternalEmbedding" :xs="24" :md="8">
-            <el-form-item label="模型名称">
-              <el-input v-model="form.embedding.model" placeholder="如 text-embedding-3-large" />
+            <el-form-item :label="$t('ticketPages.similarity.embedding.model')">
+              <el-input v-model="form.embedding.model" placeholder="text-embedding-3-large" />
             </el-form-item>
           </el-col>
           <el-col v-if="usesExternalEmbedding" :xs="24" :md="8">
-            <el-form-item label="版本">
-              <el-input v-model="form.embedding.version" placeholder="如 v1" />
+            <el-form-item :label="$t('ticketPages.similarity.embedding.version')">
+              <el-input v-model="form.embedding.version" placeholder="v1" />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="向量维度">
+            <el-form-item :label="$t('ticketPages.similarity.embedding.dimension')">
               <el-input-number
                 v-model="form.embedding.dimension"
                 :min="1"
@@ -115,7 +115,7 @@
             />
           </el-col>
           <el-col v-if="usesExternalEmbedding" :xs="24" :md="16">
-            <el-form-item label="接口地址">
+            <el-form-item :label="$t('ticketPages.similarity.embedding.endpoint')">
               <el-input
                 v-model="form.embedding.endpoint"
                 placeholder="http://host:port/v1/embeddings"
@@ -128,12 +128,12 @@
                 v-model="form.embedding.apiKey"
                 type="password"
                 show-password
-                placeholder="可空"
+                :placeholder="$t('ticketPages.similarity.canBeEmpty')"
               />
             </el-form-item>
           </el-col>
           <el-col v-if="usesExternalEmbedding" :xs="24" :md="8">
-            <el-form-item label="超时秒数">
+            <el-form-item :label="$t('ticketPages.similarity.timeoutSeconds')">
               <el-input-number
                 v-model="form.embedding.timeoutSeconds"
                 :min="1"
@@ -143,7 +143,7 @@
             </el-form-item>
           </el-col>
           <el-col v-if="usesExternalEmbedding" :xs="24" :md="8">
-            <el-form-item label="文本上限(字符)">
+            <el-form-item :label="$t('ticketPages.similarity.embedding.maxTextChars')">
               <el-input-number
                 v-model="form.embedding.maxTextChars"
                 :min="0"
@@ -158,16 +158,16 @@
               type="info"
               show-icon
               :closable="false"
-              title="向量化文本超过文本上限时会在请求前截断（0 表示不限制），需小于模型上下文长度对应的字符数；如 BAAI/bge-m3 上限 8192 token，建议保持 12000。"
+              :title="$t('ticketPages.similarity.embedding.maxTextCharsTip')"
             />
           </el-col>
           <el-col v-if="usesExternalEmbedding" :xs="24" :md="24">
-            <el-form-item label="自定义请求参数">
+            <el-form-item :label="$t('ticketPages.similarity.embedding.requestParams')">
               <el-input
                 v-model="embeddingRequestParamsText"
                 type="textarea"
                 :rows="4"
-                placeholder='JSON对象，例如 {"dimensions": 1024, "encoding_format": "float"}'
+                :placeholder="$t('ticketPages.similarity.embedding.requestParamsPlaceholder')"
               />
             </el-form-item>
           </el-col>
@@ -178,14 +178,14 @@
     <el-card v-if="usesQdrant" shadow="never" class="config-card mt16">
       <template #header>
         <div class="card-header">
-          <span>Qdrant 向量库</span>
-          <el-tag effect="plain">存储与检索向量</el-tag>
+          <span>{{ $t('ticketPages.similarity.qdrant.title') }}</span>
+          <el-tag effect="plain">{{ $t('ticketPages.similarity.qdrant.tag') }}</el-tag>
         </div>
       </template>
-      <el-form :model="form.qdrant" label-width="150px">
+      <el-form :model="form.qdrant" :label-width="labelWidth">
         <el-row :gutter="16">
           <el-col :xs="24" :md="12">
-            <el-form-item label="服务地址">
+            <el-form-item :label="$t('ticketPages.similarity.qdrant.url')">
               <el-input v-model="form.qdrant.url" placeholder="http://127.0.0.1:6333" />
             </el-form-item>
           </el-col>
@@ -196,7 +196,7 @@
                 filterable
                 allow-create
                 default-first-option
-                placeholder="选择或输入 collection"
+                :placeholder="$t('ticketPages.similarity.qdrant.collectionPlaceholder')"
                 style="width: 100%"
               >
                 <el-option
@@ -214,12 +214,12 @@
                 v-model="form.qdrant.apiKey"
                 type="password"
                 show-password
-                placeholder="可空"
+                :placeholder="$t('ticketPages.similarity.canBeEmpty')"
               />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="6">
-            <el-form-item label="距离算法">
+            <el-form-item :label="$t('ticketPages.similarity.qdrant.distance')">
               <el-select v-model="form.qdrant.distance" style="width: 100%">
                 <el-option label="Cosine" value="Cosine" />
                 <el-option label="Dot" value="Dot" />
@@ -228,37 +228,37 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="6">
-            <el-form-item label="自动建库">
+            <el-form-item :label="$t('ticketPages.similarity.qdrant.autoCreate')">
               <el-switch
                 v-model="form.qdrant.createCollection"
                 inline-prompt
-                active-text="开"
-                inactive-text="关"
+                :active-text="$t('ticketPages.common.on')"
+                :inactive-text="$t('ticketPages.common.off')"
               />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="6">
-            <el-form-item label="维度不一致时重建">
+            <el-form-item :label="$t('ticketPages.similarity.qdrant.recreateOnMismatch')">
               <el-switch
                 v-model="form.qdrant.recreateCollectionOnDimensionMismatch"
                 inline-prompt
-                active-text="开"
-                inactive-text="关"
+                :active-text="$t('ticketPages.common.on')"
+                :inactive-text="$t('ticketPages.common.off')"
               />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="6">
-            <el-form-item label="异常回退本地库">
+            <el-form-item :label="$t('ticketPages.similarity.qdrant.fallbackToLocal')">
               <el-switch
                 v-model="form.qdrant.fallbackToLocal"
                 inline-prompt
-                active-text="开"
-                inactive-text="关"
+                :active-text="$t('ticketPages.common.on')"
+                :inactive-text="$t('ticketPages.common.off')"
               />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="6">
-            <el-form-item label="超时秒数">
+            <el-form-item :label="$t('ticketPages.similarity.timeoutSeconds')">
               <el-input-number
                 v-model="form.qdrant.timeoutSeconds"
                 :min="1"
@@ -270,9 +270,9 @@
         </el-row>
       </el-form>
       <el-space wrap class="mt16">
-        <el-button :loading="loadingCollections" @click="loadQdrantCollections">刷新 Collection</el-button>
+        <el-button :loading="loadingCollections" @click="loadQdrantCollections">{{ $t('ticketPages.similarity.qdrant.refreshCollections') }}</el-button>
         <el-tag v-if="selectedCollection" :type="dimensionMatched ? 'success' : 'danger'" effect="plain">
-          当前 Collection 维度：{{ selectedCollection.dimension || '未知' }}
+          {{ $t('ticketPages.similarity.qdrant.collectionDimension', { dimension: selectedCollection.dimension || $t('ticketPages.similarity.unknown') }) }}
         </el-tag>
       </el-space>
       <el-alert
@@ -281,7 +281,7 @@
         type="warning"
         show-icon
         :closable="false"
-        :title="`当前配置维度 ${form.embedding.dimension || '-'} 与 Collection ${form.qdrant.collection} 维度 ${selectedCollection.dimension || '未知'} 不一致，保存前请调整维度或更换 Collection。`"
+        :title="$t('ticketPages.similarity.qdrant.dimensionMismatchAlert', { config: form.embedding.dimension || '-', collection: form.qdrant.collection, dimension: selectedCollection.dimension || $t('ticketPages.similarity.unknown') })"
       />
       <el-alert
         v-if="form.qdrant.fallbackToLocal"
@@ -289,7 +289,7 @@
         type="info"
         show-icon
         :closable="false"
-        title="开启后，Qdrant 查询异常（连接失败、超时等）会自动回退本地向量库扫描并继续返回结果（结果带 dataSource=local_db 标注）；连续失败 3 次后熔断 5 分钟，期间直接走本地库。向量写入始终先落本地库，因此回退结果完整。"
+        :title="$t('ticketPages.similarity.qdrant.fallbackTip')"
       />
       <el-alert
         v-if="form.qdrant.recreateCollectionOnDimensionMismatch"
@@ -297,15 +297,15 @@
         type="warning"
         show-icon
         :closable="false"
-        title="开启后，重建写入 Qdrant 时如果发现 collection 维度不一致，会删除旧 collection 并按当前向量维度重建。"
+        :title="$t('ticketPages.similarity.qdrant.recreateTip')"
       />
     </el-card>
 
     <el-card shadow="never" class="config-card mt16">
       <template #header>
         <div class="card-header">
-          <span>自动刷新场景</span>
-          <el-tag type="warning" effect="plain">按业务入口控制</el-tag>
+          <span>{{ $t('ticketPages.similarity.scene.title') }}</span>
+          <el-tag type="warning" effect="plain">{{ $t('ticketPages.similarity.scene.tag') }}</el-tag>
         </div>
       </template>
       <div class="trigger-grid">
@@ -317,8 +317,8 @@
           <el-switch
             v-model="form.sceneTriggers[item.key]"
             inline-prompt
-            active-text="开"
-            inactive-text="关"
+            :active-text="$t('ticketPages.common.on')"
+            :inactive-text="$t('ticketPages.common.off')"
           />
         </div>
       </div>
@@ -327,22 +327,22 @@
     <el-card shadow="never" class="config-card mt16">
       <template #header>
         <div class="card-header">
-          <span>手动重建</span>
-          <el-tag type="danger" effect="plain">按 Provider 执行</el-tag>
+          <span>{{ $t('ticketPages.similarity.rebuild.title') }}</span>
+          <el-tag type="danger" effect="plain">{{ $t('ticketPages.similarity.rebuild.tag') }}</el-tag>
         </div>
       </template>
-      <el-form :model="rebuildForm" label-width="150px">
+      <el-form :model="rebuildForm" :label-width="labelWidth">
         <el-row :gutter="16">
           <el-col :xs="24" :md="8">
-            <el-form-item label="重建范围">
+            <el-form-item :label="$t('ticketPages.similarity.rebuild.scope')">
               <el-select v-model="rebuildForm.scope" style="width: 100%">
-                <el-option label="全部有效工单" value="all" />
-                <el-option label="指定工单号" value="nos" />
+                <el-option :label="$t('ticketPages.similarity.rebuild.scopeAll')" value="all" />
+                <el-option :label="$t('ticketPages.similarity.rebuild.scopeNos')" value="nos" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="每批数量">
+            <el-form-item :label="$t('ticketPages.similarity.rebuild.batchSize')">
               <el-input-number
                 v-model="rebuildForm.pageSize"
                 :min="1"
@@ -352,17 +352,17 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="后台执行">
+            <el-form-item :label="$t('ticketPages.similarity.rebuild.runInBackground')">
               <el-switch
                 v-model="rebuildForm.runInBackground"
                 inline-prompt
-                active-text="开"
-                inactive-text="关"
+                :active-text="$t('ticketPages.common.on')"
+                :inactive-text="$t('ticketPages.common.off')"
               />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="指定 Provider">
+            <el-form-item :label="$t('ticketPages.similarity.rebuild.specifyProvider')">
               <el-select v-model="rebuildForm.provider" clearable style="width: 100%">
                 <el-option
                   v-for="item in rebuildProviderOptions"
@@ -374,22 +374,22 @@
             </el-form-item>
           </el-col>
           <el-col v-if="rebuildForm.scope === 'nos'" :xs="24" :md="24">
-            <el-form-item label="工单号">
+            <el-form-item :label="$t('ticketPages.similarity.rebuild.ticketNos')">
               <el-input
                 v-model="rebuildForm.ticketNosText"
                 type="textarea"
                 :rows="3"
-                placeholder="多个工单号用逗号、空格或换行分隔，例如 INC202607050001"
+                :placeholder="$t('ticketPages.similarity.rebuild.ticketNosPlaceholder')"
               />
             </el-form-item>
           </el-col>
           <el-col :xs="24" :md="8">
-            <el-form-item label="强制重建">
+            <el-form-item :label="$t('ticketPages.similarity.rebuild.forceRebuild')">
               <el-switch
                 v-model="rebuildForm.forceRebuild"
                 inline-prompt
-                active-text="开"
-                inactive-text="关"
+                :active-text="$t('ticketPages.common.on')"
+                :inactive-text="$t('ticketPages.common.off')"
               />
             </el-form-item>
           </el-col>
@@ -397,10 +397,7 @@
       </el-form>
       <el-alert v-if="rebuildResult" class="mb16" type="success" show-icon :closable="false">
         <template #title>
-          重建结果：总数 {{ rebuildResult.total }}，成功
-          {{ rebuildResult.processed }}，失败 {{ rebuildResult.failed }}，幂等跳过
-          {{ rebuildResult.idempotentSkipped }}，复用向量同步Qdrant
-          {{ rebuildResult.qdrantSyncedFromCache }}
+          {{ $t('ticketPages.similarity.rebuild.resultSummary', { total: rebuildResult.total, processed: rebuildResult.processed, failed: rebuildResult.failed, skipped: rebuildResult.idempotentSkipped, synced: rebuildResult.qdrantSyncedFromCache }) }}
         </template>
       </el-alert>
       <el-space wrap>
@@ -409,16 +406,16 @@
           :loading="saving"
           @click="handleSave"
           v-hasPermi="['ticket:similarity:config:edit']"
-          >保存配置</el-button
+          >{{ $t('ticketPages.similarity.rebuild.saveConfig') }}</el-button
         >
-        <el-button @click="loadConfig">刷新配置</el-button>
+        <el-button @click="loadConfig">{{ $t('ticketPages.similarity.rebuild.refreshConfig') }}</el-button>
         <el-button
           type="success"
           :loading="rebuilding"
           @click="handleRebuild"
           v-hasPermi="['ticket:similarity:rebuild']"
         >
-          开始重建
+          {{ $t('ticketPages.similarity.rebuild.start') }}
         </el-button>
       </el-space>
     </el-card>
@@ -432,8 +429,12 @@
     rebuildTicketSimilarity,
     saveTicketSimilarityConfig,
   } from '@/api/ticket/ticket';
+  import { useI18n } from 'vue-i18n';
 
   const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
+  // 表单标签宽度：中文较宽、英文较窄，按语言自适应（响应式跟随 locale 切换）
+  const labelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '180px' : '150px'));
 
   const loading = ref(false);
   const saving = ref(false);
@@ -446,50 +447,51 @@
 
   // 向量化字段白名单与后端 build_ticket_text 的 field_map 保持一致，
   // 后端会静默忽略白名单外的取值，这里不再展示无效选项。
+  // label 用 getter 在访问时实时翻译，保证切换语言后无需刷新即可生效
   const fieldOptions = [
-    { value: 'title', label: '标题' },
-    { value: 'description', label: '描述' },
-    { value: 'aiSummary', label: 'AI摘要' },
-    { value: 'symptom', label: 'RCA问题现象' },
-    { value: 'importantKeywords', label: '重要关键词' },
+    { value: 'title', get label() { return t('ticketPages.similarity.field.title'); } },
+    { value: 'description', get label() { return t('ticketPages.similarity.field.description'); } },
+    { value: 'aiSummary', get label() { return t('ticketPages.similarity.field.aiSummary'); } },
+    { value: 'symptom', get label() { return t('ticketPages.similarity.field.symptom'); } },
+    { value: 'importantKeywords', get label() { return t('ticketPages.similarity.field.importantKeywords'); } },
   ];
 
   const sceneOptions = [
     {
       key: 'externalSync',
-      label: '外部同步入库',
-      desc: '外部系统 POST /ticket/sync/external 后刷新向量',
+      get label() { return t('ticketPages.similarity.scene.externalSync'); },
+      get desc() { return t('ticketPages.similarity.scene.externalSyncDesc'); },
     },
     {
       key: 'bitablePull',
-      label: '多维主动拉取入库',
-      desc: '飞书多维表格主动拉取并落库后刷新向量',
+      get label() { return t('ticketPages.similarity.scene.bitablePull'); },
+      get desc() { return t('ticketPages.similarity.scene.bitablePullDesc'); },
     },
-    { key: 'remotePull', label: '远端拉取入库', desc: '内网从公网拉取并落库后刷新向量' },
-    { key: 'snowPull', label: 'SN拉取入库', desc: 'ServiceNow 拉取并落库后刷新向量' },
-    { key: 'manualCreate', label: '手动新增', desc: '工单列表手动新增成功后刷新向量' },
-    { key: 'manualUpdate', label: '手动编辑', desc: '工单列表手动编辑保存后刷新向量' },
-    { key: 'import', label: 'Excel导入', desc: '导入工单成功后批量刷新向量' },
-    { key: 'closeKnowledge', label: '知识沉淀', desc: '关闭工单生成知识库案例后刷新向量' },
+    { key: 'remotePull', get label() { return t('ticketPages.similarity.scene.remotePull'); }, get desc() { return t('ticketPages.similarity.scene.remotePullDesc'); } },
+    { key: 'snowPull', get label() { return t('ticketPages.similarity.scene.snowPull'); }, get desc() { return t('ticketPages.similarity.scene.snowPullDesc'); } },
+    { key: 'manualCreate', get label() { return t('ticketPages.similarity.scene.manualCreate'); }, get desc() { return t('ticketPages.similarity.scene.manualCreateDesc'); } },
+    { key: 'manualUpdate', get label() { return t('ticketPages.similarity.scene.manualUpdate'); }, get desc() { return t('ticketPages.similarity.scene.manualUpdateDesc'); } },
+    { key: 'import', get label() { return t('ticketPages.similarity.scene.import'); }, get desc() { return t('ticketPages.similarity.scene.importDesc'); } },
+    { key: 'closeKnowledge', get label() { return t('ticketPages.similarity.scene.closeKnowledge'); }, get desc() { return t('ticketPages.similarity.scene.closeKnowledgeDesc'); } },
   ];
 
   const rules = {
-    provider: [{ required: true, message: '请选择检索 Provider', trigger: 'change' }],
+    provider: [{ required: true, message: t('ticketPages.similarity.rule.provider'), trigger: 'change' }],
   };
 
   const usesLocalHash = computed(() => form.provider === 'local_hash');
   const usesExternalEmbedding = computed(() => ['embedding', 'qdrant'].includes(form.provider));
   const usesQdrant = computed(() => form.provider === 'qdrant');
   const embeddingProviderLabel = computed(() =>
-    usesLocalHash.value ? '本地哈希 local_hash' : 'OpenAI兼容接口'
+    usesLocalHash.value ? t('ticketPages.similarity.provider.localHashShort') : t('ticketPages.similarity.provider.openAiCompatible')
   );
   const embeddingModeTip = computed(() =>
     usesLocalHash.value
-      ? '当前使用本地哈希生成向量，不调用外部 Embedding 接口；隐藏的外部接口配置会保留，切换回 embedding 或 qdrant 后继续显示。'
-      : '当前会按外部 Embedding 配置生成语义向量；失败会直接报错，不会回退本地哈希。'
+      ? t('ticketPages.similarity.localHash.tip')
+      : t('ticketPages.similarity.embedding.tip')
   );
   const rebuildProviderOptions = computed(() => [
-    { label: `跟随配置（${form.provider}）`, value: '' },
+    { label: t('ticketPages.similarity.rebuild.followConfig', { provider: form.provider }), value: '' },
     { label: form.provider, value: form.provider },
   ]);
 
@@ -595,7 +597,7 @@
     }
     const parsed = JSON.parse(rawText);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      throw new Error('自定义请求参数必须是 JSON 对象');
+      throw new Error(t('ticketPages.similarity.requestParamsNotObject'));
     }
     return parsed;
   }
@@ -656,21 +658,21 @@
         return;
       }
       if (form.provider === 'qdrant' && selectedCollection.value && !dimensionMatched.value) {
-        proxy.$modal.msgWarning('当前配置维度与 Collection 维度不一致，请先调整维度或更换 Collection');
+        proxy.$modal.msgWarning(t('ticketPages.similarity.dimensionMismatchWarning'));
         return;
       }
       let requestParams = {};
       try {
         requestParams = parseRequestParams();
       } catch (error) {
-        proxy.$modal.msgWarning(error.message || '自定义请求参数不是有效 JSON 对象');
+        proxy.$modal.msgWarning(error.message || t('ticketPages.similarity.requestParamsInvalid'));
         return;
       }
       saving.value = true;
       saveTicketSimilarityConfig(buildPayload(requestParams))
         .then((response) => {
           assignConfig(response.data || {});
-          proxy.$modal.msgSuccess('保存成功');
+          proxy.$modal.msgSuccess(t('ticketPages.common.saveSuccess'));
         })
         .finally(() => {
           saving.value = false;
@@ -693,10 +695,10 @@
   }
 
   function formatCollectionLabel(item) {
-    const dimension = item.dimension ? `${item.dimension}维` : '维度未知';
+    const dimension = item.dimension ? t('ticketPages.similarity.dimensionValue', { value: item.dimension }) : t('ticketPages.similarity.dimensionUnknown');
     const distance = item.distance ? ` / ${item.distance}` : '';
     const status = item.status ? ` / ${item.status}` : '';
-    return `${item.name}（${dimension}${distance}${status}）`;
+    return `${item.name}${t('ticketPages.similarity.collectionLabelWrapper', { detail: `${dimension}${distance}${status}` })}`;
   }
 
   function loadQdrantCollections() {
@@ -705,7 +707,7 @@
     try {
       requestParams = parseRequestParams();
     } catch (error) {
-      proxy.$modal.msgWarning(error.message || '自定义请求参数不是有效 JSON 对象');
+      proxy.$modal.msgWarning(error.message || t('ticketPages.similarity.requestParamsInvalid'));
       loadingCollections.value = false;
       return;
     }
@@ -718,7 +720,7 @@
         qdrantCollections.value = Array.isArray(response.data?.collections)
           ? response.data.collections
           : [];
-        proxy.$modal.msgSuccess('Collection 已刷新');
+        proxy.$modal.msgSuccess(t('ticketPages.similarity.collectionsRefreshed'));
       })
       .finally(() => {
         loadingCollections.value = false;
@@ -728,7 +730,7 @@
   function handleRebuild() {
     const ticketNos = rebuildForm.scope === 'nos' ? parseTicketNos() : [];
     if (rebuildForm.scope === 'nos' && !ticketNos.length) {
-      proxy.$modal.msgWarning('请输入有效的工单号');
+      proxy.$modal.msgWarning(t('ticketPages.similarity.ticketNosRequired'));
       return;
     }
     const payload = {
@@ -747,13 +749,13 @@
           // 后台模式接口只返回任务提交确认（无统计字段），不能作为重建结果渲染；
           // 实际进度通过服务日志"工单向量重建批次"关键字查看。
           rebuildResult.value = null;
-          proxy.$modal.msgSuccess('重建任务已提交后台执行，进度请在服务日志中查看');
+          proxy.$modal.msgSuccess(t('ticketPages.similarity.rebuild.submittedBackground'));
           return;
         }
         // 同步模式返回真实摘要；校验 total 为数字后再渲染，避免误渲染异常响应
         const result = response.data || null;
         rebuildResult.value = result && typeof result.total === 'number' ? result : null;
-        proxy.$modal.msgSuccess('重建完成');
+        proxy.$modal.msgSuccess(t('ticketPages.similarity.rebuild.completed'));
       })
       .finally(() => {
         rebuilding.value = false;

@@ -1,25 +1,25 @@
 <template>
-    <el-dialog v-model="visible" title="定时触发配置" width="520px" append-to-body>
+    <el-dialog v-model="visible" :title="$t('hrmViews.schedule.title')" width="520px" append-to-body>
         <el-form label-width="130px">
-            <el-form-item label="任务">
+            <el-form-item :label="$t('hrmViews.schedule.task')">
                 <span>{{ task?.taskName }}</span>
             </el-form-item>
-            <el-form-item label="启用定时">
+            <el-form-item :label="$t('hrmViews.schedule.enableCron')">
                 <el-switch v-model="form.enabled" />
             </el-form-item>
             <template v-if="form.enabled">
-                <el-form-item label="cron 表达式" required>
-                    <el-input v-model="form.cron" placeholder="5 字段：分 时 日 月 周，如 0 9 * * 1-5" />
-                    <div class="hint">每天 9 点：0 9 * * *；工作日 9 点：0 9 * * 1-5；每 30 分钟：*/30 * * * *</div>
+                <el-form-item :label="$t('hrmViews.schedule.cronExpr')" required>
+                    <el-input v-model="form.cron" :placeholder="$t('hrmViews.schedule.cronPlaceholder')" />
+                    <div class="hint">{{ $t('hrmViews.schedule.cronHint') }}</div>
                 </el-form-item>
-                <el-form-item label="执行版本号">
-                    <el-input-number v-model="form.versionNo" :min="1" placeholder="默认当前发布版本" />
+                <el-form-item :label="$t('hrmViews.schedule.versionNo')">
+                    <el-input-number v-model="form.versionNo" :min="1" :placeholder="$t('hrmViews.schedule.versionPlaceholder')" />
                 </el-form-item>
-                <el-form-item label="执行Agent">
+                <el-form-item :label="$t('hrmViews.schedule.agent')">
                     <AgentSelect
                         v-model="form.agentCode"
                         value-type="agentCode"
-                        :placeholder="task?.agentCode ? `默认任务 Agent：${task.agentCode}` : '默认任务 Agent'"
+                        :placeholder="task?.agentCode ? t('hrmViews.schedule.agentDefaultWith', { code: task.agentCode }) : t('hrmViews.schedule.agentDefault')"
                         clearable
                     />
                 </el-form-item>
@@ -31,8 +31,8 @@
             </template>
         </el-form>
         <template #footer>
-            <el-button @click="visible = false">取消</el-button>
-            <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+            <el-button @click="visible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+            <el-button type="primary" :loading="saving" @click="save">{{ $t('hrmViews.common.save') }}</el-button>
         </template>
     </el-dialog>
 </template>
@@ -40,9 +40,12 @@
 <script setup name="ConfigScheduleDialog">
 import { ref, reactive, computed, watch } from "vue";
 import { ElMessage } from "element-plus";
+import { useI18n } from "vue-i18n";
 import { getTaskSchedule, saveTaskSchedule } from "@/api/hrm/configuration_task";
 import AgentSelect from "@/components/common/AgentSelect.vue";
 import { ensureAgentOptions } from "@/components/common/useAgentOptions";
+
+const { t } = useI18n();
 
 const props = defineProps({ modelValue: Boolean, task: Object });
 const emit = defineEmits(["update:modelValue", "saved"]);
@@ -54,8 +57,7 @@ const visible = computed({
 const saving = ref(false);
 const form = reactive({ enabled: false, cron: "", versionNo: undefined, agentCode: "" });
 // 提示用户：这里的保存只是记录偏好，不会自动创建调度任务，必须去定时任务页手工创建。
-const scheduleHint =
-    '注意：保存本配置只是记录定时偏好，系统不会自动创建调度任务。还需到「系统监控 → 定时任务」手工创建一条定时任务：调用目标填 module_task.scheduler_configuration.trigger_configuration_task_run，参数填 {"task_id": 任务ID}，cron 与此处保持一致；两处都没配置时不会定时执行。';
+const scheduleHint = t('hrmViews.schedule.hint');
 
 watch(
     () => [props.modelValue, props.task?.taskId],
@@ -81,7 +83,7 @@ watch(
 async function save() {
     if (!props.task) return;
     if (form.enabled && !form.cron.trim()) {
-        ElMessage.warning("启用定时必须填写 cron 表达式");
+        ElMessage.warning(t('hrmViews.schedule.cronRequired'));
         return;
     }
     saving.value = true;
@@ -92,11 +94,11 @@ async function save() {
             versionNo: form.versionNo || undefined,
             agentCode: form.agentCode || undefined
         });
-        ElMessage.success("定时配置已保存");
+        ElMessage.success(t('hrmViews.schedule.saveSuccess'));
         emit("saved");
         visible.value = false;
     } catch (e) {
-        ElMessage.error(e.message || "保存失败");
+        ElMessage.error(e.message || t('hrmViews.common.saveFailed'));
     } finally {
         saving.value = false;
     }

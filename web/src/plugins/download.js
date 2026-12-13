@@ -4,6 +4,10 @@ import { saveAs } from 'file-saver'
 import { getToken } from '@/utils/auth'
 import errorCode from '@/utils/errorCode'
 import { blobValidate } from '@/utils/ruoyi'
+import i18n from '@/language/i18n'
+
+// 拦截器/插件运行在组件上下文之外，直接用 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params)
 
 const baseURL = window.BASE_API
 let downloadLoadingInstance;
@@ -45,7 +49,7 @@ export default {
   },
   zip(url, name) {
     var url = baseURL + url
-    downloadLoadingInstance = ElLoading.service({ text: "正在下载数据，请稍候", background: "rgba(0, 0, 0, 0.7)", })
+    downloadLoadingInstance = ElLoading.service({ text: gt('request.downloading'), background: "rgba(0, 0, 0, 0.7)", })
     axios({
       method: 'get',
       url: url,
@@ -62,7 +66,7 @@ export default {
       downloadLoadingInstance.close();
     }).catch((r) => {
       console.error(r)
-      ElMessage.error('下载文件出现错误，请联系管理员！')
+      ElMessage.error(gt('request.downloadFailed'))
       downloadLoadingInstance.close();
     })
   },

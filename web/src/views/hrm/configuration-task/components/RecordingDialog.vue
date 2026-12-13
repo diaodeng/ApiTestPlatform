@@ -1,7 +1,7 @@
 <template>
     <el-dialog
         v-model="visible"
-        title="新建录制"
+        :title="$t('hrmViews.recordingDialog.title')"
         width="720px"
         append-to-body
         destroy-on-close
@@ -11,7 +11,7 @@
         <!-- 失败提示条：独立于表单展示完整错误信息，不会被列宽截断 -->
         <el-alert
             v-if="startFailed"
-            :title="`录制失败：${startFailedReason}`"
+            :title="t('hrmViews.recordingDialog.failed', { reason: startFailedReason })"
             type="error"
             :closable="false"
             class="mb12"
@@ -21,26 +21,26 @@
         <el-form :model="recordingForm" label-width="120px">
             <el-row :gutter="16">
                 <el-col :span="12">
-                    <el-form-item label="录制名称">
+                    <el-form-item :label="$t('hrmViews.recordingDialog.name')">
                         <el-input
                             v-model="recordingForm.sessionName"
-                            placeholder="为空则自动生成录制名称"
+                            :placeholder="$t('hrmViews.recordingDialog.namePlaceholder')"
                             maxlength="128"
                         />
                     </el-form-item>
                 </el-col>
                 <el-col :span="12">
-                    <el-form-item label="执行Agent" required>
+                    <el-form-item :label="$t('hrmViews.task.agent')" required>
                         <AgentSelect
                             v-model="recordingForm.agentId"
                             value-type="agentId"
                             only-online
-                            placeholder="请选择执行 Agent"
+                            :placeholder="$t('hrmViews.task.agentPlaceholder')"
                         />
                     </el-form-item>
                 </el-col>
                 <el-col :span="12">
-                    <el-form-item label="浏览器">
+                    <el-form-item :label="$t('hrmViews.webcase.browser')">
                         <el-select v-model="recordingForm.browserName" style="width: 100%">
                             <el-option
                                 v-for="item in browserOptions"
@@ -52,20 +52,20 @@
                     </el-form-item>
                 </el-col>
                 <el-col :span="12">
-                    <el-form-item label="无头模式">
+                    <el-form-item :label="$t('hrmViews.webcase.headless')">
                         <el-switch v-model="recordingForm.headless" />
                     </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                    <el-form-item label="起始地址" required>
+                    <el-form-item :label="$t('hrmViews.webcase.startUrl')" required>
                         <el-input v-model="recordingForm.startUrl" placeholder="https://example.com" />
                     </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                    <el-form-item label="登录凭证">
+                    <el-form-item :label="$t('hrmViews.recordingDialog.credential')">
                         <el-select
                             v-model="recordingForm.credentialBindingId"
-                            placeholder="需要登录态时选择 Web 凭证绑定，可留空"
+                            :placeholder="$t('hrmViews.recordingDialog.credentialPlaceholder')"
                             clearable
                             filterable
                             style="width: 100%"
@@ -80,13 +80,13 @@
                     </el-form-item>
                 </el-col>
                 <el-col :span="12">
-                    <el-form-item label="手动登录">
+                    <el-form-item :label="$t('hrmViews.recordingDialog.manualLogin')">
                         <el-switch v-model="recordingForm.manualLoginEnabled" />
-                        <span class="hint">需要扫码/验证码时开启</span>
+                        <span class="hint">{{ $t('hrmViews.recordingDialog.manualLoginHint') }}</span>
                     </el-form-item>
                 </el-col>
                 <el-col :span="12" v-if="recordingForm.manualLoginEnabled">
-                    <el-form-item label="登录等待(秒)">
+                    <el-form-item :label="$t('hrmViews.recordingDialog.loginWait')">
                         <el-input-number v-model="recordingForm.manualLoginWaitSec" :min="1" :max="3600" />
                     </el-form-item>
                 </el-col>
@@ -103,10 +103,10 @@
                     :span="12"
                     v-if="recordingForm.saveCredentialAfterRecording && !isWritebackMode"
                 >
-                    <el-form-item label="新凭证名称">
+                    <el-form-item :label="$t('hrmViews.recordingDialog.newCredentialName')">
                         <el-input
                             v-model="recordingForm.credentialName"
-                            placeholder="为空则自动生成：录制凭证-{录制ID}"
+                            :placeholder="$t('hrmViews.recordingDialog.newCredentialNamePlaceholder')"
                             maxlength="128"
                         />
                     </el-form-item>
@@ -125,18 +125,18 @@
                 show-icon
             />
             <el-descriptions :column="1" border class="mb12">
-                <el-descriptions-item label="当前录制ID">
+                <el-descriptions-item :label="$t('hrmViews.recordingDialog.currentRecordingId')">
                     <span class="recording-id">{{ recordingForm.recordingId }}</span>
                 </el-descriptions-item>
             </el-descriptions>
             <el-alert
-                title="录制过程中请保持本弹窗打开；完成后点「停止录制」，再去任务列表点「录制转模板」。"
+                :title="$t('hrmViews.recordingDialog.keepOpenTip')"
                 type="warning"
                 :closable="false"
                 class="mb12"
             />
             <el-alert
-                title="录制技巧：按住 Alt 键点击目标元素可增加断言；有文本时生成“文本包含”断言，没有文本时生成“元素可见”断言。Alt+点击不会触发实际点击，当前默认把断言追加到上一条步骤；普通点击不会自动生成断言。"
+                :title="$t('hrmViews.recordingDialog.altClickTip')"
                 type="info"
                 :closable="false"
                 class="mb12"
@@ -145,7 +145,7 @@
         </template>
         <el-alert
             v-if="!recordingForm.recordingId || startFailed"
-            title="录制在执行 Agent 的机器上拉起浏览器，操作过程会被记录为步骤；录制完成后回到任务列表用「录制转模板」生成版本草稿。"
+            :title="$t('hrmViews.recordingDialog.startTip')"
             type="info"
             :closable="false"
             class="mb12"
@@ -153,14 +153,14 @@
 
         <template #footer>
             <template v-if="recordingForm.recordingId && !startFailed && !finished">
-                <el-button @click="visible = false">关闭弹窗（后台继续录制）</el-button>
-                <el-button type="danger" :loading="submitting" @click="stopRecording">停止录制</el-button>
+                <el-button @click="visible = false">{{ $t('hrmViews.recordingDialog.closeKeepRecording') }}</el-button>
+                <el-button type="danger" :loading="submitting" @click="stopRecording">{{ $t('hrmViews.recordingDialog.stop') }}</el-button>
             </template>
             <template v-else>
-                <el-button v-if="finished && !startFailed" @click="visible = false">关闭</el-button>
-                <el-button v-else @click="visible = false">{{ startFailed ? "关闭" : "取消" }}</el-button>
+                <el-button v-if="finished && !startFailed" @click="visible = false">{{ $t('hrmViews.common.close') }}</el-button>
+                <el-button v-else @click="visible = false">{{ startFailed ? $t('hrmViews.common.close') : $t('hrmViews.common.cancel') }}</el-button>
                 <el-button type="primary" :loading="submitting" @click="startRecording">
-                    {{ startFailed ? "重新开始录制" : finished ? "开始新录制" : "开始录制" }}
+                    {{ startFailed ? $t('hrmViews.recordingDialog.restart') : finished ? $t('hrmViews.recordingDialog.startNew') : $t('hrmViews.recordingDialog.start') }}
                 </el-button>
             </template>
         </template>
@@ -169,11 +169,14 @@
 
 <script setup name="ConfigRecordingDialog">
 import { computed, watch } from "vue";
+import { useI18n } from "vue-i18n";
 import { browserOptions } from "@/components/hrm/case/webcase/utils/shared.js";
 import AgentSelect from "@/components/common/AgentSelect.vue";
 import {
     useStandaloneRecording
 } from "../composables/useStandaloneRecording.js";
+
+const { t } = useI18n();
 
 const props = defineProps({
     modelValue: Boolean,
@@ -215,13 +218,13 @@ const selectedBinding = computed(() =>
 const isWritebackMode = computed(() => Boolean(selectedBinding.value));
 const writebackAllowed = computed(() => Boolean(selectedBinding.value?.writebackEnabled));
 const saveSwitchLabel = computed(() =>
-    isWritebackMode.value ? "停止后回写所选凭证" : "停止后保存为新凭证"
+    isWritebackMode.value ? t('hrmViews.recordingDialog.writebackSelected') : t('hrmViews.recordingDialog.saveAsNew')
 );
 const saveSwitchDisabled = computed(() => isWritebackMode.value && !writebackAllowed.value);
 const saveSwitchHint = computed(() => {
-    if (!isWritebackMode.value) return "把本次登录后的浏览器状态保存为新凭证";
-    if (writebackAllowed.value) return `登录态将覆盖写回「${selectedBinding.value.bindingName}」`;
-    return "该绑定未开启「允许回写」，请到统一凭证管理开启，或清除凭证选择改为保存新凭证";
+    if (!isWritebackMode.value) return t('hrmViews.recordingDialog.saveAsNewHint');
+    if (writebackAllowed.value) return t('hrmViews.recordingDialog.writebackHint', { name: selectedBinding.value.bindingName });
+    return t('hrmViews.recordingDialog.writebackDisabledHint');
 });
 
 // 每次打开弹窗都复位到全新状态：el-dialog 关闭不会销毁组合函数里的表单状态，

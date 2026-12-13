@@ -1,5 +1,8 @@
 <script setup name="TicketSimilarPanel">
   import { useRouter } from 'vue-router';
+  import { useI18n } from 'vue-i18n';
+
+  const { t } = useI18n();
 
   /**
    * 相似工单共享展示面板。
@@ -136,7 +139,12 @@
    * @returns {string} 状态文案
    */
   function formatCaseStatus(value) {
-    const labels = { draft: '案例草稿', verified: '已验证案例', rejected: '已驳回', none: '未形成案例' };
+    const labels = {
+      draft: t('ticketMain.similar.caseDraft'),
+      verified: t('ticketMain.similar.caseVerified'),
+      rejected: t('ticketMain.similar.caseRejected'),
+      none: t('ticketMain.similar.caseNone'),
+    };
     return labels[String(value || '')] || String(value || '');
   }
 
@@ -160,10 +168,10 @@
    */
   function formatIndexHint(caseData) {
     const status = String(caseData?.lastIndexStatus || '');
-    if (status === 'ready') return '案例向量已生成，可被其他工单以“处理案例相似”召回';
-    if (status === 'failed') return `案例向量生成失败，暂不参与相似检索：${caseData?.lastIndexError || '未知原因'}`;
-    if (status === 'skipped') return '案例状态当前不参与相似索引';
-    return '案例向量生成中，稍后可被“处理案例相似”召回';
+    if (status === 'ready') return t('ticketMain.similar.indexReady');
+    if (status === 'failed') return t('ticketMain.similar.indexFailed', { reason: caseData?.lastIndexError || t('ticketMain.common.unknown') });
+    if (status === 'skipped') return t('ticketMain.similar.indexSkipped');
+    return t('ticketMain.similar.indexGenerating');
   }
 
   /**
@@ -208,34 +216,34 @@
     <!-- 有状态提示时仍渲染结果区：向量 stale/missing 等提示不应隐藏已召回的候选 -->
     <template v-if="!similarLoading">
       <el-card shadow="never" class="similar-card">
-        <template #header>工单内容相似</template>
+        <template #header>{{ $t('ticketMain.similar.symptomScope') }}</template>
         <el-empty
           v-if="similarStatus === 'pending' && !symptomTickets.length"
-          description="相似工单正在生成，请稍后刷新"
+          :description="$t('ticketMain.similar.generating')"
         />
-        <el-empty v-else-if="!symptomTickets.length" description="暂无内容相似工单" />
+        <el-empty v-else-if="!symptomTickets.length" :description="$t('ticketMain.similar.noSymptom')" />
         <div v-for="item in symptomTickets" :key="`symptom-${item.ticketId}`" class="similar-item">
           <div class="similar-item-body">
             <div class="similar-title">{{ item.ticketNo || '-' }} {{ item.title || '-' }}</div>
             <div class="similar-meta">
-              <span>相似度 {{ formatPercent(item.score) }}</span>
+              <span>{{ $t('ticketMain.suggestedReply.similarity', { score: formatPercent(item.score) }) }}</span>
               <span>{{ item.moduleName || '-' }}</span>
               <span>{{ item.status || '-' }}</span>
             </div>
             <div v-if="item.matchReasons?.length || item.conflicts?.length" class="similar-meta">
-              <span v-if="item.matchReasons?.length">命中：{{ item.matchReasons.join('、') }}</span>
-              <span v-if="item.conflicts?.length">冲突：{{ item.conflicts.join('、') }}</span>
+              <span v-if="item.matchReasons?.length">{{ $t('ticketMain.similar.matched', { reasons: item.matchReasons.join('、') }) }}</span>
+              <span v-if="item.conflicts?.length">{{ $t('ticketMain.similar.conflicts', { conflicts: item.conflicts.join('、') }) }}</span>
             </div>
             <!-- 操作按钮放在内容下方独占一行，避免右侧竖排按钮在窄屏下挤压标题 -->
             <div class="similar-actions">
-              <el-button link type="primary" @click="openSystemTicketDetail(item)">系统详情</el-button>
+              <el-button link type="primary" @click="openSystemTicketDetail(item)">{{ $t('ticketMain.similar.systemDetail') }}</el-button>
               <el-button
                 v-if="resolveTicketDetailUrl(item)"
                 link
                 type="primary"
                 @click="openExternalTicket(item)"
               >
-                飞书详情
+                {{ $t('ticketMain.similar.externalDetail') }}
               </el-button>
               <el-button
                 v-if="allowBindIssue && !(sameIssueCheck && sameIssueCheck(item))"
@@ -245,7 +253,7 @@
                 @click="emit('bind-issue', item)"
                 v-hasPermi="['ticket:issue:bind']"
               >
-                归入同一问题
+                {{ $t('ticketMain.similar.bindSameIssue') }}
               </el-button>
             </div>
           </div>
@@ -253,22 +261,22 @@
       </el-card>
 
       <el-card shadow="never" class="similar-card similar-card--case">
-        <template #header>处理案例相似</template>
+        <template #header>{{ $t('ticketMain.similar.caseScope') }}</template>
         <!-- 当前工单自身案例：展示案例状态并提供人工确认/驳回/回退入口 -->
         <div v-if="similarityCase" class="current-case">
           <div class="current-case-header">
-            <span class="similar-title">当前工单案例</span>
+            <span class="similar-title">{{ $t('ticketMain.similar.currentCase') }}</span>
             <el-tag :type="getCaseStatusTagType(similarityCase.caseStatus)" size="small">
               {{ formatCaseStatus(similarityCase.caseStatus) }}
             </el-tag>
           </div>
           <div class="similar-meta">
-            <span>第 {{ similarityCase.caseRevision || 1 }} 版</span>
-            <span v-if="similarityCase.verifiedBy">确认人：{{ similarityCase.verifiedBy }}</span>
-            <span v-if="similarityCase.rejectedBy">驳回人：{{ similarityCase.rejectedBy }}</span>
+            <span>{{ $t('ticketMain.similar.revision', { n: similarityCase.caseRevision || 1 }) }}</span>
+            <span v-if="similarityCase.verifiedBy">{{ $t('ticketMain.similar.verifiedBy', { name: similarityCase.verifiedBy }) }}</span>
+            <span v-if="similarityCase.rejectedBy">{{ $t('ticketMain.similar.rejectedBy', { name: similarityCase.rejectedBy }) }}</span>
           </div>
-          <div class="similar-meta">根因：{{ similarityCase.rootCauseSummary || '-' }}</div>
-          <div class="similar-meta">方案：{{ similarityCase.solutionSummary || '-' }}</div>
+          <div class="similar-meta">{{ $t('ticketMain.index.rootCause') }}：{{ similarityCase.rootCauseSummary || '-' }}</div>
+          <div class="similar-meta">{{ $t('ticketMain.detail.solutionShort') }}：{{ similarityCase.solutionSummary || '-' }}</div>
           <div class="similar-meta">{{ formatIndexHint(similarityCase) }}</div>
           <div v-if="allowCaseAction" class="similar-actions">
             <el-button
@@ -280,7 +288,7 @@
               @click="emitCaseAction('verified')"
               v-hasPermi="['ticket:similarity:case']"
             >
-              确认案例
+              {{ $t('ticketMain.similar.verifyCase') }}
             </el-button>
             <el-button
               v-if="similarityCase.caseStatus === 'verified'"
@@ -290,7 +298,7 @@
               @click="emitCaseAction('draft')"
               v-hasPermi="['ticket:similarity:case']"
             >
-              回退草稿
+              {{ $t('ticketMain.similar.revertDraft') }}
             </el-button>
             <el-button
               v-if="similarityCase.caseStatus !== 'rejected'"
@@ -300,7 +308,7 @@
               @click="emitCaseAction('rejected')"
               v-hasPermi="['ticket:similarity:case']"
             >
-              驳回案例
+              {{ $t('ticketMain.similar.rejectCase') }}
             </el-button>
             <el-button
               v-if="similarityCase.caseStatus === 'verified'"
@@ -310,24 +318,24 @@
               @click="emitGenerateReply"
               v-hasPermi="['ticket:similarity:case']"
             >
-              生成建议回复
+              {{ $t('ticketMain.similar.generateReply') }}
             </el-button>
             <span v-if="!canVerifyCase(similarityCase) && similarityCase.caseStatus !== 'verified'" class="similar-meta">
-              确认案例需要根因、解决方案以及证据或验证方式
+              {{ $t('ticketMain.similar.verifyCaseHint') }}
             </span>
           </div>
         </div>
-        <el-empty v-if="!caseTickets.length" description="暂无处理案例" />
+        <el-empty v-if="!caseTickets.length" :description="$t('ticketMain.similar.noCases')" />
         <div v-for="item in caseTickets" :key="`case-${item.ticketId}`" class="similar-item">
           <div class="similar-item-body">
             <div class="similar-title">{{ item.ticketNo || '-' }} {{ item.title || '-' }}</div>
             <div class="similar-meta">
-              <span>相似度 {{ formatPercent(item.score) }}</span>
+              <span>{{ $t('ticketMain.suggestedReply.similarity', { score: formatPercent(item.score) }) }}</span>
               <span>{{ formatCaseStatus(item.caseStatus) }}</span>
             </div>
-            <div class="similar-meta">根因：{{ item.rootCause || '-' }}</div>
+            <div class="similar-meta">{{ $t('ticketMain.index.rootCause') }}：{{ item.rootCause || '-' }}</div>
             <div class="similar-actions">
-              <el-button link type="primary" @click="openSystemTicketDetail(item)">系统详情</el-button>
+              <el-button link type="primary" @click="openSystemTicketDetail(item)">{{ $t('ticketMain.similar.systemDetail') }}</el-button>
             </div>
           </div>
         </div>

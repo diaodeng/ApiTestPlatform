@@ -1,8 +1,8 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="所属项目" prop="projectId">
-        <el-select v-model="queryParams.projectId" placeholder="请选择" clearable
+      <el-form-item :label="$t('hrmViews.module.belongProject')" prop="projectId">
+        <el-select v-model="queryParams.projectId" :placeholder="$t('hrmViews.common.pleaseSelect')" clearable
                    style="width: 150px">
           <el-option
               v-for="option in projectOptions"
@@ -12,8 +12,8 @@
           </el-option>
         </el-select>
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" placeholder="状态" clearable style="width: 100px">
+      <el-form-item :label="$t('hrmViews.common.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="$t('hrmViews.common.status')" clearable style="width: 100px">
           <el-option
               v-for="dict in qtr_data_status"
               :key="dict.value"
@@ -23,8 +23,8 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button type="default" icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('hrmViews.common.search') }}</el-button>
+        <el-button type="default" icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
     <el-table
@@ -37,12 +37,12 @@
         max-height="calc(100vh - 240px)"
     >
       <el-table-column prop="debugtalkId" label="ID" width="150"></el-table-column>
-      <el-table-column label="项目ID" width="150" prop="projectId" align="center">
+      <el-table-column :label="$t('hrmViews.debugtalk.projectId')" width="150" prop="projectId" align="center">
         <template #default="scope">
           <span>{{ nameOrGlob(scope.row.projectId) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="所属项目" min-width="260" prop="projectName" align="left">
+      <el-table-column :label="$t('hrmViews.module.belongProject')" min-width="260" prop="projectName" align="left">
         <template #default="scope">
           <el-text>{{ nameOrGlob(scope.row.projectName) }}</el-text>
         </template>
@@ -55,17 +55,17 @@
           </el-button>
         </template>
       </el-table-column>
-      <el-table-column prop="status" label="状态" align="center" width="70">
+      <el-table-column prop="status" :label="$t('hrmViews.common.status')" align="center" width="70">
         <template #default="scope">
           <dict-tag :options="qtr_data_status" :value="scope.row.status"/>
         </template>
       </el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" class-name="small-padding fixed-width" width="150">
+      <el-table-column :label="$t('hrmViews.common.createTime')" align="center" prop="createTime" class-name="small-padding fixed-width" width="150">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" align="center" prop="updateTime" class-name="small-padding fixed-width" width="150">
+      <el-table-column :label="$t('hrmViews.common.updateTime')" align="center" prop="updateTime" class-name="small-padding fixed-width" width="150">
         <template #default="scope">
           <span>{{ parseTime(scope.row.updateTime) }}</span>
         </template>
@@ -86,9 +86,9 @@
         <el-container style="height: 100%">
           <el-header height="20px" border="2px" style="border-bottom-color: #97a8be;text-align: right">
             <el-button-group>
-              <el-button type="primary" icon="Save" @click="submitForm" v-hasPermi="['hrm:debugtalk:edit']">保存
+              <el-button type="primary" icon="Save" @click="submitForm" v-hasPermi="['hrm:debugtalk:edit']">{{ $t('hrmViews.common.save') }}
               </el-button>
-              <el-button type="primary" icon="Cancel" @click="cancel">取消</el-button>
+              <el-button type="primary" icon="Cancel" @click="cancel">{{ $t('hrmViews.common.cancel') }}</el-button>
             </el-button-group>
           </el-header>
 
@@ -109,6 +109,9 @@ import AceEditor from "@/components/hrm/common/ace-editor.vue";
 import {listDebugTalk, getDebugTalk, addDebugTalk, updateDebugTalk} from "@/api/hrm/debugtalk.js";
 import {listProject} from "@/api/hrm/project.js";
 import {initDebugTalkFormData} from "@/components/hrm/data-template.js";
+import { useI18n } from "vue-i18n";
+
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 const {qtr_data_status} = proxy.useDict("qtr_data_status");
@@ -136,7 +139,7 @@ const data = reactive({
     pageNum: 1
   },
   rules: {
-    orderNum: [{required: true, message: "显示排序不能为空", trigger: "blur"}]
+    orderNum: [{required: true, message: t("hrmViews.project.orderNumRequired"), trigger: "blur"}]
   },
 
 });
@@ -148,7 +151,7 @@ const {queryParams, rules} = toRefs(data);
 
 
 function nameOrGlob(val) {
-  return val ? val : "全局";
+  return val ? val : t("hrmViews.debugtalk.global");
 }
 
 /** 查询DebugTalk列表 */
@@ -194,12 +197,12 @@ function handleUpdate(row) {
   reset();
   getDebugTalk(row.debugtalkId).then(response => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      alert("未查到对应数据！");
+      alert(t("hrmViews.common.notFound"));
       return;
     }
     form.value = response.data;
     open.value = true;
-    title.value = "编辑DebugTalk";
+    title.value = t("hrmViews.debugtalk.editTitle");
   });
 }
 
@@ -209,13 +212,13 @@ function submitForm() {
     if (valid) {
       if (form.value.debugtalkId != undefined) {
         updateDebugTalk(form.value).then(response => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t("hrmViews.common.updateSuccess"));
           open.value = false;
           getList();
         });
       } else {
         addDebugTalk(form.value).then(response => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t("hrmViews.common.addSuccess"));
           open.value = false;
           getList();
         });
@@ -226,11 +229,11 @@ function submitForm() {
 
 /** 删除按钮操作 */
 function handleDelete(row) {
-  proxy.$modal.confirm('是否确认删除名称为"' + row.projectName + '"的数据项?').then(function () {
+  proxy.$modal.confirm(t("hrmViews.debugtalk.deleteConfirm", { name: row.projectName })).then(function () {
     return delProject(row.projectId);
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }

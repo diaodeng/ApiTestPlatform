@@ -12,8 +12,8 @@
         </el-button>
       </el-button-group>
       <div class="md-editor__toolbar-right">
-        <el-button size="small" :title="isFullscreen ? '退出全屏' : '全屏编辑'" @click="isFullscreen = !isFullscreen">
-          {{ isFullscreen ? '退出全屏' : '全屏' }}
+        <el-button size="small" :title="isFullscreen ? $t('commonWidgets.markdownEditor.exitFullscreen') : $t('commonWidgets.markdownEditor.fullscreenEdit')" @click="isFullscreen = !isFullscreen">
+          {{ isFullscreen ? $t('commonWidgets.markdownEditor.exitFullscreen') : $t('commonWidgets.markdownEditor.fullscreen') }}
         </el-button>
       </div>
     </div>
@@ -23,14 +23,14 @@
         v-model="innerValue"
         type="textarea"
         class="md-editor__input"
-        :placeholder="placeholder"
+        :placeholder="placeholderText"
         :rows="isFullscreen ? 0 : rows"
         :autosize="isFullscreen ? false : autosize"
         resize="vertical"
         @keydown="handleKeydown"
       />
       <div v-show="previewVisible" class="md-editor__preview">
-        <div class="md-editor__preview-title">预览</div>
+        <div class="md-editor__preview-title">{{ $t('commonWidgets.markdownEditor.preview') }}</div>
         <div class="md-editor__preview-body">
           <MarkdownView :content="innerValue" />
         </div>
@@ -41,7 +41,10 @@
 
 <script setup name="MarkdownEditor">
   import { ref, computed, watch, nextTick } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import MarkdownView from './MarkdownView.vue';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     // 双向绑定的 markdown 文本
@@ -49,10 +52,10 @@
       type: String,
       default: '',
     },
-    // 占位提示
+    // 占位提示（默认走 i18n；空串表示使用默认 i18n 文案）
     placeholder: {
       type: String,
-      default: '支持 Markdown 语法',
+      default: '',
     },
     // textarea 固定行数
     rows: {
@@ -90,19 +93,22 @@
     }
   );
 
-  // 工具栏按钮：wrap 模式对选区前后包裹，无选区时插入占位符
-  const toolbarButtons = [
-    { title: '加粗', icon: 'B', before: '**', after: '**', placeholder: '加粗文本' },
-    { title: '斜体', icon: 'I', before: '*', after: '*', placeholder: '斜体文本' },
-    { title: '行内代码', icon: '`', before: '`', after: '`', placeholder: 'code' },
-    { title: '代码块', icon: '```', before: '\n```text\n', after: '\n```\n', placeholder: '代码内容' },
-    { title: '标题', icon: 'H', before: '## ', after: '', placeholder: '标题' },
-    { title: '引用', icon: '❝', before: '> ', after: '', placeholder: '引用内容' },
-    { title: '无序列表', icon: '•', before: '- ', after: '', placeholder: '列表项' },
-    { title: '有序列表', icon: '1.', before: '1. ', after: '', placeholder: '列表项' },
-    { title: '表格', icon: '⊞', before: '\n| 列1 | 列2 |\n| --- | --- |\n| 值1 | 值2 |\n', after: '', placeholder: '' },
-    { title: '链接', icon: '🔗', before: '[', after: '](url)', placeholder: '链接文字' },
-  ];
+  // 展示用占位文案：未传入时取 i18n 默认值
+  const placeholderText = computed(() => props.placeholder || t('commonWidgets.markdownEditor.placeholder'));
+
+  // 工具栏按钮：wrap 模式对选区前后包裹，无选区时插入占位符；标题/占位符按 i18n 动态求值
+  const toolbarButtons = computed(() => [
+    { title: t('commonWidgets.markdownEditor.bold'), icon: 'B', before: '**', after: '**', placeholder: t('commonWidgets.markdownEditor.boldPlaceholder') },
+    { title: t('commonWidgets.markdownEditor.italic'), icon: 'I', before: '*', after: '*', placeholder: t('commonWidgets.markdownEditor.italicPlaceholder') },
+    { title: t('commonWidgets.markdownEditor.inlineCode'), icon: '`', before: '`', after: '`', placeholder: 'code' },
+    { title: t('commonWidgets.markdownEditor.codeBlock'), icon: '```', before: '\n```text\n', after: '\n```\n', placeholder: t('commonWidgets.markdownEditor.codeBlockPlaceholder') },
+    { title: t('commonWidgets.markdownEditor.heading'), icon: 'H', before: '## ', after: '', placeholder: t('commonWidgets.markdownEditor.headingPlaceholder') },
+    { title: t('commonWidgets.markdownEditor.quote'), icon: '❝', before: '> ', after: '', placeholder: t('commonWidgets.markdownEditor.quotePlaceholder') },
+    { title: t('commonWidgets.markdownEditor.unorderedList'), icon: '•', before: '- ', after: '', placeholder: t('commonWidgets.markdownEditor.listItem') },
+    { title: t('commonWidgets.markdownEditor.orderedList'), icon: '1.', before: '1. ', after: '', placeholder: t('commonWidgets.markdownEditor.listItem') },
+    { title: t('commonWidgets.markdownEditor.table'), icon: '⊞', before: t('commonWidgets.markdownEditor.tableTemplate'), after: '', placeholder: '' },
+    { title: t('commonWidgets.markdownEditor.link'), icon: '🔗', before: '[', after: '](url)', placeholder: t('commonWidgets.markdownEditor.linkPlaceholder') },
+  ]);
 
   /**
    * 对 textarea 当前选区执行包裹插入。

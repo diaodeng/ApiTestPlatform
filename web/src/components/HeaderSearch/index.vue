@@ -12,7 +12,7 @@
       class="header-search-select"
       @change="change"
     >
-      <el-option v-for="option in options" :key="option.item.path" :value="option.item" :label="option.item.title.join(' > ')" />
+      <el-option v-for="option in options" :key="option.item.path" :value="option.item" :label="option.item.title.map(t => translateMenuTitle(t)).join(' > ')" />
     </el-select>
   </div>
 </template>
@@ -22,6 +22,7 @@ import Fuse from 'fuse.js'
 import { getNormalPath } from '@/utils/ruoyi'
 import { isHttp } from '@/utils/validate'
 import usePermissionStore from '@/store/modules/permission'
+import { translateMenuTitle } from '@/language/i18n'
 
 const search = ref('');
 const options = ref([]);

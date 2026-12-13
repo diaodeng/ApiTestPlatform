@@ -1,7 +1,7 @@
 <template>
   <el-dialog
     v-model="visible"
-    :title="isEdit ? '编辑数据源' : '新增数据源'"
+    :title="isEdit ? $t('unidata.formDialog.editTitle') : $t('unidata.formDialog.createTitle')"
     width="min(640px, 92vw)"
     :close-on-click-modal="false"
     @closed="resetForm"
@@ -9,46 +9,46 @@
     <el-form ref="formRef" :model="form" :rules="rules" label-width="110px">
       <el-row :gutter="12">
         <el-col :span="12">
-          <el-form-item label="数据源类型" prop="sourceType">
+          <el-form-item :label="$t('unidata.formDialog.sourceType')" prop="sourceType">
             <el-select v-model="form.sourceType" style="width: 100%" :disabled="typeLocked" @change="onTypeChange">
               <el-option v-for="item in typeOptions" :key="item.value" :label="item.label" :value="item.value" />
             </el-select>
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="状态" prop="enabled">
-            <el-switch v-model="form.enabled" active-text="启用" inactive-text="停用" />
+          <el-form-item :label="$t('unidata.formDialog.status')" prop="enabled">
+            <el-switch v-model="form.enabled" :active-text="$t('unidata.formDialog.enabled')" :inactive-text="$t('unidata.formDialog.disabled')" />
           </el-form-item>
         </el-col>
       </el-row>
       <el-row :gutter="12">
         <el-col :span="12">
-          <el-form-item label="数据源编码" prop="sourceCode">
-            <el-input v-model="form.sourceCode" placeholder="唯一编码，如 uat / local_mysql" maxlength="32" />
+          <el-form-item :label="$t('unidata.formDialog.sourceCode')" prop="sourceCode">
+            <el-input v-model="form.sourceCode" :placeholder="$t('unidata.formDialog.sourceCodePlaceholder')" maxlength="32" />
           </el-form-item>
         </el-col>
         <el-col :span="12">
-          <el-form-item label="显示名称" prop="sourceName">
-            <el-input v-model="form.sourceName" placeholder="如 UAT 大数据 / 本地 MySQL" maxlength="64" />
+          <el-form-item :label="$t('unidata.formDialog.sourceName')" prop="sourceName">
+            <el-input v-model="form.sourceName" :placeholder="$t('unidata.formDialog.sourceNamePlaceholder')" maxlength="64" />
           </el-form-item>
         </el-col>
       </el-row>
 
       <!-- Unidata 网关 / 执行节点类型：网关地址 / 工作台 / 凭证绑定（默认引擎仅服务端直连的 unidata 类型） -->
       <template v-if="isGatewayFamilyType">
-        <el-form-item label="网关地址" prop="baseUrl">
+        <el-form-item :label="$t('unidata.formDialog.gatewayUrl')" prop="baseUrl">
           <el-input v-model="form.baseUrl" :placeholder="isGridType ? 'https://open-d.rta-os.com' : 'https://uatopen-d.rta-os.com'" maxlength="256" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="isUnidataType ? 12 : 24">
-            <el-form-item label="工作台编码" prop="workbenchCode">
-              <el-input v-model="form.workbenchCode" placeholder="如 ddw_trade / ddw_order" maxlength="64" />
+            <el-form-item :label="$t('unidata.formDialog.workbenchCode')" prop="workbenchCode">
+              <el-input v-model="form.workbenchCode" :placeholder="$t('unidata.formDialog.workbenchCodePlaceholder')" maxlength="64" />
             </el-form-item>
           </el-col>
           <el-col v-if="isUnidataType" :span="12">
-            <el-form-item label="默认引擎" prop="defaultEngine">
+            <el-form-item :label="$t('unidata.formDialog.defaultEngine')" prop="defaultEngine">
               <el-select v-model="form.defaultEngine" clearable style="width: 100%" placeholder="kyuubi / starrocks">
-                <el-option label="kyuubi（Spark SQL）" value="kyuubi" />
+                <el-option :label="$t('unidata.formDialog.engineKyuubi')" value="kyuubi" />
                 <el-option label="starrocks" value="starrocks" />
               </el-select>
             </el-form-item>
@@ -56,26 +56,24 @@
         </el-row>
         <el-form-item v-if="isGridType" label="">
           <div class="form-tip form-tip-block" style="margin-left: 0">
-            执行节点类型：网关请求由在线的 client_new 客户端在用户电脑上代执行（服务端不直连生产网关），
-            连通性以查询页引擎探测为准；大批量导出已支持（每批经在线执行节点代执行，导出期间请保持节点在线）。
+            {{ $t('unidata.formDialog.gridTypeTip') }}
           </div>
         </el-form-item>
         <!-- 是否走代理：开启后网关请求由在线 client_new 代执行（服务端不直连该网关）。
              unidata_grid 类型本身即代表走代理，此处仅展示为已开启且不可关闭 -->
-        <el-form-item label="走代理">
+        <el-form-item :label="$t('unidata.formDialog.useAgentProxy')">
           <el-switch
             v-model="form.useAgentProxy"
             :disabled="isGridType"
-            active-text="是"
-            inactive-text="否"
+            :active-text="$t('unidata.formDialog.yes')"
+            :inactive-text="$t('unidata.formDialog.no')"
           />
           <div class="form-tip">
-            开启后查询请求由**在线 client_new 客户端**在用户电脑上代执行（适用于部署服务器到该网关网络不可达的情况，
-            如生产环境）；关闭则由平台服务端直连网关。{{ isGridType ? '执行节点类型固定走代理。' : '' }}
+            {{ $t('unidata.formDialog.proxyTip') }}{{ isGridType ? ' ' + $t('unidata.formDialog.proxyTipGridFixed') : '' }}
           </div>
         </el-form-item>
-        <el-form-item label="凭证绑定" prop="credentialBindingId">
-          <el-select v-model="form.credentialBindingId" filterable style="width: 100%" placeholder="选择统一凭证绑定（Authorization 头来源）">
+        <el-form-item :label="$t('unidata.formDialog.credentialBinding')" prop="credentialBindingId">
+          <el-select v-model="form.credentialBindingId" filterable style="width: 100%" :placeholder="$t('unidata.formDialog.credentialPlaceholder')">
             <el-option
               v-for="item in bindingOptions"
               :key="item.bindingId"
@@ -84,15 +82,14 @@
               :value="item.bindingId"
             />
           </el-select>
-          <div class="form-tip">凭证明文在「系统管理 → 统一凭证管理」维护，此处仅引用绑定关系</div>
+          <div class="form-tip">{{ $t('unidata.formDialog.credentialTip') }}</div>
         </el-form-item>
         <!-- AI查询授权：独立于页面查询的显式授权开关。开启后工单AI诊断 Worker 可通过
              MCP query_datastore 工具对该数据源执行只读查询（SQL 只读护栏服务端强制） -->
-        <el-form-item label="AI查询">
-          <el-switch v-model="form.aiQueryEnabled" active-text="允许" inactive-text="禁止" />
+        <el-form-item :label="$t('unidata.formDialog.aiQuery')">
+          <el-switch v-model="form.aiQueryEnabled" :active-text="$t('unidata.formDialog.aiAllow')" :inactive-text="$t('unidata.formDialog.aiDeny')" />
           <div class="form-tip">
-            开启后**工单AI分析**（需诊断配置登记该库的 database 资源且数据源编码=dbKey）可通过 AI 自助取证
-            对本数据源执行**只读查询**（单条 SELECT，写操作被服务端拒绝）；关闭则 AI 无法查询本库。
+            {{ $t('unidata.formDialog.aiQueryTip') }}
           </div>
         </el-form-item>
       </template>
@@ -101,12 +98,12 @@
       <template v-else>
         <el-row :gutter="12">
           <el-col :span="14">
-            <el-form-item label="主机" prop="host">
-              <el-input v-model="form.host" placeholder="IP 或主机名（需与部署服务器网络可达）" maxlength="128" />
+            <el-form-item :label="$t('unidata.formDialog.host')" prop="host">
+              <el-input v-model="form.host" :placeholder="$t('unidata.formDialog.hostPlaceholder')" maxlength="128" />
             </el-form-item>
           </el-col>
           <el-col :span="10">
-            <el-form-item label="端口" prop="port">
+            <el-form-item :label="$t('unidata.formDialog.port')" prop="port">
               <el-input-number v-model="form.port" :min="1" :max="65535" :controls="false" style="width: 100%" placeholder="3306" />
             </el-form-item>
           </el-col>
@@ -115,14 +112,14 @@
           <!-- Oracle 无字符集配置项，故库名独占整行；其余类型与字符集左右分栏 -->
           <el-col :span="isOracleType ? 24 : 14">
             <el-form-item :label="dbLabel" prop="dbName">
-              <el-input v-model="form.dbName" :placeholder="isOracleType ? 'Oracle 服务名，如 orcl' : '默认库（可留空，查询时按库浏览）'" maxlength="128" />
+              <el-input v-model="form.dbName" :placeholder="isOracleType ? $t('unidata.formDialog.serviceNamePlaceholder') : $t('unidata.formDialog.dbPlaceholder')" maxlength="128" />
             </el-form-item>
           </el-col>
           <!-- 字符集只对 MySQL 系连接生效（后端仅 mysql 协议分支读取 connectParams.charset），Oracle 下隐藏；
                隐藏只是不展示，form.charset 原值保留，切回 MySQL 系时自动恢复显示，不会被清空 -->
           <el-col v-if="!isOracleType" :span="10">
-            <el-form-item label="字符集" prop="charset">
-              <el-select v-model="form.charset" clearable style="width: 100%" placeholder="默认 utf8mb4">
+            <el-form-item :label="$t('unidata.formDialog.charset')" prop="charset">
+              <el-select v-model="form.charset" clearable style="width: 100%" :placeholder="$t('unidata.formDialog.charsetPlaceholder')">
                 <el-option label="utf8mb4" value="utf8mb4" />
                 <el-option label="utf8" value="utf8" />
                 <el-option label="gbk" value="gbk" />
@@ -132,17 +129,17 @@
         </el-row>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="用户名" prop="username">
+            <el-form-item :label="$t('unidata.formDialog.username')" prop="username">
               <el-input v-model="form.username" maxlength="64" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="密码" prop="password">
+            <el-form-item :label="$t('unidata.formDialog.password')" prop="password">
               <el-input
                 v-model="form.password"
                 type="password"
                 show-password
-                :placeholder="isEdit ? '留空表示沿用旧密码' : '数据库密码'"
+                :placeholder="isEdit ? $t('unidata.formDialog.passwordKeepOld') : $t('unidata.formDialog.passwordPlaceholder')"
                 maxlength="128"
                 autocomplete="new-password"
               />
@@ -150,29 +147,31 @@
           </el-col>
         </el-row>
         <div class="form-tip form-tip-block">
-          连接账号建议使用只读账号；平台侧执行前会做单条只读 SQL 校验（SELECT / WITH / EXPLAIN），密码加密存储且不回显。
+          {{ $t('unidata.formDialog.directTip') }}
         </div>
       </template>
 
-      <el-form-item label="备注" prop="remark">
-        <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="256" placeholder="用途、环境说明等" />
+      <el-form-item :label="$t('unidata.formDialog.remark')" prop="remark">
+        <el-input v-model="form.remark" type="textarea" :rows="2" maxlength="256" :placeholder="$t('unidata.formDialog.remarkPlaceholder')" />
       </el-form-item>
     </el-form>
     <template #footer>
       <!-- 测试连接仅对直连类型有意义：网关/执行节点类型连通性由查询页引擎探测覆盖 -->
-      <el-button v-if="!isGatewayFamilyType" :loading="testing" @click="onTestConnection">测试连接</el-button>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button type="primary" :loading="submitting" @click="onSubmit">保存</el-button>
+      <el-button v-if="!isGatewayFamilyType" :loading="testing" @click="onTestConnection">{{ $t('unidata.formDialog.testConnection') }}</el-button>
+      <el-button @click="visible = false">{{ $t('unidata.formDialog.cancel') }}</el-button>
+      <el-button type="primary" :loading="submitting" @click="onSubmit">{{ $t('unidata.formDialog.save') }}</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup name="DataSourceFormDialog">
 import { computed, reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { createDatasource, testDatasourceConnection, updateDatasource } from '@/api/unidata'
 import { listCredentialBindingOptions } from '@/api/system/credential'
 
 const { proxy } = getCurrentInstance()
+const { t } = useI18n()
 
 const emit = defineEmits(['saved'])
 
@@ -185,14 +184,15 @@ const bindingOptions = ref([])
 /** 编辑已保存的 unidata 数据源时锁定类型，避免编码被其他链路引用后类型漂移 */
 const typeLocked = ref(false)
 
-const typeOptions = [
-  { value: 'unidata', label: 'Unidata 网关（UAT 大数据）' },
-  { value: 'unidata_grid', label: '执行节点（客户端代执行）' },
+/** 类型选项：label 为展示文案（走 i18n），value 是提交后端的契约值（不可翻译） */
+const typeOptions = computed(() => [
+  { value: 'unidata', label: t('unidata.formDialog.typeUnidata') },
+  { value: 'unidata_grid', label: t('unidata.formDialog.typeGrid') },
   { value: 'mysql', label: 'MySQL' },
   { value: 'oracle', label: 'Oracle' },
-  { value: 'oceanbase', label: 'OceanBase（MySQL 租户）' },
+  { value: 'oceanbase', label: t('unidata.formDialog.typeOceanbase') },
   { value: 'doris', label: 'Doris' },
-]
+])
 
 const defaultForm = () => ({
   datasourceId: '',
@@ -224,19 +224,19 @@ const isGatewayFamilyType = computed(() => ['unidata', 'unidata_grid'].includes(
 const isUnidataType = computed(() => form.sourceType === 'unidata')
 const isGridType = computed(() => form.sourceType === 'unidata_grid')
 const isOracleType = computed(() => form.sourceType === 'oracle')
-const dbLabel = computed(() => (isOracleType.value ? '服务名' : '默认库'))
+const dbLabel = computed(() => (isOracleType.value ? t('unidata.formDialog.serviceNameLabel') : t('unidata.formDialog.dbLabel')))
 
 /** 与数据源类型无关的固定必填规则 */
-const baseRules = {
-  sourceCode: [{ required: true, message: '请输入数据源编码', trigger: 'blur' }],
-  sourceName: [{ required: true, message: '请输入显示名称', trigger: 'blur' }],
-  baseUrl: [{ required: true, message: '请输入 Unidata 网关地址', trigger: 'blur' }],
-  workbenchCode: [{ required: true, message: '请输入工作台编码', trigger: 'blur' }],
-  credentialBindingId: [{ required: true, message: '请选择统一凭证绑定', trigger: 'change' }],
-  host: [{ required: true, message: '请输入数据库主机', trigger: 'blur' }],
-  port: [{ required: true, message: '请输入端口', trigger: 'blur' }],
-  username: [{ required: true, message: '请输入用户名', trigger: 'blur' }],
-}
+const baseRules = computed(() => ({
+  sourceCode: [{ required: true, message: t('unidata.formDialog.ruleSourceCode'), trigger: 'blur' }],
+  sourceName: [{ required: true, message: t('unidata.formDialog.ruleSourceName'), trigger: 'blur' }],
+  baseUrl: [{ required: true, message: t('unidata.formDialog.ruleBaseUrl'), trigger: 'blur' }],
+  workbenchCode: [{ required: true, message: t('unidata.formDialog.ruleWorkbenchCode'), trigger: 'blur' }],
+  credentialBindingId: [{ required: true, message: t('unidata.formDialog.ruleCredential'), trigger: 'change' }],
+  host: [{ required: true, message: t('unidata.formDialog.ruleHost'), trigger: 'blur' }],
+  port: [{ required: true, message: t('unidata.formDialog.rulePort'), trigger: 'blur' }],
+  username: [{ required: true, message: t('unidata.formDialog.ruleUsername'), trigger: 'blur' }],
+}))
 
 /**
  * 表单校验规则：仅 Oracle 的服务名（dbName）必填，MySQL 系的默认库可留空（查询时按库浏览）。
@@ -244,9 +244,9 @@ const baseRules = {
  * 因此 dbName 的必填必须在这里按类型动态收敛，不能只在 FormItem 上做判断。
  */
 const rules = computed(() => {
-  const merged = { ...baseRules }
+  const merged = { ...baseRules.value }
   if (isOracleType.value) {
-    merged.dbName = [{ required: true, message: '请输入 Oracle 服务名', trigger: 'blur' }]
+    merged.dbName = [{ required: true, message: t('unidata.formDialog.ruleServiceName'), trigger: 'blur' }]
   }
   return merged
 })
@@ -274,7 +274,7 @@ async function loadBindingOptions() {
     bindingOptions.value = response.data || []
   } catch (error) {
     bindingOptions.value = []
-    proxy.$modal.msgWarning(error?.message || '凭证绑定列表加载失败，请检查凭证管理配置')
+    proxy.$modal.msgWarning(error?.message || t('unidata.formDialog.credentialLoadFailed'))
   }
 }
 
@@ -282,7 +282,7 @@ async function loadBindingOptions() {
 function bindingLabel(item) {
   const name = item?.bindingName || ''
   const credential = item?.credentialName || ''
-  if (!credential || credential === name) return name || `绑定 #${item?.bindingId || ''}`
+  if (!credential || credential === name) return name || t('unidata.formDialog.bindingFallback', { id: item?.bindingId || '' })
   return `${name}（${credential}）`
 }
 
@@ -349,12 +349,12 @@ async function onTestConnection() {
     const response = await testDatasourceConnection(buildPayload())
     const data = response.data || {}
     if (data.success) {
-      proxy.$modal.msgSuccess(`连接成功（${data.elapsedMs ?? '-'} ms）`)
+      proxy.$modal.msgSuccess(t('unidata.formDialog.connectSuccess', { ms: data.elapsedMs ?? '-' }))
     } else {
-      proxy.$modal.msgError(`连接失败：${data.message || '未知原因'}`)
+      proxy.$modal.msgError(t('unidata.formDialog.connectFailed', { reason: data.message || t('unidata.formDialog.connectFailedUnknown') }))
     }
   } catch (error) {
-    proxy.$modal.msgError(error?.message || '测试连接失败')
+    proxy.$modal.msgError(error?.message || t('unidata.formDialog.testFailed'))
   } finally {
     testing.value = false
   }
@@ -363,21 +363,21 @@ async function onTestConnection() {
 async function onSubmit() {
   await validateForm()
   if (!isUnidataType.value && !isEdit.value && !form.password) {
-    return proxy.$modal.msgWarning('新增直连数据源必须设置数据库密码')
+    return proxy.$modal.msgWarning(t('unidata.formDialog.directNeedPassword'))
   }
   submitting.value = true
   try {
     if (isEdit.value) {
       await updateDatasource(form.datasourceId, buildPayload())
-      proxy.$modal.msgSuccess('更新成功')
+      proxy.$modal.msgSuccess(t('unidata.formDialog.updateSuccess'))
     } else {
       await createDatasource(buildPayload())
-      proxy.$modal.msgSuccess('保存成功')
+      proxy.$modal.msgSuccess(t('unidata.formDialog.saveSuccess'))
     }
     visible.value = false
     emit('saved')
   } catch (error) {
-    proxy.$modal.msgError(error?.message || '保存失败')
+    proxy.$modal.msgError(error?.message || t('unidata.formDialog.saveFailed'))
   } finally {
     submitting.value = false
   }

@@ -15,47 +15,52 @@
  */
 import { ref } from 'vue'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig'
+import i18n from '@/language/i18n'
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案；
+// label 用 getter 在访问时实时翻译，保证切换语言后无需刷新即可生效
+const gt = (key) => i18n.global.t(key)
 
 /** 列选项定义：key 为存储标识，required 为必选列（不可取消），defaultHidden 为默认不显示 */
 const ticketColumnOptions = [
-  { key: 'index', label: '序号' },
-  { key: 'ticketNo', label: '工单编号', required: true },
-  { key: 'title', label: '标题', required: true },
-  { key: 'similarityScore', label: '相似度' },
-  { key: 'issueNo', label: '问题编号' },
-  { key: 'issueConfirmed', label: '归因确认' },
-  { key: 'issueTitle', label: '问题标题' },
-  { key: 'issueRelationType', label: '归因类型' },
-  { key: 'status', label: '状态' },
-  { key: 'processStatus', label: '日志/AI进度' },
-  { key: 'processingConclusionStatus', label: '处理结论' },
-  { key: 'project', label: '项目' },
-  { key: 'moduleName', label: '模块' },
+  { key: 'index', get label() { return gt('ticketPages.columns.index') } },
+  { key: 'ticketNo', get label() { return gt('ticketPages.columns.ticketNo') }, required: true },
+  { key: 'title', get label() { return gt('ticketPages.columns.title') }, required: true },
+  { key: 'similarityScore', get label() { return gt('ticketPages.columns.similarityScore') } },
+  { key: 'issueNo', get label() { return gt('ticketPages.columns.issueNo') } },
+  { key: 'issueConfirmed', get label() { return gt('ticketPages.columns.issueConfirmed') } },
+  { key: 'issueTitle', get label() { return gt('ticketPages.columns.issueTitle') } },
+  { key: 'issueRelationType', get label() { return gt('ticketPages.columns.issueRelationType') } },
+  { key: 'status', get label() { return gt('ticketPages.columns.status') } },
+  { key: 'processStatus', get label() { return gt('ticketPages.columns.processStatus') } },
+  { key: 'processingConclusionStatus', get label() { return gt('ticketPages.columns.processingConclusionStatus') } },
+  { key: 'project', get label() { return gt('ticketPages.columns.project') } },
+  { key: 'moduleName', get label() { return gt('ticketPages.columns.moduleName') } },
   // 旧分类为可选列，默认不显示（旧分类体系与工单类型/根因分类并存，用量弱），列设置中按需勾选
-  { key: 'categoryName', label: '问题分类', defaultHidden: true },
-  { key: 'issueType', label: '工单类型' },
-  { key: 'isProblem', label: '问题性质' },
-  { key: 'rootCauseType', label: '根因分类' },
-  { key: 'solutionType', label: '解决方式' },
-  { key: 'resolution', label: '关闭结果' },
-  { key: 'problemPattern', label: '细分问题' },
+  { key: 'categoryName', get label() { return gt('ticketPages.columns.categoryName') }, defaultHidden: true },
+  { key: 'issueType', get label() { return gt('ticketPages.columns.issueType') } },
+  { key: 'isProblem', get label() { return gt('ticketPages.columns.isProblem') } },
+  { key: 'rootCauseType', get label() { return gt('ticketPages.columns.rootCauseType') } },
+  { key: 'solutionType', get label() { return gt('ticketPages.columns.solutionType') } },
+  { key: 'resolution', get label() { return gt('ticketPages.columns.resolution') } },
+  { key: 'problemPattern', get label() { return gt('ticketPages.columns.problemPattern') } },
   // 状态总结为长文本可选列，默认不显示，用户在列设置中按需勾选
-  { key: 'statusSummary', label: '状态总结', defaultHidden: true },
-  { key: 'customerPriority', label: '对方优先级' },
-  { key: 'internalPriority', label: '内部优先级' },
-  { key: 'source', label: '来源' },
-  { key: 'reporterName', label: '报告人' },
-  { key: 'firstLineAssigneeName', label: '1线人员' },
-  { key: 'internalOwnerName', label: '内部负责人' },
-  { key: 'currentAssigneeName', label: '当前处理人' },
-  { key: 'submitTime', label: '工单提交时间' },
-  { key: 'firstResponseAt', label: '首次响应时间' },
-  { key: 'processedAt', label: '处理完成时间' },
-  { key: 'affectedVersion', label: '影响版本' },
-  { key: 'plannedFixVersion', label: '计划修复版本' },
-  { key: 'fixedVersion', label: '实际修复版本' },
-  { key: 'releasedVersion', label: '实际发版版本' },
-  { key: 'createTime', label: '创建时间' }
+  { key: 'statusSummary', get label() { return gt('ticketPages.columns.statusSummary') }, defaultHidden: true },
+  { key: 'customerPriority', get label() { return gt('ticketPages.columns.customerPriority') } },
+  { key: 'internalPriority', get label() { return gt('ticketPages.columns.internalPriority') } },
+  { key: 'source', get label() { return gt('ticketPages.columns.source') } },
+  { key: 'reporterName', get label() { return gt('ticketPages.columns.reporterName') } },
+  { key: 'firstLineAssigneeName', get label() { return gt('ticketPages.columns.firstLineAssigneeName') } },
+  { key: 'internalOwnerName', get label() { return gt('ticketPages.columns.internalOwnerName') } },
+  { key: 'currentAssigneeName', get label() { return gt('ticketPages.columns.currentAssigneeName') } },
+  { key: 'submitTime', get label() { return gt('ticketPages.columns.submitTime') } },
+  { key: 'firstResponseAt', get label() { return gt('ticketPages.columns.firstResponseAt') } },
+  { key: 'processedAt', get label() { return gt('ticketPages.columns.processedAt') } },
+  { key: 'affectedVersion', get label() { return gt('ticketPages.columns.affectedVersion') } },
+  { key: 'plannedFixVersion', get label() { return gt('ticketPages.columns.plannedFixVersion') } },
+  { key: 'fixedVersion', get label() { return gt('ticketPages.columns.fixedVersion') } },
+  { key: 'releasedVersion', get label() { return gt('ticketPages.columns.releasedVersion') } },
+  { key: 'createTime', get label() { return gt('ticketPages.columns.createTime') } }
 ]
 
 const defaultTicketColumnKeys = ticketColumnOptions
@@ -133,7 +138,7 @@ function saveTicketColumnConfig() {
       visibleColumns: visibleTicketColumnKeys.value,
       columnOrder: ticketColumnOrder.value
     },
-    remark: '工单列表显示列与顺序配置'
+    remark: gt('ticketPages.columns.configRemark')
   }).then(() => {
     columnConfigOpen.value = false
   })

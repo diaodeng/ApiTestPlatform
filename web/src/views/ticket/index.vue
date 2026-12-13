@@ -3,28 +3,28 @@
     <template v-if="!standaloneDetailMode">
       <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
         <!-- 常驻区条件：与更多筛选区同一套外显逻辑——pinnedFilters 勾选则显示，未勾选隐藏（值仍保留生效） -->
-        <el-form-item v-show="isMoreFilterVisible('keyword')" label="关键字" prop="keyword">
+        <el-form-item v-show="isMoreFilterVisible('keyword')" :label="$t('ticketMain.index.keyword')" prop="keyword">
           <el-input
             v-model="queryParams.keyword"
-            placeholder="工单编号/标题/描述/根因/方案"
+            :placeholder="$t('ticketMain.index.keywordPlaceholder')"
             clearable
             style="width: 260px"
             @keyup.enter="handleQuery"
           />
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('naturalKeyword')" label="自然语言">
+        <el-form-item v-show="isMoreFilterVisible('naturalKeyword')" :label="$t('ticketMain.index.naturalLanguage')">
           <el-input
             v-model="naturalKeyword"
-            placeholder="如：支付超时且根因是下游接口"
+            :placeholder="$t('ticketMain.index.naturalLanguagePlaceholder')"
             clearable
             style="width: 260px"
             @keyup.enter="handleNaturalSearch"
           />
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('statuses')" label="状态" prop="statuses">
+        <el-form-item v-show="isMoreFilterVisible('statuses')" :label="$t('ticketMain.index.status')" prop="statuses">
           <el-select
             v-model="queryParams.statuses"
-            placeholder="工单状态"
+            :placeholder="$t('ticketMain.index.statusPlaceholder')"
             multiple
             clearable
             collapse-tags
@@ -39,19 +39,19 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('ticketNo')" label="外部工单号" prop="ticketNo">
+        <el-form-item v-show="isMoreFilterVisible('ticketNo')" :label="$t('ticketMain.index.externalTicketNo')" prop="ticketNo">
           <el-input
             v-model="queryParams.ticketNo"
-            placeholder="请输入外部工单号"
+            :placeholder="$t('ticketMain.index.externalTicketNoPlaceholder')"
             clearable
             style="width: 180px"
             @keyup.enter="handleQuery"
           />
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('processStatuses')" label="日志/AI进度" prop="processStatuses">
+        <el-form-item v-show="isMoreFilterVisible('processStatuses')" :label="$t('ticketMain.index.processStatus')" prop="processStatuses">
           <el-select
             v-model="queryParams.processStatuses"
-            placeholder="日志/AI进度"
+            :placeholder="$t('ticketMain.index.processStatus')"
             multiple
             clearable
             collapse-tags
@@ -66,26 +66,26 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('processingConclusionStatus')" label="处理结论" prop="processingConclusionStatus">
+        <el-form-item v-show="isMoreFilterVisible('processingConclusionStatus')" :label="$t('ticketMain.index.conclusion')" prop="processingConclusionStatus">
           <el-select
             v-model="queryParams.processingConclusionStatus"
-            placeholder="处理结论"
+            :placeholder="$t('ticketMain.index.conclusion')"
             clearable
             style="width: 140px"
           >
-            <el-option label="已处理" value="processed" />
-            <el-option label="未处理" value="unprocessed" />
+            <el-option :label="$t('ticketMain.index.processed')" value="processed" />
+            <el-option :label="$t('ticketMain.index.unprocessed')" value="unprocessed" />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('submitTime')" label="提交时间">
+        <el-form-item v-show="isMoreFilterVisible('submitTime')" :label="$t('ticketMain.index.submitTime')">
           <el-date-picker
             v-model="submitTimeRange"
             type="datetimerange"
             value-format="YYYY-MM-DD HH:mm:ss"
             format="YYYY-MM-DD HH:mm:ss"
-            range-separator="至"
-            start-placeholder="开始时间"
-            end-placeholder="结束时间"
+            :range-separator="$t('ticketMain.index.to')"
+            :start-placeholder="$t('ticketMain.index.startTime')"
+            :end-placeholder="$t('ticketMain.index.endTime')"
             style="width: 360px"
           />
         </el-form-item>
@@ -94,22 +94,22 @@
           每个条件的可见性 = 更多筛选区展开中 || 该条件被配置为"默认外显"(pinnedFilters)；
           收起时外显条件仍可操作，其余条件通过展开按钮上的徽标数字感知是否有值。
         -->
-        <el-form-item v-show="isMoreFilterVisible('processedTime')" label="处理时间">
+        <el-form-item v-show="isMoreFilterVisible('processedTime')" :label="$t('ticketMain.index.processedTime')">
           <el-date-picker
             v-model="processedTimeRange"
             type="datetimerange"
             value-format="YYYY-MM-DD HH:mm:ss"
             format="YYYY-MM-DD HH:mm:ss"
-            range-separator="至"
-            start-placeholder="开始时间"
-            end-placeholder="结束时间"
+            :range-separator="$t('ticketMain.index.to')"
+            :start-placeholder="$t('ticketMain.index.startTime')"
+            :end-placeholder="$t('ticketMain.index.endTime')"
             style="width: 360px"
           />
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('projectIds')" label="项目" prop="projectIds">
+        <el-form-item v-show="isMoreFilterVisible('projectIds')" :label="$t('ticketMain.index.project')" prop="projectIds">
           <el-select
             v-model="queryParams.projectIds"
-            placeholder="所属项目"
+            :placeholder="$t('ticketMain.index.projectPlaceholder')"
             multiple
             clearable
             collapse-tags
@@ -125,10 +125,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('moduleIds')" label="模块" prop="moduleIds">
+        <el-form-item v-show="isMoreFilterVisible('moduleIds')" :label="$t('ticketMain.index.module')" prop="moduleIds">
           <el-select
             v-model="queryParams.moduleIds"
-            :placeholder="queryParams.projectIds.length ? '所属模块' : '请先选择项目'"
+            :placeholder="queryParams.projectIds.length ? $t('ticketMain.index.modulePlaceholder') : $t('ticketMain.index.selectProjectFirst')"
             multiple
             clearable
             collapse-tags
@@ -144,10 +144,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('moduleCodes')" label="模块Code" prop="moduleCodes">
+        <el-form-item v-show="isMoreFilterVisible('moduleCodes')" :label="$t('ticketMain.index.moduleCode')" prop="moduleCodes">
           <el-select
             v-model="queryParams.moduleCodes"
-            placeholder="模块Code"
+            :placeholder="$t('ticketMain.index.moduleCode')"
             multiple
             clearable
             collapse-tags
@@ -163,10 +163,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('issueTypeIds')" label="工单类型" prop="issueTypeIds">
+        <el-form-item v-show="isMoreFilterVisible('issueTypeIds')" :label="$t('ticketMain.index.ticketType')" prop="issueTypeIds">
           <el-select
             v-model="queryParams.issueTypeIds"
-            placeholder="工单类型"
+            :placeholder="$t('ticketMain.index.ticketType')"
             multiple
             clearable
             collapse-tags
@@ -182,10 +182,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('rootCauseTypes')" label="根因分类" prop="rootCauseTypes">
+        <el-form-item v-show="isMoreFilterVisible('rootCauseTypes')" :label="$t('ticketMain.index.rootCauseType')" prop="rootCauseTypes">
           <el-select
             v-model="queryParams.rootCauseTypes"
-            placeholder="根因分类"
+            :placeholder="$t('ticketMain.index.rootCauseType')"
             multiple
             clearable
             collapse-tags
@@ -201,10 +201,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('solutionTypes')" label="解决方式" prop="solutionTypes">
+        <el-form-item v-show="isMoreFilterVisible('solutionTypes')" :label="$t('ticketMain.index.solutionType')" prop="solutionTypes">
           <el-select
             v-model="queryParams.solutionTypes"
-            placeholder="解决方式"
+            :placeholder="$t('ticketMain.index.solutionType')"
             multiple
             clearable
             collapse-tags
@@ -220,10 +220,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('resolutionCodes')" label="关闭结果" prop="resolutionCodes">
+        <el-form-item v-show="isMoreFilterVisible('resolutionCodes')" :label="$t('ticketMain.index.resolution')" prop="resolutionCodes">
           <el-select
             v-model="queryParams.resolutionCodes"
-            placeholder="关闭结果"
+            :placeholder="$t('ticketMain.index.resolution')"
             multiple
             clearable
             collapse-tags
@@ -239,10 +239,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('problemPatternCodes')" label="细分问题" prop="problemPatternCodes">
+        <el-form-item v-show="isMoreFilterVisible('problemPatternCodes')" :label="$t('ticketMain.index.problemPattern')" prop="problemPatternCodes">
           <el-select
             v-model="queryParams.problemPatternCodes"
-            placeholder="细分问题"
+            :placeholder="$t('ticketMain.index.problemPattern')"
             multiple
             clearable
             collapse-tags
@@ -258,24 +258,24 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('isProblems')" label="是否问题" prop="isProblems">
+        <el-form-item v-show="isMoreFilterVisible('isProblems')" :label="$t('ticketMain.index.isProblem')" prop="isProblems">
           <el-select
             v-model="queryParams.isProblems"
-            placeholder="是否问题"
+            :placeholder="$t('ticketMain.index.isProblem')"
             multiple
             clearable
             collapse-tags
             collapse-tags-tooltip
             style="width: 160px"
           >
-            <el-option label="真实问题" :value="true" />
-            <el-option label="非问题" :value="false" />
+            <el-option :label="$t('ticketMain.index.realProblem')" :value="true" />
+            <el-option :label="$t('ticketMain.index.notProblem')" :value="false" />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('internalPriorities')" label="内部优先级" prop="internalPriorities">
+        <el-form-item v-show="isMoreFilterVisible('internalPriorities')" :label="$t('ticketMain.index.internalPriority')" prop="internalPriorities">
           <el-select
             v-model="queryParams.internalPriorities"
-            placeholder="内部优先级"
+            :placeholder="$t('ticketMain.index.internalPriority')"
             multiple
             clearable
             collapse-tags
@@ -290,7 +290,7 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('currentAssigneeIds')" label="当前处理人" prop="currentAssigneeIds">
+        <el-form-item v-show="isMoreFilterVisible('currentAssigneeIds')" :label="$t('ticketMain.index.currentAssignee')" prop="currentAssigneeIds">
           <UserSelect
             v-model="queryParams.currentAssigneeIds"
             multiple
@@ -299,7 +299,7 @@
             @change="handleQueryCurrentAssigneeChange"
           />
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('firstLineAssigneeIds')" label="1线人员" prop="firstLineAssigneeIds">
+        <el-form-item v-show="isMoreFilterVisible('firstLineAssigneeIds')" :label="$t('ticketMain.index.firstLineAssignee')" prop="firstLineAssigneeIds">
           <UserSelect
             v-model="queryParams.firstLineAssigneeIds"
             multiple
@@ -308,7 +308,7 @@
             @change="handleQueryFirstLineAssigneeChange"
           />
         </el-form-item>
-        <el-form-item v-show="isMoreFilterVisible('internalOwnerIds')" label="内部负责人" prop="internalOwnerIds">
+        <el-form-item v-show="isMoreFilterVisible('internalOwnerIds')" :label="$t('ticketMain.index.internalOwner')" prop="internalOwnerIds">
           <UserSelect
             v-model="queryParams.internalOwnerIds"
             multiple
@@ -318,8 +318,8 @@
           />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" icon="Search" @click="handleSearch">搜索</el-button>
-          <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+          <el-button type="primary" icon="Search" @click="handleSearch">{{ $t('ticketMain.common.search') }}</el-button>
+          <el-button icon="Refresh" @click="resetQuery">{{ $t('ticketMain.common.reset') }}</el-button>
           <el-badge
             :value="moreFilterActiveCount"
             :hidden="moreFilterActiveCount === 0 || showMoreSearchFilters"
@@ -331,11 +331,11 @@
               :icon="showMoreSearchFilters ? 'ArrowUp' : 'ArrowDown'"
               @click="showMoreSearchFilters = !showMoreSearchFilters"
             >
-              {{ showMoreSearchFilters ? '收起更多筛选' : '展开更多筛选' }}
+              {{ showMoreSearchFilters ? $t('ticketMain.index.collapseMoreFilters') : $t('ticketMain.index.expandMoreFilters') }}
             </el-button>
           </el-badge>
           <!-- 外显设置针对 PC 口径（手机端筛选栏固定精简显示），手机端隐藏齿轮入口 -->
-          <el-tooltip v-if="!isMobile" content="设置默认外显的筛选条件与首次进入展开行为" placement="top">
+          <el-tooltip v-if="!isMobile" :content="$t('ticketMain.index.filterSettingsTip')" placement="top">
             <el-button icon="Setting" link @click="openFilterSettings" />
           </el-tooltip>
         </el-form-item>
@@ -350,54 +350,54 @@
             @click="handleAdd"
             v-hasPermi="['ticket:ticket:add']"
           >
-            新增
+            {{ $t('ticketMain.common.add') }}
           </el-button>
         </el-col>
         <!-- 手机模式工具栏精简：仅保留新增+更多（导入/导出/问题实例管理/列设置收进下拉），窄屏不放平铺按钮 -->
         <el-col v-if="isMobile" :span="1.5">
           <el-dropdown class="toolbar-more-dropdown" @command="handleToolbarMoreCommand">
             <el-button plain icon="MoreFilled">
-              更多
+              {{ $t('ticketMain.common.more') }}
               <el-icon class="el-icon--right"><arrow-down /></el-icon>
             </el-button>
             <template #dropdown>
               <el-dropdown-menu>
-                <el-dropdown-item command="openImport" v-hasPermi="['ticket:ticket:import']">导入</el-dropdown-item>
-                <el-dropdown-item command="openExport" v-hasPermi="['ticket:ticket:export']">导出</el-dropdown-item>
-                <el-dropdown-item command="openIssueManagement" v-hasPermi="['ticket:issue:list']">问题实例管理</el-dropdown-item>
-                <el-dropdown-item command="openColumnConfig" divided>列设置</el-dropdown-item>
+                <el-dropdown-item command="openImport" v-hasPermi="['ticket:ticket:import']">{{ $t('ticketMain.common.import') }}</el-dropdown-item>
+                <el-dropdown-item command="openExport" v-hasPermi="['ticket:ticket:export']">{{ $t('ticketMain.common.export') }}</el-dropdown-item>
+                <el-dropdown-item command="openIssueManagement" v-hasPermi="['ticket:issue:list']">{{ $t('ticketMain.index.issueManagement') }}</el-dropdown-item>
+                <el-dropdown-item command="openColumnConfig" divided>{{ $t('ticketMain.index.columnSettings') }}</el-dropdown-item>
                 <el-dropdown-item command="downloadTemplate" v-hasPermi="['ticket:ticket:import']">
-                  下载模板
+                  {{ $t('ticketMain.index.downloadTemplate') }}
                 </el-dropdown-item>
-                <el-dropdown-item command="saveDefaultFilters" divided>存为默认筛选</el-dropdown-item>
+                <el-dropdown-item command="saveDefaultFilters" divided>{{ $t('ticketMain.index.saveDefaultFilters') }}</el-dropdown-item>
                 <el-dropdown-item
                   command="batchBindIssue"
                   divided
                   :disabled="selectedTicketRows.length === 0"
                   v-hasPermi="['ticket:issue:bind']"
                 >
-                  批量关联问题
+                  {{ $t('ticketMain.index.batchBindIssue') }}
                 </el-dropdown-item>
                 <el-dropdown-item
                   command="batchStatisticsExclude"
                   :disabled="selectedTicketRows.length === 0"
                   v-hasPermi="['ticket:statistics:exclude']"
                 >
-                  统计排除
+                  {{ $t('ticketMain.index.statisticsExclude') }}
                 </el-dropdown-item>
                 <el-dropdown-item
                   command="batchStatisticsInclude"
                   :disabled="selectedTicketRows.length === 0"
                   v-hasPermi="['ticket:statistics:exclude']"
                 >
-                  恢复统计
+                  {{ $t('ticketMain.index.statisticsInclude') }}
                 </el-dropdown-item>
                 <el-dropdown-item
                   command="batchRelease"
                   :disabled="selectedTicketRows.length === 0"
                   v-hasPermi="['ticket:ticket:edit']"
                 >
-                  版本批量维护
+                  {{ $t('ticketMain.index.batchRelease') }}
                 </el-dropdown-item>
                 <el-dropdown-item
                   command="batchStatusSummary"
@@ -405,10 +405,10 @@
                   :disabled="statusSummaryBatchLoading"
                   v-hasPermi="['ticket:statussummary:generate']"
                 >
-                  批量生成总结
+                  {{ $t('ticketMain.index.batchStatusSummary') }}
                 </el-dropdown-item>
                 <el-dropdown-item command="versionStatistics" v-hasPermi="['ticket:statistics:list']">
-                  版本统计
+                  {{ $t('ticketMain.index.versionStatistics') }}
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -423,7 +423,7 @@
               @click="importOpen = true"
               v-hasPermi="['ticket:ticket:import']"
             >
-              导入
+              {{ $t('ticketMain.common.import') }}
             </el-button>
           </el-col>
           <el-col :span="1.5">
@@ -434,7 +434,7 @@
               @click="openTicketExportDialog"
               v-hasPermi="['ticket:ticket:export']"
             >
-              导出
+              {{ $t('ticketMain.common.export') }}
             </el-button>
           </el-col>
           <el-col :span="1.5">
@@ -444,53 +444,53 @@
               @click="openIssueManagement"
               v-hasPermi="['ticket:issue:list']"
             >
-              问题实例管理
+              {{ $t('ticketMain.index.issueManagement') }}
             </el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button plain icon="Setting" @click="columnConfigOpen = true">列设置</el-button>
+            <el-button plain icon="Setting" @click="columnConfigOpen = true">{{ $t('ticketMain.index.columnSettings') }}</el-button>
           </el-col>
           <!-- 低频与批量操作收纳进「更多」下拉，避免工具栏超出宽度 -->
           <el-col :span="1.5">
             <el-dropdown class="toolbar-more-dropdown" @command="handleToolbarMoreCommand">
               <el-button plain icon="MoreFilled">
-                更多
+                {{ $t('ticketMain.common.more') }}
                 <el-icon class="el-icon--right"><arrow-down /></el-icon>
               </el-button>
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item command="downloadTemplate" v-hasPermi="['ticket:ticket:import']">
-                    下载模板
+                    {{ $t('ticketMain.index.downloadTemplate') }}
                   </el-dropdown-item>
-                  <el-dropdown-item command="saveDefaultFilters" divided>存为默认筛选</el-dropdown-item>
+                  <el-dropdown-item command="saveDefaultFilters" divided>{{ $t('ticketMain.index.saveDefaultFilters') }}</el-dropdown-item>
                   <el-dropdown-item
                     command="batchBindIssue"
                     divided
                     :disabled="selectedTicketRows.length === 0"
                     v-hasPermi="['ticket:issue:bind']"
                   >
-                    批量关联问题
+                    {{ $t('ticketMain.index.batchBindIssue') }}
                   </el-dropdown-item>
                   <el-dropdown-item
                     command="batchStatisticsExclude"
                     :disabled="selectedTicketRows.length === 0"
                     v-hasPermi="['ticket:statistics:exclude']"
                   >
-                    统计排除
+                    {{ $t('ticketMain.index.statisticsExclude') }}
                   </el-dropdown-item>
                   <el-dropdown-item
                     command="batchStatisticsInclude"
                     :disabled="selectedTicketRows.length === 0"
                     v-hasPermi="['ticket:statistics:exclude']"
                   >
-                    恢复统计
+                    {{ $t('ticketMain.index.statisticsInclude') }}
                   </el-dropdown-item>
                   <el-dropdown-item
                     command="batchRelease"
                     :disabled="selectedTicketRows.length === 0"
                     v-hasPermi="['ticket:ticket:edit']"
                   >
-                    版本批量维护
+                    {{ $t('ticketMain.index.batchRelease') }}
                   </el-dropdown-item>
                   <el-dropdown-item
                     command="batchStatusSummary"
@@ -498,10 +498,10 @@
                     :disabled="statusSummaryBatchLoading"
                     v-hasPermi="['ticket:statussummary:generate']"
                   >
-                    批量生成总结
+                    {{ $t('ticketMain.index.batchStatusSummary') }}
                   </el-dropdown-item>
                   <el-dropdown-item command="versionStatistics" v-hasPermi="['ticket:statistics:list']">
-                    版本统计
+                    {{ $t('ticketMain.index.versionStatistics') }}
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -531,14 +531,14 @@
         <template v-for="colKey in visibleColumnsInOrder" :key="colKey">
         <el-table-column
           v-if="colKey === 'index'"
-          label="序号"
+          :label="$t('ticketMain.common.index')"
           type="index"
           width="60"
           align="center"
         />
         <el-table-column
           v-if="colKey === 'ticketNo'"
-          label="工单编号"
+          :label="$t('ticketMain.index.ticketNo')"
           prop="ticketNo"
           width="190"
           sortable="custom"
@@ -546,7 +546,7 @@
         />
         <el-table-column
           v-if="colKey === 'title'"
-          label="标题"
+          :label="$t('ticketMain.index.title')"
           prop="title"
           min-width="240"
           sortable="custom"
@@ -554,7 +554,7 @@
         />
         <el-table-column
           v-if="colKey === 'similarityScore'"
-          label="相似度"
+          :label="$t('ticketMain.index.similarity')"
           prop="similarityScore"
           width="100"
           align="center"
@@ -568,7 +568,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'issueNo'"
-          label="问题编号"
+          :label="$t('ticketMain.index.issueNo')"
           prop="issueNo"
           width="150"
           sortable="custom"
@@ -578,7 +578,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'issueConfirmed'"
-          label="归因确认"
+          :label="$t('ticketMain.index.issueConfirmed')"
           prop="issueConfirmed"
           width="110"
           align="center"
@@ -586,15 +586,15 @@
         >
           <template #default="scope">
             <el-tag v-if="scope.row.issueId && scope.row.issueConfirmed" type="success"
-              >已确认</el-tag
+              >{{ $t('ticketMain.index.confirmed') }}</el-tag
             >
-            <el-tag v-else-if="scope.row.issueId" type="warning">待确认</el-tag>
+            <el-tag v-else-if="scope.row.issueId" type="warning">{{ $t('ticketMain.index.pendingConfirm') }}</el-tag>
             <span v-else>-</span>
           </template>
         </el-table-column>
         <el-table-column
           v-if="colKey === 'issueTitle'"
-          label="问题标题"
+          :label="$t('ticketMain.index.issueTitle')"
           prop="issueTitle"
           min-width="180"
           show-overflow-tooltip
@@ -614,7 +614,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'issueRelationType'"
-          label="归因类型"
+          :label="$t('ticketMain.index.relationType')"
           prop="issueRelationType"
           width="110"
           sortable="custom"
@@ -626,7 +626,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'status'"
-          label="状态"
+          :label="$t('ticketMain.index.status')"
           prop="status"
           width="120"
           align="center"
@@ -638,16 +638,16 @@
             </el-tag>
             <el-tooltip
               v-if="scope.row.statisticsExcluded"
-              content="该工单已被统计排除，不参与工单统计"
+              :content="$t('ticketMain.index.statisticsExcludedTip')"
               placement="top"
             >
-              <el-tag type="info" size="small" class="ml4">统计排除</el-tag>
+              <el-tag type="info" size="small" class="ml4">{{ $t('ticketMain.index.statisticsExcluded') }}</el-tag>
             </el-tooltip>
           </template>
         </el-table-column>
         <el-table-column
           v-if="colKey === 'processStatus'"
-          label="日志/AI进度"
+          :label="$t('ticketMain.index.processStatus')"
           prop="processStatus"
           min-width="160"
           align="center"
@@ -665,20 +665,20 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'processingConclusionStatus'"
-          label="处理结论"
+          :label="$t('ticketMain.index.conclusion')"
           prop="processingConclusionStatus"
           width="110"
           align="center"
           sortable="custom"
         >
           <template #default="scope">
-            <el-tag v-if="scope.row.processedAt" type="success">已处理</el-tag>
-            <el-tag v-else type="info">未处理</el-tag>
+            <el-tag v-if="scope.row.processedAt" type="success">{{ $t('ticketMain.index.processed') }}</el-tag>
+            <el-tag v-else type="info">{{ $t('ticketMain.index.unprocessed') }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column
           v-if="colKey === 'project'"
-          label="项目"
+          :label="$t('ticketMain.index.project')"
           prop="project"
           width="160"
           sortable="custom"
@@ -690,7 +690,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'moduleName'"
-          label="模块"
+          :label="$t('ticketMain.index.module')"
           prop="moduleName"
           width="140"
           sortable="custom"
@@ -698,7 +698,7 @@
         />
         <el-table-column
           v-if="colKey === 'categoryName'"
-          label="问题分类"
+          :label="$t('ticketMain.index.category')"
           prop="categoryName"
           width="130"
           sortable="custom"
@@ -708,7 +708,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'issueType'"
-          label="工单类型"
+          :label="$t('ticketMain.index.ticketType')"
           prop="issueType"
           width="130"
           sortable="custom"
@@ -718,21 +718,21 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'isProblem'"
-          label="问题性质"
+          :label="$t('ticketMain.index.isProblem')"
           prop="isProblem"
           width="100"
           align="center"
           sortable="custom"
         >
           <template #default="scope">
-            <el-tag v-if="scope.row.isProblem === true" type="danger">真实问题</el-tag>
-            <el-tag v-else-if="scope.row.isProblem === false" type="info">非问题</el-tag>
+            <el-tag v-if="scope.row.isProblem === true" type="danger">{{ $t('ticketMain.index.realProblem') }}</el-tag>
+            <el-tag v-else-if="scope.row.isProblem === false" type="info">{{ $t('ticketMain.index.notProblem') }}</el-tag>
             <span v-else>-</span>
           </template>
         </el-table-column>
         <el-table-column
           v-if="colKey === 'rootCauseType'"
-          label="根因分类"
+          :label="$t('ticketMain.index.rootCauseType')"
           prop="rootCauseType"
           width="130"
           sortable="custom"
@@ -744,7 +744,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'solutionType'"
-          label="解决方式"
+          :label="$t('ticketMain.index.solutionType')"
           prop="solutionType"
           width="130"
           sortable="custom"
@@ -756,7 +756,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'resolution'"
-          label="关闭结果"
+          :label="$t('ticketMain.index.resolution')"
           prop="resolution"
           width="130"
           sortable="custom"
@@ -766,7 +766,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'problemPattern'"
-          label="细分问题"
+          :label="$t('ticketMain.index.problemPattern')"
           prop="problemPattern"
           width="160"
           sortable="custom"
@@ -776,7 +776,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'statusSummary'"
-          label="状态总结"
+          :label="$t('ticketMain.index.statusSummary')"
           prop="statusSummary"
           min-width="220"
           show-overflow-tooltip
@@ -788,7 +788,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'customerPriority'"
-          label="对方优先级"
+          :label="$t('ticketMain.index.customerPriority')"
           prop="customerPriority"
           width="110"
           align="center"
@@ -796,7 +796,7 @@
         />
         <el-table-column
           v-if="colKey === 'internalPriority'"
-          label="内部优先级"
+          :label="$t('ticketMain.index.internalPriority')"
           prop="internalPriority"
           width="110"
           align="center"
@@ -804,7 +804,7 @@
         />
         <el-table-column
           v-if="colKey === 'source'"
-          label="来源"
+          :label="$t('ticketMain.index.source')"
           prop="source"
           width="110"
           sortable="custom"
@@ -815,7 +815,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'reporterName'"
-          label="报告人"
+          :label="$t('ticketMain.index.reporter')"
           prop="reporterName"
           width="130"
           sortable="custom"
@@ -823,7 +823,7 @@
         />
         <el-table-column
           v-if="colKey === 'firstLineAssigneeName'"
-          label="1线人员"
+          :label="$t('ticketMain.index.firstLineAssignee')"
           prop="firstLineAssigneeName"
           width="130"
           sortable="custom"
@@ -831,7 +831,7 @@
         />
         <el-table-column
           v-if="colKey === 'internalOwnerName'"
-          label="内部负责人"
+          :label="$t('ticketMain.index.internalOwner')"
           prop="internalOwnerName"
           width="130"
           sortable="custom"
@@ -839,7 +839,7 @@
         />
         <el-table-column
           v-if="colKey === 'currentAssigneeName'"
-          label="当前处理人"
+          :label="$t('ticketMain.index.currentAssignee')"
           prop="currentAssigneeName"
           width="130"
           sortable="custom"
@@ -847,7 +847,7 @@
         />
         <el-table-column
           v-if="colKey === 'submitTime'"
-          label="工单提交时间"
+          :label="$t('ticketMain.index.submitTime')"
           prop="submitTime"
           width="170"
           sortable="custom"
@@ -856,7 +856,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'firstResponseAt'"
-          label="首次响应时间"
+          :label="$t('ticketMain.index.firstResponseTime')"
           prop="firstResponseAt"
           width="170"
           sortable="custom"
@@ -865,7 +865,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'processedAt'"
-          label="处理完成时间"
+          :label="$t('ticketMain.index.processedTime')"
           prop="processedAt"
           width="170"
           sortable="custom"
@@ -874,7 +874,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'affectedVersion'"
-          label="影响版本"
+          :label="$t('ticketMain.index.affectedVersion')"
           prop="affectedVersion"
           width="140"
           sortable="custom"
@@ -884,7 +884,7 @@
         </el-table-column>
         <el-table-column
           v-if="colKey === 'plannedFixVersion'"
-          label="计划修复版本"
+          :label="$t('ticketMain.index.plannedFixVersion')"
           prop="plannedFixVersion"
           width="140"
           sortable="custom"
@@ -892,7 +892,7 @@
         />
         <el-table-column
           v-if="colKey === 'fixedVersion'"
-          label="实际修复版本"
+          :label="$t('ticketMain.index.fixedVersion')"
           prop="fixedVersion"
           width="140"
           sortable="custom"
@@ -900,7 +900,7 @@
         />
         <el-table-column
           v-if="colKey === 'releasedVersion'"
-          label="实际发版版本"
+          :label="$t('ticketMain.index.releasedVersion')"
           prop="releasedVersion"
           width="140"
           sortable="custom"
@@ -908,7 +908,7 @@
         />
         <el-table-column
           v-if="colKey === 'createTime'"
-          label="创建时间"
+          :label="$t('ticketMain.index.createTime')"
           prop="createTime"
           width="170"
           sortable="custom"
@@ -917,40 +917,40 @@
         </el-table-column>
         </template>
         <!-- 操作列：PC 平铺 4 个圆按钮 + 更多下拉（240px）；手机模式全部收进单个三点按钮（窄屏 240px 挤不下） -->
-        <el-table-column label="操作" :align="isMobile ? 'center' : 'center'" :width="isMobile ? 60 : 240" fixed="right">
+        <el-table-column :label="$t('ticketMain.common.actions')" :align="isMobile ? 'center' : 'center'" :width="isMobile ? 60 : 240" fixed="right">
           <template #default="scope">
             <!-- 手机模式：详情+编辑+指派+流转+原有更多项全部收进一个三点下拉 -->
             <el-dropdown v-if="isMobile" trigger="click" placement="bottom-end">
-              <el-button circle size="small" type="info" plain :icon="MoreFilled" title="操作" aria-label="操作" />
+              <el-button circle size="small" type="info" plain :icon="MoreFilled" :title="$t('ticketMain.common.actions')" :aria-label="$t('ticketMain.common.actions')" />
               <template #dropdown>
                 <el-dropdown-menu>
                   <el-dropdown-item v-hasPermi="['ticket:ticket:query']" @click="openDetail(scope.row)">
                     <el-icon><View /></el-icon>
-                    <span>详情</span>
+                    <span>{{ $t('ticketMain.common.detail') }}</span>
                   </el-dropdown-item>
                   <el-dropdown-item v-hasPermi="['ticket:ticket:edit']" @click="handleUpdate(scope.row)">
                     <el-icon><Edit /></el-icon>
-                    <span>编辑</span>
+                    <span>{{ $t('ticketMain.common.edit') }}</span>
                   </el-dropdown-item>
                   <el-dropdown-item v-hasPermi="['ticket:ticket:assign']" @click="openAssign(scope.row)">
                     <el-icon><User /></el-icon>
-                    <span>指派</span>
+                    <span>{{ $t('ticketMain.index.assign') }}</span>
                   </el-dropdown-item>
                   <el-dropdown-item v-hasPermi="['ticket:ticket:status']" @click="openStatus(scope.row)">
                     <el-icon><SwitchButton /></el-icon>
-                    <span>流转</span>
+                    <span>{{ $t('ticketMain.index.transition') }}</span>
                   </el-dropdown-item>
                   <el-dropdown-item v-if="openTicketLogViewer" @click="openTicketLogViewer(scope.row)">
                     <el-icon><Search /></el-icon>
-                    <span>日志</span>
+                    <span>{{ $t('ticketMain.index.log') }}</span>
                   </el-dropdown-item>
                   <el-dropdown-item v-if="resolveTicketDetailUrl(scope.row)" @click="openTicketLink(scope.row)">
                     <el-icon><Link /></el-icon>
-                    <span>跳转</span>
+                    <span>{{ $t('ticketMain.index.jump') }}</span>
                   </el-dropdown-item>
                   <el-dropdown-item v-if="canDeleteTicket" @click="handleDelete(scope.row)">
                     <el-icon><Delete /></el-icon>
-                    <span>删除</span>
+                    <span>{{ $t('ticketMain.common.delete') }}</span>
                   </el-dropdown-item>
                 </el-dropdown-menu>
               </template>
@@ -962,8 +962,8 @@
                 size="small"
                 type="primary"
                 :icon="View"
-                title="详情"
-                aria-label="详情"
+                :title="$t('ticketMain.common.detail')"
+                :aria-label="$t('ticketMain.common.detail')"
                 @click="openDetail(scope.row)"
                 v-hasPermi="['ticket:ticket:query']"
               />
@@ -972,8 +972,8 @@
                 size="small"
                 type="primary"
                 :icon="Edit"
-                title="编辑"
-                aria-label="编辑"
+                :title="$t('ticketMain.common.edit')"
+                :aria-label="$t('ticketMain.common.edit')"
                 @click="handleUpdate(scope.row)"
                 v-hasPermi="['ticket:ticket:edit']"
               />
@@ -982,8 +982,8 @@
                 size="small"
                 type="warning"
                 :icon="User"
-                title="指派"
-                aria-label="指派"
+                :title="$t('ticketMain.index.assign')"
+                :aria-label="$t('ticketMain.index.assign')"
                 @click="openAssign(scope.row)"
                 v-hasPermi="['ticket:ticket:assign']"
               />
@@ -992,8 +992,8 @@
                 size="small"
                 type="success"
                 :icon="SwitchButton"
-                title="流转"
-                aria-label="流转"
+                :title="$t('ticketMain.index.transition')"
+                :aria-label="$t('ticketMain.index.transition')"
                 @click="openStatus(scope.row)"
                 v-hasPermi="['ticket:ticket:status']"
               />
@@ -1004,8 +1004,8 @@
                   type="info"
                   plain
                   :icon="MoreFilled"
-                  title="更多"
-                  aria-label="更多"
+                  :title="$t('ticketMain.common.more')"
+                  :aria-label="$t('ticketMain.common.more')"
                 />
                 <template #dropdown>
                   <el-dropdown-menu>
@@ -1014,18 +1014,18 @@
                       @click="openTicketLogViewer(scope.row)"
                     >
                       <el-icon><Search /></el-icon>
-                      <span>日志</span>
+                      <span>{{ $t('ticketMain.index.log') }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item
                       v-if="resolveTicketDetailUrl(scope.row)"
                       @click="openTicketLink(scope.row)"
                     >
                       <el-icon><Link /></el-icon>
-                      <span>跳转</span>
+                      <span>{{ $t('ticketMain.index.jump') }}</span>
                     </el-dropdown-item>
                     <el-dropdown-item v-if="canDeleteTicket" @click="handleDelete(scope.row)">
                       <el-icon><Delete /></el-icon>
-                      <span>删除</span>
+                      <span>{{ $t('ticketMain.common.delete') }}</span>
                     </el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
@@ -1039,12 +1039,12 @@
       <TicketColumnConfigDialog v-model="columnConfigOpen" />
 
       <!-- 筛选显示设置弹窗：统一勾选清单——勾选常驻显示、不勾选收纳进更多筛选折叠区 -->
-      <el-dialog v-model="filterSettingsOpen" title="筛选显示设置" width="560px" append-to-body>
+      <el-dialog v-model="filterSettingsOpen" :title="$t('ticketMain.index.filterSettingsTitle')" width="560px" append-to-body>
         <el-alert type="info" :closable="false" show-icon class="mb12 filter-settings-tip">
           <template #title>
-            勾选的条件常驻显示在筛选栏，不勾选的收纳进「更多筛选」折叠区（展开时仍可见）。
+            {{ $t('ticketMain.index.filterSettingsDesc1') }}
             <br />
-            至少保留一个筛选项，不能全部取消。
+            {{ $t('ticketMain.index.filterSettingsDesc2') }}
           </template>
         </el-alert>
         <el-checkbox-group v-model="filterSettingsForm.pinnedFilters" class="ticket-column-config">
@@ -1054,17 +1054,17 @@
         </el-checkbox-group>
         <el-divider />
         <el-checkbox v-model="filterSettingsForm.autoExpandMoreFilters" class="filter-settings-expand-option">
-          首次进入页面时，默认筛选配置中有更多筛选条件则自动展开（当前默认收起，仅以数字提示）
+          {{ $t('ticketMain.index.filterSettingsAutoExpand') }}
         </el-checkbox>
         <template #footer>
-          <el-button @click="filterSettingsOpen = false">取消</el-button>
-          <el-button type="primary" @click="saveFilterSettings">确定</el-button>
+          <el-button @click="filterSettingsOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
+          <el-button type="primary" @click="saveFilterSettings">{{ $t('ticketMain.common.ok') }}</el-button>
         </template>
       </el-dialog>
 
-      <el-dialog v-model="ticketExportDialogOpen" title="导出工单" width="580px" append-to-body>
+      <el-dialog v-model="ticketExportDialogOpen" :title="$t('ticketMain.index.exportTicketTitle')" width="580px" append-to-body>
         <el-alert
-          :title="selectedTicketRows.length > 0 ? `已选择 ${selectedTicketRows.length} 个工单，将导出选中工单。` : '未选择工单，将按当前筛选条件导出全部匹配工单。'"
+          :title="selectedTicketRows.length > 0 ? $t('ticketMain.index.exportSelectedTip', { n: selectedTicketRows.length }) : $t('ticketMain.index.exportAllTip')"
           type="info"
           :closable="false"
           show-icon
@@ -1080,14 +1080,14 @@
           </el-checkbox>
         </el-checkbox-group>
         <template #footer>
-          <el-button @click="resetTicketExportColumns">恢复默认（全选）</el-button>
-          <el-button @click="ticketExportDialogOpen = false">取消</el-button>
-          <el-button type="primary" :loading="ticketExporting" @click="doExportTickets">导出</el-button>
+          <el-button @click="resetTicketExportColumns">{{ $t('ticketMain.index.resetExportColumns') }}</el-button>
+          <el-button @click="ticketExportDialogOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
+          <el-button type="primary" :loading="ticketExporting" @click="doExportTickets">{{ $t('ticketMain.common.export') }}</el-button>
         </template>
       </el-dialog>
 
       <el-dialog
-        title="批量关联问题"
+        :title="$t('ticketMain.index.batchBindIssueTitle')"
         v-model="issueBatchBindOpen"
         width="780px"
         append-to-body
@@ -1097,25 +1097,25 @@
           type="info"
           :closable="false"
           show-icon
-          :title="`当前页已选择 ${selectedTicketRows.length} 张工单，默认不会覆盖已有问题归属`"
+          :title="$t('ticketMain.index.batchBindSelectedTip', { n: selectedTicketRows.length })"
           class="mb12"
         />
         <el-table :data="selectedTicketRows" max-height="220" border class="mb12">
-          <el-table-column label="工单号" prop="ticketNo" width="190" show-overflow-tooltip />
-          <el-table-column label="标题" prop="title" min-width="240" show-overflow-tooltip />
-          <el-table-column label="当前问题" min-width="180" show-overflow-tooltip>
-            <template #default="scope">{{ scope.row.issueNo || '未归因' }}</template>
+          <el-table-column :label="$t('ticketMain.index.ticketNo')" prop="ticketNo" width="190" show-overflow-tooltip />
+          <el-table-column :label="$t('ticketMain.index.title')" prop="title" min-width="240" show-overflow-tooltip />
+          <el-table-column :label="$t('ticketMain.index.currentIssue')" min-width="180" show-overflow-tooltip>
+            <template #default="scope">{{ scope.row.issueNo || $t('ticketMain.index.unattributed') }}</template>
           </el-table-column>
         </el-table>
         <el-form :model="issueBatchBindForm" label-width="120px">
-          <el-form-item label="目标问题实例" required>
+          <el-form-item :label="$t('ticketMain.index.targetIssue')" required>
             <el-select
               v-model="issueBatchBindForm.issueId"
               filterable
               remote
               reserve-keyword
               clearable
-              placeholder="输入问题编号或标题搜索"
+              :placeholder="$t('ticketMain.index.searchIssuePlaceholder')"
               :remote-method="searchIssueBatchOptions"
               :loading="issueBatchBindOptionLoading"
               style="width: 100%"
@@ -1129,109 +1129,109 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item label="允许重新归因">
+          <el-form-item :label="$t('ticketMain.index.allowReassign')">
             <el-checkbox v-model="issueBatchBindForm.allowReassign">
-              覆盖已归属其他问题实例的工单
+              {{ $t('ticketMain.index.coverAssignedTickets') }}
             </el-checkbox>
           </el-form-item>
-          <el-form-item label="归因说明">
+          <el-form-item :label="$t('ticketMain.index.remark')">
             <el-input
               v-model="issueBatchBindForm.remark"
               type="textarea"
               :rows="3"
               maxlength="500"
               show-word-limit
-              placeholder="可选，说明本次批量归因依据"
+              :placeholder="$t('ticketMain.index.bindRemarkPlaceholder')"
             />
           </el-form-item>
         </el-form>
         <template #footer>
-          <el-button :disabled="issueBatchBindSubmitting" @click="issueBatchBindOpen = false">取消</el-button>
+          <el-button :disabled="issueBatchBindSubmitting" @click="issueBatchBindOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
           <el-button
             type="primary"
             :loading="issueBatchBindSubmitting"
             :disabled="issueBatchBindSubmitting"
             @click="submitIssueBatchBind"
           >
-            确认关联
+            {{ $t('ticketMain.index.confirmBind') }}
           </el-button>
         </template>
       </el-dialog>
 
-      <el-dialog title="版本批量维护" v-model="releaseBatchOpen" width="720px" append-to-body @closed="resetReleaseBatchForm">
+      <el-dialog :title="$t('ticketMain.index.batchReleaseTitle')" v-model="releaseBatchOpen" width="720px" append-to-body @closed="resetReleaseBatchForm">
         <el-alert
           type="info"
           :closable="false"
           show-icon
-          :title="`已选择 ${selectedTicketRows.length} 张工单，空字段不会覆盖原值`"
+          :title="$t('ticketMain.index.batchReleaseTip', { n: selectedTicketRows.length })"
           class="mb12"
         />
         <el-form ref="releaseBatchRef" :model="releaseBatchForm" label-width="120px">
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="计划修复版本">
-                <el-select v-model="releaseBatchForm.plannedFixVersionId" clearable filterable placeholder="请选择统一版本" style="width: 100%">
+              <el-form-item :label="$t('ticketMain.index.plannedFixVersion')">
+                <el-select v-model="releaseBatchForm.plannedFixVersionId" clearable filterable :placeholder="$t('ticketMain.index.selectUniformVersion')" style="width: 100%">
                   <el-option v-for="item in releaseVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="实际修复版本">
-                <el-select v-model="releaseBatchForm.fixedVersionId" clearable filterable placeholder="请选择统一版本" style="width: 100%">
+              <el-form-item :label="$t('ticketMain.index.fixedVersion')">
+                <el-select v-model="releaseBatchForm.fixedVersionId" clearable filterable :placeholder="$t('ticketMain.index.selectUniformVersion')" style="width: 100%">
                   <el-option v-for="item in releaseVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="实际发版版本">
-                <el-select v-model="releaseBatchForm.releasedVersionId" clearable filterable placeholder="请选择统一版本" style="width: 100%">
+              <el-form-item :label="$t('ticketMain.index.releasedVersion')">
+                <el-select v-model="releaseBatchForm.releasedVersionId" clearable filterable :placeholder="$t('ticketMain.index.selectUniformVersion')" style="width: 100%">
                   <el-option v-for="item in releaseVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="发版完成">
-                <el-checkbox v-model="releaseBatchForm.markReleased">标记为已发版</el-checkbox>
+              <el-form-item :label="$t('ticketMain.index.releaseDone')">
+                <el-checkbox v-model="releaseBatchForm.markReleased">{{ $t('ticketMain.index.markReleased') }}</el-checkbox>
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="发版时间">
+              <el-form-item :label="$t('ticketMain.index.releaseTime')">
                 <el-date-picker
                   v-model="releaseBatchForm.releasedAt"
                   type="datetime"
                   value-format="YYYY-MM-DD HH:mm:ss"
                   format="YYYY-MM-DD HH:mm:ss"
-                  placeholder="留空则使用当前时间"
+                  :placeholder="$t('ticketMain.index.emptyUsesNow')"
                   style="width: 100%"
                 />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="验证完成">
-                <el-checkbox v-model="releaseBatchForm.markVerified">标记为已验证</el-checkbox>
+              <el-form-item :label="$t('ticketMain.index.verifyDone')">
+                <el-checkbox v-model="releaseBatchForm.markVerified">{{ $t('ticketMain.index.markVerified') }}</el-checkbox>
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="验证时间">
+              <el-form-item :label="$t('ticketMain.index.verifyTime')">
                 <el-date-picker
                   v-model="releaseBatchForm.verifiedAt"
                   type="datetime"
                   value-format="YYYY-MM-DD HH:mm:ss"
                   format="YYYY-MM-DD HH:mm:ss"
-                  placeholder="留空则使用当前时间"
+                  :placeholder="$t('ticketMain.index.emptyUsesNow')"
                   style="width: 100%"
                 />
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item label="维护说明">
+              <el-form-item :label="$t('ticketMain.index.maintainComment')">
                 <el-input
                   v-model="releaseBatchForm.comment"
                   type="textarea"
                   :rows="3"
                   maxlength="500"
                   show-word-limit
-                  placeholder="可选，写入发版/验证事件"
+                  :placeholder="$t('ticketMain.index.maintainCommentPlaceholder')"
                 />
               </el-form-item>
             </el-col>
@@ -1239,7 +1239,7 @@
         </el-form>
         <template #footer>
           <el-button :disabled="releaseBatchSubmitting" @click="releaseBatchOpen = false"
-            >取 消</el-button
+            >{{ $t('ticketMain.common.cancel') }}</el-button
           >
           <el-button
             type="primary"
@@ -1247,16 +1247,16 @@
             :disabled="releaseBatchSubmitting"
             @click="submitReleaseBatch"
           >
-            确 定
+            {{ $t('ticketMain.common.ok') }}
           </el-button>
         </template>
       </el-dialog>
 
-      <el-dialog title="版本统计" v-model="versionStatisticsOpen" width="1180px" append-to-body>
+      <el-dialog :title="$t('ticketMain.index.versionStatisticsTitle')" v-model="versionStatisticsOpen" width="1180px" append-to-body>
         <div class="version-statistics-toolbar">
           <el-input
             v-model="versionStatisticsQuery.versionKeyword"
-            placeholder="版本关键字"
+            :placeholder="$t('ticketMain.index.versionKeyword')"
             clearable
             style="width: 220px"
             @keyup.enter="loadVersionStatistics"
@@ -1267,56 +1267,56 @@
             :loading="versionStatisticsLoading"
             @click="loadVersionStatistics"
           >
-            查询
+            {{ $t('ticketMain.common.search') }}
           </el-button>
         </div>
         <el-tabs v-model="versionStatisticsTab">
-          <el-tab-pane label="发生版本" name="affected">
+          <el-tab-pane :label="$t('ticketMain.index.affectedVersion')" name="affected">
             <el-table
               v-loading="versionStatisticsLoading"
               :data="versionStatistics.affectedVersionRows || []"
               max-height="520"
             >
-              <el-table-column label="版本" prop="version" min-width="140" show-overflow-tooltip />
-              <el-table-column label="工单数" prop="ticketCount" width="90" align="right" />
-              <el-table-column label="真实问题" prop="problemCount" width="90" align="right" />
-              <el-table-column label="Issue数" prop="issueCount" width="90" align="right" />
-              <el-table-column label="未处理" prop="unprocessedCount" width="90" align="right" />
-              <el-table-column label="未关闭" prop="openBacklog" width="90" align="right" />
-              <el-table-column label="Top模块" min-width="180" show-overflow-tooltip>
+              <el-table-column :label="$t('ticketMain.index.version')" prop="version" min-width="140" show-overflow-tooltip />
+              <el-table-column :label="$t('ticketMain.index.ticketCount')" prop="ticketCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.realProblemCount')" prop="problemCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.issueCount')" prop="issueCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.unprocessed')" prop="unprocessedCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.openBacklog')" prop="openBacklog" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.topModules')" min-width="180" show-overflow-tooltip>
                 <template #default="scope">{{ formatTopRows(scope.row.topModules) }}</template>
               </el-table-column>
-              <el-table-column label="Top类型" min-width="180" show-overflow-tooltip>
+              <el-table-column :label="$t('ticketMain.index.topTypes')" min-width="180" show-overflow-tooltip>
                 <template #default="scope">{{ formatTopRows(scope.row.topIssueTypes) }}</template>
               </el-table-column>
-              <el-table-column label="Top根因" min-width="180" show-overflow-tooltip>
+              <el-table-column :label="$t('ticketMain.index.topRootCauses')" min-width="180" show-overflow-tooltip>
                 <template #default="scope">{{ formatTopRows(scope.row.topRootCauses) }}</template>
               </el-table-column>
             </el-table>
           </el-tab-pane>
-          <el-tab-pane label="修复/发版版本" name="fix">
+          <el-tab-pane :label="$t('ticketMain.index.fixReleaseVersion')" name="fix">
             <el-table
               v-loading="versionStatisticsLoading"
               :data="versionStatistics.fixVersionRows || []"
               max-height="520"
             >
-              <el-table-column label="版本" prop="version" min-width="140" show-overflow-tooltip />
-              <el-table-column label="工单数" prop="ticketCount" width="90" align="right" />
-              <el-table-column label="Issue数" prop="issueCount" width="90" align="right" />
-              <el-table-column label="已发版" prop="releasedCount" width="90" align="right" />
-              <el-table-column label="已验证" prop="verifiedCount" width="90" align="right" />
-              <el-table-column label="未验证" prop="unverifiedCount" width="90" align="right" />
-              <el-table-column label="关闭结果" min-width="190" show-overflow-tooltip>
+              <el-table-column :label="$t('ticketMain.index.version')" prop="version" min-width="140" show-overflow-tooltip />
+              <el-table-column :label="$t('ticketMain.index.ticketCount')" prop="ticketCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.issueCount')" prop="issueCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.releasedCount')" prop="releasedCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.verifiedCount')" prop="verifiedCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.unverifiedCount')" prop="unverifiedCount" width="90" align="right" />
+              <el-table-column :label="$t('ticketMain.index.resolution')" min-width="190" show-overflow-tooltip>
                 <template #default="scope">{{
                   formatTopRows(scope.row.resolutionCounts)
                 }}</template>
               </el-table-column>
-              <el-table-column label="解决方式" min-width="190" show-overflow-tooltip>
+              <el-table-column :label="$t('ticketMain.index.solutionType')" min-width="190" show-overflow-tooltip>
                 <template #default="scope">{{
                   formatTopRows(scope.row.solutionTypeCounts)
                 }}</template>
               </el-table-column>
-              <el-table-column label="细分问题" min-width="190" show-overflow-tooltip>
+              <el-table-column :label="$t('ticketMain.index.problemPattern')" min-width="190" show-overflow-tooltip>
                 <template #default="scope">{{
                   formatTopRows(scope.row.topProblemPatterns)
                 }}</template>
@@ -1341,18 +1341,18 @@
       <el-form ref="ticketRef" :model="form" :rules="rules" label-width="100px">
         <el-row :gutter="16">
           <el-col :span="24">
-            <el-form-item label="标题" prop="title">
-              <el-input v-model="form.title" placeholder="请输入工单标题" maxlength="500" />
+            <el-form-item :label="$t('ticketMain.index.title')" prop="title">
+              <el-input v-model="form.title" :placeholder="$t('ticketMain.index.titlePlaceholder')" maxlength="500" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="工单号" prop="ticketNo">
-              <el-input v-model="form.ticketNo" placeholder="请输入外部系统工单号" maxlength="64" />
+            <el-form-item :label="$t('ticketMain.index.ticketNo')" prop="ticketNo">
+              <el-input v-model="form.ticketNo" :placeholder="$t('ticketMain.index.ticketNoPlaceholder')" maxlength="64" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="所属项目" prop="projectId">
-              <el-select v-model="form.projectId" placeholder="请选择项目" filterable clearable>
+            <el-form-item :label="$t('ticketMain.index.projectOf')" prop="projectId">
+              <el-select v-model="form.projectId" :placeholder="$t('ticketMain.index.selectProject')" filterable clearable>
                 <el-option
                   v-for="item in projectOptions"
                   :key="item.projectId"
@@ -1363,10 +1363,10 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="所属模块" prop="moduleId">
+            <el-form-item :label="$t('ticketMain.index.moduleOf')" prop="moduleId">
               <el-select
                 v-model="formModuleValue"
-                placeholder="请选择或输入模块"
+                :placeholder="$t('ticketMain.index.selectOrInputModule')"
                 filterable
                 clearable
                 :disabled="!form.projectId"
@@ -1382,10 +1382,10 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="发生版本" prop="affectedVersionId">
+            <el-form-item :label="$t('ticketMain.index.affectedVersion')" prop="affectedVersionId">
               <el-select
                 v-model="form.affectedVersionId"
-                placeholder="请选择版本"
+                :placeholder="$t('ticketMain.index.selectVersion')"
                 filterable
                 clearable
                 :disabled="!form.projectId"
@@ -1401,31 +1401,31 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="计划修复版本" prop="plannedFixVersionId">
-              <el-select v-model="form.plannedFixVersionId" clearable filterable placeholder="请选择版本" style="width: 100%" :disabled="!form.projectId">
+            <el-form-item :label="$t('ticketMain.index.plannedFixVersion')" prop="plannedFixVersionId">
+              <el-select v-model="form.plannedFixVersionId" clearable filterable :placeholder="$t('ticketMain.index.selectVersion')" style="width: 100%" :disabled="!form.projectId">
                 <el-option v-for="item in formVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="实际修复版本" prop="fixedVersionId">
-              <el-select v-model="form.fixedVersionId" clearable filterable placeholder="请选择版本" style="width: 100%" :disabled="!form.projectId">
+            <el-form-item :label="$t('ticketMain.index.fixedVersion')" prop="fixedVersionId">
+              <el-select v-model="form.fixedVersionId" clearable filterable :placeholder="$t('ticketMain.index.selectVersion')" style="width: 100%" :disabled="!form.projectId">
                 <el-option v-for="item in formVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="实际发版版本" prop="releasedVersionId">
-              <el-select v-model="form.releasedVersionId" clearable filterable placeholder="请选择版本" style="width: 100%" :disabled="!form.projectId">
+            <el-form-item :label="$t('ticketMain.index.releasedVersion')" prop="releasedVersionId">
+              <el-select v-model="form.releasedVersionId" clearable filterable :placeholder="$t('ticketMain.index.selectVersion')" style="width: 100%" :disabled="!form.projectId">
                 <el-option v-for="item in formVersionOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-divider content-position="left">角色分工</el-divider>
+            <el-divider content-position="left">{{ $t('ticketMain.index.roleDivision') }}</el-divider>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="1线人员" prop="firstLineAssigneeId">
+            <el-form-item :label="$t('ticketMain.index.firstLineAssignee')" prop="firstLineAssigneeId">
               <UserSelect
                 v-model="form.firstLineAssigneeId"
                 :initial-option="firstLineAssigneeOption"
@@ -1435,7 +1435,7 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="内部负责人" prop="internalOwnerId">
+            <el-form-item :label="$t('ticketMain.index.internalOwner')" prop="internalOwnerId">
               <UserSelect
                 v-model="form.internalOwnerId"
                 :initial-option="internalOwnerOption"
@@ -1445,8 +1445,8 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="对方优先级" prop="customerPriority">
-              <el-select v-model="form.customerPriority" placeholder="请选择">
+            <el-form-item :label="$t('ticketMain.index.customerPriority')" prop="customerPriority">
+              <el-select v-model="form.customerPriority" :placeholder="$t('ticketMain.index.pleaseSelect')">
                 <el-option
                   v-for="item in priorityOptions"
                   :key="item.value"
@@ -1457,8 +1457,8 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="内部优先级" prop="internalPriority">
-              <el-select v-model="form.internalPriority" placeholder="请选择">
+            <el-form-item :label="$t('ticketMain.index.internalPriority')" prop="internalPriority">
+              <el-select v-model="form.internalPriority" :placeholder="$t('ticketMain.index.pleaseSelect')">
                 <el-option
                   v-for="item in priorityOptions"
                   :key="item.value"
@@ -1469,8 +1469,8 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="来源" prop="source">
-              <el-select v-model="form.source" placeholder="请选择" clearable>
+            <el-form-item :label="$t('ticketMain.index.source')" prop="source">
+              <el-select v-model="form.source" :placeholder="$t('ticketMain.index.pleaseSelect')" clearable>
                 <el-option
                   v-for="item in sourceOptions"
                   :key="item.value"
@@ -1481,8 +1481,8 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="严重等级" prop="severity">
-              <el-select v-model="form.severity" placeholder="请选择" clearable>
+            <el-form-item :label="$t('ticketMain.index.severity')" prop="severity">
+              <el-select v-model="form.severity" :placeholder="$t('ticketMain.index.pleaseSelect')" clearable>
                 <el-option
                   v-for="item in severityOptions"
                   :key="item.value"
@@ -1493,10 +1493,10 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="工单类型" prop="issueTypeId">
+            <el-form-item :label="$t('ticketMain.index.ticketType')" prop="issueTypeId">
               <el-select
                 v-model="form.issueTypeId"
-                placeholder="请选择工单类型"
+                :placeholder="$t('ticketMain.index.selectTicketType')"
                 clearable
                 filterable
                 @change="handleIssueTypeChange"
@@ -1511,33 +1511,33 @@
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="是否问题" prop="isProblem">
-              <el-select v-model="form.isProblem" placeholder="请选择" clearable>
-                <el-option label="真实问题" :value="true" />
-                <el-option label="非问题" :value="false" />
+            <el-form-item :label="$t('ticketMain.index.isProblem')" prop="isProblem">
+              <el-select v-model="form.isProblem" :placeholder="$t('ticketMain.index.pleaseSelect')" clearable>
+                <el-option :label="$t('ticketMain.index.realProblem')" :value="true" />
+                <el-option :label="$t('ticketMain.index.notProblem')" :value="false" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="标签" prop="tagText">
-              <el-input v-model="tagText" placeholder="逗号分隔，如支付,超时" />
+            <el-form-item :label="$t('ticketMain.index.tags')" prop="tagText">
+              <el-input v-model="tagText" :placeholder="$t('ticketMain.index.tagsPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="描述" prop="description">
+            <el-form-item :label="$t('ticketMain.index.description')" prop="description">
               <el-input
                 v-model="form.description"
                 type="textarea"
                 :rows="5"
-                placeholder="请输入问题现象和上下文"
+                :placeholder="$t('ticketMain.index.descriptionPlaceholder')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="根因分类">
+            <el-form-item :label="$t('ticketMain.index.rootCauseType')">
               <el-select
                 v-model="form.rootCauseType"
-                placeholder="请选择根因分类"
+                :placeholder="$t('ticketMain.index.selectRootCauseType')"
                 clearable
                 filterable
               >
@@ -1551,10 +1551,10 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="解决方式">
+            <el-form-item :label="$t('ticketMain.index.solutionType')">
               <el-select
                 v-model="form.solutionType"
-                placeholder="请选择解决方式"
+                :placeholder="$t('ticketMain.index.selectSolutionType')"
                 clearable
                 filterable
               >
@@ -1568,10 +1568,10 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="细分问题">
+            <el-form-item :label="$t('ticketMain.index.problemPattern')">
               <el-select
                 v-model="form.problemPatternCode"
-                placeholder="请选择细分问题"
+                :placeholder="$t('ticketMain.index.selectProblemPattern')"
                 clearable
                 filterable
                 @change="handleProblemPatternChange"
@@ -1586,55 +1586,55 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="细分确认">
+            <el-form-item :label="$t('ticketMain.index.patternConfirm')">
               <el-switch
                 v-model="form.problemPatternVerified"
                 inline-prompt
-                active-text="已确认"
-                inactive-text="待确认"
+                :active-text="$t('ticketMain.index.confirmed')"
+                :inactive-text="$t('ticketMain.index.pendingConfirm')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="根因">
+            <el-form-item :label="$t('ticketMain.index.rootCause')">
               <el-input
                 v-model="form.rootCause"
                 type="textarea"
                 :rows="3"
-                placeholder="最终根因，可后续RCA同步"
+                :placeholder="$t('ticketMain.index.rootCausePlaceholder')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="解决方案">
+            <el-form-item :label="$t('ticketMain.index.solution')">
               <el-input
                 v-model="form.solution"
                 type="textarea"
                 :rows="3"
-                placeholder="最终解决方案，可后续RCA同步"
+                :placeholder="$t('ticketMain.index.solutionPlaceholder')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-divider content-position="left">自动化</el-divider>
+            <el-divider content-position="left">{{ $t('ticketMain.index.automation') }}</el-divider>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="创建后拉日志">
+            <el-form-item :label="$t('ticketMain.index.pullLogAfterCreate')">
               <el-switch
                 v-model="form.needLogPull"
                 inline-prompt
-                active-text="是"
-                inactive-text="否"
+                :active-text="$t('ticketMain.common.yes')"
+                :inactive-text="$t('ticketMain.common.no')"
               />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="手动自动翻译">
+            <el-form-item :label="$t('ticketMain.index.manualAutoTranslate')">
               <el-switch
                 v-model="form.autoTranslate"
                 inline-prompt
-                active-text="是"
-                inactive-text="否"
+                :active-text="$t('ticketMain.common.yes')"
+                :inactive-text="$t('ticketMain.common.no')"
               />
             </el-form-item>
           </el-col>
@@ -1662,47 +1662,47 @@
             :loading="formSubmitting"
             :disabled="formSubmitting"
             @click="submitForm"
-            >确 定</el-button
+            >{{ $t('ticketMain.common.ok') }}</el-button
           >
-          <el-button :disabled="formSubmitting" @click="cancel">取 消</el-button>
+          <el-button :disabled="formSubmitting" @click="cancel">{{ $t('ticketMain.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="指派工单" v-model="assignOpen" width="520px" append-to-body>
+    <el-dialog :title="$t('ticketMain.index.assignTicketTitle')" v-model="assignOpen" width="520px" append-to-body>
       <el-form ref="assignRef" :model="assignForm" :rules="assignRules" label-width="100px">
-        <el-form-item label="处理人ID" prop="toUserId">
+        <el-form-item :label="$t('ticketMain.index.assigneeId')" prop="toUserId">
           <UserSelect
             v-model="assignForm.toUserId"
             :initial-option="currentAssigneeOption"
             @change="handleAssigneeChange"
           />
         </el-form-item>
-        <el-form-item label="处理人名称" prop="toUserName">
+        <el-form-item :label="$t('ticketMain.index.assigneeName')" prop="toUserName">
           <el-input
             v-model="assignForm.toUserName"
-            placeholder="选择用户后自动填充，也可手动调整"
+            :placeholder="$t('ticketMain.index.assigneeNamePlaceholder')"
           />
         </el-form-item>
-        <el-form-item label="指派原因">
+        <el-form-item :label="$t('ticketMain.index.assignReason')">
           <el-input
             v-model="assignForm.reason"
             type="textarea"
             :rows="3"
-            placeholder="请输入指派原因"
+            :placeholder="$t('ticketMain.index.assignReasonPlaceholder')"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button type="primary" @click="submitAssign">确 定</el-button>
-        <el-button @click="assignOpen = false">取 消</el-button>
+        <el-button type="primary" @click="submitAssign">{{ $t('ticketMain.common.ok') }}</el-button>
+        <el-button @click="assignOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog title="状态流转" v-model="statusOpen" width="640px" append-to-body>
+    <el-dialog :title="$t('ticketMain.index.transitionTitle')" v-model="statusOpen" width="640px" append-to-body>
       <el-form ref="statusRef" :model="statusForm" :rules="statusRules" label-width="100px">
-        <el-form-item label="目标状态" prop="toStatus">
-          <el-select v-model="statusForm.toStatus" placeholder="请选择目标状态">
+        <el-form-item :label="$t('ticketMain.index.targetStatus')" prop="toStatus">
+          <el-select v-model="statusForm.toStatus" :placeholder="$t('ticketMain.index.selectTargetStatus')">
             <el-option
               v-for="item in statusTransitionOptions"
               :key="item.value"
@@ -1711,16 +1711,16 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="是否问题">
-          <el-select v-model="statusForm.isProblem" placeholder="请选择" clearable>
-            <el-option label="真实问题" :value="true" />
-            <el-option label="非问题" :value="false" />
+        <el-form-item :label="$t('ticketMain.index.isProblem')">
+          <el-select v-model="statusForm.isProblem" :placeholder="$t('ticketMain.index.pleaseSelect')" clearable>
+            <el-option :label="$t('ticketMain.index.realProblem')" :value="true" />
+            <el-option :label="$t('ticketMain.index.notProblem')" :value="false" />
           </el-select>
         </el-form-item>
-        <el-form-item label="根因分类">
+        <el-form-item :label="$t('ticketMain.index.rootCauseType')">
           <el-select
             v-model="statusForm.rootCauseType"
-            placeholder="请选择根因分类"
+            :placeholder="$t('ticketMain.index.selectRootCauseType')"
             clearable
             filterable
           >
@@ -1732,10 +1732,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="解决方式">
+        <el-form-item :label="$t('ticketMain.index.solutionType')">
           <el-select
             v-model="statusForm.solutionType"
-            placeholder="请选择解决方式"
+            :placeholder="$t('ticketMain.index.selectSolutionType')"
             clearable
             filterable
           >
@@ -1747,10 +1747,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="关闭结果">
+        <el-form-item :label="$t('ticketMain.index.resolution')">
           <el-select
             v-model="statusForm.resolutionCode"
-            placeholder="关闭时请选择结果"
+            :placeholder="$t('ticketMain.index.selectResolutionOnClose')"
             clearable
             filterable
             @change="handleResolutionChange"
@@ -1763,10 +1763,10 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="细分问题">
+        <el-form-item :label="$t('ticketMain.index.problemPattern')">
           <el-select
             v-model="statusForm.problemPatternCode"
-            placeholder="请选择细分问题"
+            :placeholder="$t('ticketMain.index.selectProblemPattern')"
             clearable
             filterable
             @change="handleStatusProblemPatternChange"
@@ -1779,48 +1779,48 @@
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="细分确认">
+        <el-form-item :label="$t('ticketMain.index.patternConfirm')">
           <el-switch
             v-model="statusForm.problemPatternVerified"
             inline-prompt
-            active-text="已确认"
-            inactive-text="待确认"
+            :active-text="$t('ticketMain.index.confirmed')"
+            :inactive-text="$t('ticketMain.index.pendingConfirm')"
           />
         </el-form-item>
-        <el-form-item label="说明">
+        <el-form-item :label="$t('ticketMain.index.comment')">
           <el-input
             v-model="statusForm.comment"
             type="textarea"
             :rows="3"
-            placeholder="请输入状态流转说明"
+            :placeholder="$t('ticketMain.index.transitionCommentPlaceholder')"
           />
         </el-form-item>
-        <el-form-item label="根因">
+        <el-form-item :label="$t('ticketMain.index.rootCause')">
           <el-input
             v-model="statusForm.rootCause"
             type="textarea"
             :rows="2"
-            placeholder="关闭/解决时建议填写"
+            :placeholder="$t('ticketMain.index.closeSuggestFill')"
           />
         </el-form-item>
-        <el-form-item label="解决方案">
+        <el-form-item :label="$t('ticketMain.index.solution')">
           <el-input
             v-model="statusForm.solution"
             type="textarea"
             :rows="2"
-            placeholder="关闭/解决时建议填写"
+            :placeholder="$t('ticketMain.index.closeSuggestFill')"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button type="primary" @click="submitStatus">确 定</el-button>
-        <el-button @click="statusOpen = false">取 消</el-button>
+        <el-button type="primary" @click="submitStatus">{{ $t('ticketMain.common.ok') }}</el-button>
+        <el-button @click="statusOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog title="导入工单数据" v-model="importOpen" width="720px" append-to-body>
+    <el-dialog :title="$t('ticketMain.index.importTicketTitle')" v-model="importOpen" width="720px" append-to-body>
       <el-alert
-        title="支持飞书多维表格导出的 xlsx。工单号重复时会跳过，并在导入结果中列出未导入的重复工单号。"
+        :title="$t('ticketMain.index.importTip')"
         type="info"
         show-icon
         class="mb16"
@@ -1835,24 +1835,24 @@
         :http-request="handleImportRequest"
       >
         <el-icon class="el-icon--upload"><UploadFilled /></el-icon>
-        <div class="el-upload__text">将 Excel 拖到此处，或 <em>点击选择</em></div>
+        <div class="el-upload__text" v-html="$t('ticketMain.index.uploadText')"></div>
       </el-upload>
       <div v-if="importResult" class="import-result">
         <el-descriptions :column="3" border class="ticket-summary-descriptions">
-          <el-descriptions-item label="读取行数">{{ importResult.totalRows }}</el-descriptions-item>
-          <el-descriptions-item label="导入成功">{{
+          <el-descriptions-item :label="$t('ticketMain.index.totalRows')">{{ importResult.totalRows }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.importSuccess')">{{
             importResult.importedCount
           }}</el-descriptions-item>
-          <el-descriptions-item label="已向量化">{{
+          <el-descriptions-item :label="$t('ticketMain.index.embedded')">{{
             importResult.embeddingCount
           }}</el-descriptions-item>
-          <el-descriptions-item label="重复跳过">{{
+          <el-descriptions-item :label="$t('ticketMain.index.duplicateSkipped')">{{
             importResult.duplicateCount
           }}</el-descriptions-item>
-          <el-descriptions-item label="失败行">{{ importResult.failedCount }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.failedRows')">{{ importResult.failedCount }}</el-descriptions-item>
         </el-descriptions>
         <div v-if="importResult.duplicateTicketNos?.length" class="mt12">
-          <div class="result-title">重复未导入工单号</div>
+          <div class="result-title">{{ $t('ticketMain.index.duplicateNotImported') }}</div>
           <el-tag
             v-for="item in importResult.duplicateTicketNos"
             :key="item"
@@ -1867,13 +1867,13 @@
           :data="importResult.failedRows"
           class="mt12"
         >
-          <el-table-column label="行号" prop="row" width="90" />
-          <el-table-column label="失败原因" prop="reason" />
+          <el-table-column :label="$t('ticketMain.index.rowNo')" prop="row" width="90" />
+          <el-table-column :label="$t('ticketMain.index.failReason')" prop="reason" />
         </el-table>
       </div>
       <template #footer>
-        <el-button type="primary" :loading="importing" @click="submitImport">开始导入</el-button>
-        <el-button @click="importOpen = false">关 闭</el-button>
+        <el-button type="primary" :loading="importing" @click="submitImport">{{ $t('ticketMain.index.startImport') }}</el-button>
+        <el-button @click="importOpen = false">{{ $t('ticketMain.common.close') }}</el-button>
       </template>
     </el-dialog>
 
@@ -1939,12 +1939,14 @@
   import { ArrowDown, Delete, Edit, Link, MoreFilled, Search, SwitchButton, User, View } from '@element-plus/icons-vue';
   import { ElMessageBox } from 'element-plus';
   import { useRoute, useRouter } from 'vue-router';
+  import { useI18n } from 'vue-i18n';
   import { useWorkflow } from './hooks/useWorkflow';
   import { useOptions } from './hooks/useOptions';
   import { useLogViewer } from './hooks/useLogViewer';
   import { useTicketList } from './hooks/useTicketList';
   import { useIsMobile } from './hooks/useIsMobile';
 
+  const { t } = useI18n();
   const { proxy } = getCurrentInstance();
   const route = useRoute();
   const router = useRouter();
@@ -2056,27 +2058,27 @@
    * processedTime/submitTime 无独立查询参数（值在 *TimeRange ref），取值走专用函数。
    */
   const MORE_FILTER_META = [
-    { key: 'keyword', label: '关键字', value: () => queryParams.value.keyword },
-    { key: 'naturalKeyword', label: '自然语言', value: () => naturalKeyword.value },
-    { key: 'statuses', label: '状态', value: () => queryParams.value.statuses },
-    { key: 'ticketNo', label: '外部工单号', value: () => queryParams.value.ticketNo },
-    { key: 'processStatuses', label: '日志/AI进度', value: () => queryParams.value.processStatuses },
-    { key: 'processingConclusionStatus', label: '处理结论', value: () => queryParams.value.processingConclusionStatus },
-    { key: 'submitTime', label: '提交时间', value: () => submitTimeRange.value },
-    { key: 'processedTime', label: '处理时间', prop: 'processedTimeRange', value: () => processedTimeRange.value },
-    { key: 'projectIds', label: '项目', prop: 'projectIds', value: () => queryParams.value.projectIds },
-    { key: 'moduleIds', label: '模块', prop: 'moduleIds', value: () => queryParams.value.moduleIds },
-    { key: 'moduleCodes', label: '模块Code', prop: 'moduleCodes', value: () => queryParams.value.moduleCodes },
-    { key: 'issueTypeIds', label: '工单类型', prop: 'issueTypeIds', value: () => queryParams.value.issueTypeIds },
-    { key: 'rootCauseTypes', label: '根因分类', prop: 'rootCauseTypes', value: () => queryParams.value.rootCauseTypes },
-    { key: 'solutionTypes', label: '解决方式', prop: 'solutionTypes', value: () => queryParams.value.solutionTypes },
-    { key: 'resolutionCodes', label: '关闭结果', prop: 'resolutionCodes', value: () => queryParams.value.resolutionCodes },
-    { key: 'problemPatternCodes', label: '细分问题', prop: 'problemPatternCodes', value: () => queryParams.value.problemPatternCodes },
-    { key: 'isProblems', label: '是否问题', prop: 'isProblems', value: () => queryParams.value.isProblems },
-    { key: 'internalPriorities', label: '内部优先级', prop: 'internalPriorities', value: () => queryParams.value.internalPriorities },
-    { key: 'currentAssigneeIds', label: '当前处理人', prop: 'currentAssigneeIds', value: () => queryParams.value.currentAssigneeIds },
-    { key: 'firstLineAssigneeIds', label: '1线人员', prop: 'firstLineAssigneeIds', value: () => queryParams.value.firstLineAssigneeIds },
-    { key: 'internalOwnerIds', label: '内部负责人', prop: 'internalOwnerIds', value: () => queryParams.value.internalOwnerIds },
+    { key: 'keyword', label: t('ticketMain.index.keyword'), value: () => queryParams.value.keyword },
+    { key: 'naturalKeyword', label: t('ticketMain.index.naturalLanguage'), value: () => naturalKeyword.value },
+    { key: 'statuses', label: t('ticketMain.index.status'), value: () => queryParams.value.statuses },
+    { key: 'ticketNo', label: t('ticketMain.index.externalTicketNo'), value: () => queryParams.value.ticketNo },
+    { key: 'processStatuses', label: t('ticketMain.index.processStatus'), value: () => queryParams.value.processStatuses },
+    { key: 'processingConclusionStatus', label: t('ticketMain.index.conclusion'), value: () => queryParams.value.processingConclusionStatus },
+    { key: 'submitTime', label: t('ticketMain.index.submitTime'), value: () => submitTimeRange.value },
+    { key: 'processedTime', label: t('ticketMain.index.processedTime'), prop: 'processedTimeRange', value: () => processedTimeRange.value },
+    { key: 'projectIds', label: t('ticketMain.index.project'), prop: 'projectIds', value: () => queryParams.value.projectIds },
+    { key: 'moduleIds', label: t('ticketMain.index.module'), prop: 'moduleIds', value: () => queryParams.value.moduleIds },
+    { key: 'moduleCodes', label: t('ticketMain.index.moduleCode'), prop: 'moduleCodes', value: () => queryParams.value.moduleCodes },
+    { key: 'issueTypeIds', label: t('ticketMain.index.ticketType'), prop: 'issueTypeIds', value: () => queryParams.value.issueTypeIds },
+    { key: 'rootCauseTypes', label: t('ticketMain.index.rootCauseType'), prop: 'rootCauseTypes', value: () => queryParams.value.rootCauseTypes },
+    { key: 'solutionTypes', label: t('ticketMain.index.solutionType'), prop: 'solutionTypes', value: () => queryParams.value.solutionTypes },
+    { key: 'resolutionCodes', label: t('ticketMain.index.resolution'), prop: 'resolutionCodes', value: () => queryParams.value.resolutionCodes },
+    { key: 'problemPatternCodes', label: t('ticketMain.index.problemPattern'), prop: 'problemPatternCodes', value: () => queryParams.value.problemPatternCodes },
+    { key: 'isProblems', label: t('ticketMain.index.isProblem'), prop: 'isProblems', value: () => queryParams.value.isProblems },
+    { key: 'internalPriorities', label: t('ticketMain.index.internalPriority'), prop: 'internalPriorities', value: () => queryParams.value.internalPriorities },
+    { key: 'currentAssigneeIds', label: t('ticketMain.index.currentAssignee'), prop: 'currentAssigneeIds', value: () => queryParams.value.currentAssigneeIds },
+    { key: 'firstLineAssigneeIds', label: t('ticketMain.index.firstLineAssignee'), prop: 'firstLineAssigneeIds', value: () => queryParams.value.firstLineAssigneeIds },
+    { key: 'internalOwnerIds', label: t('ticketMain.index.internalOwner'), prop: 'internalOwnerIds', value: () => queryParams.value.internalOwnerIds },
   ];
   // 模板弹窗渲染用的条件清单（与 MORE_FILTER_META 同源，避免模板直接读大写常量）
   const moreFilterMeta = MORE_FILTER_META;
@@ -2102,14 +2104,14 @@
   function saveFilterSettings() {
     const visibleCount = filterSettingsForm.value.pinnedFilters.length;
     if (visibleCount === 0) {
-      proxy.$modal.msgWarning('至少保留一个筛选项，不能全部取消');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgKeepOneFilter'));
       return;
     }
     pinnedFilters.value = [...filterSettingsForm.value.pinnedFilters];
     autoExpandMoreFilters.value = filterSettingsForm.value.autoExpandMoreFilters === true;
     filterSettingsOpen.value = false;
     saveTicketFilterConfig().catch(() => {
-      proxy.$modal.msgError('筛选外显设置保存失败');
+      proxy.$modal.msgError(t('ticketMain.index.msgSaveFilterSettingsFailed'));
     });
   }
 
@@ -2173,7 +2175,7 @@
   function openIssueDetailDrawer(issueId) {
     const resolvedIssueId = String(issueId || '').trim();
     if (!/^\d+$/.test(resolvedIssueId) || resolvedIssueId === '0') {
-      proxy.$modal.msgWarning('问题实例ID无效');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgInvalidIssueId'));
       return;
     }
     currentIssueId.value = resolvedIssueId;
@@ -2301,14 +2303,14 @@
       // 后端异常响应在 Blob 请求下也会被封装成 Blob，需要先解析 JSON 错误再下载。
       if (blob.type === 'application/json' || blob.type.startsWith('text/')) {
         const errorBody = JSON.parse(await blob.text());
-        throw new Error(errorBody.msg || '导出失败');
+        throw new Error(errorBody.msg || t('ticketMain.index.msgExportFailed'));
       }
-      const filename = '工单列表导出.xlsx';
+      const filename = t('ticketMain.index.exportFileName');
       saveAs(blob, filename);
-      proxy.$modal.msgSuccess('导出成功');
+      proxy.$modal.msgSuccess(t('ticketMain.index.msgExportSuccess'));
       ticketExportDialogOpen.value = false;
     } catch (error) {
-      const msg = error?.response?.data?.msg || error?.message || '导出失败';
+      const msg = error?.response?.data?.msg || error?.message || t('ticketMain.index.msgExportFailed');
       proxy.$modal.msgError(msg);
     } finally {
       ticketExporting.value = false;
@@ -2388,7 +2390,7 @@
 
   function openIssueBatchBindDialog() {
     if (!selectedTicketRows.value.length) {
-      proxy.$modal.msgWarning('请先选择需要关联的工单');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSelectTicketsFirst'));
       return;
     }
     issueBatchBindForm.value = createDefaultIssueBatchBindForm();
@@ -2405,24 +2407,24 @@
   function handleBatchStatisticsExclude(excluded) {
     const rows = selectedTicketRows.value || [];
     if (!rows.length) {
-      proxy.$modal.msgWarning(excluded ? '请先选择需要统计排除的工单' : '请先选择需要恢复统计的工单');
+      proxy.$modal.msgWarning(excluded ? t('ticketMain.index.msgSelectExcludeFirst') : t('ticketMain.index.msgSelectIncludeFirst'));
       return;
     }
     const ticketIds = rows.map((item) => String(item.ticketId ?? item.ticket_id ?? '')).filter(Boolean);
     if (!ticketIds.length) {
-      proxy.$modal.msgWarning('选中的工单缺少ID，无法操作');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgTicketsMissingId'));
       return;
     }
-    const actionText = excluded ? '统计排除' : '恢复统计';
+    const actionText = excluded ? t('ticketMain.index.statisticsExclude') : t('ticketMain.index.statisticsInclude');
     proxy.$modal
-      .confirm(`确认对已选 ${ticketIds.length} 张工单执行「${actionText}」？排除后工单仍正常流转，仅不再计入统计。`)
+      .confirm(t('ticketMain.index.confirmStatisticsAction', { n: ticketIds.length, action: actionText }))
       .then(() => {
         const request = excluded
-          ? excludeTicketsFromStatistics(ticketIds, '工单列表批量统计排除')
-          : includeTicketsInStatistics(ticketIds, '工单列表批量恢复统计');
+          ? excludeTicketsFromStatistics(ticketIds, t('ticketMain.index.statisticsExcludeReason'))
+          : includeTicketsInStatistics(ticketIds, t('ticketMain.index.statisticsIncludeReason'));
         return request.then((response) => {
           const result = response.data || {};
-          proxy.$modal.msgSuccess(result.message || `${actionText}成功`);
+          proxy.$modal.msgSuccess(result.message || t('ticketMain.index.msgStatisticsDone', { action: actionText }));
           selectedTicketRows.value = [];
           getList();
         });
@@ -2441,7 +2443,7 @@
   function handleToolbarMoreCommand(command) {
     const needSelection = ['batchBindIssue', 'batchStatisticsExclude', 'batchStatisticsInclude', 'batchRelease'];
     if (needSelection.includes(command) && !(selectedTicketRows.value || []).length) {
-      proxy.$modal.msgWarning('请先勾选需要操作的工单');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSelectTicketsCheckbox'));
       return;
     }
     const handlers = {
@@ -2481,13 +2483,13 @@
     return new Promise((resolve) => {
       ElMessageBox.confirm(
         force
-          ? '已选择强制覆盖：所有工单将无条件重新生成总结（即使内容未变化），历史版本保留在快照中。确认执行？'
-          : '默认智能模式：内容未变化的工单自动跳过（复用已有总结），只对未生成过、之前失败或内容已变化的工单生成。如需全部重新生成请取消后选择「强制覆盖」。',
-        '批量生成一句话总结',
+          ? t('ticketMain.index.confirmForceSummary')
+          : t('ticketMain.index.confirmSmartSummary'),
+        t('ticketMain.index.batchStatusSummary'),
         {
           type: 'info',
-          confirmButtonText: force ? '强制覆盖' : '智能跳过（推荐）',
-          cancelButtonText: force ? '返回' : '强制覆盖',
+          confirmButtonText: force ? t('ticketMain.index.forceOverwrite') : t('ticketMain.index.smartSkip'),
+          cancelButtonText: force ? t('ticketMain.index.goBack') : t('ticketMain.index.forceOverwrite'),
           distinguishCancelAndClose: true,
         }
       )
@@ -2507,12 +2509,12 @@
     const rows = selectedTicketRows.value || [];
     const ticketIds = rows.map((item) => String(item.ticketId ?? item.ticket_id ?? '')).filter(Boolean);
     if (!ticketIds.length && !naturalKeyword.value && !hasActiveListFilters()) {
-      proxy.$modal.msgWarning('请先勾选工单，或设置筛选条件后按筛选批量生成');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSelectOrFilterSummary'));
       return;
     }
     if (ticketIds.length) {
       if (rows.length > 100) {
-        proxy.$modal.msgWarning(`已选 ${rows.length} 张超出单次上限 100 张，请减少勾选数量`);
+        proxy.$modal.msgWarning(t('ticketMain.index.msgExceedSummaryLimit', { n: rows.length }));
         return;
       }
       confirmBatchStatusSummary(false).then((force) => {
@@ -2527,13 +2529,11 @@
             if (failedCount > 0) {
               const firstFailed = (result.failedItems || [])[0];
               proxy.$modal.alert(
-                `生成完成：新生成 ${successCount} 张` +
-                  (reusedCount ? `，内容未变化复用 ${reusedCount} 张` : '') +
-                  `，失败 ${failedCount} 张` +
-                  (firstFailed?.message ? `\n首个失败原因：${firstFailed.message}` : '')
+                t('ticketMain.index.summaryResultFailed', { success: successCount, reused: reusedCount, failed: failedCount }) +
+                  (firstFailed?.message ? `\n${t('ticketMain.index.firstFailReason', { reason: firstFailed.message })}` : '')
               );
             } else {
-              proxy.$modal.msgSuccess(result.message || `生成完成，共处理 ${successCount + reusedCount} 张工单`);
+              proxy.$modal.msgSuccess(result.message || t('ticketMain.index.summaryResultDone', { n: successCount + reusedCount }));
             }
             selectedTicketRows.value = [];
             getList();
@@ -2552,7 +2552,7 @@
       generateTicketStatusSummaryByQuery(buildTicketListQueryParams(), { force })
         .then((response) => {
           const result = response.data || {};
-          proxy.$modal.msgSuccess(result.message || '已受理，后台生成中');
+          proxy.$modal.msgSuccess(result.message || t('ticketMain.index.summaryAccepted'));
         })
         .catch(() => {})
         .finally(() => {
@@ -2594,11 +2594,11 @@
       .map((item) => String(item.ticketNo || item.ticket_no || '').trim())
       .filter(Boolean);
     if (!issueId) {
-      proxy.$modal.msgWarning('请选择目标问题实例');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSelectTargetIssue'));
       return;
     }
     if (!ticketNos.length) {
-      proxy.$modal.msgWarning('选中的工单缺少业务工单号，无法批量关联');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgMissingTicketNo'));
       return;
     }
     const submit = () => {
@@ -2614,8 +2614,8 @@
         .then((response) => {
           const result = response.data || {};
           proxy.$modal.msgSuccess(result.successCount != null
-            ? `批量关联成功，共 ${result.successCount} 张工单`
-            : '批量关联成功');
+            ? t('ticketMain.index.msgBatchBindDone', { n: result.successCount })
+            : t('ticketMain.index.msgBatchBindSuccess'));
           issueBatchBindOpen.value = false;
           selectedTicketRows.value = [];
           getList();
@@ -2625,7 +2625,7 @@
         });
     };
     if (issueBatchBindForm.value.allowReassign) {
-      proxy.$modal.confirm('已勾选覆盖已有问题归属，是否确认继续？').then(submit);
+      proxy.$modal.confirm(t('ticketMain.index.confirmOverwriteBind')).then(submit);
       return;
     }
     submit();
@@ -2650,14 +2650,14 @@
 
   function openReleaseBatchDialog() {
     if (!selectedTicketRows.value.length) {
-      proxy.$modal.msgWarning('请先选择需要维护的工单');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSelectMaintainFirst'));
       return;
     }
     const projectIds = Array.from(
       new Set(selectedTicketRows.value.map((item) => Number(item.projectId || item.project_id)).filter(Boolean))
     );
     if (projectIds.length !== 1) {
-      proxy.$modal.msgWarning('版本批量维护仅支持同一项目的工单，请重新选择');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSameProjectOnly'));
       return;
     }
     releaseBatchForm.value = createDefaultReleaseBatchForm();
@@ -2700,7 +2700,7 @@
   function submitReleaseBatch() {
     const payload = buildReleaseBatchPayload();
     if (!payload.ticketIds?.length) {
-      proxy.$modal.msgWarning('请先选择需要维护的工单');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgSelectMaintainFirst'));
       return;
     }
     const hasUpdate = [
@@ -2713,14 +2713,14 @@
       payload.markVerified,
     ].some(Boolean);
     if (!hasUpdate) {
-      proxy.$modal.msgWarning('请至少填写一个版本治理字段');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgFillOneVersionField'));
       return;
     }
     releaseBatchSubmitting.value = true;
     batchUpdateTicketRelease(payload)
       .then((response) => {
         const updatedCount = response.data?.updatedCount ?? payload.ticketIds.length;
-        proxy.$modal.msgSuccess(`已维护 ${updatedCount} 张工单`);
+        proxy.$modal.msgSuccess(t('ticketMain.index.msgMaintainedCount', { n: updatedCount }));
         releaseBatchOpen.value = false;
         getList();
       })
@@ -2775,7 +2775,7 @@
     if (!Array.isArray(rows) || !rows.length) {
       return '-';
     }
-    return rows.map((item) => `${item.name || '未填写'}(${item.count || 0})`).join('、');
+    return rows.map((item) => `${item.name || t('ticketMain.index.notFilled')}(${item.count || 0})`).join('、');
   }
 
   const data = reactive({
@@ -2784,18 +2784,18 @@
     assignForm: {},
     statusForm: {},
     rules: {
-      title: [{ required: true, message: '工单标题不能为空', trigger: 'blur' }],
-      ticketNo: [{ required: true, message: '工单号不能为空', trigger: 'blur' }],
-      projectId: [{ required: true, message: '所属项目不能为空', trigger: 'change' }],
-      customerPriority: [{ required: true, message: '对方优先级不能为空', trigger: 'change' }],
-      internalPriority: [{ required: true, message: '内部优先级不能为空', trigger: 'change' }],
+      title: [{ required: true, message: t('ticketMain.index.ruleTitleRequired'), trigger: 'blur' }],
+      ticketNo: [{ required: true, message: t('ticketMain.index.ruleTicketNoRequired'), trigger: 'blur' }],
+      projectId: [{ required: true, message: t('ticketMain.index.ruleProjectRequired'), trigger: 'change' }],
+      customerPriority: [{ required: true, message: t('ticketMain.index.ruleCustomerPriorityRequired'), trigger: 'change' }],
+      internalPriority: [{ required: true, message: t('ticketMain.index.ruleInternalPriorityRequired'), trigger: 'change' }],
     },
     assignRules: {
-      toUserId: [{ required: true, message: '请选择处理人', trigger: 'change' }],
-      toUserName: [{ required: true, message: '处理人名称不能为空', trigger: 'blur' }],
+      toUserId: [{ required: true, message: t('ticketMain.index.ruleAssigneeRequired'), trigger: 'change' }],
+      toUserName: [{ required: true, message: t('ticketMain.index.ruleAssigneeNameRequired'), trigger: 'blur' }],
     },
     statusRules: {
-      toStatus: [{ required: true, message: '目标状态不能为空', trigger: 'change' }],
+      toStatus: [{ required: true, message: t('ticketMain.index.ruleTargetStatusRequired'), trigger: 'change' }],
     },
   });
 
@@ -2860,9 +2860,9 @@
    * @returns {string} 中文展示文本
    */
   function formatIssueRelationType(value) {
-    if (value === 'manual') return '人工确认';
-    if (value === 'similar') return '相似归因';
-    if (value === 'external') return '外部关联';
+    if (value === 'manual') return t('ticketMain.index.relationManual');
+    if (value === 'similar') return t('ticketMain.index.relationSimilar');
+    if (value === 'external') return t('ticketMain.index.relationExternal');
     return value || '-';
   }
 
@@ -2978,7 +2978,7 @@
 
   function downloadTemplate() {
     downloadTicketImportTemplate().then((data) => {
-      saveAs(new Blob([data]), '工单导入模板.xlsx');
+      saveAs(new Blob([data]), t('ticketMain.index.templateFileName'));
     });
   }
 
@@ -2994,7 +2994,7 @@
     importTicketExcel(formData)
       .then((response) => {
         importResult.value = response.data;
-        proxy.$modal.msgSuccess('导入完成');
+        proxy.$modal.msgSuccess(t('ticketMain.index.msgImportDone'));
         proxy.$refs.uploadRef.clearFiles();
         getList();
       })
@@ -3008,7 +3008,7 @@
     formModuleOptions.value = [];
     formVersionOptions.value = [];
     open.value = true;
-    title.value = '新增工单';
+    title.value = t('ticketMain.index.addTicketTitle');
   }
 
   function openIssueManagement() {
@@ -3025,18 +3025,18 @@
   async function handleSaveDefaultFilters() {
     try {
       await ElMessageBox.confirm(
-        '将把当前筛选条件保存为您打开工单列表时的默认筛选（按账号生效，App 与网页端共用）。已有默认筛选会被覆盖，是否继续？',
-        '保存默认筛选确认',
-        { type: 'warning', confirmButtonText: '保存', cancelButtonText: '取消' }
+        t('ticketMain.index.confirmSaveDefaultFilters'),
+        t('ticketMain.index.saveDefaultFiltersConfirmTitle'),
+        { type: 'warning', confirmButtonText: t('ticketMain.common.save'), cancelButtonText: t('ticketMain.common.cancel') }
       );
     } catch (e) {
       return; // 用户取消
     }
     try {
       await saveTicketFilterConfig();
-      proxy.$modal.msgSuccess('默认筛选已保存，下次打开工单列表生效');
+      proxy.$modal.msgSuccess(t('ticketMain.index.msgDefaultFiltersSaved'));
     } catch (e) {
-      proxy.$modal.msgError('保存默认筛选失败');
+      proxy.$modal.msgError(t('ticketMain.index.msgSaveDefaultFiltersFailed'));
     }
   }
 
@@ -3071,7 +3071,7 @@
       ).trim();
       formVersionOptions.value.push({
         value: versionId,
-        label: `${versionName}(当前项目外)`,
+        label: `${versionName}(${t('ticketMain.index.outsideCurrentProject')})`,
         lifecycleStatus: '',
       });
     });
@@ -3151,7 +3151,7 @@
           appendMissingVersionOptions(ticketData);
         });
         open.value = true;
-        title.value = '编辑工单';
+        title.value = t('ticketMain.index.editTicketTitle');
       })
       .catch(() => {
         suppressProjectWatcher = false;
@@ -3168,20 +3168,20 @@
     }
     const config = form.value.logPullConfig || {};
     if (!config.vendorId || !config.storeId || !config.posNo) {
-      proxy.$modal.msgWarning('启用日志拉取时，vendorId、storeId、posNo 不能为空');
+      proxy.$modal.msgWarning(t('ticketMain.index.ruleLogPullIdsRequired'));
       return false;
     }
     if (config.pullMethod === 'path' && !String(config.path || '').trim()) {
-      proxy.$modal.msgWarning('启用日志拉取且拉取方式为路径时，path 不能为空');
+      proxy.$modal.msgWarning(t('ticketMain.index.ruleLogPullPathRequired'));
       return false;
     }
     if (config.pullMethod !== 'path' && !config.modifyTime) {
-      proxy.$modal.msgWarning('启用日志拉取且拉取方式为时间时，modifyTime 不能为空');
+      proxy.$modal.msgWarning(t('ticketMain.index.ruleLogPullTimeRequired'));
       return false;
     }
     const timeRangeError = getOptionalLogPullTimeRangeError(config);
     if (timeRangeError) {
-      proxy.$modal.msgWarning(`启用日志拉取时，${timeRangeError}`);
+      proxy.$modal.msgWarning(t('ticketMain.index.ruleLogPullTimeRange', { reason: timeRangeError }));
       return false;
     }
     if (
@@ -3189,7 +3189,7 @@
       !String(config.aiAgentCode || '').trim() &&
       !String(config.aiProviderCode || '').trim()
     ) {
-      proxy.$modal.msgWarning('启用自动AI分析时，请先选择Provider或Agent');
+      proxy.$modal.msgWarning(t('ticketMain.index.ruleAutoAiRequired'));
       return false;
     }
     return true;
@@ -3243,7 +3243,7 @@
       const request = payload.ticketId ? updateTicket(payload) : addTicket(payload);
       request
         .then(() => {
-          proxy.$modal.msgSuccess(payload.ticketId ? '修改成功' : '新增成功');
+          proxy.$modal.msgSuccess(payload.ticketId ? t('ticketMain.index.msgUpdateSuccess') : t('ticketMain.index.msgAddSuccess'));
           open.value = false;
           getList();
         })
@@ -3255,10 +3255,10 @@
 
   function handleDelete(row) {
     proxy.$modal
-      .confirm(`是否确认删除工单 "${row.title}"？`)
+      .confirm(t('ticketMain.index.confirmDeleteTicket', { title: row.title }))
       .then(() => delTicket(row.ticketId))
       .then(() => {
-        proxy.$modal.msgSuccess('删除成功');
+        proxy.$modal.msgSuccess(t('ticketMain.index.msgDeleteSuccess'));
         getList();
       })
       .catch(() => {});
@@ -3286,7 +3286,7 @@
     proxy.$refs.assignRef.validate((valid) => {
       if (!valid) return;
       assignTicket(currentTicketId.value, assignForm.value).then(() => {
-        proxy.$modal.msgSuccess('指派成功');
+        proxy.$modal.msgSuccess(t('ticketMain.index.msgAssignSuccess'));
         assignOpen.value = false;
         getList();
       });
@@ -3351,7 +3351,7 @@
       ),
     };
     if (!statusTransitionOptions.value.length) {
-      proxy.$modal.msgWarning('当前状态未配置可用流转规则，请先在工单工作流中配置流转规则');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgNoTransitionRule'));
     }
     statusOpen.value = true;
   }
@@ -3360,7 +3360,7 @@
     proxy.$refs.statusRef.validate((valid) => {
       if (!valid) return;
       changeTicketStatus(currentTicketId.value, statusForm.value).then(() => {
-        proxy.$modal.msgSuccess('状态流转成功');
+        proxy.$modal.msgSuccess(t('ticketMain.index.msgTransitionSuccess'));
         statusOpen.value = false;
         getList();
       });
@@ -3375,7 +3375,7 @@
   function openDetail(row) {
     const ticketId = Number(row?.ticketId || row?.ticket_id || row);
     if (!Number.isFinite(ticketId) || ticketId <= 0) {
-      proxy.$modal.msgWarning('工单ID无效，无法打开详情');
+      proxy.$modal.msgWarning(t('ticketMain.index.msgInvalidTicketId'));
       return;
     }
     currentTicketId.value = ticketId;

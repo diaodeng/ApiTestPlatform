@@ -1,6 +1,7 @@
 <script setup>
   /** 条目作用域/元数据公共表单：资源与知识弹窗复用，字段值不因联动隐藏而被清空。 */
   import { computed } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import MarkdownEditor from '@/components/common/MarkdownEditor.vue';
   import ResourceContentFields from './ResourceContentFields.vue';
 
@@ -11,6 +12,7 @@
     unsupportedKeys: { type: Array, default: () => [] },
   });
   const emit = defineEmits(['scope-change', 'project-change']);
+  const { t } = useI18n();
   const needProject = computed(() => ['project', 'module_project'].includes(props.form.scopeType));
   const needModule = computed(() => ['module_common', 'module_project'].includes(props.form.scopeType));
 </script>
@@ -18,29 +20,29 @@
 <template>
   <el-form label-width="110px" class="diag-entry-form">
     <el-row :gutter="12">
-      <el-col :xs="24" :sm="12"><el-form-item label="作用域" required><el-select v-model="form.scopeType" @change="emit('scope-change')"><el-option v-for="item in scopeOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item></el-col>
-      <el-col :xs="24" :sm="12"><el-form-item label="条目类型"><el-tag :type="form.entryType === 'resource' ? 'primary' : 'success'">{{ form.entryType === 'resource' ? '资源映射' : '排查知识' }}</el-tag></el-form-item></el-col>
+      <el-col :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.scope')" required><el-select v-model="form.scopeType" @change="emit('scope-change')"><el-option v-for="item in scopeOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item></el-col>
+      <el-col :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.entryType')"><el-tag :type="form.entryType === 'resource' ? 'primary' : 'success'">{{ form.entryType === 'resource' ? $t('diagConfig.entryType.resource') : $t('diagConfig.entryType.knowledge') }}</el-tag></el-form-item></el-col>
     </el-row>
     <el-row :gutter="12">
-      <el-col v-if="needProject" :xs="24" :sm="12"><el-form-item label="项目" required><el-select v-model="form.projectId" filterable @change="value => emit('project-change', value)"><el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" /></el-select></el-form-item></el-col>
-      <el-col v-if="needModule" :xs="24" :sm="12"><el-form-item label="模块" required><el-select v-model="form.moduleCode" filterable allow-create default-first-option placeholder="选择或输入模块编码"><el-option v-for="item in moduleOptions" :key="item.moduleCode" :label="`${item.moduleName || item.moduleCode} (${item.moduleCode})`" :value="item.moduleCode" /></el-select></el-form-item></el-col>
+      <el-col v-if="needProject" :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.project')" required><el-select v-model="form.projectId" filterable @change="value => emit('project-change', value)"><el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" /></el-select></el-form-item></el-col>
+      <el-col v-if="needModule" :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.module')" required><el-select v-model="form.moduleCode" filterable allow-create default-first-option :placeholder="$t('diagConfig.entryForm.modulePlaceholder')"><el-option v-for="item in moduleOptions" :key="item.moduleCode" :label="`${item.moduleName || item.moduleCode} (${item.moduleCode})`" :value="item.moduleCode" /></el-select></el-form-item></el-col>
     </el-row>
     <el-row :gutter="12">
-      <el-col :xs="24" :sm="12"><el-form-item label="标题" required><el-input v-model="form.title" maxlength="200" placeholder="列表展示与关键词匹配" /></el-form-item></el-col>
-      <el-col v-if="form.entryType === 'resource'" :xs="24" :sm="12"><el-form-item label="资源类型" required><el-select v-model="form.resourceType" :disabled="!!form.entryId"><el-option v-for="item in resourceOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item></el-col>
+      <el-col :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.title')" required><el-input v-model="form.title" maxlength="200" :placeholder="$t('diagConfig.entryForm.titlePlaceholder')" /></el-form-item></el-col>
+      <el-col v-if="form.entryType === 'resource'" :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.table.resourceType')" required><el-select v-model="form.resourceType" :disabled="!!form.entryId"><el-option v-for="item in resourceOptions" :key="item.value" :label="item.label" :value="item.value" /></el-select></el-form-item></el-col>
     </el-row>
     <template v-if="form.entryType === 'resource'">
-      <el-alert v-if="unsupportedKeys.length" type="info" show-icon :closable="false" :title="`未支持字段：${unsupportedKeys.join('、')}；保存时原样保留，请核对资源详情的原始 JSON。`" style="margin-bottom: 12px" />
+      <el-alert v-if="unsupportedKeys.length" type="info" show-icon :closable="false" :title="t('diagConfig.msg.retainedFieldsTip', { fields: unsupportedKeys.join(t('diagConfig.msg.listSeparator')) })" style="margin-bottom: 12px" />
       <ResourceContentFields :form="form" :app-code-options="appCodeOptions" />
     </template>
-    <el-form-item v-else label="知识正文" required class="knowledge-body"><MarkdownEditor v-model="form.contentMarkdown" :rows="18" placeholder="排查经验正文，支持 Markdown" /></el-form-item>
+    <el-form-item v-else :label="$t('diagConfig.entryForm.content')" required class="knowledge-body"><MarkdownEditor v-model="form.contentMarkdown" :rows="18" :placeholder="$t('diagConfig.entryForm.contentPlaceholder')" /></el-form-item>
     <el-row :gutter="12">
-      <el-col :xs="24" :sm="12"><el-form-item label="标签"><el-input v-model="form.tags" placeholder="逗号分隔，如：支付,超时,tid" /></el-form-item></el-col>
-      <el-col :xs="24" :sm="12"><el-form-item label="原文链接"><el-input v-model="form.sourceUrl" placeholder="飞书等文档链接（备查）" /></el-form-item></el-col>
+      <el-col :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.tags')"><el-input v-model="form.tags" :placeholder="$t('diagConfig.entryForm.tagsPlaceholder')" /></el-form-item></el-col>
+      <el-col :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.sourceUrl')"><el-input v-model="form.sourceUrl" :placeholder="$t('diagConfig.entryForm.sourceUrlPlaceholder')" /></el-form-item></el-col>
     </el-row>
     <el-row :gutter="12">
-      <el-col :xs="24" :sm="12"><el-form-item label="排序"><el-input-number v-model="form.sort" :min="0" controls-position="right" /></el-form-item></el-col>
-      <el-col :xs="24" :sm="12"><el-form-item label="启用"><el-switch v-model="form.enabled" /></el-form-item></el-col>
+      <el-col :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.entryForm.sort')"><el-input-number v-model="form.sort" :min="0" controls-position="right" /></el-form-item></el-col>
+      <el-col :xs="24" :sm="12"><el-form-item :label="$t('diagConfig.dict.enabled')"><el-switch v-model="form.enabled" /></el-form-item></el-col>
     </el-row>
   </el-form>
 </template>

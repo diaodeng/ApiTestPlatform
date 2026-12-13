@@ -2,56 +2,56 @@
   <div class="app-container">
     <el-card shadow="never" class="mb8">
       <el-form :inline="true" :model="query" @submit.prevent>
-        <el-form-item label="分类">
-          <el-select v-model="query.category" clearable filterable allow-create placeholder="全部分类" style="width: 160px">
+        <el-form-item :label="$t('hrmViews.fragment.category')">
+          <el-select v-model="query.category" clearable filterable allow-create :placeholder="$t('hrmViews.fragment.allCategories')" style="width: 160px">
             <el-option v-for="item in categoryOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部状态" style="width: 130px">
-            <el-option label="启用" value="ACTIVE" />
-            <el-option label="停用" value="DISABLED" />
+        <el-form-item :label="$t('hrmViews.common.status')">
+          <el-select v-model="query.status" clearable :placeholder="$t('hrmViews.commonPrompt.allStatus')" style="width: 130px">
+            <el-option :label="$t('hrmViews.common.enabled')" value="ACTIVE" />
+            <el-option :label="$t('hrmViews.common.disabled')" value="DISABLED" />
           </el-select>
         </el-form-item>
-        <el-form-item label="关键字">
-          <el-input v-model="query.keyword" clearable placeholder="片段名称" style="width: 200px" @keyup.enter="loadFragments" />
+        <el-form-item :label="$t('hrmViews.commonPrompt.keyword')">
+          <el-input v-model="query.keyword" clearable :placeholder="$t('hrmViews.fragment.namePlaceholder')" style="width: 200px" @keyup.enter="loadFragments" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" icon="Search" @click="loadFragments">查询</el-button>
-          <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+          <el-button type="primary" icon="Search" @click="loadFragments">{{ $t('hrmViews.common.search') }}</el-button>
+          <el-button icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
           <el-button
             v-hasPermi="['configuration_task:fragment:add']"
             type="success"
             icon="Plus"
             @click="openEditDialog(null)"
-          >新建片段</el-button>
+          >{{ $t('hrmViews.fragment.add') }}</el-button>
         </el-form-item>
       </el-form>
       <el-alert
         type="info"
         :closable="false"
-        title="步骤片段是跨任务复用的阶段级步骤模板：在任务版本中把调整好的阶段「沉淀为片段」，其他任务「插入片段」即可引用。片段更新后，引用它的草稿版本会在编辑器中收到更新提示，显式刷新才同步；已发布版本不受片段更新影响。"
+        :title="$t('hrmViews.fragment.introTip')"
       />
     </el-card>
 
     <el-card shadow="never">
       <el-table v-loading="loading" :data="fragments" border stripe>
-        <el-table-column label="片段名称" prop="fragmentName" min-width="160" show-overflow-tooltip />
-        <el-table-column label="分类" width="110">
+        <el-table-column :label="$t('hrmViews.fragment.name')" prop="fragmentName" min-width="160" show-overflow-tooltip />
+        <el-table-column :label="$t('hrmViews.fragment.category')" width="110">
           <template #default="{ row }">
             <el-tag v-if="row.category" type="info" size="small">{{ row.category }}</el-tag>
             <span v-else class="text-muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="模式" width="120">
+        <el-table-column :label="$t('hrmViews.runDetail.mode')" width="120">
           <template #default="{ row }">
             <el-tag :type="modeTagType(row.mode)" size="small">{{ modeLabel(row.mode) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="步骤数" width="80">
+        <el-table-column :label="$t('hrmViews.fragment.stepCount')" width="80">
           <template #default="{ row }">{{ (row.steps || []).length }}</template>
         </el-table-column>
-        <el-table-column label="变量" min-width="140">
+        <el-table-column :label="$t('hrmViews.task.businessVariables')" min-width="140">
           <template #default="{ row }">
             <template v-if="Object.keys(row.variables || {}).length">
               <el-tag
@@ -59,136 +59,136 @@
                 :key="name"
                 size="small"
                 class="var-tag"
-                :title="`${name}（默认：${spec.default || '空'}）${spec.remark ? ' ' + spec.remark : ''}`"
+                :title="`${name}（${$t('hrmViews.fragment.defaultLabel')}：${spec.default || $t('hrmViews.fragment.empty')}）${spec.remark ? ' ' + spec.remark : ''}`"
               >{{ "$" + "{" + name + "}" }}</el-tag>
             </template>
-            <span v-else class="text-muted">无</span>
+            <span v-else class="text-muted">{{ $t('hrmViews.fragment.none') }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="引用数" prop="referenceCount" width="80" />
-        <el-table-column label="版本" prop="revision" width="70" />
-        <el-table-column label="状态" width="90">
+        <el-table-column :label="$t('hrmViews.fragment.referenceCount')" prop="referenceCount" width="80" />
+        <el-table-column :label="$t('hrmViews.runRecord.version')" prop="revision" width="70" />
+        <el-table-column :label="$t('hrmViews.common.status')" width="90">
           <template #default="{ row }">
             <el-tag :type="row.status === 'ACTIVE' ? 'success' : 'danger'" size="small">
-              {{ row.status === 'ACTIVE' ? '启用' : '停用' }}
+              {{ row.status === 'ACTIVE' ? $t('hrmViews.common.enabled') : $t('hrmViews.common.disabled') }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="说明" prop="description" min-width="140" show-overflow-tooltip />
-        <el-table-column label="更新时间" prop="updateTime" width="160" />
-        <el-table-column label="操作" width="230" fixed="right">
+        <el-table-column :label="$t('hrmViews.common.description')" prop="description" min-width="140" show-overflow-tooltip />
+        <el-table-column :label="$t('hrmViews.common.updateTime')" prop="updateTime" width="160" />
+        <el-table-column :label="$t('hrmViews.common.operate')" width="230" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" icon="View" @click="openDetail(row)">详情</el-button>
+            <el-button link type="primary" icon="View" @click="openDetail(row)">{{ $t('hrmViews.common.detail') }}</el-button>
             <el-button
               v-hasPermi="['configuration_task:fragment:edit']"
               link
               type="primary"
               icon="Edit"
               @click="openEditDialog(row)"
-            >编辑</el-button>
+            >{{ $t('hrmViews.common.edit') }}</el-button>
             <el-button
               v-hasPermi="['configuration_task:fragment:edit']"
               link
               :type="row.status === 'ACTIVE' ? 'warning' : 'success'"
               @click="toggleStatus(row)"
-            >{{ row.status === 'ACTIVE' ? '停用' : '启用' }}</el-button>
+            >{{ row.status === 'ACTIVE' ? $t('hrmViews.common.disabled') : $t('hrmViews.common.enabled') }}</el-button>
             <el-button
               v-hasPermi="['configuration_task:fragment:delete']"
               link
               type="danger"
               icon="Delete"
               @click="handleDelete(row)"
-            >删除</el-button>
+            >{{ $t('hrmViews.common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
     <!-- 编辑/新建片段对话框：步骤用 JSON 编辑（与版本步骤同构，通常从沉淀创建，手工新建较少） -->
-    <el-dialog v-model="editVisible" :title="editForm.fragmentId ? '编辑片段' : '新建片段'" width="680px" :close-on-click-modal="false" append-to-body>
+    <el-dialog v-model="editVisible" :title="editForm.fragmentId ? $t('hrmViews.fragment.editTitle') : $t('hrmViews.fragment.addTitle')" width="680px" :close-on-click-modal="false" append-to-body>
       <el-form label-width="100px">
-        <el-form-item label="片段名称" required>
-          <el-input v-model="editForm.fragmentName" maxlength="128" placeholder="如：门店登录" />
+        <el-form-item :label="$t('hrmViews.fragment.name')" required>
+          <el-input v-model="editForm.fragmentName" maxlength="128" :placeholder="$t('hrmViews.fragment.namePlaceholderLong')" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="分类">
-              <el-select v-model="editForm.category" clearable filterable allow-create placeholder="选择或输入分类" style="width: 100%">
+            <el-form-item :label="$t('hrmViews.fragment.category')">
+              <el-select v-model="editForm.category" clearable filterable allow-create :placeholder="$t('hrmViews.fragment.categoryPlaceholder')" style="width: 100%">
                 <el-option v-for="item in categoryOptions" :key="item" :label="item" :value="item" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="建议模式">
+            <el-form-item :label="$t('hrmViews.fragment.suggestedMode')">
               <el-select v-model="editForm.mode" style="width: 100%">
                 <el-option v-for="item in modeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="用途说明">
-          <el-input v-model="editForm.description" maxlength="500" placeholder="片段的用途、适用场景，便于他人复用" />
+        <el-form-item :label="$t('hrmViews.fragment.usage')">
+          <el-input v-model="editForm.description" maxlength="500" :placeholder="$t('hrmViews.fragment.usagePlaceholder')" />
         </el-form-item>
-        <el-form-item label="步骤 JSON">
+        <el-form-item :label="$t('hrmViews.fragment.stepsJson')">
           <el-input
             v-model="editForm.stepsText"
             type="textarea"
             :rows="10"
-            placeholder='步骤数组，与版本步骤同构；值可用 ${store.id} 形式引用变量'
+            :placeholder="$t('hrmViews.fragment.stepsJsonPlaceholder')"
           />
-          <div class="form-hint">通常建议在任务版本中「沉淀为片段」自动生成，而不是在这里手工编写 JSON。变量在下方声明后，引用方可覆盖取值。</div>
+          <div class="form-hint">{{ $t('hrmViews.fragment.stepsJsonHint') }}</div>
         </el-form-item>
-        <el-form-item label="变量声明">
+        <el-form-item :label="$t('hrmViews.fragment.variableDeclaration')">
           <div v-for="(rowItem, index) in editForm.variableRows" :key="index" class="variable-row">
-            <el-input v-model="rowItem.name" placeholder="变量名，如 store.id" class="var-name" />
-            <el-input v-model="rowItem.defaultValue" placeholder="默认值（可空）" class="var-default" />
-            <el-input v-model="rowItem.remark" placeholder="说明（可空）" class="var-remark" />
+            <el-input v-model="rowItem.name" :placeholder="$t('hrmViews.fragment.varNamePlaceholder')" class="var-name" />
+            <el-input v-model="rowItem.defaultValue" :placeholder="$t('hrmViews.fragment.varDefaultPlaceholder')" class="var-default" />
+            <el-input v-model="rowItem.remark" :placeholder="$t('hrmViews.fragment.varRemarkPlaceholder')" class="var-remark" />
             <el-button icon="Delete" circle text type="danger" @click="editForm.variableRows.splice(index, 1)" />
           </div>
-          <el-button icon="Plus" text type="primary" @click="addVariableRow">添加变量</el-button>
+          <el-button icon="Plus" text type="primary" @click="addVariableRow">{{ $t('hrmViews.fragment.addVariable') }}</el-button>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="editVisible = false">取消</el-button>
-        <el-button type="primary" :loading="saving" @click="saveFragment">保存</el-button>
+        <el-button @click="editVisible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="saveFragment">{{ $t('hrmViews.common.save') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 片段详情：步骤列表 + 引用位置 -->
-    <el-dialog v-model="detailVisible" title="片段详情" width="760px" append-to-body>
+    <el-dialog v-model="detailVisible" :title="$t('hrmViews.fragment.detailTitle')" width="760px" append-to-body>
       <template v-if="detailRow">
         <el-descriptions :column="2" border size="small" class="mb8">
-          <el-descriptions-item label="片段名称">{{ detailRow.fragmentName }}</el-descriptions-item>
-          <el-descriptions-item label="分类">{{ detailRow.category || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="建议模式">{{ modeLabel(detailRow.mode) }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
+          <el-descriptions-item :label="$t('hrmViews.fragment.name')">{{ detailRow.fragmentName }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.fragment.category')">{{ detailRow.category || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.fragment.suggestedMode')">{{ modeLabel(detailRow.mode) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.common.status')">
             <el-tag :type="detailRow.status === 'ACTIVE' ? 'success' : 'danger'" size="small">
-              {{ detailRow.status === 'ACTIVE' ? '启用' : '停用' }}
+              {{ detailRow.status === 'ACTIVE' ? $t('hrmViews.common.enabled') : $t('hrmViews.common.disabled') }}
             </el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="版本号">{{ detailRow.revision }}</el-descriptions-item>
-          <el-descriptions-item label="引用数">{{ detailRow.referenceCount }}</el-descriptions-item>
-          <el-descriptions-item label="用途说明" :span="2">{{ detailRow.description || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.fragment.revision')">{{ detailRow.revision }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.fragment.referenceCount')">{{ detailRow.referenceCount }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.fragment.usage')" :span="2">{{ detailRow.description || '-' }}</el-descriptions-item>
         </el-descriptions>
-        <div class="section-title">步骤（{{ (detailRow.steps || []).length }}）</div>
+        <div class="section-title">{{ $t('hrmViews.fragment.stepsTitle', { count: (detailRow.steps || []).length }) }}</div>
         <el-table :data="detailRow.steps || []" border size="small" max-height="260">
-          <el-table-column label="步骤" prop="stepName" min-width="140" show-overflow-tooltip />
-          <el-table-column label="动作" prop="actionType" width="140" />
-          <el-table-column label="定位器" min-width="180" show-overflow-tooltip>
+          <el-table-column :label="$t('hrmViews.recordingAction.step')" prop="stepName" min-width="140" show-overflow-tooltip />
+          <el-table-column :label="$t('hrmViews.runDetail.action')" prop="actionType" width="140" />
+          <el-table-column :label="$t('hrmViews.fragment.locator')" min-width="180" show-overflow-tooltip>
             <template #default="{ row }">{{ locatorSummary(row) }}</template>
           </el-table-column>
         </el-table>
-        <div class="section-title">引用位置（{{ (detailRow.references || []).length }}）</div>
+        <div class="section-title">{{ $t('hrmViews.fragment.referencesTitle', { count: (detailRow.references || []).length }) }}</div>
         <el-table :data="detailRow.references || []" border size="small" max-height="200">
-          <el-table-column label="版本ID" prop="versionId" width="200" show-overflow-tooltip />
-          <el-table-column label="阶段" prop="stageName" min-width="120" />
-          <el-table-column label="模式" width="110">
+          <el-table-column :label="$t('hrmViews.fragment.versionId')" prop="versionId" width="200" show-overflow-tooltip />
+          <el-table-column :label="$t('hrmViews.runDetail.stage')" prop="stageName" min-width="120" />
+          <el-table-column :label="$t('hrmViews.runDetail.mode')" width="110">
             <template #default="{ row }">{{ modeLabel(row.mode) }}</template>
           </el-table-column>
-          <el-table-column label="同步状态" width="110">
+          <el-table-column :label="$t('hrmViews.fragment.syncStatus')" width="110">
             <template #default="{ row }">
               <el-tag :type="row.outdated ? 'warning' : 'success'" size="small">
-                {{ row.outdated ? '待刷新' : '最新' }}
+                {{ row.outdated ? $t('hrmViews.fragment.outdated') : $t('hrmViews.fragment.upToDate') }}
               </el-tag>
             </template>
           </el-table-column>
@@ -199,8 +199,9 @@
 </template>
 
 <script setup name="ConfigurationTaskFragment">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import {
   listStepFragments,
   getStepFragment,
@@ -210,14 +211,22 @@ import {
   listStepFragmentCategories
 } from '@/api/hrm/configuration_task'
 
-const MODE_LABELS = {
-  READ: '读取',
-  PREPARE_WRITE: '写前准备',
-  WRITE: '写入（需审批）',
-  VERIFY: '验证'
+const { t } = useI18n()
+
+// 模式展示 label 动态取当前语言翻译
+function modeLabel(mode) {
+  const labels = {
+    READ: t('hrmViews.fragment.modeRead'),
+    PREPARE_WRITE: t('hrmViews.fragment.modePrepareWrite'),
+    WRITE: t('hrmViews.fragment.modeWrite'),
+    VERIFY: t('hrmViews.fragment.modeVerify')
+  }
+  return labels[mode] || mode
 }
 
-const modeOptions = Object.entries(MODE_LABELS).map(([value, label]) => ({ value, label }))
+const modeOptions = computed(() =>
+  ['READ', 'PREPARE_WRITE', 'WRITE', 'VERIFY'].map((value) => ({ value, label: modeLabel(value) }))
+)
 
 const loading = ref(false)
 const saving = ref(false)
@@ -249,7 +258,7 @@ async function loadFragments() {
     const res = await listStepFragments({ ...query, limit: 200 })
     fragments.value = res.data || []
   } catch (e) {
-    ElMessage.error(e.message || '片段列表查询失败')
+    ElMessage.error(e.message || t('hrmViews.fragment.loadFailed'))
   } finally {
     loading.value = false
   }
@@ -269,10 +278,6 @@ function resetQuery() {
   query.category = ''
   query.status = ''
   loadFragments()
-}
-
-function modeLabel(mode) {
-  return MODE_LABELS[mode] || mode
 }
 
 function modeTagType(mode) {
@@ -320,18 +325,18 @@ function addVariableRow() {
 async function saveFragment() {
   const name = `${editForm.fragmentName || ''}`.trim()
   if (!name) {
-    ElMessage.warning('片段名称不能为空')
+    ElMessage.warning(t('hrmViews.fragment.nameRequired'))
     return
   }
   let steps
   try {
     steps = JSON.parse(editForm.stepsText || '[]')
   } catch {
-    ElMessage.warning('步骤 JSON 不是合法数组')
+    ElMessage.warning(t('hrmViews.fragment.stepsInvalidJson'))
     return
   }
   if (!Array.isArray(steps) || !steps.length) {
-    ElMessage.warning('片段至少需要一个步骤')
+    ElMessage.warning(t('hrmViews.fragment.stepsEmpty'))
     return
   }
   const variables = {}
@@ -352,16 +357,16 @@ async function saveFragment() {
     }
     if (editForm.fragmentId) {
       await updateStepFragment(editForm.fragmentId, payload)
-      ElMessage.success('片段已更新；引用它的草稿版本将在编辑时提示刷新')
+      ElMessage.success(t('hrmViews.fragment.updateSuccess'))
     } else {
       await addStepFragment(payload)
-      ElMessage.success('片段已创建')
+      ElMessage.success(t('hrmViews.fragment.createSuccess'))
     }
     editVisible.value = false
     loadFragments()
     loadCategories()
   } catch (e) {
-    ElMessage.error(e.message || '保存失败')
+    ElMessage.error(e.message || t('hrmViews.common.saveFailed'))
   } finally {
     saving.value = false
   }
@@ -375,7 +380,7 @@ async function openDetail(row) {
     detailRow.value = res.data
     detailVisible.value = true
   } catch (e) {
-    ElMessage.error(e.message || '片段详情查询失败')
+    ElMessage.error(e.message || t('hrmViews.fragment.loadDetailFailed'))
   }
 }
 
@@ -384,27 +389,27 @@ async function openDetail(row) {
 async function toggleStatus(row) {
   const target = row.status === 'ACTIVE' ? 'DISABLED' : 'ACTIVE'
   const tip = target === 'DISABLED'
-    ? `停用后「${row.fragmentName}」不可被新引用，已有引用不受影响。确定停用？`
-    : `启用后「${row.fragmentName}」可被任务版本重新引用。确定启用？`
+    ? t('hrmViews.fragment.disableConfirm', { name: row.fragmentName })
+    : t('hrmViews.fragment.enableConfirm', { name: row.fragmentName })
   try {
-    await ElMessageBox.confirm(tip, '片段状态', { type: 'warning' })
+    await ElMessageBox.confirm(tip, t('hrmViews.fragment.statusTitle'), { type: 'warning' })
   } catch {
     return
   }
   try {
     await updateStepFragment(row.fragmentId, { status: target })
-    ElMessage.success(target === 'DISABLED' ? '已停用' : '已启用')
+    ElMessage.success(target === 'DISABLED' ? t('hrmViews.fragment.disabledMsg') : t('hrmViews.fragment.enabledMsg'))
     loadFragments()
   } catch (e) {
-    ElMessage.error(e.message || '操作失败')
+    ElMessage.error(e.message || t('hrmViews.agent.operateFailed', { error: e.message || e }))
   }
 }
 
 async function handleDelete(row) {
   try {
     await ElMessageBox.confirm(
-      `确定删除片段「${row.fragmentName}」？仍被引用的片段会被拒绝删除。`,
-      '删除片段',
+      t('hrmViews.fragment.deleteConfirm', { name: row.fragmentName }),
+      t('hrmViews.fragment.deleteTitle'),
       { type: 'warning' }
     )
   } catch {
@@ -412,10 +417,10 @@ async function handleDelete(row) {
   }
   try {
     await deleteStepFragment(row.fragmentId)
-    ElMessage.success('片段已删除')
+    ElMessage.success(t('hrmViews.fragment.deleteSuccess'))
     loadFragments()
   } catch (e) {
-    ElMessage.error(e.message || '删除失败')
+    ElMessage.error(e.message || t('hrmViews.common.deleteFailed'))
   }
 }
 </script>

@@ -15,6 +15,7 @@
    * - page 模式（独立页）：高级项平铺 + 从工单提取 tid（ticketSlot 插槽）。
    */
   import { computed, getCurrentInstance, onMounted, ref, watch } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import { Refresh } from '@element-plus/icons-vue';
   import AgentSelect from '@/components/common/AgentSelect.vue';
   import FormFieldHelp from '@/components/common/FormFieldHelp.vue';
@@ -43,6 +44,7 @@
   });
 
   const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
 
   // ---------- 配置与应用清单 ----------
   const configLoading = ref(false);
@@ -65,12 +67,12 @@
         value: app.appCode,
         defaultCandidate: Boolean(app.defaultCandidate),
       }));
-      const modeMap = { auto: '自动（完整 tid → 第一段+毫秒窗兜底）', full: '完整 tid 精确', segment: '第一段（高噪声）' };
+      const modeMap = { auto: t('ticketMain.probe.modeAuto'), full: t('ticketMain.probe.modeFull'), segment: t('ticketMain.probe.modeSegment') };
       grepModeLabel.value = modeMap[cfg.tidGrepMode] || cfg.tidGrepMode || '';
       capsDefaults.value = cfg.capsDefaults || {};
       configuredCaps.value = cfg.caps || {};
     } catch (e) {
-      proxy.$modal.msgError('加载后端日志探查配置失败');
+      proxy.$modal.msgError(t('ticketMain.probe.msgLoadConfigFailed'));
     } finally {
       configLoading.value = false;
     }
@@ -113,7 +115,7 @@
       queryItems.value.every(k => k.length <= 128);
   });
   const modeLabel = computed(() =>
-    detectedMode.value === 'tid' ? '按 TraceID（已自动识别）' : '按关键字（已自动识别）'
+    detectedMode.value === 'tid' ? t('ticketMain.probe.modeDetectedTid') : t('ticketMain.probe.modeDetectedKeyword')
   );
 
   // ---------- 文件圈定 ----------
@@ -171,7 +173,7 @@
       writeFileCache(data);
       applyFileList(data);
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '获取文件清单失败（保留上次清单，可重试）');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgFileListFailed'));
     } finally {
       fileListLoading.value = false;
     }
@@ -194,7 +196,7 @@
   /** 打开弹窗：缓存优先，无缓存自动拉一次 */
   const openFileDialog = async () => {
     if (!form.value.agentCode) {
-      proxy.$modal.msgWarning('请先选择执行探查的 Agent');
+      proxy.$modal.msgWarning(t('ticketMain.probe.msgSelectAgent'));
       return;
     }
     fileDialogOpen.value = true;
@@ -247,21 +249,21 @@
   const capsOverrideOpen = ref(false);
   // defaultKey：capsDefaults 回显里对应的默认值键（fetchMaxBytesM 特殊：回显已换算为 M）
   const CAPS_OVERRIDE_FIELDS = [
-    { key: 'concurrency', label: '并发 Pod 数', min: 1, max: 16, tip: '同时探测/拉取的实例数', defaultKey: 'concurrency' },
-    { key: 'podTimeoutSec', label: '单 Pod 超时（秒）', min: 5, max: 300, tip: '单实例命令超时', defaultKey: 'podTimeoutSec' },
-    { key: 'locateTimeoutSec', label: 'locate 总超时（秒）', min: 5, max: 600, tip: '探测阶段整体超时', defaultKey: 'locateTimeoutSec' },
-    { key: 'fetchLinesPerPod', label: '每应用行数', min: 1, max: 1000, tip: 'fetch 每应用最大拉取行数', defaultKey: 'fetchLinesPerPod' },
-    { key: 'maxProbePodsPerApp', label: '每应用实例上限', min: 1, max: 50, tip: '单应用最多探测的实例数（2026-11-19 上限放宽到 50；实例多的应用建议先探测再从命中行拉取）', defaultKey: 'maxProbePodsPerApp' },
-    { key: 'activeDirMinutes', label: '活跃目录窗口（分钟）', min: 5, max: 1440, tip: '近 N 分钟有写入才算活跃目录', defaultKey: 'activeDirMinutes' },
-    { key: 'fetchMaxBytesM', label: '拉取上限（M）', min: 1, max: 100, tip: '单次产物字节上限（1M~100M）', unit: true, defaultKey: 'fetchMaxBytesM' },
-    { key: 'artifactRetentionHours', label: '产物存活（小时）', min: 1, max: 720, tip: '产物在 Agent 保留时长', defaultKey: 'artifactRetentionHours' },
+    { key: 'concurrency', label: () => t('ticketMain.probe.capsConcurrency'), min: 1, max: 16, tip: () => t('ticketMain.probe.capsConcurrencyTip'), defaultKey: 'concurrency' },
+    { key: 'podTimeoutSec', label: () => t('ticketMain.probe.capsPodTimeout'), min: 5, max: 300, tip: () => t('ticketMain.probe.capsPodTimeoutTip'), defaultKey: 'podTimeoutSec' },
+    { key: 'locateTimeoutSec', label: () => t('ticketMain.probe.capsLocateTimeout'), min: 5, max: 600, tip: () => t('ticketMain.probe.capsLocateTimeoutTip'), defaultKey: 'locateTimeoutSec' },
+    { key: 'fetchLinesPerPod', label: () => t('ticketMain.probe.capsFetchLines'), min: 1, max: 1000, tip: () => t('ticketMain.probe.capsFetchLinesTip'), defaultKey: 'fetchLinesPerPod' },
+    { key: 'maxProbePodsPerApp', label: () => t('ticketMain.probe.capsMaxPods'), min: 1, max: 50, tip: () => t('ticketMain.probe.capsMaxPodsTip'), defaultKey: 'maxProbePodsPerApp' },
+    { key: 'activeDirMinutes', label: () => t('ticketMain.probe.capsActiveDirMinutes'), min: 5, max: 1440, tip: () => t('ticketMain.probe.capsActiveDirMinutesTip'), defaultKey: 'activeDirMinutes' },
+    { key: 'fetchMaxBytesM', label: () => t('ticketMain.probe.capsFetchMaxBytes'), min: 1, max: 100, tip: () => t('ticketMain.probe.capsFetchMaxBytesTip'), unit: true, defaultKey: 'fetchMaxBytesM' },
+    { key: 'artifactRetentionHours', label: () => t('ticketMain.probe.capsRetention'), min: 1, max: 720, tip: () => t('ticketMain.probe.capsRetentionTip'), defaultKey: 'artifactRetentionHours' },
   ];
   /** 各项生效默认值展示文本（sys_config caps 配置值优先，缺省回退代码默认；未加载到回显时不显示） */
   const capsDefaultText = key => {
     const f = CAPS_OVERRIDE_FIELDS.find(x => x.key === key);
     const raw = capsDefaults.value?.[f?.defaultKey];
     if (raw === undefined || raw === null || raw === '') return '';
-    return `默认 ${raw}`;
+    return t('ticketMain.probe.capsDefaultValue', { value: raw });
   };
   const capsOverrideForm = ref(
     Object.fromEntries(CAPS_OVERRIDE_FIELDS.map(f => [f.key, null]))
@@ -297,7 +299,7 @@
    */
   const handleSaveCapsDefault = async () => {
     if (!hasConfigPerm.value) {
-      proxy.$modal.msgWarning('无配置权限（ticket:logpull:config），请联系管理员');
+      proxy.$modal.msgWarning(t('ticketMain.probe.msgNoConfigPerm'));
       return;
     }
     savingCapsDefault.value = true;
@@ -316,10 +318,10 @@
       });
       await saveTicketBackendLogConfig({ ...config, caps });
       capsDefaults.value = { ...(capsDefaults.value || {}), ...caps, fetchMaxBytesM: caps.fetchMaxBytes ? Math.round(caps.fetchMaxBytes / 1024 / 1024 * 10) / 10 : undefined };
-      proxy.$modal.msgSuccess('已保存为全局默认，所有用户后续执行生效');
+      proxy.$modal.msgSuccess(t('ticketMain.probe.msgCapsSavedDefault'));
       capsOverrideOpen.value = false;
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '保存默认值失败');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgSaveCapsFailed'));
     } finally {
       savingCapsDefault.value = false;
     }
@@ -352,9 +354,9 @@
   });
 
   const validateForm = () => {
-    if (!form.value.agentCode) return '请选择执行探查的 Agent';
-    if (!queryItems.value.length) return '请输入 TraceID 或关键字';
-    if (!queryValid.value) return '查询内容不合法：tid 需三段式；关键字需 1~5 个、单个不超过 128 字符';
+    if (!form.value.agentCode) return t('ticketMain.probe.msgSelectAgent');
+    if (!queryItems.value.length) return t('ticketMain.probe.msgInputQuery');
+    if (!queryValid.value) return t('ticketMain.probe.msgQueryInvalid');
     return '';
   };
 
@@ -391,9 +393,9 @@
     const agentCode = (form.value.agentCode || '').trim();
     try {
       await stopTicketBackendLogProbe({ agentCode, stopToken: runningStopToken.value });
-      proxy.$modal.msgSuccess('停止指令已下发，执行中任务将尽快中断');
+      proxy.$modal.msgSuccess(t('ticketMain.probe.msgStopSent'));
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '停止指令下发失败');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgStopFailed'));
     }
     // 无论 stop 接口是否成功都放弃本次响应等待（失败时执行会自然跑完或超时）
     runningAbortController.value?.abort();
@@ -413,16 +415,16 @@
       const res = await probeTicketBackendLog({ ...buildPayload('locate'), stopToken: runningStopToken.value });
       locateResult.value = res?.data || res || null;
       if (locateResult.value?.success === false) {
-        proxy.$modal.msgError(locateResult.value?.message || '探测无结果');
+        proxy.$modal.msgError(locateResult.value?.message || t('ticketMain.probe.msgLocateNoResult'));
       } else {
         const hits = (locateResult.value?.probedApps || []).filter(a => (a.hitFiles || []).length);
-        if (locateResult.value?.stopped) proxy.$modal.msgWarning('探测已手动停止，以下为停止前的部分结果');
-        else if (hits.length) proxy.$modal.msgSuccess(`探测完成：${hits.length} 个应用命中`);
-        else proxy.$modal.msgWarning('探测完成：所有候选应用均未命中（详见跳过原因）');
+        if (locateResult.value?.stopped) proxy.$modal.msgWarning(t('ticketMain.probe.msgLocateStopped'));
+        else if (hits.length) proxy.$modal.msgSuccess(t('ticketMain.probe.msgLocateDone', { n: hits.length }));
+        else proxy.$modal.msgWarning(t('ticketMain.probe.msgLocateNoHit'));
       }
     } catch (e) {
       // 用户主动停止触发的本地 abort 不当错误弹（真实停止由 stop 接口确认）
-      if (e?.code !== 'ERR_CANCELED') proxy.$modal.msgError(e?.message || '探测失败');
+      if (e?.code !== 'ERR_CANCELED') proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgLocateFailed'));
     } finally {
       resetStopContext();
       locating.value = false;
@@ -440,17 +442,17 @@
       const res = await probeTicketBackendLog({ ...buildPayload('fetch'), stopToken: runningStopToken.value });
       fetchResult.value = res?.data || res || null;
       if (fetchResult.value?.success === false) {
-        proxy.$modal.msgError(fetchResult.value?.message || '拉取失败');
+        proxy.$modal.msgError(fetchResult.value?.message || t('ticketMain.probe.msgFetchFailed'));
       } else if ((fetchResult.value?.pods || []).length) {
-        if (fetchResult.value?.stopped) proxy.$modal.msgWarning('拉取已手动停止，以下为停止前的部分结果');
-        else proxy.$modal.msgSuccess(`拉取完成：${fetchResult.value.totalLines || 0} 行`);
+        if (fetchResult.value?.stopped) proxy.$modal.msgWarning(t('ticketMain.probe.msgFetchStopped'));
+        else proxy.$modal.msgSuccess(t('ticketMain.probe.msgFetchDone', { n: fetchResult.value.totalLines || 0 }));
         // 拉取成功后刷新历史（已加载过才刷新，避免首次点开就请求）
         if (historyLoaded.value) loadHistory();
       } else {
-        proxy.$modal.msgWarning('拉取完成：无命中内容（可先探测应用查看哪些应用有该内容）');
+        proxy.$modal.msgWarning(t('ticketMain.probe.msgFetchNoHit'));
       }
     } catch (e) {
-      if (e?.code !== 'ERR_CANCELED') proxy.$modal.msgError(e?.message || '拉取失败');
+      if (e?.code !== 'ERR_CANCELED') proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgFetchFailed'));
     } finally {
       resetStopContext();
       fetching.value = false;
@@ -473,7 +475,7 @@
     const MAX_FILES = 20;
     const unique = [...new Set(names)];
     if (unique.length > MAX_FILES) {
-      proxy.$modal.msgWarning(`命中文件 ${unique.length} 个超出单次圈定上限 ${MAX_FILES} 个，已截断（可改用文件圈定弹窗选择）`);
+      proxy.$modal.msgWarning(t('ticketMain.probe.msgTooManyFiles', { count: unique.length, max: MAX_FILES }));
     }
     const picked = unique.slice(0, MAX_FILES);
     // 命中实例 IP：hitFiles 全路径里含 {IP}:{port} 目录段；dirs 是该应用探查时
@@ -493,8 +495,8 @@
     form.value.podIps = [...ipSet];
     form.value.files = picked;
     selectedFileMap.value = { [row.app]: new Set(picked) };
-    const ipTip = form.value.podIps.length ? `、实例 ${form.value.podIps.length} 个` : '';
-    proxy.$modal.msgSuccess(`已圈定 ${row.name || row.app} 的 ${picked.length} 个文件${ipTip}，开始拉取`);
+    const ipTip = form.value.podIps.length ? t('ticketMain.probe.ipTipSuffix', { n: form.value.podIps.length }) : '';
+    proxy.$modal.msgSuccess(t('ticketMain.probe.msgFilesPicked', { app: row.name || row.app, count: picked.length, tip: ipTip }));
     handleFetch();
   };
 
@@ -504,9 +506,9 @@
     const match = text.match(/[0-9a-fA-F]{8,32}\.\d{1,5}\.\d{13,14}/);
     if (match) {
       form.value.queryText = match[0];
-      proxy.$modal.msgSuccess(`已从工单内容提取 tid: ${match[0]}`);
+      proxy.$modal.msgSuccess(t('ticketMain.probe.msgTidExtracted', { tid: match[0] }));
     } else {
-      proxy.$modal.msgWarning('工单标题/描述中未找到三段式 tid');
+      proxy.$modal.msgWarning(t('ticketMain.probe.msgTidNotFound'));
     }
   };
 
@@ -528,7 +530,7 @@
     const totalMb = (d.totalSize / 1024 / 1024).toFixed(1);
     const loadedMb = (d.size / 1024 / 1024).toFixed(2);
     const sizeText = d.totalSize > 1024 * 1024 ? `${loadedMb}M/${totalMb}M` : `${loadedKb}K/${Math.round(d.totalSize / 1024)}K`;
-    return `已加载 ${sizeText}${d.hasMore ? ' · 可继续加载' : ' · 已到末尾'}`;
+    return `${t('ticketMain.probe.loadedPrefix')} ${sizeText}${d.hasMore ? t('ticketMain.probe.loadedMoreSuffix') : t('ticketMain.probe.loadedEndSuffix')}`;
   });
 
   // 渲染护栏判定：已加载内容行数超过上限时收窄渲染（logVewComponent 保留头部 N 行）
@@ -568,13 +570,13 @@
     try {
       const data = await fetchContentPage(contentViewRef.value, 0);
       if (data.success === false) {
-        proxy.$modal.msgError(data.message || '产物正文读取失败');
+        proxy.$modal.msgError(data.message || t('ticketMain.probe.msgContentReadFailed'));
         contentViewOpen.value = false;
         return;
       }
       contentViewData.value = data;
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '产物正文读取失败');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgContentReadFailed'));
       contentViewOpen.value = false;
     } finally {
       contentViewLoading.value = false;
@@ -589,7 +591,7 @@
     try {
       const next = await fetchContentPage(contentViewRef.value, d.nextOffset);
       if (next.success === false) {
-        proxy.$modal.msgError(next.message || '加载更多失败');
+        proxy.$modal.msgError(next.message || t('ticketMain.probe.msgLoadMoreFailed'));
         return;
       }
       contentViewData.value = {
@@ -599,7 +601,7 @@
         size: d.size + (next.size || 0),
       };
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '加载更多失败');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgLoadMoreFailed'));
     } finally {
       contentViewLoadingMore.value = false;
     }
@@ -607,7 +609,7 @@
 
   // 结束原因中文标签
   const endReasonLabel = reason => {
-    const map = { cmd_end: '正常完成', idle: '空闲超时', hard_timeout: '硬超时', closed: '连接关闭' };
+    const map = { cmd_end: t('ticketMain.probe.endReasonCmdEnd'), idle: t('ticketMain.probe.endReasonIdle'), hard_timeout: t('ticketMain.probe.endReasonHardTimeout'), closed: t('ticketMain.probe.endReasonClosed') };
     return map[reason] || reason || '-';
   };
   const endReasonTagType = reason => {
@@ -622,11 +624,11 @@
   const historyPage = ref(1);
   const historyPageSize = ref(20); // 用户可切换 20/50/100（分页器 sizes）
   const historyLoaded = ref(false); // 懒加载：首次展开面板才请求
-  const historyStatusOptions = [
-    { label: '成功', value: 'success' },
-    { label: '部分成功', value: 'partial' },
-    { label: '失败', value: 'failed' },
-  ];
+  const historyStatusOptions = computed(() => [
+    { label: t('ticketMain.probe.statusSuccess'), value: 'success' },
+    { label: t('ticketMain.probe.statusPartial'), value: 'partial' },
+    { label: t('ticketMain.probe.statusFailed'), value: 'failed' },
+  ]);
   const historyFilterStatus = ref('');
   const historyFilterText = ref('');
 
@@ -646,7 +648,7 @@
       historyTotal.value = data.total || 0;
       historyLoaded.value = true;
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '查询拉取记录失败');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgLoadHistoryFailed'));
     } finally {
       historyLoading.value = false;
     }
@@ -676,7 +678,7 @@
     return map[status] || 'info';
   };
   const historyStatusLabel = status => {
-    const map = { success: '成功', partial: '部分成功', failed: '失败' };
+    const map = { success: t('ticketMain.probe.statusSuccess'), partial: t('ticketMain.probe.statusPartial'), failed: t('ticketMain.probe.statusFailed') };
     return map[status] || status || '-';
   };
 
@@ -685,7 +687,7 @@
     const pods = await resolveRecordPods(row);
     const target = (pods || []).find(p => p.resourceId && p.sha256);
     if (!target) {
-      proxy.$modal.msgWarning('该记录没有可查看的产物（可能拉取失败或已过期）');
+      proxy.$modal.msgWarning(t('ticketMain.probe.msgNoViewableArtifact'));
       return;
     }
     await viewContentByResource(row.agentCode, target);
@@ -699,7 +701,7 @@
       const data = res?.data || res || {};
       return data.pods || [];
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '查询记录详情失败');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgLoadRecordDetailFailed'));
       return [];
     }
   };
@@ -708,23 +710,23 @@
   const commandsDialogOpen = ref(false);
   const commandsDialogLoading = ref(false);
   const commandsDialogRows = ref([]); // [{pod, command, endReason}]
-  const commandsDialogTitle = ref('执行命令');
+  const commandsDialogTitle = ref('');
 
   /** 历史记录行级"命令"：取详情里的命令轨迹（pods_result.commands），弹窗展示 */
   const openHistoryCommands = async row => {
     commandsDialogOpen.value = true;
     commandsDialogLoading.value = true;
     commandsDialogRows.value = [];
-    commandsDialogTitle.value = `执行命令（${(row.queryText || '').slice(0, 40)}）`;
+    commandsDialogTitle.value = t('ticketMain.probe.commandsTitleQuery', { query: (row.queryText || '').slice(0, 40) });
     try {
       const res = await getTicketBackendLogRecord(row.id);
       const data = res?.data || res || {};
       commandsDialogRows.value = data.commands || [];
       if (!(commandsDialogRows.value || []).length) {
-        proxy.$modal.msg('该记录没有命令轨迹（早于本功能的历史记录）');
+        proxy.$modal.msg(t('ticketMain.probe.msgNoCommandHistory'));
       }
     } catch (e) {
-      proxy.$modal.msgError(e?.message || '查询命令轨迹失败');
+      proxy.$modal.msgError(e?.message || t('ticketMain.probe.msgLoadCommandsFailed'));
     } finally {
       commandsDialogLoading.value = false;
     }
@@ -735,11 +737,11 @@
   const openLiveCommands = result => {
     const rows = result?.commands || [];
     if (!rows.length) {
-      proxy.$modal.msg('本次执行没有命令轨迹');
+      proxy.$modal.msg(t('ticketMain.probe.msgNoLiveCommands'));
       return;
     }
     commandsDialogRows.value = rows;
-    commandsDialogTitle.value = `执行命令（${(result?.action === 'locate' ? '探测' : '拉取')} · ${rows.length} 条）`;
+    commandsDialogTitle.value = t('ticketMain.probe.commandsTitleAction', { action: result?.action === 'locate' ? t('ticketMain.probe.actionLocate') : t('ticketMain.probe.actionFetch'), n: rows.length });
     commandsDialogOpen.value = true;
   };
 
@@ -760,7 +762,7 @@
     form.value.dateFilter = row.dateFilter || null;
     form.value.maxLines = row.maxLines || 200;
     if (row.agentCode) form.value.agentCode = row.agentCode;
-    proxy.$modal.msgSuccess('已按历史记录回填参数，确认后点击「拉取日志（fetch）」执行');
+    proxy.$modal.msgSuccess(t('ticketMain.probe.msgRefilled'));
   };
 
   defineExpose({
@@ -784,50 +786,50 @@
       :closable="false"
       show-icon
       class="mb8"
-      title="后端日志探查功能未开启（系统配置 ticket.logPull.backendLog.enabled=false），请联系管理员开启"
+      :title="$t('ticketMain.probe.disabledAlert')"
     />
     <el-form :label-width="compact ? '96px' : '100px'" size="default" class="probe-form">
       <!-- 行1：执行Agent | 查询内容 | 日期 -->
       <el-row :gutter="12">
         <el-col :xs="24" :lg="8">
-          <el-form-item label="执行Agent">
+          <el-form-item :label="$t('ticketMain.probe.fieldAgent')">
             <AgentSelect
               v-model="form.agentCode"
               value-type="agentCode"
               only-online
-              placeholder="选择执行探查的 Agent（需能访问目标端点）"
+              :placeholder="$t('ticketMain.probe.placeholderAgent')"
               clearable
             />
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="8">
-          <el-form-item label="查询内容">
+          <el-form-item :label="$t('ticketMain.probe.fieldQuery')">
             <div class="query-row">
               <el-input
                 v-model="form.queryText"
-                placeholder="三段式 TraceID 或关键字（逗号/空格分隔，最多 5 个）"
+                :placeholder="$t('ticketMain.probe.placeholderQuery')"
                 clearable
                 :class="{ 'query-invalid': form.queryText && !queryValid }"
               />
               <el-button v-if="compact && ticket" link type="primary" @click="guessTidFromTicket">
-                提取
+                {{ $t('ticketMain.probe.extract') }}
               </el-button>
             </div>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="8">
-          <el-form-item label="日期">
+          <el-form-item :label="$t('ticketMain.probe.fieldDate')">
             <div class="control-with-tip">
               <el-date-picker
                 v-model="form.dateFilter"
                 type="date"
                 value-format="YYYY-MM-DD"
-                placeholder="全部文件"
+                :placeholder="$t('ticketMain.probe.placeholderDate')"
                 :disabled-date="date => date.getTime() > Date.now()"
                 :clearable="true"
                 class="control-with-tip-main"
               />
-              <FormFieldHelp content="按日期拉取：只扫描文件名中包含该日期的日志文件（兼容 2026-11-16 / 2026_11_16 / 20261116 三种命名）。 选择的日期是&quot;今天&quot;时反向过滤——只扫文件名不含日期的活跃主文件（今天的日志在主文件里，无日期后缀）。 不选=扫描全部文件。日期只收窄文件范围，历史日志还需配合&quot;深度探查&quot;才能扫到大文件。" />
+              <FormFieldHelp :content="$t('ticketMain.probe.helpDate')" />
             </div>
           </el-form-item>
         </el-col>
@@ -835,40 +837,40 @@
       <!-- 行2：应用范围(空选=全部) | 文件圈定 | 深度探查 -->
       <el-row :gutter="12">
         <el-col :xs="24" :lg="8">
-          <el-form-item label="应用范围">
+          <el-form-item :label="$t('ticketMain.probe.fieldApps')">
             <div class="control-with-tip">
               <el-select
                 v-model="form.apps"
                 multiple
                 collapse-tags
                 collapse-tags-tooltip
-                placeholder="不选=探测全部注册应用"
+                :placeholder="$t('ticketMain.probe.placeholderApps')"
                 clearable
                 class="control-with-tip-main"
               >
                 <el-option v-for="opt in appOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
               </el-select>
-              <FormFieldHelp content="指定要探测/拉取的应用，可多选。不选=探测注册表里的全部应用。 探测结果会显示每个应用的命中文件，可从命中行直接发起带实例圈定的拉取。" />
+              <FormFieldHelp :content="$t('ticketMain.probe.helpApps')" />
             </div>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="8">
-          <el-form-item label="文件圈定">
+          <el-form-item :label="$t('ticketMain.probe.fieldFileScope')">
             <div class="control-with-tip">
               <el-button :disabled="!probeEnabled" @click="openFileDialog">
-                选择文件
+                {{ $t('ticketMain.probe.selectFiles') }}
                 <el-badge v-if="selectedFileCount" :value="selectedFileCount" class="ml4" />
               </el-button>
-              <el-button v-if="selectedFileCount" link type="danger" @click="clearFileSelection">清空</el-button>
-              <FormFieldHelp content="圈定后 locate/fetch 只扫描所选文件（按文件名匹配，同名文件跨实例聚合）。 不选则扫描各实例活跃目录下的默认小文件集合（<200M）。 文件清单走缓存展示，点弹窗内&quot;刷新清单&quot;重新拉取。" />
+              <el-button v-if="selectedFileCount" link type="danger" @click="clearFileSelection">{{ $t('ticketMain.common.clear') }}</el-button>
+              <FormFieldHelp :content="$t('ticketMain.probe.helpFileScope')" />
             </div>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="8">
-          <el-form-item label="深度探查">
+          <el-form-item :label="$t('ticketMain.probe.fieldDeepScan')">
             <div class="control-with-tip">
-              <el-checkbox v-model="form.deepScan">深度探查</el-checkbox>
-              <FormFieldHelp content="文件不限大小、目录不限活跃度，全部日志文件参与检索（历史 tid 场景必备——常规模式只扫活跃目录下的小文件，3 天前的日志躺在不活跃的大文件里探不到）。 分钟级耗时，前端超时已放宽到 10 分钟。默认勾选，仅查当天日志时可取消以提速。" />
+              <el-checkbox v-model="form.deepScan">{{ $t('ticketMain.probe.deepScan') }}</el-checkbox>
+              <FormFieldHelp :content="$t('ticketMain.probe.helpDeepScan')" />
             </div>
           </el-form-item>
         </el-col>
@@ -876,50 +878,45 @@
       <!-- 行3：拉取行数上限 | 上下文行数 | 识别模式+匹配策略 -->
       <el-row :gutter="12">
         <el-col :xs="24" :lg="8">
-          <el-form-item label="拉取行数">
+          <el-form-item :label="$t('ticketMain.probe.fieldMaxLines')">
             <div class="control-with-tip">
               <el-input-number v-model="form.maxLines" :min="10" :max="1000" :step="50" class="control-with-tip-main" />
-              <FormFieldHelp content="fetch 每应用最大拉取行数（上限 1000），命中行不足时按实际行数返回。" />
+              <FormFieldHelp :content="$t('ticketMain.probe.helpMaxLines')" />
             </div>
           </el-form-item>
         </el-col>
         <el-col :xs="24" :lg="8">
-          <el-form-item label="上下文行数">
+          <el-form-item :label="$t('ticketMain.probe.fieldContextLines')">
             <div class="control-with-tip">
               <el-input-number v-model="form.contextLines" :min="0" :max="50" :step="5" class="control-with-tip-main" />
-              <FormFieldHelp content="命中行前后各带 N 行上下文（0-50，0=只取命中行），便于看请求前后的完整链路。" />
+              <FormFieldHelp :content="$t('ticketMain.probe.helpContextLines')" />
             </div>
           </el-form-item>
         </el-col>
         <el-col v-if="!compact" :xs="24" :lg="8">
-          <el-form-item label="识别模式">
+          <el-form-item :label="$t('ticketMain.probe.fieldDetectMode')">
             <el-tag :type="detectedMode === 'tid' ? 'success' : 'primary'" size="small">{{ modeLabel }}</el-tag>
             <el-tag v-if="grepModeLabel" size="small" type="info" class="ml4">{{ grepModeLabel }}</el-tag>
           </el-form-item>
         </el-col>
       </el-row>
       <el-form-item>
-        <el-button v-if="locating" type="danger" @click="handleStopProbe">停止探测</el-button>
+        <el-button v-if="locating" type="danger" @click="handleStopProbe">{{ $t('ticketMain.probe.stopLocate') }}</el-button>
         <el-button v-else type="primary" :disabled="!probeEnabled" @click="handleLocate">
-          探测应用（locate）
+          {{ $t('ticketMain.probe.locate') }}
         </el-button>
-        <el-button v-if="fetching" type="danger" @click="handleStopProbe">停止拉取</el-button>
+        <el-button v-if="fetching" type="danger" @click="handleStopProbe">{{ $t('ticketMain.probe.stopFetch') }}</el-button>
         <el-button v-else type="success" :disabled="!probeEnabled" @click="handleFetch">
-          拉取日志（fetch）
+          {{ $t('ticketMain.probe.fetch') }}
         </el-button>
         <FormFieldHelp
           class="exec-help-icon"
           placement="bottom"
-          content="【探测/拉取执行逻辑】
-· 扫描范围：默认只扫各实例活跃目录下的小文件（<200M），秒级；
-· 深度探查：文件不限大小、目录不限活性，历史 tid 必备，分钟级；
-· gz 归档（.gz 压缩包）：勾选深度探查、圈定了 gz 文件、或选择了历史日期时自动附带 zgrep 解压检索；只勾深度探查、不填日期不选文件时——gz 归档会全部扫描（上限 100 个包，归档积累多月时较慢）；gz 都带日期，查某天的日志时选上对应日期可把 gz 范围同步收窄、快很多；
-· 实例数：tid 模式首个实例命中即收（其余实例自动终止）；从探测结果行点「拉取」会自动按命中实例圈定，秒级返回；
-· 执行期间按钮变为「停止」，点击真实中断（约 1 秒内，容器无残留进程），返回已完成的部分结果。"
+          :content="$t('ticketMain.probe.helpExecLogic')"
         />
         <el-button :disabled="!probeEnabled" @click="openCapsOverride">
-          执行参数
-          <el-badge v-if="capsOverrideActive" :value="'覆'" class="ml4" />
+          {{ $t('ticketMain.probe.capsOverride') }}
+          <el-badge v-if="capsOverrideActive" :value="$t('ticketMain.probe.overrideBadge')" class="ml4" />
         </el-button>
       </el-form-item>
     </el-form>
@@ -933,11 +930,11 @@
         :closable="false"
         show-icon
         class="mb8"
-        title="探查凭证已过期或无效：请在探查配置页重新刷新/绑定凭证后再执行"
+        :title="$t('ticketMain.probe.credentialExpiredTitle')"
         :description="locateResult.message"
       />
       <div class="result-block-title">
-        探测结果（参与图谱）{{ locateResult.stopped ? '（已手动停止，以下为部分结果）' : '' }}
+        {{ $t('ticketMain.probe.locateResultTitle') }}{{ locateResult.stopped ? $t('ticketMain.probe.partialResultSuffix') : '' }}
         <el-button
           v-if="(locateResult.commands || []).length"
           link
@@ -945,17 +942,17 @@
           size="small"
           class="ml4"
           @click="openLiveCommands(locateResult)"
-        >执行命令（{{ locateResult.commands.length }}）</el-button>
+        >{{ $t('ticketMain.probe.commandsBtn', { n: locateResult.commands.length }) }}</el-button>
       </div>
       <el-table :data="locateResult.probedApps || []" size="small" class="mb8">
-        <el-table-column label="应用" prop="app" width="180">
+        <el-table-column :label="$t('ticketMain.probe.colApp')" prop="app" width="180">
           <template #default="scope">
             {{ scope.row.name || scope.row.app }}
-            <el-tag v-if="(scope.row.hitFiles || []).length" type="success" size="small" class="ml4">命中</el-tag>
+            <el-tag v-if="(scope.row.hitFiles || []).length" type="success" size="small" class="ml4">{{ $t('ticketMain.probe.hitTag') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="实例数" prop="pods" width="80" align="center" />
-        <el-table-column label="命中文件" min-width="320">
+        <el-table-column :label="$t('ticketMain.probe.colPods')" prop="pods" width="80" align="center" />
+        <el-table-column :label="$t('ticketMain.probe.colHitFiles')" min-width="320">
           <template #default="scope">
             <div v-if="(scope.row.hitFiles || []).length" class="hit-files">
               <div v-for="f in scope.row.hitFiles" :key="f" class="hit-file-line">{{ f }}</div>
@@ -963,20 +960,20 @@
             <span v-else>-</span>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="120" align="center">
+        <el-table-column :label="$t('ticketMain.index.actions')" width="120" align="center">
           <template #default="scope">
             <el-button
               v-if="(scope.row.hitFiles || []).length"
               link
               type="success"
               @click="handleFetchFromLocate(scope.row)"
-            >拉取</el-button>
+            >{{ $t('ticketMain.probe.fetchRow') }}</el-button>
             <span v-else>-</span>
           </template>
         </el-table-column>
       </el-table>
       <el-collapse v-if="(locateResult.skippedApps || []).length">
-        <el-collapse-item :title="`跳过应用（${(locateResult.skippedApps || []).length}）`">
+        <el-collapse-item :title="$t('ticketMain.probe.skippedApps', { n: (locateResult.skippedApps || []).length })">
           <div v-for="s in locateResult.skippedApps" :key="s.app" class="skip-line">
             {{ s.app }}: {{ s.reason }}
           </div>
@@ -991,12 +988,12 @@
         :closable="false"
         show-icon
         class="mb8"
-        title="探查凭证已过期或无效：请在探查配置页重新刷新/绑定凭证后再执行"
+        :title="$t('ticketMain.probe.credentialExpiredTitle')"
         :description="fetchResult.message"
       />
       <div class="result-block-title">
-        拉取结果
-        <span class="form-tip">总 {{ fetchResult.totalLines || 0 }} 行 / {{ formatSize(fetchResult.totalBytes) }}{{ fetchResult.truncated ? ' · 已截断' : '' }} · {{ fetchResult.elapsedMs }}ms{{ fetchResult.stopped ? ' · 已手动停止（部分结果）' : '' }}</span>
+        {{ $t('ticketMain.probe.fetchResultTitle') }}
+        <span class="form-tip">{{ $t('ticketMain.probe.fetchSummary', { lines: fetchResult.totalLines || 0, size: formatSize(fetchResult.totalBytes), truncated: fetchResult.truncated ? $t('ticketMain.probe.truncatedSuffix') : '', ms: fetchResult.elapsedMs, stopped: fetchResult.stopped ? $t('ticketMain.probe.stoppedPartialSuffix') : '' }) }}</span>
         <el-button
           v-if="(fetchResult.commands || []).length"
           link
@@ -1004,15 +1001,15 @@
           size="small"
           class="ml4"
           @click="openLiveCommands(fetchResult)"
-        >执行命令（{{ fetchResult.commands.length }}）</el-button>
+        >{{ $t('ticketMain.probe.commandsBtn', { n: fetchResult.commands.length }) }}</el-button>
       </div>
       <template v-if="(fetchResult.pods || []).length">
         <el-table :data="fetchResult.pods" size="small" class="mb8">
-          <el-table-column label="应用" prop="app" width="160" />
-          <el-table-column label="命中行数" prop="lines" width="90" align="center" />
-          <el-table-column label="字节数" prop="bytes" width="110" align="center" />
-          <el-table-column label="证据文件" prop="contentFile" min-width="220" show-overflow-tooltip />
-          <el-table-column label="结束原因" width="100" align="center">
+          <el-table-column :label="$t('ticketMain.probe.colApp')" prop="app" width="160" />
+          <el-table-column :label="$t('ticketMain.probe.colHitLines')" prop="lines" width="90" align="center" />
+          <el-table-column :label="$t('ticketMain.probe.colBytes')" prop="bytes" width="110" align="center" />
+          <el-table-column :label="$t('ticketMain.probe.colEvidenceFile')" prop="contentFile" min-width="220" show-overflow-tooltip />
+          <el-table-column :label="$t('ticketMain.probe.colEndReason')" width="100" align="center">
             <template #default="scope">
               <el-tag v-if="scope.row.endReason" :type="endReasonTagType(scope.row.endReason)" size="small">
                 {{ endReasonLabel(scope.row.endReason) }}
@@ -1020,14 +1017,14 @@
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="80" align="center">
+          <el-table-column :label="$t('ticketMain.index.actions')" width="80" align="center">
             <template #default="scope">
               <el-button
                 v-if="scope.row.resourceId"
                 link
                 type="primary"
                 @click="handleViewContent(scope.row)"
-              >查看</el-button>
+              >{{ $t('ticketMain.common.view') }}</el-button>
               <span v-else>-</span>
             </template>
           </el-table-column>
@@ -1039,10 +1036,10 @@
         :closable="false"
         show-icon
         class="mb8"
-        title="无命中内容：日志可能已滚动清理，或该 tid 未经过所选应用（可先探测应用确认参与实例）；历史日志请确认已勾选深度探查"
+        :title="$t('ticketMain.probe.fetchNoHitAlert')"
       />
       <el-collapse v-if="(fetchResult.skippedApps || []).length">
-        <el-collapse-item :title="`跳过应用（${(fetchResult.skippedApps || []).length}）`">
+        <el-collapse-item :title="$t('ticketMain.probe.skippedApps', { n: (fetchResult.skippedApps || []).length })">
           <div v-for="s in fetchResult.skippedApps" :key="s.app" class="skip-line">
             {{ s.app }}: {{ s.reason }}
           </div>
@@ -1054,54 +1051,54 @@
     <el-collapse class="history-collapse" @change="names => names.includes('history') && !historyLoaded && loadHistory()">
       <el-collapse-item name="history" :disabled="false">
         <template #title>
-          <span class="adv-title">历史拉取（{{ historyTotal || '' }}）</span>
+          <span class="adv-title">{{ $t('ticketMain.probe.historyTitle', { n: historyTotal || '' }) }}</span>
         </template>
         <div class="history-toolbar">
-          <el-select v-model="historyFilterStatus" placeholder="状态" clearable size="small" style="width: 120px" @change="() => { historyPage = 1; loadHistory(); }">
+          <el-select v-model="historyFilterStatus" :placeholder="$t('ticketMain.index.status')" clearable size="small" style="width: 120px" @change="() => { historyPage = 1; loadHistory(); }">
             <el-option v-for="opt in historyStatusOptions" :key="opt.value" :label="opt.label" :value="opt.value" />
           </el-select>
-          <el-input v-model="historyFilterText" placeholder="本页内过滤：tid/关键字/应用/操作人" size="small" clearable style="width: 260px" />
-          <el-button size="small" :loading="historyLoading" @click="loadHistory">刷新</el-button>
+          <el-input v-model="historyFilterText" :placeholder="$t('ticketMain.probe.historyFilterPlaceholder')" size="small" clearable style="width: 260px" />
+          <el-button size="small" :loading="historyLoading" @click="loadHistory">{{ $t('ticketMain.common.refresh') }}</el-button>
         </div>
         <el-table v-loading="historyLoading" :data="historyFilteredRows" size="small" max-height="480" class="history-table">
-          <el-table-column label="时间" width="160">
+          <el-table-column :label="$t('ticketMain.probe.colTime')" width="160">
             <template #default="scope">{{ (scope.row.createTime || '').replace('T', ' ') }}</template>
           </el-table-column>
-          <el-table-column label="查询内容" min-width="200" show-overflow-tooltip>
+          <el-table-column :label="$t('ticketMain.probe.colQuery')" min-width="200" show-overflow-tooltip>
             <template #default="scope">
               <el-tag size="small" :type="scope.row.queryMode === 'tid' ? 'success' : 'primary'" class="mr4">
-                {{ scope.row.queryMode === 'tid' ? 'tid' : '关键字' }}
+                {{ scope.row.queryMode === 'tid' ? 'tid' : $t('ticketMain.probe.keywordMode') }}
               </el-tag>
               {{ scope.row.queryText || '-' }}
             </template>
           </el-table-column>
-          <el-table-column label="应用" min-width="160" show-overflow-tooltip>
+          <el-table-column :label="$t('ticketMain.probe.colApp')" min-width="160" show-overflow-tooltip>
             <template #default="scope">
-              {{ scope.row.useAllApps || !(scope.row.apps || []).length ? '全部注册应用' : (scope.row.apps || []).join(', ') }}
+              {{ scope.row.useAllApps || !(scope.row.apps || []).length ? $t('ticketMain.probe.allRegisteredApps') : (scope.row.apps || []).join(', ') }}
             </template>
           </el-table-column>
-          <el-table-column label="行数" prop="totalLines" width="80" align="center" />
-          <el-table-column label="大小" width="90" align="center">
+          <el-table-column :label="$t('ticketMain.probe.colLines')" prop="totalLines" width="80" align="center" />
+          <el-table-column :label="$t('ticketMain.probe.colSize')" width="90" align="center">
             <template #default="scope">{{ formatSize(scope.row.totalBytes) }}</template>
           </el-table-column>
-          <el-table-column label="状态" width="90" align="center">
+          <el-table-column :label="$t('ticketMain.index.status')" width="90" align="center">
             <template #default="scope">
               <el-tag size="small" :type="historyStatusTagType(scope.row.status)">
                 {{ historyStatusLabel(scope.row.status) }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="产物有效期" width="150" align="center">
+          <el-table-column :label="$t('ticketMain.probe.colArtifactExpiry')" width="150" align="center">
             <template #default="scope">
               <template v-if="scope.row.resourceExpiresAt">
-                <el-tag v-if="scope.row.expired" type="info" size="small">已过期</el-tag>
+                <el-tag v-if="scope.row.expired" type="info" size="small">{{ $t('ticketMain.probe.expiredTag') }}</el-tag>
                 <span v-else>{{ (scope.row.resourceExpiresAt || '').replace('T', ' ') }}</span>
               </template>
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作人" prop="createBy" width="90" show-overflow-tooltip />
-          <el-table-column label="操作" width="160" align="center" fixed="right">
+          <el-table-column :label="$t('ticketMain.probe.colOperator')" prop="createBy" width="90" show-overflow-tooltip />
+          <el-table-column :label="$t('ticketMain.index.actions')" width="160" align="center" fixed="right">
             <template #default="scope">
               <el-button
                 link
@@ -1109,9 +1106,9 @@
                 size="small"
                 :disabled="scope.row.expired || scope.row.status === 'failed'"
                 @click="handleHistoryView(scope.row)"
-              >查看</el-button>
-              <el-button link size="small" @click="openHistoryCommands(scope.row)">命令</el-button>
-              <el-button link type="success" size="small" @click="handleHistoryRefill(scope.row)">重拉</el-button>
+              >{{ $t('ticketMain.common.view') }}</el-button>
+              <el-button link size="small" @click="openHistoryCommands(scope.row)">{{ $t('ticketMain.probe.commandsRow') }}</el-button>
+              <el-button link type="success" size="small" @click="handleHistoryRefill(scope.row)">{{ $t('ticketMain.probe.refetchRow') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -1130,26 +1127,26 @@
     </el-collapse>
 
     <!-- 文件选择弹窗：缓存展示 + 手动刷新；每行一个文件（名称/大小/更新时间） -->
-    <el-dialog v-model="fileDialogOpen" title="选择日志文件（同应用同名文件跨实例已合并）" width="760px" append-to-body>
+    <el-dialog v-model="fileDialogOpen" :title="$t('ticketMain.probe.fileDialogTitle')" width="760px" append-to-body>
       <div class="file-dialog-body">
         <div class="file-dialog-toolbar">
           <el-input
             v-model="fileListFilter"
-            placeholder="按文件名过滤（忽略大小写）"
+            :placeholder="$t('ticketMain.probe.fileFilterPlaceholder')"
             clearable
             size="small"
             class="file-filter-input"
           />
           <el-button size="small" :icon="Refresh" :loading="fileListLoading" @click="refreshFileList">
-            刷新清单
+            {{ $t('ticketMain.probe.refreshList') }}
           </el-button>
-          <span class="form-tip">清单走缓存展示，点刷新重新拉取</span>
+          <span class="form-tip">{{ $t('ticketMain.probe.listCacheTip') }}</span>
         </div>
         <template v-if="filteredFileListApps.length">
           <div v-for="appItem in filteredFileListApps" :key="appItem.app" class="file-app-block">
             <div class="file-app-title">
               {{ appItem.name || appItem.app }}
-              <span class="form-tip">（{{ (appItem.files || []).length }} 个文件）</span>
+              <span class="form-tip">（{{ $t('ticketMain.probe.fileCount', { n: (appItem.files || []).length }) }}）</span>
               <el-checkbox
                 :model-value="(selectedFileMap[appItem.app] || new Set()).size === (appItem.files || []).length && (appItem.files || []).length > 0"
                 @change="checked => {
@@ -1158,7 +1155,7 @@
                   else set.clear();
                   selectedFileMap[appItem.app] = new Set(set);
                 }"
-              >全选</el-checkbox>
+              >{{ $t('ticketMain.probe.selectAll') }}</el-checkbox>
             </div>
             <el-checkbox-group
               :model-value="Array.from(selectedFileMap[appItem.app] || [])"
@@ -1168,8 +1165,8 @@
               <!-- 每行一个文件：名称（截断展示）+ 大文件标 + gz 归档标 + 大小 + 更新时间 -->
               <el-checkbox v-for="f in appItem.files" :key="f.name" :value="f.name" class="file-row">
                 <span class="file-row-name" :title="f.name">{{ f.name }}</span>
-                <el-tag v-if="f.large" type="danger" size="small" class="ml4">大</el-tag>
-                <el-tag v-if="f.gz" type="warning" size="small" class="ml4">压</el-tag>
+                <el-tag v-if="f.large" type="danger" size="small" class="ml4">{{ $t('ticketMain.probe.largeTag') }}</el-tag>
+                <el-tag v-if="f.gz" type="warning" size="small" class="ml4">{{ $t('ticketMain.probe.gzTag') }}</el-tag>
                 <span class="file-row-size">{{ formatSize(f.sizeBytes) }}</span>
                 <span class="file-row-mtime">{{ f.mtime || '-' }}</span>
               </el-checkbox>
@@ -1178,60 +1175,60 @@
         </template>
         <el-empty
           v-else-if="!fileListLoading && fileListApps.length && fileListFilter"
-          description="无匹配文件（清空过滤条件查看全部）"
+          :description="$t('ticketMain.probe.noMatchedFiles')"
           :image-size="60"
         />
-        <el-empty v-else-if="!fileListLoading" description="未发现活跃日志文件" :image-size="60" />
+        <el-empty v-else-if="!fileListLoading" :description="$t('ticketMain.probe.noActiveFiles')" :image-size="60" />
         <el-alert v-if="fileListSkipped.length" type="warning" :closable="false" class="mt8">
           <div v-for="s in fileListSkipped" :key="s.app">{{ s.app }}: {{ s.reason }}</div>
         </el-alert>
       </div>
       <template #footer>
-        <el-button @click="fileDialogOpen = false">取消</el-button>
+        <el-button @click="fileDialogOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
         <el-button type="primary" :loading="fileListLoading" @click="confirmFileSelection">
-          确定（已选 {{ selectedFileCount }} 个）
+          {{ $t('ticketMain.probe.confirmSelect', { n: selectedFileCount }) }}
         </el-button>
       </template>
     </el-dialog>
 
     <!-- 执行参数弹窗：caps 请求级覆盖（留空=用默认值，仅本次执行生效；保存为默认需配置权限） -->
-    <el-dialog v-model="capsOverrideOpen" title="执行参数（仅本次执行生效）" width="560px" append-to-body>
+    <el-dialog v-model="capsOverrideOpen" :title="$t('ticketMain.probe.capsDialogTitle')" width="560px" append-to-body>
       <el-alert type="info" :closable="false" class="mb8" show-icon
-        title="留空则使用默认值（每项右侧标签展示当前默认）；覆盖仅影响本次探测/拉取。「保存为默认」会把覆盖值写入系统配置，对所有用户后续执行生效（需配置权限）" />
+        :title="$t('ticketMain.probe.capsDialogAlert')" />
       <el-form label-width="140px" size="default">
-        <el-form-item v-for="f in CAPS_OVERRIDE_FIELDS" :key="f.key" :label="f.label">
+        <el-form-item v-for="f in CAPS_OVERRIDE_FIELDS" :key="f.key" :label="f.label()">
           <el-input-number
             v-model="capsOverrideForm[f.key]"
             :min="f.min"
             :max="f.max"
-            :placeholder="`${f.min}~${f.max}，留空用默认`"
+            :placeholder="`${f.min}~${f.max}${t('ticketMain.probe.capsPlaceholderSuffix')}`"
             controls-position="right"
             class="w100"
           />
           <span class="form-tip">
-            {{ f.tip }}
+            {{ f.tip() }}
             <el-tag v-if="capsDefaultText(f.key)" type="info" size="small" class="ml4">{{ capsDefaultText(f.key) }}</el-tag>
           </span>
         </el-form-item>
       </el-form>
       <template #footer>
         <el-button @click="capsOverrideForm = Object.fromEntries(CAPS_OVERRIDE_FIELDS.map(f => [f.key, null]))">
-          全部恢复默认
+          {{ $t('ticketMain.probe.resetAllDefaults') }}
         </el-button>
         <el-button
           v-if="hasConfigPerm"
           type="warning"
           :loading="savingCapsDefault"
           @click="handleSaveCapsDefault"
-        >保存为默认</el-button>
-        <el-button type="primary" @click="capsOverrideOpen = false">确定</el-button>
+        >{{ $t('ticketMain.probe.saveAsDefault') }}</el-button>
+        <el-button type="primary" @click="capsOverrideOpen = false">{{ $t('ticketMain.common.ok') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 产物正文查看弹窗：90% 宽 + 公共日志查看组件（搜索高亮/上一处下一处/换行切换/级别着色） -->
     <el-dialog
       v-model="contentViewOpen"
-      :title="`探查日志 - ${contentViewData?.fileName || ''}`"
+      :title="`${$t('ticketMain.probe.contentViewTitle')} - ${contentViewData?.fileName || ''}`"
       width="90%"
       top="4vh"
       append-to-body
@@ -1249,9 +1246,9 @@
               plain
               :loading="contentViewLoadingMore"
               @click="handleLoadMoreContent"
-            >加载更多</el-button>
+            >{{ $t('ticketMain.probe.loadMore') }}</el-button>
             <span v-if="contentRenderTruncated" class="form-tip">
-              内容超过 {{ VIEW_MAX_RENDER_LINES }} 行，仅渲染前 {{ VIEW_MAX_RENDER_LINES }} 行（可继续加载但建议缩小拉取范围）
+              {{ $t('ticketMain.probe.renderTruncatedTip', { max: VIEW_MAX_RENDER_LINES }) }}
             </span>
           </div>
           <LogViewerComponent
@@ -1270,8 +1267,8 @@
           type="primary"
           :loading="contentViewLoadingMore"
           @click="handleLoadMoreContent"
-        >加载更多（{{ viewMetaText }}）</el-button>
-        <el-button @click="contentViewOpen = false">关闭</el-button>
+        >{{ $t('ticketMain.probe.loadMoreWithMeta', { meta: viewMetaText }) }}</el-button>
+        <el-button @click="contentViewOpen = false">{{ $t('ticketMain.common.close') }}</el-button>
       </template>
     </el-dialog>
 
@@ -1294,10 +1291,10 @@
             <pre class="command-trace-cmd">{{ c.command }}</pre>
           </div>
         </template>
-        <el-empty v-else-if="!commandsDialogLoading" description="无命令轨迹" :image-size="60" />
+        <el-empty v-else-if="!commandsDialogLoading" :description="$t('ticketMain.probe.noCommandTrace')" :image-size="60" />
       </div>
       <template #footer>
-        <el-button @click="commandsDialogOpen = false">关闭</el-button>
+        <el-button @click="commandsDialogOpen = false">{{ $t('ticketMain.common.close') }}</el-button>
       </template>
     </el-dialog>
   </div>

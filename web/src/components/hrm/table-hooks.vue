@@ -55,7 +55,7 @@ function openScriptEditor() {
   }
   scriptEditorContext?.openScriptEditor?.({
     sessionKey: props.editorKey || props.tableTitle || "table-hooks-editor",
-    title: props.editorTitle || props.tableTitle || "回调脚本",
+    title: props.editorTitle || props.tableTitle || t('hrmWidgets.configTable.hookScript'),
     codeInfo: selfData.value.codeInfo,
   });
 }
@@ -67,13 +67,13 @@ function openScriptEditor() {
   <div style="margin-bottom: 10px;margin-top: 10px">
     <el-text style="font-weight: bold">{{ tableTitle }}</el-text>
     <el-card>
-      <CommonTable :cols="tableCols" v-model="selfData.functions" table-title="回调方法"></CommonTable>
+      <CommonTable :cols="tableCols" v-model="selfData.functions" :table-title="t('hrmWidgets.configTable.hookFunctions')"></CommonTable>
     </el-card>
 
     <el-card style="margin-top: 5px">
       <el-row justify="space-between" align="middle" class="hooks-script-toolbar">
         <div class="hooks-script-toolbar__left">
-          <el-text>回调脚本</el-text>
+          <el-text>{{ t('hrmWidgets.configTable.hookScript') }}</el-text>
           <el-tag size="small" type="info">{{ currentLang }}</el-tag>
         </div>
         <div class="hooks-script-toolbar__right">
@@ -87,7 +87,7 @@ function openScriptEditor() {
                 :value="option.value * 1"
             />
           </el-select>
-          <el-button type="primary" text @click="openScriptEditor">编辑</el-button>
+          <el-button type="primary" text @click="openScriptEditor">{{ t('hrmWidgets.common.edit') }}</el-button>
         </div>
       </el-row>
       <div class="hooks-script-preview">
@@ -96,7 +96,7 @@ function openScriptEditor() {
             :code="selfData.codeInfo.codeContent"
             :lang="currentLang"
         />
-        <el-empty v-else description="暂无脚本" :image-size="60"/>
+        <el-empty v-else :description="t('hrmWidgets.configTable.noScript')" :image-size="60"/>
       </div>
     </el-card>
 

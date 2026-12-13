@@ -15,13 +15,13 @@
         <el-input
           v-model="currentStep.stepName"
           class="step-overview-name"
-          placeholder="请输入步骤名称"
+          :placeholder="t('hrmCase.webEditor.stepNamePlaceholder')"
         />
         <el-switch
           v-model="currentStep.enabled"
           inline-prompt
-          active-text="启用"
-          inactive-text="停用"
+          :active-text="t('hrmCase.common.enable')"
+          :inactive-text="t('hrmCase.common.disable')"
         />
       </div>
 
@@ -29,13 +29,13 @@
       <el-card class="panel-card action-config-card" shadow="never">
         <template #header>
           <div class="panel-header">
-            <span>动作配置</span>
+            <span>{{ t('hrmCase.webStepDialog.actionConfig') }}</span>
           </div>
         </template>
         <div class="action-config-row">
           <div class="action-config-type">
             <div class="action-config-type-label">
-              <span class="action-config-type-label-text">动作类型</span>
+              <span class="action-config-type-label-text">{{ t('hrmCase.webStepDialog.actionType') }}</span>
               <el-popover
                 placement="top-start"
                 :width="280"
@@ -66,14 +66,14 @@
             <el-form :model="currentStep" label-width="100px" class="action-params-form">
               <el-row :gutter="16">
                 <el-col v-if="currentStep.actionType === 'goto'" :span="24">
-                  <el-form-item label="跳转地址">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramUrl')">
                     <el-input v-model="currentStep.params.url" placeholder="https://example.com/path" />
                   </el-form-item>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'capture_screenshot'" :span="24">
                   <el-row :gutter="12">
                     <el-col :span="8">
-                      <el-form-item label="证据类型">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramEvidenceType')">
                         <el-select v-model="currentStep.params.evidenceType" style="width: 100%">
                           <el-option
                             v-for="item in getScreenshotEvidenceTypes()"
@@ -85,51 +85,51 @@
                       </el-form-item>
                     </el-col>
                     <el-col :span="8">
-                      <el-form-item label="证据键">
-                        <el-input v-model="currentStep.params.evidenceKey" placeholder="阶段策略匹配用，可选" />
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramEvidenceKey')">
+                        <el-input v-model="currentStep.params.evidenceKey" :placeholder="t('hrmCase.webStepDialog.paramEvidenceKeyPlaceholder')" />
                       </el-form-item>
                     </el-col>
                     <el-col :span="8">
-                      <el-form-item label="展示名称">
-                        <el-input v-model="currentStep.params.label" placeholder="截图在证据列表中的名称" />
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramLabel')">
+                        <el-input v-model="currentStep.params.label" :placeholder="t('hrmCase.webStepDialog.paramLabelPlaceholder')" />
                       </el-form-item>
                     </el-col>
                     <el-col :span="6">
-                      <el-form-item label="必需证据">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramRequired')">
                         <el-switch v-model="currentStep.params.required" />
                       </el-form-item>
                     </el-col>
                     <el-col :span="6">
-                      <el-form-item label="整页截图">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramFullPage')">
                         <el-switch v-model="currentStep.params.fullPage" />
                       </el-form-item>
                     </el-col>
                     <el-col :span="6">
-                      <el-form-item label="等待(ms)">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramWaitMs')">
                         <el-input-number v-model="currentStep.params.waitMs" :min="0" :step="100" controls-position="right" style="width: 100%" />
                       </el-form-item>
                     </el-col>
                     <el-col :span="6">
-                      <el-form-item label="遮罩选择器">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramMaskSelectors')">
                         <el-input
                           :model-value="(currentStep.params.maskSelectors || []).join(', ')"
-                          placeholder="多个 CSS 选择器用逗号分隔"
+                          :placeholder="t('hrmCase.webStepDialog.paramMaskSelectorsPlaceholder')"
                           @update:model-value="(value) => (currentStep.params.maskSelectors = value.split(',').map((item) => item.trim()).filter(Boolean))"
                         />
                       </el-form-item>
                     </el-col>
                     <el-col :span="24">
-                      <el-form-item label="备注">
-                        <el-input v-model="currentStep.params.note" type="textarea" :rows="2" placeholder="说明该截图用于什么检查点" />
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramNote')">
+                        <el-input v-model="currentStep.params.note" type="textarea" :rows="2" :placeholder="t('hrmCase.webStepDialog.paramNotePlaceholder')" />
                       </el-form-item>
                     </el-col>
                   </el-row>
-                  <div class="locator-tip">截图正文只保存在 Agent 受控目录，服务端仅登记资源元数据和证据引用。</div>
+                  <div class="locator-tip">{{ t('hrmCase.webStepDialog.screenshotTip') }}</div>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'set_window_size'" :span="24">
                   <el-row :gutter="12">
                     <el-col :span="12">
-                      <el-form-item label="窗口宽度">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramWindowWidth')">
                         <el-input-number
                           v-model="currentStep.params.width"
                           :min="1"
@@ -140,7 +140,7 @@
                       </el-form-item>
                     </el-col>
                     <el-col :span="12">
-                      <el-form-item label="窗口高度">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramWindowHeight')">
                         <el-input-number
                           v-model="currentStep.params.height"
                           :min="1"
@@ -153,49 +153,49 @@
                   </el-row>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'fill'" :span="24">
-                  <el-form-item label="输入内容">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramInput')">
                     <el-input
                       v-model="currentStep.params.value"
                       type="textarea"
                       :rows="3"
-                      placeholder="请输入内容"
+                      :placeholder="t('hrmCase.webStepDialog.paramInput')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'upload_file'" :span="24">
                   <el-row :gutter="12">
                     <el-col :span="8">
-                      <el-form-item label="多文件">
+                      <el-form-item :label="t('hrmCase.webStepDialog.paramMultiple')">
                         <el-switch v-model="currentStep.params.multiple" />
                       </el-form-item>
                     </el-col>
                   </el-row>
-                  <el-form-item label="文件来源">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramFileSource')">
                     <UploadFileSourceEditor
                       :params="currentStep.params"
                       :agent-code="uploadResourceAgentCode"
                       @change="emitChange"
                     />
                   </el-form-item>
-                  <div class="locator-tip">文件来源决定运行时使用的文件；资源键仅在"暂不指定"时显示，配合输入绑定在运行时换文件。</div>
+                  <div class="locator-tip">{{ t('hrmCase.webStepDialog.fileSourceTip') }}</div>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'type_text'" :span="24">
-                  <el-form-item label="输入内容">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramInput')">
                     <el-input
                       v-model="currentStep.params.text"
-                      placeholder="逐键输入内容，支持 ${变量}"
+                      :placeholder="t('hrmCase.hints.typeTextPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'press'" :span="24">
-                  <el-form-item label="按键值">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramPressKey')">
                     <el-select
                       v-model="currentStep.params.key"
                       filterable
                       allow-create
                       default-first-option
                       style="width: 100%"
-                      placeholder="选择或输入按键"
+                      :placeholder="t('hrmCase.webStepDialog.paramPressKey')"
                     >
                       <el-option
                         v-for="item in keyboardKeyOptions"
@@ -207,7 +207,7 @@
                   </el-form-item>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'select_option'" :span="24">
-                  <el-form-item label="选项值">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramSelectValues')">
                     <el-select
                       v-model="currentStep.params.values"
                       multiple
@@ -217,12 +217,12 @@
                       collapse-tags
                       collapse-tags-tooltip
                       style="width: 100%"
-                      placeholder="输入或选择下拉选项值"
+                      :placeholder="t('hrmCase.webStepDialog.paramSelectValuesPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-else-if="['sleep', 'wait'].includes(currentStep.actionType)" :span="24">
-                  <el-form-item label="等待时长(ms)">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramWaitDuration')">
                     <el-input-number
                       v-model="currentStep.params.waitMs"
                       :min="0"
@@ -238,25 +238,25 @@
                   "
                   :span="24"
                 >
-                  <el-form-item label="页面文本">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramPageText')">
                     <el-input
                       v-model="currentStep.params.text"
                       type="textarea"
                       :rows="2"
-                      placeholder="请输入页面中应包含/不包含的文本"
+                      :placeholder="t('hrmCase.webStepDialog.paramPageTextPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'assert_title_contains'" :span="24">
-                  <el-form-item label="标题关键字">
-                    <el-input v-model="currentStep.params.title" placeholder="请输入页面标题关键字" />
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramTitleKeyword')">
+                    <el-input v-model="currentStep.params.title" :placeholder="t('hrmCase.webStepDialog.paramTitleKeyword')" />
                   </el-form-item>
                 </el-col>
                 <el-col v-else-if="currentStep.actionType === 'assert_url_contains'" :span="24">
-                  <el-form-item label="URL关键字">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramUrlKeyword')">
                     <el-input
                       v-model="currentStep.params.urlPart"
-                      placeholder="请输入 URL 中应包含的关键字"
+                      :placeholder="t('hrmCase.webStepDialog.paramUrlKeywordPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
@@ -266,20 +266,20 @@
                   "
                   :span="24"
                 >
-                  <el-form-item label="文本期望值">
+                  <el-form-item :label="t('hrmCase.webStepDialog.paramExpectedText')">
                     <el-input
                       v-model="currentStep.params.expected"
                       type="textarea"
                       :rows="2"
-                      placeholder="请输入元素文本期望值"
+                      :placeholder="t('hrmCase.webStepDialog.expectedPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-else :span="24">
                   <div class="action-no-params-tip">
                     {{ stepNeedsTarget(currentStep.actionType)
-                      ? '本动作无需额外参数，请在下方「元素定位」配置要操作的元素。'
-                      : '本动作无需额外参数。' }}
+                      ? t('hrmCase.webStepDialog.noParamsNeedsTarget')
+                      : t('hrmCase.webStepDialog.noParams') }}
                   </div>
                 </el-col>
               </el-row>
@@ -288,9 +288,9 @@
         </div>
         <!-- 步骤通用执行参数：相对少改，弱化样式收成一行 -->
         <div class="step-common-params">
-          <span class="step-common-params-label">执行参数</span>
+          <span class="step-common-params-label">{{ t('hrmCase.webStepDialog.commonParams') }}</span>
           <div class="step-common-params-item">
-            <span class="step-common-params-field">超时(ms)</span>
+            <span class="step-common-params-field">{{ t('hrmCase.webStepDialog.timeoutMs') }}</span>
             <el-input-number
               v-model="currentStep.timeoutMs"
               :min="0"
@@ -300,7 +300,7 @@
             />
           </div>
           <div class="step-common-params-item">
-            <span class="step-common-params-field">思考(ms)</span>
+            <span class="step-common-params-field">{{ t('hrmCase.webStepDialog.thinkMs') }}</span>
             <el-input-number
               v-model="currentStep.params.thinkTimeMs"
               :min="0"
@@ -310,11 +310,11 @@
             />
           </div>
           <div class="step-common-params-item">
-            <span class="step-common-params-field">失败后继续执行</span>
+            <span class="step-common-params-field">{{ t('hrmCase.webStepDialog.continueOnFailure') }}</span>
             <el-switch v-model="currentStep.continueOnFailure" />
           </div>
           <div class="step-common-params-item">
-            <span class="step-common-params-field">记录来源</span>
+            <span class="step-common-params-field">{{ t('hrmCase.webStepDialog.recordOrigin') }}</span>
             <el-tag size="small" type="info" class="step-record-origin-tag">
               {{ currentStep.recordOrigin || 'manual' }}
             </el-tag>
@@ -333,9 +333,9 @@
               <CaretBottom v-if="!locatorCollapsed" />
               <CaretRight v-else />
             </el-icon>
-            <span>元素定位</span>
+            <span>{{ t('hrmCase.webStepDialog.locatorPanel') }}</span>
             <span v-if="!locatorCollapsed" class="locator-context-hint"
-              >当前动作「{{ currentActionTypeLabel }}」将作用于以下元素</span
+              >{{ t('hrmCase.webStepDialog.locatorContextHint', { action: currentActionTypeLabel }) }}</span
             >
             <!-- 收起时显示首选定位器摘要，方便不展开也能确认定位 -->
             <span v-else class="locator-collapsed-summary">{{
@@ -348,7 +348,7 @@
               icon="MagicStick"
               size="small"
               @click.stop="openBuilder(null)"
-              >生成器新增
+              >{{ t('hrmCase.webStepDialog.builderAdd') }}
             </el-button>
             <el-button
               type="primary"
@@ -356,22 +356,22 @@
               icon="Plus"
               size="small"
               @click.stop="addLocator(currentStep)"
-              >新增定位器
+              >{{ t('hrmCase.webStepDialog.addLocator') }}
             </el-button>
           </div>
         </template>
 
         <div v-show="!locatorCollapsed">
         <div class="locator-tip">
-          执行顺序按列表从上到下，仅尝试“启用”定位器；命中后继续下一步，可用“设为首选”快速置顶。
+          {{ t('hrmCase.webStepDialog.locatorTip') }}
         </div>
 
         <el-row :gutter="16" class="mb16">
           <el-col :span="24">
-            <el-form-item label="元素文本" label-width="90px">
+            <el-form-item :label="t('hrmCase.webStepDialog.elementText')" label-width="90px">
               <el-input
                 v-model="currentStep.targetSnapshot.elementText"
-                placeholder="元素文本快照"
+                :placeholder="t('hrmCase.webStepDialog.elementTextPlaceholder')"
               />
             </el-form-item>
           </el-col>
@@ -385,21 +385,21 @@
               <CaretBottom v-if="!snapshotCollapsed" />
               <CaretRight v-else />
             </el-icon>
-            <span>快照详情</span>
-            <span class="snapshot-detail-hint">录制时自动生成的辅助信息，可留空，不影响执行</span>
+            <span>{{ t('hrmCase.webStepDialog.snapshotDetail') }}</span>
+            <span class="snapshot-detail-hint">{{ t('hrmCase.webStepDialog.snapshotDetailHint') }}</span>
           </div>
           <div v-show="!snapshotCollapsed" class="snapshot-detail-body">
             <el-row :gutter="16">
               <el-col v-if="showFingerprint" :span="12">
-                <el-form-item label="指纹" label-width="90px">
-                  <el-input v-model="currentStep.targetSnapshot.fingerprint" placeholder="元素指纹" />
+                <el-form-item :label="t('hrmCase.webStepDialog.fingerprint')" label-width="90px">
+                  <el-input v-model="currentStep.targetSnapshot.fingerprint" :placeholder="t('hrmCase.webStepDialog.fingerprintPlaceholder')" />
                   <div class="snapshot-field-hint">
-                    用例保存时由服务端计算入库，用于元素库匹配；版本步骤不落指纹
+                    {{ t('hrmCase.webStepDialog.fingerprintHint') }}
                   </div>
                 </el-form-item>
               </el-col>
               <el-col :span="showFingerprint ? 12 : 24">
-                <el-form-item label="稳定分" label-width="90px">
+                <el-form-item :label="t('hrmCase.webStepDialog.stableScore')" label-width="90px">
                   <el-input-number
                     v-model="currentStep.targetSnapshot.stableScore"
                     :min="0"
@@ -407,16 +407,16 @@
                     controls-position="right"
                     style="width: 100%"
                   />
-                  <div class="snapshot-field-hint">录制侧生成的元素稳定性评分，执行链路不使用</div>
+                  <div class="snapshot-field-hint">{{ t('hrmCase.webStepDialog.stableScoreHint') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="页面URL" label-width="90px">
+                <el-form-item :label="t('hrmCase.webStepDialog.pageUrl')" label-width="90px">
                   <el-input
                     v-model="currentStep.targetSnapshot.context.pageUrl"
-                    placeholder="页面 URL"
+                    :placeholder="t('hrmCase.webStepDialog.pageUrlPlaceholder')"
                   />
-                  <div class="snapshot-field-hint">录制时元素所在页面地址，回放失败时对比诊断用</div>
+                  <div class="snapshot-field-hint">{{ t('hrmCase.webStepDialog.pageUrlHint') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
@@ -425,7 +425,7 @@
                     v-model="currentStep.targetSnapshot.context.frameUrl"
                     placeholder="Frame URL"
                   />
-                  <div class="snapshot-field-hint">录制时元素所在 iframe 上下文，回放失败时对比诊断用</div>
+                  <div class="snapshot-field-hint">{{ t('hrmCase.webStepDialog.frameUrlHint') }}</div>
                 </el-form-item>
               </el-col>
             </el-row>
@@ -443,8 +443,8 @@
           >
             <div class="locator-header">
               <div class="locator-title">
-                <span>定位器 {{ locatorIndex + 1 }}</span>
-                <el-tag v-if="locatorIndex === 0" size="small" type="success">首选</el-tag>
+                <span>{{ t('hrmCase.webStepDialog.locatorNo', { no: locatorIndex + 1 }) }}</span>
+                <el-tag v-if="locatorIndex === 0" size="small" type="success">{{ t('hrmCase.webStepDialog.primaryTag') }}</el-tag>
                 <!-- 健康度徽标：录制快照 uniqueness 或最近运行 rawCount 推导 -->
                 <el-tooltip
                   v-if="locatorHealth(locator).level"
@@ -462,20 +462,20 @@
                   type="primary"
                   icon="MagicStick"
                   @click="openBuilder(locator)"
-                  >生成器
+                  >{{ t('hrmCase.webStepDialog.builderButton') }}
                 </el-button>
                 <el-switch
                   v-model="locator.enabled"
                   inline-prompt
-                  active-text="启用"
-                  inactive-text="停用"
+                  :active-text="t('hrmCase.common.enable')"
+                  :inactive-text="t('hrmCase.common.disable')"
                 />
                 <el-button
                   link
                   type="primary"
                   :disabled="locatorIndex === 0"
                   @click="setPrimaryLocator(currentStep, locatorIndex)"
-                  >设为首选
+                  >{{ t('hrmCase.webStepDialog.setPrimary') }}
                 </el-button>
                 <el-button
                   link
@@ -500,7 +500,7 @@
 
             <el-row :gutter="12">
               <el-col :span="6">
-                <el-form-item label="类型" label-width="60px">
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldType')" label-width="60px">
                   <el-select
                     v-model="locator.locatorType"
                     style="width: 100%"
@@ -516,17 +516,17 @@
                 </el-form-item>
               </el-col>
               <el-col v-if="locator.locatorType === 'role'" :span="8">
-                <el-form-item label="角色" label-width="60px">
-                  <el-input v-model="locator.locatorValue.role" placeholder="button / textbox" />
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldRole')" label-width="60px">
+                  <el-input v-model="locator.locatorValue.role" :placeholder="t('hrmCase.webStepDialog.fieldRolePlaceholder')" />
                 </el-form-item>
               </el-col>
               <el-col v-if="locator.locatorType === 'role'" :span="6">
-                <el-form-item label="名称" label-width="60px">
-                  <el-input v-model="locator.locatorValue.name" placeholder="按钮名称" />
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldName')" label-width="60px">
+                  <el-input v-model="locator.locatorValue.name" :placeholder="t('hrmCase.webStepDialog.fieldNamePlaceholder')" />
                 </el-form-item>
               </el-col>
               <el-col v-if="locator.locatorType === 'role'" :span="4">
-                <el-form-item label="精确" label-width="60px">
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldExact')" label-width="60px">
                   <el-switch v-model="locator.locatorValue.exact" />
                 </el-form-item>
               </el-col>
@@ -534,15 +534,15 @@
                 v-if="['label', 'placeholder', 'text'].includes(locator.locatorType)"
                 :span="14"
               >
-                <el-form-item label="文本" label-width="60px">
-                  <el-input v-model="locator.locatorValue.text" placeholder="定位文本" />
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldText')" label-width="60px">
+                  <el-input v-model="locator.locatorValue.text" :placeholder="t('hrmCase.webStepDialog.fieldTextPlaceholder')" />
                 </el-form-item>
               </el-col>
               <el-col
                 v-if="['label', 'placeholder', 'text'].includes(locator.locatorType)"
                 :span="4"
               >
-                <el-form-item label="精确" label-width="60px">
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldExact')" label-width="60px">
                   <el-switch v-model="locator.locatorValue.exact" />
                 </el-form-item>
               </el-col>
@@ -553,16 +553,16 @@
               </el-col>
               <el-col v-if="locator.locatorType === 'id'" :span="14">
                 <el-form-item label="ID" label-width="70px">
-                  <el-input v-model="locator.locatorValue.id" placeholder="元素 id" />
+                  <el-input v-model="locator.locatorValue.id" :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderId')" />
                 </el-form-item>
               </el-col>
               <el-col v-if="locator.locatorType === 'name'" :span="14">
                 <el-form-item label="Name" label-width="70px">
-                  <el-input v-model="locator.locatorValue.name" placeholder="元素 name" />
+                  <el-input v-model="locator.locatorValue.name" :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderName')" />
                 </el-form-item>
               </el-col>
               <el-col v-if="['css', 'xpath'].includes(locator.locatorType)" :span="18">
-                <el-form-item label="选择器" label-width="60px">
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldSelector')" label-width="60px">
                   <el-input
                     v-model="locator.locatorValue.selector"
                     :placeholder="
@@ -574,7 +574,7 @@
                 </el-form-item>
               </el-col>
               <el-col :span="6">
-                <el-form-item label="Nth(0基)" label-width="70px">
+                <el-form-item :label="t('hrmCase.webStepDialog.fieldNth')" label-width="70px">
                   <el-input-number
                     :model-value="resolveLocatorIndex(locator.locatorValue)"
                     :min="0"
@@ -589,16 +589,16 @@
             </el-row>
           </div>
         </div>
-        <el-empty v-else description="当前步骤暂无定位器" :image-size="70" />
+        <el-empty v-else :description="t('hrmCase.webEditor.noStepLocator')" :image-size="70" />
         </div>
       </el-card>
 
       <el-card class="panel-card" shadow="never">
         <template #header>
           <div class="panel-header">
-            <span>断言</span>
+            <span>{{ t('hrmCase.webStepDialog.assertionPanel') }}</span>
             <el-button type="primary" plain icon="Plus" @click="addAssertion(currentStep)"
-              >新增断言
+              >{{ t('hrmCase.webStepDialog.addAssertion') }}
             </el-button>
           </div>
         </template>
@@ -614,7 +614,7 @@
               <template #default="scope">
                 <template v-if="assertionNeedsTarget(scope.row.assertType)">
                   <div class="locator-tip">
-                    断言定位器会按从上到下顺序尝试，命中第一个后执行断言。
+                    {{ t('hrmCase.webStepDialog.assertionLocatorTip') }}
                   </div>
                   <div v-if="getAssertionLocatorList(scope.row).length" class="locator-list">
                     <div
@@ -627,24 +627,24 @@
                     >
                       <div class="locator-header">
                         <div class="locator-title">
-                          <span>定位器 {{ locatorIndex + 1 }}</span>
+                          <span>{{ t('hrmCase.webStepDialog.locatorNo', { no: locatorIndex + 1 }) }}</span>
                           <el-tag v-if="locatorIndex === 0" size="small" type="success"
-                            >首选
+                            >{{ t('hrmCase.webStepDialog.primaryTag') }}
                           </el-tag>
                         </div>
                         <div class="locator-actions">
                           <el-switch
                             v-model="locator.enabled"
                             inline-prompt
-                            active-text="启用"
-                            inactive-text="停用"
+                            :active-text="t('hrmCase.common.enable')"
+                            :inactive-text="t('hrmCase.common.disable')"
                           />
                           <el-button
                             link
                             type="primary"
                             :disabled="locatorIndex === 0"
                             @click="setAssertionPrimaryLocator(scope.row, locatorIndex)"
-                            >设为首选
+                            >{{ t('hrmCase.webStepDialog.setPrimary') }}
                           </el-button>
                           <el-button
                             link
@@ -671,7 +671,7 @@
 
                       <el-row :gutter="12">
                         <el-col :span="6">
-                          <el-form-item label="类型" label-width="60px">
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldType')" label-width="60px">
                             <el-select
                               v-model="locator.locatorType"
                               style="width: 100%"
@@ -687,20 +687,20 @@
                           </el-form-item>
                         </el-col>
                         <el-col v-if="locator.locatorType === 'role'" :span="8">
-                          <el-form-item label="角色" label-width="60px">
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldRole')" label-width="60px">
                             <el-input
                               v-model="locator.locatorValue.role"
-                              placeholder="button / textbox"
+                              :placeholder="t('hrmCase.webStepDialog.fieldRolePlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col v-if="locator.locatorType === 'role'" :span="6">
-                          <el-form-item label="名称" label-width="60px">
-                            <el-input v-model="locator.locatorValue.name" placeholder="按钮名称" />
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldName')" label-width="60px">
+                            <el-input v-model="locator.locatorValue.name" :placeholder="t('hrmCase.webStepDialog.fieldNamePlaceholder')" />
                           </el-form-item>
                         </el-col>
                         <el-col v-if="locator.locatorType === 'role'" :span="4">
-                          <el-form-item label="精确" label-width="60px">
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldExact')" label-width="60px">
                             <el-switch v-model="locator.locatorValue.exact" />
                           </el-form-item>
                         </el-col>
@@ -708,15 +708,15 @@
                           v-if="['label', 'placeholder', 'text'].includes(locator.locatorType)"
                           :span="14"
                         >
-                          <el-form-item label="文本" label-width="60px">
-                            <el-input v-model="locator.locatorValue.text" placeholder="定位文本" />
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldText')" label-width="60px">
+                            <el-input v-model="locator.locatorValue.text" :placeholder="t('hrmCase.webStepDialog.fieldTextPlaceholder')" />
                           </el-form-item>
                         </el-col>
                         <el-col
                           v-if="['label', 'placeholder', 'text'].includes(locator.locatorType)"
                           :span="4"
                         >
-                          <el-form-item label="精确" label-width="60px">
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldExact')" label-width="60px">
                             <el-switch v-model="locator.locatorValue.exact" />
                           </el-form-item>
                         </el-col>
@@ -730,16 +730,16 @@
                         </el-col>
                         <el-col v-if="locator.locatorType === 'id'" :span="14">
                           <el-form-item label="ID" label-width="70px">
-                            <el-input v-model="locator.locatorValue.id" placeholder="元素 id" />
+                            <el-input v-model="locator.locatorValue.id" :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderId')" />
                           </el-form-item>
                         </el-col>
                         <el-col v-if="locator.locatorType === 'name'" :span="14">
                           <el-form-item label="Name" label-width="70px">
-                            <el-input v-model="locator.locatorValue.name" placeholder="元素 name" />
+                            <el-input v-model="locator.locatorValue.name" :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderName')" />
                           </el-form-item>
                         </el-col>
                         <el-col v-if="['css', 'xpath'].includes(locator.locatorType)" :span="18">
-                          <el-form-item label="选择器" label-width="60px">
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldSelector')" label-width="60px">
                             <el-input
                               v-model="locator.locatorValue.selector"
                               :placeholder="
@@ -751,7 +751,7 @@
                           </el-form-item>
                         </el-col>
                         <el-col :span="6">
-                          <el-form-item label="Nth(0基)" label-width="70px">
+                          <el-form-item :label="t('hrmCase.webStepDialog.fieldNth')" label-width="70px">
                             <el-input-number
                               :model-value="resolveLocatorIndex(locator.locatorValue)"
                               :min="0"
@@ -766,20 +766,20 @@
                       </el-row>
                     </div>
                   </div>
-                  <el-empty v-else description="当前断言暂无定位器" :image-size="60" />
+                  <el-empty v-else :description="t('hrmCase.webStepDialog.assertionNoLocatorEmpty')" :image-size="60" />
                 </template>
-                <span v-else class="step-cell-placeholder">当前断言无需独立定位器</span>
+                <span v-else class="step-cell-placeholder">{{ t('hrmCase.webStepDialog.assertionNoIndependentLocator') }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="序号" width="76">
+            <el-table-column :label="t('hrmCase.webEditor.columnNo')" width="76">
               <template #default="scope">#{{ scope.$index + 1 }} </template>
             </el-table-column>
-            <el-table-column label="启用" width="90">
+            <el-table-column :label="t('hrmCase.webStepDialog.columnEnable')" width="90">
               <template #default="scope">
                 <el-switch v-model="scope.row.enabled" />
               </template>
             </el-table-column>
-            <el-table-column label="断言类型" width="170">
+            <el-table-column :label="t('hrmCase.webStepDialog.columnAssertType')" width="170">
               <template #default="scope">
                 <el-select
                   v-model="scope.row.assertType"
@@ -795,12 +795,12 @@
                 </el-select>
               </template>
             </el-table-column>
-            <el-table-column label="期望值" min-width="220">
+            <el-table-column :label="t('hrmCase.webStepDialog.columnExpected')" min-width="220">
               <template #default="scope">
-                <el-input v-model="scope.row.expected" placeholder="请输入期望值" />
+                <el-input v-model="scope.row.expected" :placeholder="t('hrmCase.webStepDialog.expectedPlaceholder')" />
               </template>
             </el-table-column>
-            <el-table-column label="等待(ms)" width="130">
+            <el-table-column :label="t('hrmCase.webStepDialog.columnWaitMs')" width="130">
               <template #default="scope">
                 <el-input-number
                   v-model="scope.row.waitMs"
@@ -811,7 +811,7 @@
                 />
               </template>
             </el-table-column>
-            <el-table-column label="定位器(首选)" min-width="340">
+            <el-table-column :label="t('hrmCase.webStepDialog.columnPrimaryLocator')" min-width="340">
               <template #default="scope">
                 <template
                   v-if="
@@ -837,7 +837,7 @@
                         :model-value="
                           getAssertionPrimaryLocator(scope.row)?.locatorValue?.role || ''
                         "
-                        placeholder="角色"
+                        :placeholder="t('hrmCase.webStepDialog.fieldRole')"
                         @update:model-value="
                           updateAssertionPrimaryLocatorValue(scope.row, 'role', $event)
                         "
@@ -846,7 +846,7 @@
                         :model-value="
                           getAssertionPrimaryLocator(scope.row)?.locatorValue?.name || ''
                         "
-                        placeholder="名称"
+                        :placeholder="t('hrmCase.webStepDialog.fieldName')"
                         @update:model-value="
                           updateAssertionPrimaryLocatorValue(scope.row, 'name', $event)
                         "
@@ -859,7 +859,7 @@
                         )
                       "
                       :model-value="getAssertionPrimaryLocator(scope.row)?.locatorValue?.text || ''"
-                      placeholder="定位文本"
+                      :placeholder="t('hrmCase.webStepDialog.fieldTextPlaceholder')"
                       @update:model-value="
                         updateAssertionPrimaryLocatorValue(scope.row, 'text', $event)
                       "
@@ -877,7 +877,7 @@
                     <el-input
                       v-else-if="getAssertionPrimaryLocator(scope.row)?.locatorType === 'id'"
                       :model-value="getAssertionPrimaryLocator(scope.row)?.locatorValue?.id || ''"
-                      placeholder="元素 id"
+                      :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderId')"
                       @update:model-value="
                         updateAssertionPrimaryLocatorValue(scope.row, 'id', $event)
                       "
@@ -885,7 +885,7 @@
                     <el-input
                       v-else-if="getAssertionPrimaryLocator(scope.row)?.locatorType === 'name'"
                       :model-value="getAssertionPrimaryLocator(scope.row)?.locatorValue?.name || ''"
-                      placeholder="元素 name"
+                      :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderName')"
                       @update:model-value="
                         updateAssertionPrimaryLocatorValue(scope.row, 'name', $event)
                       "
@@ -906,10 +906,10 @@
                     />
                   </div>
                 </template>
-                <span v-else class="step-cell-placeholder">当前断言无需定位器</span>
+                <span v-else class="step-cell-placeholder">{{ t('hrmCase.webStepDialog.assertionNoLocator') }}</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="170" fixed="right">
+            <el-table-column :label="t('hrmCase.webEditor.columnOp')" width="170" fixed="right">
               <template #default="scope">
                 <el-button
                   link
@@ -917,28 +917,28 @@
                   :disabled="!assertionNeedsTarget(scope.row.assertType)"
                   @click="addAssertionLocator(scope.row)"
                 >
-                  新增定位器
+                  {{ t('hrmCase.webStepDialog.addLocatorButton') }}
                 </el-button>
                 <el-button
                   link
                   type="danger"
                   icon="Delete"
                   @click="removeAssertion(currentStep, scope.$index)"
-                  >删除
+                  >{{ t('hrmCase.common.delete') }}
                 </el-button>
               </template>
             </el-table-column>
           </el-table>
-          <div class="step-detail-tip mt8">展开每行可编辑该断言的完整定位器列表及优先级。</div>
+          <div class="step-detail-tip mt8">{{ t('hrmCase.webStepDialog.assertionExpandTip') }}</div>
         </div>
-        <el-empty v-else description="当前步骤暂无断言" :image-size="70" />
+        <el-empty v-else :description="t('hrmCase.webEditor.noStepAssertion')" :image-size="70" />
       </el-card>
 
       <el-card class="panel-card" shadow="never">
         <template #header>
           <div class="panel-header">
-            <span>原始事件</span>
-            <span class="step-detail-tip">用于查看录制时的原始数据，默认只读</span>
+            <span>{{ t('hrmCase.webStepDialog.rawEventPanel') }}</span>
+            <span class="step-detail-tip">{{ t('hrmCase.webStepDialog.rawEventTip') }}</span>
           </div>
         </template>
         <AceEditor
@@ -950,7 +950,7 @@
       </el-card>
     </template>
     <template #footer>
-      <el-button @click="visible = false">关闭 </el-button>
+      <el-button @click="visible = false">{{ t('hrmCase.common.close') }} </el-button>
     </template>
   </el-dialog>
 
@@ -966,6 +966,7 @@
 <script setup>
   import { computed, ref, watch } from 'vue';
   import { ElMessage } from 'element-plus';
+  import { useI18n } from 'vue-i18n';
   import { CaretBottom, CaretRight, QuestionFilled } from '@element-plus/icons-vue';
   import AceEditor from '@/components/hrm/common/ace-editor.vue';
   import UploadFileSourceEditor from './UploadFileSourceEditor.vue';
@@ -1005,6 +1006,8 @@
   } from '../domain/locatorDomain.js';
   import LocatorBuilder from './LocatorBuilder.vue';
 
+  const { t } = useI18n();
+
   // ---------- 定位器生成器接入 ----------
   // 生成器抽屉显隐与预填目标：编辑既有候选时传该定位器对象，新增传 null。
   const builderVisible = ref(false);
@@ -1020,17 +1023,17 @@
     if (!props.currentStep?.targetSnapshot) return;
     insertLocator(props.currentStep, locator, setPrimary, builderInitialLocator.value);
     emit('change', props.currentStep);
-    ElMessage.success(setPrimary ? '已保存并设为首选' : '已保存定位器');
+    ElMessage.success(setPrimary ? t('hrmCase.webStepDialog.savedPrimary') : t('hrmCase.webStepDialog.savedLocator'));
   }
 
   // ---------- 定位器健康度徽标 ----------
   // 数据源两层：录制快照 uniqueness（锚点功能已落）优先；无快照信息时
   // 不显示徽标（运行记录 rawCount 回填属后续增强，需要运行详情接口联动）。
   const LOCATOR_HEALTH_META = {
-    unique: { label: '唯一命中', tagType: 'success', tooltip: '定位器在录制页面上可唯一命中目标元素' },
-    indexed: { label: '靠序号', tagType: 'warning', tooltip: '多个元素匹配，回放按序号取第 N 个——页面结构变化时可能点错，建议改用语义定位（生成器）' },
-    ambiguous: { label: '多命中', tagType: 'warning', tooltip: '多个元素匹配该定位器，回放会按序号兜底取第 N 个' },
-    missing: { label: '未命中', tagType: 'danger', tooltip: '录制时该定位器在页面上未命中任何元素' },
+    unique: { label: t('hrmCase.webStepDialog.healthUnique'), tagType: 'success', tooltip: t('hrmCase.webStepDialog.healthUniqueTooltip') },
+    indexed: { label: t('hrmCase.webStepDialog.healthIndexed'), tagType: 'warning', tooltip: t('hrmCase.webStepDialog.healthIndexedTooltip') },
+    ambiguous: { label: t('hrmCase.webStepDialog.healthAmbiguous'), tagType: 'warning', tooltip: t('hrmCase.webStepDialog.healthAmbiguousTooltip') },
+    missing: { label: t('hrmCase.webStepDialog.healthMissing'), tagType: 'danger', tooltip: t('hrmCase.webStepDialog.healthMissingTooltip') },
   };
 
   function locatorHealth(locator) {
@@ -1065,13 +1068,13 @@
   });
 
   const stepDetailTitle = computed(() =>
-    props.stepIndex >= 0 ? `步骤详情 - #${props.stepIndex + 1}` : '步骤详情',
+    props.stepIndex >= 0 ? t('hrmCase.step.editDialogTitleWithNo', { no: props.stepIndex + 1 }) : t('hrmCase.step.editDialogTitle'),
   );
 
   // 当前动作类型的说明文案：左栏下拉下方展示，未登记类型用兜底文案。
   // 注意 currentStep 是 prop 而非 ref，须读 props.currentStep，否则运行时 ReferenceError。
   const currentActionTypeHint = computed(
-    () => actionTypeHints[props.currentStep?.actionType] || '选择动作类型后在此配置对应参数。',
+    () => actionTypeHints[props.currentStep?.actionType] || t('hrmCase.webStepDialog.actionTypeHintFallback'),
   );
 
   // 当前动作类型的展示名：定位卡片头部上下文提示用。
@@ -1139,7 +1142,7 @@
       const typeLabel = locatorTypeOptionsMap[locator?.locatorType] || locator?.locatorType || '?';
       return `${typeLabel}: ${value}`;
     }
-    return '暂无启用的定位器';
+    return t('hrmCase.common.noEnabledLocator');
   });
 
   // 动作类型切换时重置参数结构并补齐定位快照，与表格内联切换行为一致。

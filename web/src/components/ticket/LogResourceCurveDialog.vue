@@ -15,12 +15,12 @@
       <LogMemoryChartPanel
         ref="chartPanelRef"
         :metrics="metrics"
-        empty-text="当前日志拉取记录中未找到 Process 资源监控数据"
+        :empty-text="$t('ticketMain.resourceCurve.emptyMetrics')"
         @point-click="handlePointJump"
       />
       <!-- 下半：解析出的数据点列表（分页），点击行同样联动跳转日志 -->
       <template v-if="points.length">
-        <el-divider content-position="left">资源数据点（{{ points.length }} 条）</el-divider>
+        <el-divider content-position="left">{{ $t('ticketMain.resourceCurve.pointsDivider', { n: points.length }) }}</el-divider>
         <el-table
           :data="pagedPoints"
           size="small"
@@ -28,14 +28,14 @@
           highlight-current-row
           @row-click="handleRowClick"
         >
-          <el-table-column label="时间" prop="timeText" width="170" show-overflow-tooltip />
-          <el-table-column label="文件" prop="sourceFile" min-width="220" show-overflow-tooltip />
-          <el-table-column label="行号" prop="line" width="90" align="center" />
+          <el-table-column :label="$t('ticketMain.resourceCurve.colTime')" prop="timeText" width="170" show-overflow-tooltip />
+          <el-table-column :label="$t('ticketMain.resourceCurve.colFile')" prop="sourceFile" min-width="220" show-overflow-tooltip />
+          <el-table-column :label="$t('ticketMain.resourceCurve.colLine')" prop="line" width="90" align="center" />
           <el-table-column label="CPU(%)" prop="cpuPercent" width="100" align="center" />
-          <el-table-column label="内存(%)" prop="memPercent" width="100" align="center" />
-          <el-table-column label="内存(Mb)" prop="memMb" width="110" align="center" />
-          <el-table-column label="活跃线程" prop="threadsActive" width="100" align="center" />
-          <el-table-column label="线程上限" prop="threadsMax" width="100" align="center" />
+          <el-table-column :label="$t('ticketMain.resourceCurve.colMemoryPercent')" prop="memPercent" width="100" align="center" />
+          <el-table-column :label="$t('ticketMain.resourceCurve.colMemoryMb')" prop="memMb" width="110" align="center" />
+          <el-table-column :label="$t('ticketMain.resourceCurve.colThreadsActive')" prop="threadsActive" width="100" align="center" />
+          <el-table-column :label="$t('ticketMain.resourceCurve.colThreadsMax')" prop="threadsMax" width="100" align="center" />
         </el-table>
         <el-pagination
           v-model:current-page="page"
@@ -60,9 +60,12 @@
  * 点击曲线点或列表行会打开完整日志查看器并跳转到对应日志行上下文。
  */
 import { computed, nextTick, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { getTicketLogMemoryMetrics } from '@/api/ticket/ticket'
 import LogMemoryChartPanel from '@/components/ticket/LogMemoryChartPanel.vue'
 import LogViewerDialog from '@/components/ticket/LogViewerDialog.vue'
+
+const { t } = useI18n()
 
 const props = defineProps({
   /** 控制弹窗可见性 */
@@ -81,7 +84,7 @@ const visible = computed({
 const dialogTitle = computed(() => {
   const ticketNo = String(props.record?.ticketNo || '').trim()
   const label = ticketNo ? ` - ${ticketNo}` : ''
-  return `资源曲线（Process 资源监控）${label}`
+  return `${t('ticketMain.resourceCurve.dialogTitle')}${label}`
 })
 
 const loading = ref(false)
@@ -146,7 +149,7 @@ async function loadMetrics() {
     })
     metrics.value = response?.data || null
   } catch (err) {
-    error.value = String(err?.message || err || '资源数据加载失败')
+    error.value = String(err?.message || err || t('ticketMain.resourceCurve.msgLoadFailed'))
     metrics.value = null
   } finally {
     loading.value = false

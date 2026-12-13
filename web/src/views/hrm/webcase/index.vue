@@ -1,7 +1,7 @@
 <template>
     <div class="app-container webcase-page">
         <el-tabs v-model="activeTab" class="webcase-tabs">
-            <el-tab-pane label="用例管理" name="case">
+            <el-tab-pane :label="$t('hrmViews.webcasePage.caseTab')" name="case">
                 <CaseTab
                     ref="caseTabRef"
                     :project-options="projectOptions"
@@ -17,7 +17,7 @@
                 />
             </el-tab-pane>
 
-            <el-tab-pane label="执行记录" name="run">
+            <el-tab-pane :label="$t('hrmViews.webcasePage.runTab')" name="run">
                 <RunTab
                     ref="runTabRef"
                     @sync-case-options="syncCaseOptions"
@@ -26,7 +26,7 @@
                 />
             </el-tab-pane>
 
-            <el-tab-pane label="录制记录" name="recording">
+            <el-tab-pane :label="$t('hrmViews.webcasePage.recordingTab')" name="recording">
                 <RecordingTab
                     ref="recordingTabRef"
                     @sync-case-options="syncCaseOptions"
@@ -52,6 +52,7 @@
 
 <script setup name="WebCase">
 import { ElMessage, ElMessageBox } from "element-plus";
+import { useI18n } from "vue-i18n";
 import CaseTab from "./components/CaseTab.vue";
 import CaseEditorDialogs from "./components/CaseEditorDialogs.vue";
 import RecordingActionDialogs from "./components/RecordingActionDialogs.vue";
@@ -114,6 +115,7 @@ import {
     updateWebCase,
 } from "@/api/hrm/web_case.js";
 
+const { t } = useI18n();
 const { proxy } = getCurrentInstance();
 
 const activeTab = ref("case");
@@ -860,11 +862,11 @@ function resolveStateSourceTypeByIds(browserSessionId, runtimeProfileId) {
 async function confirmAndContinueRunManualLogin({ runId, agentId, caseName }) {
     try {
         await ElMessageBox.confirm(
-            `浏览器已启动，请先手动完成登录，再点击继续。\n执行记录ID：${runId}${caseName ? `\n目标用例：${caseName}` : ""}`,
-            "等待手动登录",
+            t("hrmViews.webcasePage.manualLoginRunConfirm", { runId, caseName: caseName || "" }),
+            t("hrmViews.webcasePage.manualLoginTitle"),
             {
-                confirmButtonText: "我已登录，继续执行",
-                cancelButtonText: "取消继续",
+                confirmButtonText: t("hrmViews.webcasePage.loginDoneContinueRun"),
+                cancelButtonText: t("hrmViews.webcasePage.cancelContinue"),
                 type: "warning",
                 closeOnClickModal: false,
                 closeOnPressEscape: false,
@@ -879,15 +881,15 @@ async function confirmAndContinueRunManualLogin({ runId, agentId, caseName }) {
                 agentId: agentId || undefined,
                 reason: "用户取消继续执行",
             });
-            ElMessage.info("已取消执行准备");
+            ElMessage.info(t("hrmViews.webcasePage.cancelPrepared"));
         } catch (cancelError) {
             const msg =
                 cancelError?.response?.data?.msg ||
                 cancelError?.message ||
-                "取消执行准备失败";
+                t("hrmViews.webcasePage.cancelPreparedFailed");
             ElMessage.warning(msg);
         }
-        throw new Error("已取消继续执行");
+        throw new Error(t("hrmViews.webcasePage.cancelledContinue"));
     }
     return continueWebRun({
         webCaseRunId: runId,
@@ -902,11 +904,11 @@ async function confirmAndContinueRecordingManualLogin({
 }) {
     try {
         await ElMessageBox.confirm(
-            `浏览器已启动，请先手动完成登录，再点击继续录制。\n录制ID：${recordingId}${sessionName ? `\n录制名称：${sessionName}` : ""}`,
-            "等待手动登录",
+            t("hrmViews.webcasePage.manualLoginRecordingConfirm", { recordingId, sessionName: sessionName || "" }),
+            t("hrmViews.webcasePage.manualLoginTitle"),
             {
-                confirmButtonText: "我已登录，继续录制",
-                cancelButtonText: "取消继续",
+                confirmButtonText: t("hrmViews.webcasePage.loginDoneContinueRecording"),
+                cancelButtonText: t("hrmViews.webcasePage.cancelContinue"),
                 type: "warning",
                 closeOnClickModal: false,
                 closeOnPressEscape: false,
@@ -921,15 +923,15 @@ async function confirmAndContinueRecordingManualLogin({
                 agentId: agentId || undefined,
                 reason: "用户取消继续录制",
             });
-            ElMessage.info("已取消录制准备");
+            ElMessage.info(t("hrmViews.webcasePage.cancelRecordingPrepared"));
         } catch (cancelError) {
             const msg =
                 cancelError?.response?.data?.msg ||
                 cancelError?.message ||
-                "取消录制准备失败";
+                t("hrmViews.webcasePage.cancelRecordingPreparedFailed");
             ElMessage.warning(msg);
         }
-        throw new Error("已取消继续录制");
+        throw new Error(t("hrmViews.webcasePage.cancelledContinueRecording"));
     }
     return continueWebRecording({
         recordingId,
@@ -1005,7 +1007,7 @@ function getStepFailureReason(step) {
         const text = `${item ?? ""}`.trim();
         if (text) return text;
     }
-    return "执行失败（无详细错误）";
+    return t("hrmViews.runTab.noDetailError");
 }
 
 function getFirstFailedStep(resultPayload) {
@@ -1027,10 +1029,10 @@ function getRunRowFailureReason(row) {
     const failedStep = getFirstFailedStep(row?.result);
     if (!failedStep) return "-";
     const stepName =
-        `${failedStep.stepName ?? failedStep.step_name ?? failedStep.stepId ?? failedStep.step_id ?? "未知步骤"}`.trim();
+        `${failedStep.stepName ?? failedStep.step_name ?? failedStep.stepId ?? failedStep.step_id ?? t("hrmViews.webcasePage.unknownStep")}`.trim();
     const reason = getStepFailureReason(failedStep);
-    if (!stepName) return reason || "执行失败";
-    if (!reason || reason === "-") return `[${stepName}] 执行失败`;
+    if (!stepName) return reason || t("hrmViews.runManager.runFailed");
+    if (!reason || reason === "-") return `[${stepName}] ${t("hrmViews.runManager.runFailed")}`;
     if (reason.includes(stepName)) return reason;
     return `[${stepName}] ${reason}`;
 }
@@ -1564,7 +1566,7 @@ async function confirmCookiePreviewBeforeStart({
             stage,
         });
         return {
-            label: target.label || `目标${index + 1}`,
+            label: target.label || t("hrmViews.webcasePage.targetN", { index: index + 1 }),
             ...preview,
         };
     });
@@ -1579,28 +1581,28 @@ async function confirmCookiePreviewBeforeStart({
             .map((cookie) => cookie.name)
             .filter(Boolean);
         const cookieText = cookieNames.length
-            ? `，Cookie: ${escapeHtml(cookieNames.join(", "))}`
+            ? `${t("hrmViews.webcasePage.cookieListPrefix")}${escapeHtml(cookieNames.join(", "))}`
             : "";
         const ruleText = item.rules.length
-            ? `，规则: ${escapeHtml(item.rules.join("、"))}`
-            : "，规则: 无命中";
-        return `${index + 1}. <strong>${escapeHtml(item.label)}</strong> (${escapeHtml(item.targetHost || item.targetUrl || "-")})：注入 <strong>${item.appliedCount}</strong> 个${ruleText}${cookieText}`;
+            ? `${t("hrmViews.webcasePage.ruleListPrefix")}${escapeHtml(item.rules.join("、"))}`
+            : `${t("hrmViews.webcasePage.ruleListPrefix")}${t("hrmViews.webcasePage.noRuleHit")}`;
+        return `${index + 1}. <strong>${escapeHtml(item.label)}</strong> (${escapeHtml(item.targetHost || item.targetUrl || "-")})：${t("hrmViews.webcasePage.injectCount", { count: item.appliedCount })}${ruleText}${cookieText}`;
     });
     if (omitted > 0) {
-        lines.push(`其余 ${omitted} 条目标已省略，规则计算逻辑一致。`);
+        lines.push(t("hrmViews.webcasePage.omittedTargets", { count: omitted }));
     }
     if (hasZeroApply) {
-        lines.push("存在未命中Cookie规则的目标，可能仍会跳转登录页。");
+        lines.push(t("hrmViews.webcasePage.zeroApplyWarning"));
     }
     const title =
-        mode === "recording" ? "录制前 Cookie 预览" : "执行前 Cookie 预览";
-    const confirmText = mode === "recording" ? "确认开始录制" : "确认继续执行";
+        mode === "recording" ? t("hrmViews.webcasePage.cookiePreviewRecording") : t("hrmViews.webcasePage.cookiePreviewRun");
+    const confirmText = mode === "recording" ? t("hrmViews.webcasePage.confirmStartRecording") : t("hrmViews.webcasePage.confirmContinueRun");
     const html = `<div style="line-height: 1.6;">${lines.map((line) => `<div>${line}</div>`).join("")}</div>`;
     try {
         await ElMessageBox.confirm(html, title, {
             type: hasZeroApply ? "warning" : "info",
             confirmButtonText: confirmText,
-            cancelButtonText: "取消",
+            cancelButtonText: t("hrmViews.common.cancel"),
             closeOnClickModal: false,
             closeOnPressEscape: false,
             dangerouslyUseHTMLString: true,

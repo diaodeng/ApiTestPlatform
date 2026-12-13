@@ -1,17 +1,17 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch" label-width="90px">
-      <el-form-item label="关键字" prop="keyword">
+      <el-form-item :label="$t('sysAdmin.aiProvider.keyword')" prop="keyword">
         <el-input
           v-model="queryParams.keyword"
-          placeholder="编码/名称/模型/Agent"
+          :placeholder="$t('sysAdmin.aiProvider.keywordPlaceholder')"
           clearable
           style="width: 260px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="平台" prop="platformCode">
-        <el-select v-model="queryParams.platformCode" placeholder="全部平台" clearable style="width: 180px">
+      <el-form-item :label="$t('sysAdmin.aiProvider.platform')" prop="platformCode">
+        <el-select v-model="queryParams.platformCode" :placeholder="$t('sysAdmin.aiProvider.allPlatforms')" clearable style="width: 180px">
           <el-option
             v-for="item in platformOptions"
             :key="item.value"
@@ -20,22 +20,22 @@
           />
         </el-select>
       </el-form-item>
-      <el-form-item label="状态" prop="enabled">
-        <el-select v-model="queryParams.enabled" placeholder="全部状态" clearable style="width: 160px">
-          <el-option label="启用" :value="true" />
-          <el-option label="停用" :value="false" />
+      <el-form-item :label="$t('sysAdmin.common.status')" prop="enabled">
+        <el-select v-model="queryParams.enabled" :placeholder="$t('sysAdmin.aiPrompt.allStatus')" clearable style="width: 160px">
+          <el-option :label="$t('sysAdmin.common.enable')" :value="true" />
+          <el-option :label="$t('sysAdmin.common.disable')" :value="false" />
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('sysAdmin.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('sysAdmin.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
         <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['system:aiprovider:add']">
-          新增
+          {{ $t('sysAdmin.common.add') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
@@ -43,37 +43,37 @@
 
     <el-table v-loading="loading" :data="providerList">
       <el-table-column label="ID" align="center" prop="providerId" width="90" />
-      <el-table-column label="编码" align="center" prop="providerCode" min-width="150" :show-overflow-tooltip="true" />
-      <el-table-column label="名称" align="center" prop="providerName" min-width="170" :show-overflow-tooltip="true" />
-      <el-table-column label="平台" align="center" prop="platformCode" width="150">
+      <el-table-column :label="$t('sysAdmin.aiProvider.code')" align="center" prop="providerCode" min-width="150" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiProvider.name')" align="center" prop="providerName" min-width="170" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiProvider.platform')" align="center" prop="platformCode" width="150">
         <template #default="scope">{{ formatPlatform(scope.row.platformCode) }}</template>
       </el-table-column>
-      <el-table-column label="协议" align="center" prop="apiProtocol" min-width="180" :show-overflow-tooltip="true" />
-      <el-table-column label="模型" align="center" prop="defaultModel" min-width="160" :show-overflow-tooltip="true" />
-      <el-table-column label="首选Agent" align="center" prop="preferredAgentCode" min-width="140" :show-overflow-tooltip="true" />
-      <el-table-column label="等级" align="center" prop="providerLevel" width="90" />
+      <el-table-column :label="$t('sysAdmin.aiProvider.protocol')" align="center" prop="apiProtocol" min-width="180" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiProvider.model')" align="center" prop="defaultModel" min-width="160" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiProvider.preferredAgent')" align="center" prop="preferredAgentCode" min-width="140" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiProvider.level')" align="center" prop="providerLevel" width="90" />
       <el-table-column label="Base URL" align="center" prop="baseUrl" min-width="220" :show-overflow-tooltip="true" />
-      <el-table-column label="密钥" align="center" prop="apiKeyPrefix" min-width="180" :show-overflow-tooltip="true" />
-      <el-table-column label="状态" align="center" width="100">
+      <el-table-column :label="$t('sysAdmin.aiProvider.secret')" align="center" prop="apiKeyPrefix" min-width="180" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.common.status')" align="center" width="100">
         <template #default="scope">
-          <el-tag v-if="scope.row.enabled" type="success">启用</el-tag>
-          <el-tag v-else type="info">停用</el-tag>
+          <el-tag v-if="scope.row.enabled" type="success">{{ $t('sysAdmin.common.enable') }}</el-tag>
+          <el-tag v-else type="info">{{ $t('sysAdmin.common.disable') }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" min-width="180">
+      <el-table-column :label="$t('sysAdmin.common.createTime')" align="center" prop="createTime" min-width="180">
         <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
       </el-table-column>
-      <el-table-column label="备注" align="center" prop="remark" min-width="180" :show-overflow-tooltip="true" />
-      <el-table-column label="操作" align="center" width="200" class-name="small-padding fixed-width">
+      <el-table-column :label="$t('sysAdmin.common.remark')" align="center" prop="remark" min-width="180" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.common.operation')" align="center" width="200" class-name="small-padding fixed-width">
         <template #default="scope">
           <el-button link type="primary" icon="View" @click="handleViewDetail(scope.row)" v-hasPermi="['system:aiprovider:query']">
-            详情
+            {{ $t('sysAdmin.aiProvider.detail') }}
           </el-button>
           <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['system:aiprovider:edit']">
-            编辑
+            {{ $t('sysAdmin.common.edit') }}
           </el-button>
           <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['system:aiprovider:remove']">
-            删除
+            {{ $t('sysAdmin.common.delete') }}
           </el-button>
         </template>
       </el-table-column>
@@ -91,18 +91,18 @@
       <el-form ref="providerRef" :model="form" :rules="rules" label-width="110px">
         <el-row :gutter="16">
           <el-col :span="12">
-            <el-form-item label="Provider编码" prop="providerCode">
-              <el-input v-model="form.providerCode" placeholder="例如 openai_main" :disabled="Boolean(form.providerId)" />
+            <el-form-item :label="$t('sysAdmin.aiProvider.providerCode')" prop="providerCode">
+              <el-input v-model="form.providerCode" :placeholder="$t('sysAdmin.aiProvider.providerCodePlaceholder')" :disabled="Boolean(form.providerId)" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="Provider名称" prop="providerName">
-              <el-input v-model="form.providerName" placeholder="例如 OpenAI主账号" />
+            <el-form-item :label="$t('sysAdmin.aiProvider.providerName')" prop="providerName">
+              <el-input v-model="form.providerName" :placeholder="$t('sysAdmin.aiProvider.providerNamePlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="所属平台" prop="platformCode">
-              <el-select v-model="form.platformCode" placeholder="请选择平台" style="width: 100%">
+            <el-form-item :label="$t('sysAdmin.aiProvider.platform')" prop="platformCode">
+              <el-select v-model="form.platformCode" :placeholder="$t('sysAdmin.aiProvider.selectPlatform')" style="width: 100%">
                 <el-option
                   v-for="item in platformOptions"
                   :key="item.value"
@@ -113,55 +113,55 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="API协议" prop="apiProtocol">
-              <el-select v-model="form.apiProtocol" placeholder="请选择调用协议" style="width: 100%">
+            <el-form-item :label="$t('sysAdmin.aiProvider.apiProtocol')" prop="apiProtocol">
+              <el-select v-model="form.apiProtocol" :placeholder="$t('sysAdmin.aiProvider.selectProtocol')" style="width: 100%">
                 <el-option v-for="item in protocolOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="默认模型" prop="defaultModel">
-              <el-select v-model="form.defaultModel" filterable allow-create default-first-option placeholder="可手动输入或从目录选择" style="width: calc(100% - 184px)">
+            <el-form-item :label="$t('sysAdmin.aiProvider.defaultModel')" prop="defaultModel">
+              <el-select v-model="form.defaultModel" filterable allow-create default-first-option :placeholder="$t('sysAdmin.aiProvider.defaultModelPlaceholder')" style="width: calc(100% - 184px)">
                 <el-option v-for="item in modelOptions" :key="item.modelId" :label="item.displayName || item.modelId" :value="item.modelId" />
               </el-select>
-              <el-button class="ml8" :loading="modelLoading" @click="refreshModelCatalog">更新模型</el-button>
-              <el-button class="ml8" type="primary" :loading="testLoading" @click="testProviderConnection">测试</el-button>
+              <el-button class="ml8" :loading="modelLoading" @click="refreshModelCatalog">{{ $t('sysAdmin.aiProvider.refreshModels') }}</el-button>
+              <el-button class="ml8" type="primary" :loading="testLoading" @click="testProviderConnection">{{ $t('sysAdmin.aiProvider.test') }}</el-button>
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="可用模型">
+            <el-form-item :label="$t('sysAdmin.aiProvider.availableModels')">
               <div style="width: 100%">
                 <div style="margin-bottom: 6px">
-                  <el-button type="primary" size="small" icon="Plus" @click="handleAddModelItem" v-hasPermi="['system:aiprovider:edit']">添加模型</el-button>
-                  <el-button size="small" icon="Refresh" :loading="modelRefreshLoading" @click="handleRefreshModelCatalog" v-hasPermi="['system:aiprovider:edit']">从API刷新</el-button>
+                  <el-button type="primary" size="small" icon="Plus" @click="handleAddModelItem" v-hasPermi="['system:aiprovider:edit']">{{ $t('sysAdmin.aiProvider.addModel') }}</el-button>
+                  <el-button size="small" icon="Refresh" :loading="modelRefreshLoading" @click="handleRefreshModelCatalog" v-hasPermi="['system:aiprovider:edit']">{{ $t('sysAdmin.aiProvider.refreshFromApi') }}</el-button>
                 </div>
                 <el-table :data="allModelOptions" size="small" max-height="260" border>
-                  <el-table-column label="模型标识" prop="modelId" min-width="160" :show-overflow-tooltip="true" />
-                  <el-table-column label="展示名称" prop="displayName" min-width="140" :show-overflow-tooltip="true" />
-                  <el-table-column label="来源" align="center" width="80">
+                  <el-table-column :label="$t('sysAdmin.aiProvider.modelId')" prop="modelId" min-width="160" :show-overflow-tooltip="true" />
+                  <el-table-column :label="$t('sysAdmin.aiProvider.displayName')" prop="displayName" min-width="140" :show-overflow-tooltip="true" />
+                  <el-table-column :label="$t('sysAdmin.aiProvider.source')" align="center" width="80">
                     <template #default="scope">
-                      <el-tag size="small" :type="scope.row.source === 'remote' ? '' : 'info'">{{ scope.row.source === 'remote' ? '远端' : '手动' }}</el-tag>
+                      <el-tag size="small" :type="scope.row.source === 'remote' ? '' : 'info'">{{ scope.row.source === 'remote' ? $t('sysAdmin.aiProvider.sourceRemote') : $t('sysAdmin.aiProvider.sourceManual') }}</el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="最近发现" align="center" width="100">
+                  <el-table-column :label="$t('sysAdmin.aiProvider.discoveredAt')" align="center" width="100">
                     <template #default="scope">{{ scope.row.discoveredAt ? parseTime(scope.row.discoveredAt) : '-' }}</template>
                   </el-table-column>
-                  <el-table-column label="状态" align="center" width="80">
+                  <el-table-column :label="$t('sysAdmin.common.status')" align="center" width="80">
                     <template #default="scope">
-                      <el-tag size="small" :type="scope.row.enabled ? 'success' : 'info'">{{ scope.row.enabled ? '启用' : '禁用' }}</el-tag>
+                      <el-tag size="small" :type="scope.row.enabled ? 'success' : 'info'">{{ scope.row.enabled ? $t('sysAdmin.common.enable') : $t('sysAdmin.aiProvider.forbidden') }}</el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="能力参数" align="center" width="90">
+                  <el-table-column :label="$t('sysAdmin.aiProvider.capabilityParams')" align="center" width="90">
                     <template #default="scope">
-                      <el-tag v-if="hasModelCapability(scope.row)" size="small" type="success">已配置</el-tag>
-                      <el-tag v-else size="small" type="info">跟随Provider</el-tag>
+                      <el-tag v-if="hasModelCapability(scope.row)" size="small" type="success">{{ $t('sysAdmin.aiProvider.capabilityConfigured') }}</el-tag>
+                      <el-tag v-else size="small" type="info">{{ $t('sysAdmin.aiProvider.followProvider') }}</el-tag>
                     </template>
                   </el-table-column>
-                  <el-table-column label="操作" align="center" width="180" v-hasPermi="['system:aiprovider:edit']">
+                  <el-table-column :label="$t('sysAdmin.common.operation')" align="center" width="180" v-hasPermi="['system:aiprovider:edit']">
                     <template #default="scope">
-                      <el-button link size="small" type="primary" @click="handleEditModelCapability(scope.row)">能力参数</el-button>
-                      <el-button link size="small" :type="scope.row.enabled ? 'warning' : 'success'" @click="handleToggleModelItem(scope.row)">{{ scope.row.enabled ? '禁用' : '启用' }}</el-button>
-                      <el-button link size="small" type="danger" v-if="scope.row.source === 'manual'" @click="handleDeleteModelItem(scope.row)">删除</el-button>
+                      <el-button link size="small" type="primary" @click="handleEditModelCapability(scope.row)">{{ $t('sysAdmin.aiProvider.capabilityParams') }}</el-button>
+                      <el-button link size="small" :type="scope.row.enabled ? 'warning' : 'success'" @click="handleToggleModelItem(scope.row)">{{ scope.row.enabled ? $t('sysAdmin.aiProvider.forbidden') : $t('sysAdmin.common.enable') }}</el-button>
+                      <el-button link size="small" type="danger" v-if="scope.row.source === 'manual'" @click="handleDeleteModelItem(scope.row)">{{ $t('sysAdmin.common.delete') }}</el-button>
                     </template>
                   </el-table-column>
                 </el-table>
@@ -169,37 +169,37 @@
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="首选Agent" prop="preferredAgentCode">
-              <el-input v-model="form.preferredAgentCode" placeholder="分析任务可选，留空使用系统默认Agent" />
+            <el-form-item :label="$t('sysAdmin.aiProvider.preferredAgent')" prop="preferredAgentCode">
+              <el-input v-model="form.preferredAgentCode" :placeholder="$t('sysAdmin.aiProvider.preferredAgentPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="等级" prop="providerLevel">
+            <el-form-item :label="$t('sysAdmin.aiProvider.level')" prop="providerLevel">
               <el-input-number v-model="form.providerLevel" :min="0" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
             <el-form-item label="Base URL" prop="baseUrl">
-              <el-input v-model="form.baseUrl" placeholder="例如 https://api.openai.com/v1" clearable />
+              <el-input v-model="form.baseUrl" :placeholder="$t('sysAdmin.aiProvider.baseUrlPlaceholder')" clearable />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="支持用途" prop="supportedUsages">
-              <el-select v-model="form.supportedUsages" multiple placeholder="请选择用途" style="width: 100%">
+            <el-form-item :label="$t('sysAdmin.aiProvider.supportedUsages')" prop="supportedUsages">
+              <el-select v-model="form.supportedUsages" multiple :placeholder="$t('sysAdmin.aiProvider.selectUsage')" style="width: 100%">
                 <el-option v-for="item in usageOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="兼容执行器" prop="supportedExecutors">
-              <el-select v-model="form.supportedExecutors" multiple placeholder="请选择执行器" style="width: 100%" @change="handleSupportedExecutorsChange">
+            <el-form-item :label="$t('sysAdmin.aiProvider.supportedExecutors')" prop="supportedExecutors">
+              <el-select v-model="form.supportedExecutors" multiple :placeholder="$t('sysAdmin.aiProvider.selectExecutor')" style="width: 100%" @change="handleSupportedExecutorsChange">
                 <el-option v-for="item in executorOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="默认执行器" prop="preferredExecutor">
-              <el-select v-model="form.preferredExecutor" placeholder="可选，默认取首个兼容执行器" clearable style="width: 100%">
+            <el-form-item :label="$t('sysAdmin.aiProvider.preferredExecutor')" prop="preferredExecutor">
+              <el-select v-model="form.preferredExecutor" :placeholder="$t('sysAdmin.aiProvider.preferredExecutorPlaceholder')" clearable style="width: 100%">
                 <el-option
                   v-for="item in analysisExecutorOptions"
                   :key="item.value"
@@ -210,71 +210,71 @@
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="运行时参数" prop="connectionConfig">
+            <el-form-item :label="$t('sysAdmin.aiProvider.runtimeParams')" prop="connectionConfig">
               <div class="runtime-config-grid">
                 <div class="runtime-config-item">
-                  <span class="runtime-config-label">Worker传输协议</span>
-                  <el-select v-model="runtimeConfigDraft.wire_protocol" placeholder="默认与API协议一致" clearable style="width: 100%">
-                    <el-option label="OpenAI Responses（推荐，网关渠道兼容性好）" value="openai_responses" />
-                    <el-option label="OpenAI Chat Completions" value="openai_chat_completions" />
-                    <el-option label="Anthropic Messages" value="anthropic_messages" />
+                  <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.wireProtocol') }}</span>
+                  <el-select v-model="runtimeConfigDraft.wire_protocol" :placeholder="$t('sysAdmin.aiProvider.wireProtocolPlaceholder')" clearable style="width: 100%">
+                    <el-option :label="$t('sysAdmin.aiProvider.wireOpenaiResponses')" value="openai_responses" />
+                    <el-option :label="$t('sysAdmin.aiProvider.wireOpenaiChat')" value="openai_chat_completions" />
+                    <el-option :label="$t('sysAdmin.aiProvider.wireAnthropicMessages')" value="anthropic_messages" />
                   </el-select>
                 </div>
                 <div class="runtime-config-item">
-                  <span class="runtime-config-label">思考档位</span>
-                  <el-select v-model="runtimeConfigDraft.reasoning_effort" placeholder="默认由Worker自行决定" clearable style="width: 100%">
+                  <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.reasoningEffort') }}</span>
+                  <el-select v-model="runtimeConfigDraft.reasoning_effort" :placeholder="$t('sysAdmin.aiProvider.reasoningEffortPlaceholder')" clearable style="width: 100%">
                     <el-option v-for="item in reasoningEffortOptions" :key="item.value" :label="item.label" :value="item.value" />
                   </el-select>
                 </div>
                 <div class="runtime-config-item">
-                  <span class="runtime-config-label">上下文窗口(tokens)</span>
-                  <el-input-number v-model="runtimeConfigDraft.context_window" :min="1" :step="1024" :controls="false" placeholder="如 262144" style="width: 100%" />
+                  <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.contextWindow') }}</span>
+                  <el-input-number v-model="runtimeConfigDraft.context_window" :min="1" :step="1024" :controls="false" :placeholder="$t('sysAdmin.aiProvider.contextWindowPlaceholder')" style="width: 100%" />
                 </div>
                 <div class="runtime-config-item">
-                  <span class="runtime-config-label">最大输出(tokens)</span>
-                  <el-input-number v-model="runtimeConfigDraft.max_output_tokens" :min="1" :step="1024" :controls="false" placeholder="如 32768" style="width: 100%" />
+                  <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.maxOutputTokens') }}</span>
+                  <el-input-number v-model="runtimeConfigDraft.max_output_tokens" :min="1" :step="1024" :controls="false" :placeholder="$t('sysAdmin.aiProvider.maxOutputPlaceholder')" style="width: 100%" />
                 </div>
                 <div class="runtime-config-item runtime-config-full">
-                  <el-checkbox v-model="runtimeConfigDraft.thinking_required">强制携带思考参数（glm 等"始终思考"渠道必须开启）</el-checkbox>
+                  <el-checkbox v-model="runtimeConfigDraft.thinking_required">{{ $t('sysAdmin.aiProvider.thinkingRequired') }}</el-checkbox>
                 </div>
               </div>
-              <div class="runtime-config-tip">以上参数写入"协议配置"JSON 并随工单分析任务下发到本地 Worker；留空表示使用 Worker 默认行为</div>
+              <div class="runtime-config-tip">{{ $t('sysAdmin.aiProvider.runtimeParamsTip') }}</div>
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="协议配置" prop="connectionConfig">
-              <el-input v-model="connectionConfigText" type="textarea" :rows="3" placeholder='JSON，例如 Azure: {"deployment":"xxx","apiVersion":"2024-10-21"}' />
+            <el-form-item :label="$t('sysAdmin.aiProvider.connectionConfig')" prop="connectionConfig">
+              <el-input v-model="connectionConfigText" type="textarea" :rows="3" :placeholder="$t('sysAdmin.aiProvider.connectionConfigPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="Worker环境" prop="workerEnv">
-              <el-input v-model="workerEnvText" type="textarea" :rows="3" placeholder="JSON，仅工单AI分析 Worker 的环境变量覆盖项" />
+            <el-form-item :label="$t('sysAdmin.aiProvider.workerEnv')" prop="workerEnv">
+              <el-input v-model="workerEnvText" type="textarea" :rows="3" :placeholder="$t('sysAdmin.aiProvider.workerEnvPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="可观测上报" prop="observabilityEnabled">
+            <el-form-item :label="$t('sysAdmin.aiProvider.observability')" prop="observabilityEnabled">
               <div class="observability-switch-line">
-                <el-switch v-model="form.observabilityEnabled" inline-prompt active-text="开启" inactive-text="关闭" />
-                <span class="observability-tip">开启后，工单 AI 分析任务会把任务级调用（输入/输出/Token/耗时）上报到可观测平台</span>
+                <el-switch v-model="form.observabilityEnabled" inline-prompt :active-text="$t('sysAdmin.common.on')" :inactive-text="$t('sysAdmin.common.off')" />
+                <span class="observability-tip">{{ $t('sysAdmin.aiProvider.observabilityTip') }}</span>
               </div>
             </el-form-item>
           </el-col>
           <template v-if="form.observabilityEnabled">
             <el-col :span="12">
-              <el-form-item label="OTLP端点" prop="observabilityEndpoint">
-                <el-input v-model="form.observabilityEndpoint" placeholder="如 https://agents.dmall.com/observe" clearable />
+              <el-form-item :label="$t('sysAdmin.aiProvider.otlpEndpoint')" prop="observabilityEndpoint">
+                <el-input v-model="form.observabilityEndpoint" :placeholder="$t('sysAdmin.aiProvider.otlpEndpointPlaceholder')" clearable />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="鉴权类型" prop="observabilityAuthType">
+              <el-form-item :label="$t('sysAdmin.aiProvider.authType')" prop="observabilityAuthType">
                 <el-select v-model="form.observabilityAuthType">
-                  <el-option label="Bearer（Agent API Key）" value="bearer" />
-                  <el-option label="Basic（Langfuse publicKey:secretKey）" value="basic" />
+                  <el-option :label="$t('sysAdmin.aiProvider.authBearer')" value="bearer" />
+                  <el-option :label="$t('sysAdmin.aiProvider.authBasic')" value="basic" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="鉴权密钥" prop="observabilityApiKey">
+              <el-form-item :label="$t('sysAdmin.aiProvider.authSecret')" prop="observabilityApiKey">
                 <el-input
                   v-model="form.observabilityApiKey"
                   type="password"
@@ -285,134 +285,134 @@
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="Service名称" prop="observabilityServiceName">
-                <el-input v-model="form.observabilityServiceName" placeholder="留空使用 ticket-ai-analysis" clearable />
+              <el-form-item :label="$t('sysAdmin.aiProvider.serviceName')" prop="observabilityServiceName">
+                <el-input v-model="form.observabilityServiceName" :placeholder="$t('sysAdmin.aiProvider.serviceNamePlaceholder')" clearable />
               </el-form-item>
             </el-col>
           </template>
           <el-col :span="24">
-            <el-form-item label="Provider密钥" prop="apiKey">
+            <el-form-item :label="$t('sysAdmin.aiProvider.providerSecret')" prop="apiKey">
               <el-input
                 v-model="form.apiKey"
                 type="password"
                 show-password
-                :placeholder="form.providerId ? '留空则保持当前密钥' : '请输入 Provider 密钥'"
+                :placeholder="form.providerId ? $t('sysAdmin.aiProvider.secretKeepPlaceholder') : $t('sysAdmin.aiProvider.secretPlaceholder')"
                 clearable
               />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="启用状态" prop="enabled">
-              <el-switch v-model="form.enabled" inline-prompt active-text="启用" inactive-text="停用" />
+            <el-form-item :label="$t('sysAdmin.aiPrompt.enabledStatus')" prop="enabled">
+              <el-switch v-model="form.enabled" inline-prompt :active-text="$t('sysAdmin.common.enable')" :inactive-text="$t('sysAdmin.common.disable')" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="备注" prop="remark">
-              <el-input v-model="form.remark" type="textarea" :rows="4" placeholder="请输入备注" />
+            <el-form-item :label="$t('sysAdmin.common.remark')" prop="remark">
+              <el-input v-model="form.remark" type="textarea" :rows="4" :placeholder="$t('sysAdmin.common.inputPlaceholder')" />
             </el-form-item>
           </el-col>
         </el-row>
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitForm">确 定</el-button>
-          <el-button @click="formOpen = false">取 消</el-button>
+          <el-button type="primary" @click="submitForm">{{ $t('sysAdmin.common.confirm') }}</el-button>
+          <el-button @click="formOpen = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="模型能力参数" v-model="modelCapabilityOpen" width="640px" append-to-body>
+    <el-dialog :title="$t('sysAdmin.aiProvider.modelCapabilityTitle')" v-model="modelCapabilityOpen" width="640px" append-to-body>
       <el-alert type="info" :closable="false" style="margin-bottom: 12px">
         <template #title>
-          为模型 [{{ modelCapabilityTarget.modelId }}] 单独设置 Worker 运行时参数；留空的项跟随 Provider 级"运行时参数"，模型级配置优先于 Provider 级。
+          {{ $t('sysAdmin.aiProvider.modelCapabilityAlert', { model: modelCapabilityTarget.modelId }) }}
         </template>
       </el-alert>
       <div class="runtime-config-grid">
         <div class="runtime-config-item">
-          <span class="runtime-config-label">Worker传输协议</span>
-          <el-select v-model="modelCapabilityDraft.wire_protocol" placeholder="跟随Provider" clearable style="width: 100%">
-            <el-option label="OpenAI Responses（推荐，网关渠道兼容性好）" value="openai_responses" />
-            <el-option label="OpenAI Chat Completions" value="openai_chat_completions" />
-            <el-option label="Anthropic Messages" value="anthropic_messages" />
+          <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.wireProtocol') }}</span>
+          <el-select v-model="modelCapabilityDraft.wire_protocol" :placeholder="$t('sysAdmin.aiProvider.followProvider')" clearable style="width: 100%">
+            <el-option :label="$t('sysAdmin.aiProvider.wireOpenaiResponses')" value="openai_responses" />
+            <el-option :label="$t('sysAdmin.aiProvider.wireOpenaiChat')" value="openai_chat_completions" />
+            <el-option :label="$t('sysAdmin.aiProvider.wireAnthropicMessages')" value="anthropic_messages" />
           </el-select>
         </div>
         <div class="runtime-config-item">
-          <span class="runtime-config-label">思考档位</span>
-          <el-select v-model="modelCapabilityDraft.reasoning_effort" placeholder="跟随Provider" clearable style="width: 100%">
+          <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.reasoningEffort') }}</span>
+          <el-select v-model="modelCapabilityDraft.reasoning_effort" :placeholder="$t('sysAdmin.aiProvider.followProvider')" clearable style="width: 100%">
             <el-option v-for="item in reasoningEffortOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </div>
         <div class="runtime-config-item">
-          <span class="runtime-config-label">上下文窗口(tokens)</span>
-          <el-input-number v-model="modelCapabilityDraft.context_window" :min="1" :step="1024" :controls="false" placeholder="跟随Provider" style="width: 100%" />
+          <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.contextWindow') }}</span>
+          <el-input-number v-model="modelCapabilityDraft.context_window" :min="1" :step="1024" :controls="false" :placeholder="$t('sysAdmin.aiProvider.followProvider')" style="width: 100%" />
         </div>
         <div class="runtime-config-item">
-          <span class="runtime-config-label">最大输出(tokens)</span>
-          <el-input-number v-model="modelCapabilityDraft.max_output_tokens" :min="1" :step="1024" :controls="false" placeholder="跟随Provider" style="width: 100%" />
+          <span class="runtime-config-label">{{ $t('sysAdmin.aiProvider.maxOutputTokens') }}</span>
+          <el-input-number v-model="modelCapabilityDraft.max_output_tokens" :min="1" :step="1024" :controls="false" :placeholder="$t('sysAdmin.aiProvider.followProvider')" style="width: 100%" />
         </div>
         <div class="runtime-config-item runtime-config-full">
-          <el-checkbox v-model="modelCapabilityDraft.thinking_required" :indeterminate="modelCapabilityDraft.thinking_required === null">强制携带思考参数</el-checkbox>
-          <span class="runtime-config-tip-inline">三态：勾选=强制开启；半选=跟随Provider；不勾=显式关闭</span>
+          <el-checkbox v-model="modelCapabilityDraft.thinking_required" :indeterminate="modelCapabilityDraft.thinking_required === null">{{ $t('sysAdmin.aiProvider.thinkingRequiredShort') }}</el-checkbox>
+          <span class="runtime-config-tip-inline">{{ $t('sysAdmin.aiProvider.thinkingTriStateTip') }}</span>
         </div>
       </div>
-      <el-divider content-position="left">多模态能力声明</el-divider>
+      <el-divider content-position="left">{{ $t('sysAdmin.aiProvider.multimodalSection') }}</el-divider>
       <el-alert type="info" :closable="false" style="margin-bottom: 12px">
         <template #title>
-          声明该模型实际支持的多模态能力（工单图片识别按此判断模型能否看图）；三态语义同上：勾选=支持；半选=未声明；不勾=显式不支持。
+          {{ $t('sysAdmin.aiProvider.multimodalAlert') }}
         </template>
       </el-alert>
       <div class="runtime-config-grid">
         <div class="runtime-config-item runtime-config-full">
-          <el-checkbox v-model="modelCapabilityDraft.capability_vision" :indeterminate="modelCapabilityDraft.capability_vision === null">视觉（图片理解）</el-checkbox>
-          <span class="runtime-config-tip-inline">显式不支持时工单图片识别直接跳过该模型</span>
+          <el-checkbox v-model="modelCapabilityDraft.capability_vision" :indeterminate="modelCapabilityDraft.capability_vision === null">{{ $t('sysAdmin.aiProvider.capVision') }}</el-checkbox>
+          <span class="runtime-config-tip-inline">{{ $t('sysAdmin.aiProvider.capVisionTip') }}</span>
         </div>
         <div class="runtime-config-item runtime-config-full">
-          <el-checkbox v-model="modelCapabilityDraft.capability_audio" :indeterminate="modelCapabilityDraft.capability_audio === null">音频理解（预留）</el-checkbox>
-          <span class="runtime-config-tip-inline">平台暂无音频处理链路，仅作能力登记</span>
+          <el-checkbox v-model="modelCapabilityDraft.capability_audio" :indeterminate="modelCapabilityDraft.capability_audio === null">{{ $t('sysAdmin.aiProvider.capAudio') }}</el-checkbox>
+          <span class="runtime-config-tip-inline">{{ $t('sysAdmin.aiProvider.capAudioTip') }}</span>
         </div>
         <div class="runtime-config-item runtime-config-full">
-          <el-checkbox v-model="modelCapabilityDraft.capability_video" :indeterminate="modelCapabilityDraft.capability_video === null">视频理解（预留）</el-checkbox>
-          <span class="runtime-config-tip-inline">平台暂无视频处理链路，仅作能力登记</span>
+          <el-checkbox v-model="modelCapabilityDraft.capability_video" :indeterminate="modelCapabilityDraft.capability_video === null">{{ $t('sysAdmin.aiProvider.capVideo') }}</el-checkbox>
+          <span class="runtime-config-tip-inline">{{ $t('sysAdmin.aiProvider.capVideoTip') }}</span>
         </div>
       </div>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" :loading="modelCapabilitySaving" @click="submitModelCapability">保 存</el-button>
-          <el-button @click="modelCapabilityOpen = false">取 消</el-button>
+          <el-button type="primary" :loading="modelCapabilitySaving" @click="submitModelCapability">{{ $t('sysAdmin.common.save') }}</el-button>
+          <el-button @click="modelCapabilityOpen = false">{{ $t('sysAdmin.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="AI Provider 详情" v-model="detailOpen" width="900px" append-to-body>
+    <el-dialog :title="$t('sysAdmin.aiProvider.detailTitle')" v-model="detailOpen" width="900px" append-to-body>
       <el-descriptions :column="2" border>
         <el-descriptions-item label="ID">{{ detailData.providerId || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="编码">{{ detailData.providerCode || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="名称">{{ detailData.providerName || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="平台">{{ formatPlatform(detailData.platformCode) }}</el-descriptions-item>
-          <el-descriptions-item label="协议">{{ detailData.apiProtocol || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="默认模型">{{ detailData.defaultModel || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="首选Agent">{{ detailData.preferredAgentCode || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="等级">{{ detailData.providerLevel ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiProvider.code')">{{ detailData.providerCode || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiProvider.name')">{{ detailData.providerName || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('sysAdmin.aiProvider.platform')">{{ formatPlatform(detailData.platformCode) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('sysAdmin.aiProvider.protocol')">{{ detailData.apiProtocol || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('sysAdmin.aiProvider.defaultModel')">{{ detailData.defaultModel || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('sysAdmin.aiProvider.preferredAgent')">{{ detailData.preferredAgentCode || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiProvider.level')">{{ detailData.providerLevel ?? '-' }}</el-descriptions-item>
         <el-descriptions-item label="Base URL">{{ detailData.baseUrl || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="密钥前缀">{{ detailData.apiKeyPrefix || '-' }}</el-descriptions-item>
-          <el-descriptions-item label="支持用途">{{ formatOptionNames(detailData.supportedUsages, usageOptions) }}</el-descriptions-item>
-          <el-descriptions-item label="兼容执行器">{{ formatOptionNames(detailData.supportedExecutors, executorOptions) }}</el-descriptions-item>
-          <el-descriptions-item label="密钥状态">
-          <el-tag v-if="detailData.hasSecret" type="success">已配置</el-tag>
-          <el-tag v-else type="info">未配置</el-tag>
+        <el-descriptions-item :label="$t('sysAdmin.aiProvider.secretPrefix')">{{ detailData.apiKeyPrefix || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('sysAdmin.aiProvider.supportedUsages')">{{ formatOptionNames(detailData.supportedUsages, usageOptions) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('sysAdmin.aiProvider.supportedExecutors')">{{ formatOptionNames(detailData.supportedExecutors, executorOptions) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('sysAdmin.aiProvider.secretStatus')">
+          <el-tag v-if="detailData.hasSecret" type="success">{{ $t('sysAdmin.aiProvider.secretConfigured') }}</el-tag>
+          <el-tag v-else type="info">{{ $t('sysAdmin.aiProvider.secretNotConfigured') }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="状态">
-          <el-tag v-if="detailData.enabled" type="success">启用</el-tag>
-          <el-tag v-else type="info">停用</el-tag>
+        <el-descriptions-item :label="$t('sysAdmin.common.status')">
+          <el-tag v-if="detailData.enabled" type="success">{{ $t('sysAdmin.common.enable') }}</el-tag>
+          <el-tag v-else type="info">{{ $t('sysAdmin.common.disable') }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="创建时间">{{ detailData.createTime ? parseTime(detailData.createTime) : '-' }}</el-descriptions-item>
-        <el-descriptions-item label="更新时间">{{ detailData.updateTime ? parseTime(detailData.updateTime) : '-' }}</el-descriptions-item>
-        <el-descriptions-item label="备注" :span="2">{{ detailData.remark || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.createTime')">{{ detailData.createTime ? parseTime(detailData.createTime) : '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.updateTime')">{{ detailData.updateTime ? parseTime(detailData.updateTime) : '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.remark')" :span="2">{{ detailData.remark || '-' }}</el-descriptions-item>
       </el-descriptions>
       <template #footer>
         <div class="dialog-footer">
-          <el-button v-if="detailData.hasSecret" type="warning" @click="handleViewSecret(detailData)" v-hasPermi="['system:aiprovider:view-secret']">查看密钥</el-button>
-          <el-button @click="detailOpen = false">关 闭</el-button>
+          <el-button v-if="detailData.hasSecret" type="warning" @click="handleViewSecret(detailData)" v-hasPermi="['system:aiprovider:view-secret']">{{ $t('sysAdmin.apikey.viewSecret') }}</el-button>
+          <el-button @click="detailOpen = false">{{ $t('sysAdmin.common.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -439,7 +439,9 @@ import {
   updateAiProviderModelCapability,
   viewAiProviderSecret
 } from '@/api/system/aiprovider'
+import { useI18n } from 'vue-i18n'
 
+const { t } = useI18n()
 const { proxy } = getCurrentInstance()
 
 const providerList = ref([])
@@ -472,14 +474,14 @@ const runtimeConfigDraft = reactive({
   thinking_required: false
 })
 
-// 思考档位可选项：与后端 REASONING_EFFORT_VALUES 保持一致。
-const reasoningEffortOptions = [
-  { value: 'off', label: 'off - 关闭思考' },
-  { value: 'low', label: 'low - 低（约4k思考预算）' },
-  { value: 'medium', label: 'medium - 中（约10k思考预算）' },
-  { value: 'high', label: 'high - 高（约24k思考预算）' },
-  { value: 'max', label: 'max - 最大（约60k思考预算）' }
-]
+// 思考档位可选项：与后端 REASONING_EFFORT_VALUES 保持一致（label 为展示文案走 i18n，value 保持原样）。
+const reasoningEffortOptions = computed(() => [
+  { value: 'off', label: t('sysAdmin.aiProvider.effortOff') },
+  { value: 'low', label: t('sysAdmin.aiProvider.effortLow') },
+  { value: 'medium', label: t('sysAdmin.aiProvider.effortMedium') },
+  { value: 'high', label: t('sysAdmin.aiProvider.effortHigh') },
+  { value: 'max', label: t('sysAdmin.aiProvider.effortMax') }
+])
 
 // connectionConfig 中属于运行时参数的键，解析/回写 JSON 时与结构化草稿互斥分离。
 const RUNTIME_CONFIG_KEYS = ['wire_protocol', 'reasoning_effort', 'context_window', 'max_output_tokens', 'thinking_required']
@@ -518,7 +520,7 @@ function hasModelCapability(row) {
 
 function handleEditModelCapability(row) {
   if (!form.value.providerId) {
-    proxy.$modal.msgWarning('请先保存Provider后再配置模型能力参数')
+    proxy.$modal.msgWarning(t('sysAdmin.aiProvider.saveBeforeCapability'))
     return
   }
   modelCapabilityTarget.providerId = form.value.providerId
@@ -559,7 +561,7 @@ function submitModelCapability() {
   updateAiProviderModelCapability(modelCapabilityTarget.providerId, modelCapabilityTarget.modelId, {
     capabilityOverrides: Object.keys(payload).length ? payload : null
   }).then(() => {
-    proxy.$modal.msgSuccess(`模型 [${modelCapabilityTarget.modelId}] 能力参数已保存`)
+    proxy.$modal.msgSuccess(t('sysAdmin.aiProvider.capabilitySaved', { model: modelCapabilityTarget.modelId }))
     modelCapabilityOpen.value = false
     loadAllModelCatalog()
     loadEnabledModelCatalog()
@@ -623,13 +625,13 @@ const data = reactive({
   },
   form: {},
   rules: {
-    providerCode: [{ required: true, message: 'Provider编码不能为空', trigger: 'blur' }],
-    providerName: [{ required: true, message: 'Provider名称不能为空', trigger: 'blur' }],
-    platformCode: [{ required: true, message: '所属平台不能为空', trigger: 'change' }],
-    apiProtocol: [{ required: true, message: 'API协议不能为空', trigger: 'change' }],
-    defaultModel: [{ required: true, message: '默认模型不能为空', trigger: 'change' }],
-    supportedUsages: [{ required: true, type: 'array', min: 1, message: '至少选择一个用途', trigger: 'change' }],
-    supportedExecutors: [{ required: true, type: 'array', min: 1, message: '至少选择一个执行器', trigger: 'change' }]
+    providerCode: [{ required: true, message: t('sysAdmin.aiProvider.providerCodeRequired'), trigger: 'blur' }],
+    providerName: [{ required: true, message: t('sysAdmin.aiProvider.providerNameRequired'), trigger: 'blur' }],
+    platformCode: [{ required: true, message: t('sysAdmin.aiProvider.platformRequired'), trigger: 'change' }],
+    apiProtocol: [{ required: true, message: t('sysAdmin.aiProvider.protocolRequired'), trigger: 'change' }],
+    defaultModel: [{ required: true, message: t('sysAdmin.aiProvider.defaultModelRequired'), trigger: 'change' }],
+    supportedUsages: [{ required: true, type: 'array', min: 1, message: t('sysAdmin.aiProvider.usageRequired'), trigger: 'change' }],
+    supportedExecutors: [{ required: true, type: 'array', min: 1, message: t('sysAdmin.aiProvider.executorRequired'), trigger: 'change' }]
   }
 })
 
@@ -654,7 +656,7 @@ function parseJsonConfig(text, label) {
     if (!result || Array.isArray(result) || typeof result !== 'object') throw new Error()
     return result
   } catch {
-    proxy.$modal.msgWarning(`${label}必须是JSON对象`)
+    proxy.$modal.msgWarning(t('sysAdmin.aiProvider.jsonInvalid', { label: label }))
     return null
   }
 }
@@ -737,7 +739,7 @@ function resetQuery() {
 
 function handleAdd() {
   resetForm()
-  dialogTitle.value = '新增 AI Provider'
+  dialogTitle.value = t('sysAdmin.aiProvider.addTitle')
   formOpen.value = true
 }
 
@@ -755,7 +757,7 @@ function handleUpdate(row) {
     syncRuntimeDraftFromConfigText()
     listAiProviderModelCatalog(row.providerId).then(catalogResponse => applyModelOptions(catalogResponse.data))
     listAiProviderAllModelCatalog(row.providerId).then(catalogResponse => { allModelOptions.value = catalogResponse.data || [] })
-    dialogTitle.value = '编辑 AI Provider'
+    dialogTitle.value = t('sysAdmin.aiProvider.editTitle')
     formOpen.value = true
   })
 }
@@ -764,8 +766,8 @@ function submitForm() {
   proxy.$refs.providerRef.validate(valid => {
     if (!valid) return
     syncRuntimeDraftIntoConfigText()
-    const connectionConfig = parseJsonConfig(connectionConfigText.value, '协议配置')
-    const workerEnv = parseJsonConfig(workerEnvText.value, 'Worker环境')
+    const connectionConfig = parseJsonConfig(connectionConfigText.value, t('sysAdmin.aiProvider.connectionConfig'))
+    const workerEnv = parseJsonConfig(workerEnvText.value, t('sysAdmin.aiProvider.workerEnv'))
     if (connectionConfig === null || workerEnv === null) return
     const payload = {
       ...form.value,
@@ -774,26 +776,26 @@ function submitForm() {
       providerLevel: Number(form.value.providerLevel || 0)
     }
     if (!payload.providerId && !String(payload.apiKey || '').trim()) {
-      proxy.$modal.msgWarning('新增 Provider 时请填写密钥')
+      proxy.$modal.msgWarning(t('sysAdmin.aiProvider.secretRequiredOnAdd'))
       return
     }
     if (payload.observabilityEnabled) {
       if (!String(payload.observabilityEndpoint || '').trim()) {
-        proxy.$modal.msgWarning('启用可观测上报时请填写OTLP端点')
+        proxy.$modal.msgWarning(t('sysAdmin.aiProvider.otlpRequired'))
         return
       }
       if (!payload.hasObservabilitySecret && !String(payload.observabilityApiKey || '').trim()) {
-        proxy.$modal.msgWarning('启用可观测上报时请填写鉴权密钥')
+        proxy.$modal.msgWarning(t('sysAdmin.aiProvider.authSecretRequired'))
         return
       }
     }
     if (!payload.providerId && !String(payload.providerCode || '').trim()) {
-      proxy.$modal.msgWarning('Provider编码不能为空')
+      proxy.$modal.msgWarning(t('sysAdmin.aiProvider.providerCodeRequired'))
       return
     }
     const request = payload.providerId ? updateAiProvider(payload) : addAiProvider(payload)
     request.then(() => {
-      proxy.$modal.msgSuccess(payload.providerId ? '修改成功' : '新增成功')
+      proxy.$modal.msgSuccess(payload.providerId ? t('sysAdmin.common.modifySuccess') : t('sysAdmin.common.addSuccess'))
       formOpen.value = false
       getList()
     })
@@ -806,21 +808,21 @@ function refreshModelCatalog() {
   modelLoading.value = true
   previewAiProviderModelCatalog(providerDraft).then(response => {
     applyModelOptions(response.data)
-    proxy.$modal.msgSuccess(`已获取 ${modelOptions.value.length} 个模型`)
+    proxy.$modal.msgSuccess(t('sysAdmin.aiProvider.modelsFetched', { n: modelOptions.value.length }))
   }).finally(() => {
     modelLoading.value = false
   })
 }
 
 function buildConnectionDraft() {
-  const connectionConfig = parseJsonConfig(connectionConfigText.value, '协议配置')
+  const connectionConfig = parseJsonConfig(connectionConfigText.value, t('sysAdmin.aiProvider.connectionConfig'))
   if (connectionConfig === null) return null
   if (!form.value.platformCode || !form.value.apiProtocol || !form.value.baseUrl) {
-    proxy.$modal.msgWarning('请先填写平台、API协议和Base URL')
+    proxy.$modal.msgWarning(t('sysAdmin.aiProvider.platformProtocolUrlRequired'))
     return null
   }
   if (!form.value.providerId && !String(form.value.apiKey || '').trim()) {
-    proxy.$modal.msgWarning('新增 Provider 更新模型或测试连接时必须填写密钥')
+    proxy.$modal.msgWarning(t('sysAdmin.aiProvider.secretRequiredForModelOps'))
     return null
   }
   return {
@@ -834,14 +836,14 @@ function testProviderConnection() {
   const providerDraft = buildConnectionDraft()
   if (!providerDraft) return
   if (!String(providerDraft.defaultModel || '').trim()) {
-    proxy.$modal.msgWarning('请先填写或选择默认模型')
+    proxy.$modal.msgWarning(t('sysAdmin.aiProvider.defaultModelRequiredForTest'))
     return
   }
   testLoading.value = true
   testAiProviderConnection(providerDraft).then(response => {
     const result = response.data || {}
-    proxy.$alert(result.response || result.message || '模型返回内容为空', '测试成功', {
-      confirmButtonText: '关闭'
+    proxy.$alert(result.response || result.message || t('sysAdmin.aiProvider.emptyModelResponse'), t('sysAdmin.aiProvider.testSuccess'), {
+      confirmButtonText: t('sysAdmin.common.close')
     })
   }).finally(() => {
     testLoading.value = false
@@ -856,27 +858,27 @@ function handleViewDetail(row) {
 }
 
 function handleViewSecret(row) {
-  proxy.$prompt('请输入当前登录密码以查看Provider密钥', '二次验证', {
+  proxy.$prompt(t('sysAdmin.aiProvider.viewSecretPrompt'), t('sysAdmin.aiProvider.reAuthTitle'), {
     inputType: 'password',
     inputPattern: /\S+/,
-    inputErrorMessage: '密码不能为空',
-    confirmButtonText: '验证并查看',
-    cancelButtonText: '取消'
+    inputErrorMessage: t('sysAdmin.apikey.passwordRequired'),
+    confirmButtonText: t('sysAdmin.aiProvider.verifyAndView'),
+    cancelButtonText: t('sysAdmin.common.cancel')
   }).then(({ value }) => viewAiProviderSecret(row.providerId, { password: value })).then(response => {
-    proxy.$alert(response.data?.apiKey || '', 'Provider密钥', { confirmButtonText: '关闭' })
+    proxy.$alert(response.data?.apiKey || '', t('sysAdmin.aiProvider.providerSecret'), { confirmButtonText: t('sysAdmin.common.close') })
   }).catch(() => {})
 }
 
 function handleDelete(row) {
-  proxy.$modal.confirm(`是否确认删除 AI Provider "${row.providerName || row.providerCode}"？`).then(() => delAiProvider(row.providerId)).then(() => {
-    proxy.$modal.msgSuccess('删除成功')
+  proxy.$modal.confirm(t('sysAdmin.aiProvider.deleteConfirm', { name: row.providerName || row.providerCode })).then(() => delAiProvider(row.providerId)).then(() => {
+    proxy.$modal.msgSuccess(t('sysAdmin.common.deleteSuccess'))
     getList()
   }).catch(() => {})
 }
 
 function handleRefreshModelCatalog() {
   if (!form.value.providerId) {
-    proxy.$modal.msgWarning('请先保存Provider后再刷新模型目录')
+    proxy.$modal.msgWarning(t('sysAdmin.aiProvider.saveBeforeRefresh'))
     return
   }
   modelRefreshLoading.value = true
@@ -884,7 +886,7 @@ function handleRefreshModelCatalog() {
     const models = response.data || []
     allModelOptions.value = models
     applyModelOptions(models.filter(item => item.enabled))
-    proxy.$modal.msgSuccess(`已从API刷新 ${models.length} 个模型`)
+    proxy.$modal.msgSuccess(t('sysAdmin.aiProvider.modelsRefreshed', { n: models.length }))
   }).finally(() => {
     modelRefreshLoading.value = false
   })
@@ -892,20 +894,20 @@ function handleRefreshModelCatalog() {
 
 function handleAddModelItem() {
   if (!form.value.providerId) {
-    proxy.$modal.msgWarning('请先保存Provider后再添加模型')
+    proxy.$modal.msgWarning(t('sysAdmin.aiProvider.saveBeforeAddModel'))
     return
   }
-  proxy.$prompt('请输入模型标识（model_id）', '手动添加模型', {
-    confirmButtonText: '确定',
-    cancelButtonText: '取消',
+  proxy.$prompt(t('sysAdmin.aiProvider.inputModelId'), t('sysAdmin.aiProvider.addModelManually'), {
+    confirmButtonText: t('sysAdmin.common.confirm'),
+    cancelButtonText: t('sysAdmin.common.cancel'),
     inputPattern: /\S+/,
-    inputErrorMessage: '模型标识不能为空'
+    inputErrorMessage: t('sysAdmin.aiProvider.modelIdRequired')
   }).then(({ value: modelId }) => {
     const displayName = modelId.trim()
     addAiProviderModelCatalogItem(form.value.providerId, { modelId: modelId.trim(), displayName }).then(response => {
       loadAllModelCatalog()
       loadEnabledModelCatalog()
-      proxy.$modal.msgSuccess('模型添加成功')
+      proxy.$modal.msgSuccess(t('sysAdmin.aiProvider.modelAdded'))
     })
   }).catch(() => {})
 }
@@ -914,16 +916,16 @@ function handleToggleModelItem(row) {
   toggleAiProviderModelCatalogItem(form.value.providerId, row.modelId, { enabled: !row.enabled }).then(() => {
     loadAllModelCatalog()
     loadEnabledModelCatalog()
-    proxy.$modal.msgSuccess(row.enabled ? '已禁用' : '已启用')
+    proxy.$modal.msgSuccess(row.enabled ? t('sysAdmin.aiProvider.disabledToast') : t('sysAdmin.aiProvider.enabledToast'))
   })
 }
 
 function handleDeleteModelItem(row) {
-  proxy.$modal.confirm(`是否确认删除模型 "${row.modelId}"？`).then(() => {
+  proxy.$modal.confirm(t('sysAdmin.aiProvider.deleteModelConfirm', { model: row.modelId })).then(() => {
     delAiProviderModelCatalogItem(form.value.providerId, row.modelId).then(() => {
       loadAllModelCatalog()
       loadEnabledModelCatalog()
-      proxy.$modal.msgSuccess('模型已删除')
+      proxy.$modal.msgSuccess(t('sysAdmin.aiProvider.modelDeleted'))
     })
   }).catch(() => {})
 }

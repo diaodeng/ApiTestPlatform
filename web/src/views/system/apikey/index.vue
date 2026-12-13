@@ -1,18 +1,18 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch" label-width="80px">
-      <el-form-item label="Key 名称" prop="keyName">
+      <el-form-item :label="$t('sysAdmin.apikey.keyName')" prop="keyName">
         <el-input
           v-model="queryParams.keyName"
-          placeholder="请输入 API Key 名称"
+          :placeholder="$t('sysAdmin.apikey.keyNamePlaceholder')"
           clearable
           style="width: 260px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('sysAdmin.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('sysAdmin.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -25,7 +25,7 @@
           @click="handleAdd"
           v-hasPermi="['system:apikey:add']"
         >
-          新增
+          {{ $t('sysAdmin.common.add') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
@@ -33,42 +33,42 @@
 
     <el-table v-loading="loading" :data="apiKeyList">
       <el-table-column label="ID" align="center" prop="apiKeyId" width="90" />
-      <el-table-column label="名称" align="center" prop="keyName" min-width="180" :show-overflow-tooltip="true" />
-      <el-table-column label="Key 标识" align="center" prop="keyPrefix" min-width="220" :show-overflow-tooltip="true" />
-      <el-table-column label="状态" align="center" width="120">
+      <el-table-column :label="$t('sysAdmin.apikey.name')" align="center" prop="keyName" min-width="180" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.apikey.keyPrefix')" align="center" prop="keyPrefix" min-width="220" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.common.status')" align="center" width="120">
         <template #default="scope">
-          <el-tag v-if="!scope.row.isExpired" type="success">生效中</el-tag>
-          <el-tag v-else-if="scope.row.expireReason === '手动过期'" type="danger">已手动过期</el-tag>
-          <el-tag v-else type="warning">已到期</el-tag>
+          <el-tag v-if="!scope.row.isExpired" type="success">{{ $t('sysAdmin.apikey.statusActive') }}</el-tag>
+          <el-tag v-else-if="scope.row.expireReason === '手动过期'" type="danger">{{ $t('sysAdmin.apikey.statusManualExpired') }}</el-tag>
+          <el-tag v-else type="warning">{{ $t('sysAdmin.apikey.statusExpired') }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="有效期" align="center" min-width="180">
+      <el-table-column :label="$t('sysAdmin.apikey.validity')" align="center" min-width="180">
         <template #default="scope">
-          <span>{{ scope.row.neverExpire ? "永久有效" : (scope.row.expireTime ? parseTime(scope.row.expireTime) : "-") }}</span>
+          <span>{{ scope.row.neverExpire ? $t('sysAdmin.apikey.neverExpire') : (scope.row.expireTime ? parseTime(scope.row.expireTime) : "-") }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="权限范围" align="center" min-width="280" :show-overflow-tooltip="true">
+      <el-table-column :label="$t('sysAdmin.apikey.permissionScope')" align="center" min-width="280" :show-overflow-tooltip="true">
         <template #default="scope">
           <span>{{ formatPermissionNames(scope.row.permissionCodes) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="最后使用" align="center" min-width="180">
+      <el-table-column :label="$t('sysAdmin.apikey.lastUsed')" align="center" min-width="180">
         <template #default="scope">
           <span>{{ scope.row.lastUsedTime ? parseTime(scope.row.lastUsedTime) : "-" }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="最后使用IP" align="center" prop="lastUsedIp" width="140">
+      <el-table-column :label="$t('sysAdmin.apikey.lastUsedIp')" align="center" prop="lastUsedIp" width="140">
         <template #default="scope">
           <span>{{ scope.row.lastUsedIp || "-" }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" min-width="180">
+      <el-table-column :label="$t('sysAdmin.common.createTime')" align="center" prop="createTime" min-width="180">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="备注" align="center" prop="remark" min-width="180" :show-overflow-tooltip="true" />
-      <el-table-column label="操作" align="center" width="300" class-name="small-padding fixed-width">
+      <el-table-column :label="$t('sysAdmin.common.remark')" align="center" prop="remark" min-width="180" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.common.operation')" align="center" width="300" class-name="small-padding fixed-width">
         <template #default="scope">
           <el-button
             link
@@ -77,7 +77,7 @@
             @click="handleViewDetail(scope.row)"
             v-hasPermi="['system:apikey:query']"
           >
-            详细
+            {{ $t('sysAdmin.apikey.detail') }}
           </el-button>
           <el-button
             link
@@ -86,7 +86,7 @@
             @click="handleOpenReveal(scope.row)"
             v-hasPermi="['system:apikey:view']"
           >
-            查看密钥
+            {{ $t('sysAdmin.apikey.viewSecret') }}
           </el-button>
           <el-button
             v-if="!scope.row.isExpired"
@@ -96,7 +96,7 @@
             @click="handleExpire(scope.row)"
             v-hasPermi="['system:apikey:expire']"
           >
-            手动过期
+            {{ $t('sysAdmin.apikey.manualExpire') }}
           </el-button>
           <el-button
             link
@@ -105,7 +105,7 @@
             @click="handleDelete(scope.row)"
             v-hasPermi="['system:apikey:remove']"
           >
-            删除
+            {{ $t('sysAdmin.common.delete') }}
           </el-button>
         </template>
       </el-table-column>
@@ -121,10 +121,10 @@
 
     <el-dialog :title="dialogTitle" v-model="formOpen" width="760px" append-to-body>
       <el-form ref="apiKeyRef" :model="form" :rules="rules" label-width="96px">
-        <el-form-item label="Key 名称" prop="keyName">
-          <el-input v-model="form.keyName" maxlength="64" placeholder="请输入 API Key 名称" />
+        <el-form-item :label="$t('sysAdmin.apikey.keyName')" prop="keyName">
+          <el-input v-model="form.keyName" maxlength="64" :placeholder="$t('sysAdmin.apikey.keyNamePlaceholder')" />
         </el-form-item>
-        <el-form-item label="权限范围" prop="permissionCodes">
+        <el-form-item :label="$t('sysAdmin.apikey.permissionScope')" prop="permissionCodes">
           <el-select
             v-model="form.permissionCodes"
             multiple
@@ -133,7 +133,7 @@
             collapse-tags
             collapse-tags-tooltip
             :loading="permissionLoading"
-            placeholder="不选择则默认继承当前账号全部可授权权限"
+            :placeholder="$t('sysAdmin.apikey.permissionPlaceholder')"
             style="width: 100%"
           >
             <el-option
@@ -143,55 +143,55 @@
               :value="item.perm"
             />
           </el-select>
-          <div class="form-tip">不选择单独权限时，默认继承当前账号全部可授权接口权限。</div>
+          <div class="form-tip">{{ $t('sysAdmin.apikey.permissionTip') }}</div>
         </el-form-item>
-        <el-form-item label="永久有效" prop="neverExpire">
+        <el-form-item :label="$t('sysAdmin.apikey.neverExpireLabel')" prop="neverExpire">
           <el-switch v-model="form.neverExpire" />
         </el-form-item>
-        <el-form-item label="失效时间" prop="expireTime">
+        <el-form-item :label="$t('sysAdmin.apikey.expireTime')" prop="expireTime">
           <el-date-picker
             v-model="form.expireTime"
             type="datetime"
             value-format="YYYY-MM-DD HH:mm:ss"
-            placeholder="请选择失效时间"
+            :placeholder="$t('sysAdmin.apikey.expireTimePlaceholder')"
             clearable
             style="width: 100%"
             :disabled="form.neverExpire"
           />
         </el-form-item>
-        <el-form-item label="备注" prop="remark">
-          <el-input v-model="form.remark" type="textarea" :rows="4" placeholder="请输入备注" />
+        <el-form-item :label="$t('sysAdmin.common.remark')" prop="remark">
+          <el-input v-model="form.remark" type="textarea" :rows="4" :placeholder="$t('sysAdmin.common.inputPlaceholder')" />
         </el-form-item>
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitForm">确 定</el-button>
-          <el-button @click="cancelForm">取 消</el-button>
+          <el-button type="primary" @click="submitForm">{{ $t('sysAdmin.common.confirm') }}</el-button>
+          <el-button @click="cancelForm">{{ $t('sysAdmin.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="API Key 详细" v-model="detailOpen" width="860px" append-to-body>
+    <el-dialog :title="$t('sysAdmin.apikey.detailTitle')" v-model="detailOpen" width="860px" append-to-body>
       <el-descriptions :column="2" border>
         <el-descriptions-item label="ID">{{ detailData.apiKeyId || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="名称">{{ detailData.keyName || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="Key 标识">{{ detailData.keyPrefix || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="状态">
-          <el-tag v-if="!detailData.isExpired" type="success">生效中</el-tag>
-          <el-tag v-else-if="detailData.expireReason === '手动过期'" type="danger">已手动过期</el-tag>
-          <el-tag v-else type="warning">已到期</el-tag>
+        <el-descriptions-item :label="$t('sysAdmin.apikey.name')">{{ detailData.keyName || "-" }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.apikey.keyPrefix')">{{ detailData.keyPrefix || "-" }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.status')">
+          <el-tag v-if="!detailData.isExpired" type="success">{{ $t('sysAdmin.apikey.statusActive') }}</el-tag>
+          <el-tag v-else-if="detailData.expireReason === '手动过期'" type="danger">{{ $t('sysAdmin.apikey.statusManualExpired') }}</el-tag>
+          <el-tag v-else type="warning">{{ $t('sysAdmin.apikey.statusExpired') }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="有效期">
-          {{ detailData.neverExpire ? "永久有效" : (detailData.expireTime ? parseTime(detailData.expireTime) : "-") }}
+        <el-descriptions-item :label="$t('sysAdmin.apikey.validity')">
+          {{ detailData.neverExpire ? $t('sysAdmin.apikey.neverExpire') : (detailData.expireTime ? parseTime(detailData.expireTime) : "-") }}
         </el-descriptions-item>
-        <el-descriptions-item label="最后使用时间">
+        <el-descriptions-item :label="$t('sysAdmin.apikey.lastUsedTime')">
           {{ detailData.lastUsedTime ? parseTime(detailData.lastUsedTime) : "-" }}
         </el-descriptions-item>
-        <el-descriptions-item label="最后使用IP">{{ detailData.lastUsedIp || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="创建时间">{{ detailData.createTime ? parseTime(detailData.createTime) : "-" }}</el-descriptions-item>
-        <el-descriptions-item label="更新时间">{{ detailData.updateTime ? parseTime(detailData.updateTime) : "-" }}</el-descriptions-item>
-        <el-descriptions-item label="备注" :span="2">{{ detailData.remark || "-" }}</el-descriptions-item>
-        <el-descriptions-item label="权限范围" :span="2">
+        <el-descriptions-item :label="$t('sysAdmin.apikey.lastUsedIp')">{{ detailData.lastUsedIp || "-" }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.createTime')">{{ detailData.createTime ? parseTime(detailData.createTime) : "-" }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.updateTime')">{{ detailData.updateTime ? parseTime(detailData.updateTime) : "-" }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.remark')" :span="2">{{ detailData.remark || "-" }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.apikey.permissionScope')" :span="2">
           <div v-if="detailData.permissionCodes?.length" class="permission-tag-list">
             <el-tag
               v-for="item in detailData.permissionCodes"
@@ -207,33 +207,33 @@
       </el-descriptions>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="detailOpen = false">关 闭</el-button>
+          <el-button @click="detailOpen = false">{{ $t('sysAdmin.common.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
-    <el-dialog title="查看 API Key" v-model="authOpen" width="520px" append-to-body>
+    <el-dialog :title="$t('sysAdmin.apikey.viewSecretTitle')" v-model="authOpen" width="520px" append-to-body>
       <el-form ref="authRef" :model="authForm" :rules="authRules" label-width="90px">
-        <el-form-item label="账号" prop="userName">
-          <el-input v-model="authForm.userName" placeholder="请输入账号" />
+        <el-form-item :label="$t('sysAdmin.apikey.account')" prop="userName">
+          <el-input v-model="authForm.userName" :placeholder="$t('sysAdmin.apikey.accountPlaceholder')" />
         </el-form-item>
-        <el-form-item label="密码" prop="password">
-          <el-input v-model="authForm.password" type="password" show-password placeholder="请输入密码" />
+        <el-form-item :label="$t('sysAdmin.apikey.password')" prop="password">
+          <el-input v-model="authForm.password" type="password" show-password :placeholder="$t('sysAdmin.apikey.passwordPlaceholder')" />
         </el-form-item>
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" :loading="revealLoading" @click="submitReveal">确 定</el-button>
-          <el-button @click="cancelReveal">取 消</el-button>
+          <el-button type="primary" :loading="revealLoading" @click="submitReveal">{{ $t('sysAdmin.common.confirm') }}</el-button>
+          <el-button @click="cancelReveal">{{ $t('sysAdmin.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
 
     <el-dialog :title="secretDialogTitle" v-model="secretOpen" width="760px" append-to-body>
       <div class="secret-desc">
-        API Key 明文请妥善保管，泄露后任何持有者都可在权限范围内调用接口。
+        {{ $t('sysAdmin.apikey.secretDesc') }}
       </div>
-      <div class="secret-name">名称：{{ secretData.keyName || "-" }}</div>
+      <div class="secret-name">{{ $t('sysAdmin.apikey.secretName', { name: secretData.keyName || '-' }) }}</div>
       <el-input
         :model-value="secretData.apiKey"
         type="textarea"
@@ -242,11 +242,11 @@
         class="secret-input"
       />
       <div class="secret-actions">
-        <el-button type="primary" icon="CopyDocument" @click="copySecretKey">复制明文</el-button>
+        <el-button type="primary" icon="CopyDocument" @click="copySecretKey">{{ $t('sysAdmin.apikey.copySecret') }}</el-button>
       </div>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="secretOpen = false">关 闭</el-button>
+          <el-button @click="secretOpen = false">{{ $t('sysAdmin.common.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -264,7 +264,9 @@ import {
   listApiKeyPermissionOptions,
   viewApiKey,
 } from "@/api/system/apikey";
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const { proxy } = getCurrentInstance();
 const userStore = useUserStore();
 
@@ -277,7 +279,7 @@ const detailOpen = ref(false);
 const authOpen = ref(false);
 const secretOpen = ref(false);
 const dialogTitle = ref("");
-const secretDialogTitle = ref("API Key 明文");
+const secretDialogTitle = ref(t('sysAdmin.apikey.secretTitle'));
 const permissionLoading = ref(false);
 const revealLoading = ref(false);
 const permissionOptions = ref([]);
@@ -308,11 +310,11 @@ const data = reactive({
     password: "",
   },
   rules: {
-    keyName: [{ required: true, message: "API Key 名称不能为空", trigger: "blur" }],
+    keyName: [{ required: true, message: t('sysAdmin.apikey.keyNameRequired'), trigger: "blur" }],
   },
   authRules: {
-    userName: [{ required: true, message: "账号不能为空", trigger: "blur" }],
-    password: [{ required: true, message: "密码不能为空", trigger: "blur" }],
+    userName: [{ required: true, message: t('sysAdmin.apikey.accountRequired'), trigger: "blur" }],
+    password: [{ required: true, message: t('sysAdmin.apikey.passwordRequired'), trigger: "blur" }],
   },
 });
 
@@ -385,7 +387,7 @@ function resetQuery() {
 
 function handleAdd() {
   resetForm();
-  dialogTitle.value = "新增 API Key";
+  dialogTitle.value = t('sysAdmin.apikey.addTitle');
   formOpen.value = true;
   loadPermissionOptions();
 }
@@ -401,14 +403,14 @@ function submitForm() {
       return;
     }
     if (!form.value.neverExpire && !form.value.expireTime) {
-      proxy.$modal.msgError("请选择 API Key 失效时间");
+      proxy.$modal.msgError(t('sysAdmin.apikey.expireTimeRequired'));
       return;
     }
     addApiKey(form.value).then(response => {
-      proxy.$modal.msgSuccess("新增成功");
+      proxy.$modal.msgSuccess(t('sysAdmin.common.addSuccess'));
       formOpen.value = false;
       getList();
-      openSecretDialog(response.data, "新建 API Key 成功");
+      openSecretDialog(response.data, t('sysAdmin.apikey.createdTitle'));
     });
   });
 }
@@ -435,7 +437,7 @@ function cancelReveal() {
 
 function submitReveal() {
   if (!revealTarget.value?.apiKeyId) {
-    proxy.$modal.msgError("未找到要查看的 API Key");
+    proxy.$modal.msgError(t('sysAdmin.apikey.revealTargetMissing'));
     return;
   }
   proxy.$refs["authRef"].validate(valid => {
@@ -446,7 +448,7 @@ function submitReveal() {
     viewApiKey(revealTarget.value.apiKeyId, authForm.value)
       .then(response => {
         authOpen.value = false;
-        openSecretDialog(response.data, "API Key 明文");
+        openSecretDialog(response.data, t('sysAdmin.apikey.secretTitle'));
       })
       .finally(() => {
         revealLoading.value = false;
@@ -455,10 +457,10 @@ function submitReveal() {
 }
 
 function handleExpire(row) {
-  proxy.$modal.confirm(`是否确认手动过期 API Key「${row.keyName}」？`).then(function () {
+  proxy.$modal.confirm(t('sysAdmin.apikey.expireConfirm', { name: row.keyName })).then(function () {
     return expireApiKey(row.apiKeyId);
   }).then(() => {
-    proxy.$modal.msgSuccess("操作成功");
+    proxy.$modal.msgSuccess(t('sysAdmin.common.operationSuccess'));
     getList();
     if (detailOpen.value && detailData.value.apiKeyId === row.apiKeyId) {
       handleViewDetail(row);
@@ -467,10 +469,10 @@ function handleExpire(row) {
 }
 
 function handleDelete(row) {
-  proxy.$modal.confirm(`是否确认删除 API Key「${row.keyName}」？`).then(function () {
+  proxy.$modal.confirm(t('sysAdmin.apikey.deleteConfirm', { name: row.keyName })).then(function () {
     return delApiKey(row.apiKeyId);
   }).then(() => {
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t('sysAdmin.common.deleteSuccess'));
     getList();
   }).catch(() => {});
 }
@@ -488,12 +490,12 @@ function getPermissionName(permissionCode) {
 
 function formatPermissionNames(permissionCodes) {
   if (!permissionCodes?.length) {
-    return "默认继承全部可授权权限";
+    return t('sysAdmin.apikey.inheritAllPermissions');
   }
   return permissionCodes.map(item => getPermissionName(item)).join("；");
 }
 
-function openSecretDialog(secretInfo, title = "API Key 明文") {
+function openSecretDialog(secretInfo, title = t('sysAdmin.apikey.secretTitle')) {
   secretDialogTitle.value = title;
   secretData.value = {
     keyName: secretInfo?.keyName || "",
@@ -504,7 +506,7 @@ function openSecretDialog(secretInfo, title = "API Key 明文") {
 
 async function copySecretKey() {
   if (!secretData.value.apiKey) {
-    proxy.$modal.msgError("没有可复制的 API Key");
+    proxy.$modal.msgError(t('sysAdmin.apikey.noSecretToCopy'));
     return;
   }
 
@@ -522,9 +524,9 @@ async function copySecretKey() {
       document.execCommand("copy");
       document.body.removeChild(textarea);
     }
-    proxy.$modal.msgSuccess("复制成功");
+    proxy.$modal.msgSuccess(t('sysAdmin.apikey.copySuccess'));
   } catch (error) {
-    proxy.$modal.msgError("复制失败，请手动复制");
+    proxy.$modal.msgError(t('sysAdmin.apikey.copyFailed'));
   }
 }
 

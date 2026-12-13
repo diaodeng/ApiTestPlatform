@@ -19,15 +19,15 @@
                 <template v-if="recordingActionMode === 'create'">
                     <el-row :gutter="16">
                         <el-col :span="12">
-                            <el-form-item label="用例名称">
+                            <el-form-item :label="$t('hrmViews.webcase.caseName')">
                                 <el-input
                                     v-model="recordingActionForm.caseName"
-                                    placeholder="请输入新用例名称"
+                                    :placeholder="$t('hrmViews.recordingAction.caseNamePlaceholder')"
                                 />
                             </el-form-item>
                         </el-col>
                         <el-col :span="12">
-                            <el-form-item label="浏览器">
+                            <el-form-item :label="$t('hrmViews.webcase.browser')">
                                 <el-select
                                     v-model="recordingActionForm.browserName"
                                     style="width: 100%"
@@ -42,7 +42,7 @@
                             </el-form-item>
                         </el-col>
                         <el-col :span="12">
-                            <el-form-item label="项目">
+                            <el-form-item :label="$t('hrmViews.webcase.project')">
                                 <el-select
                                     v-model="recordingActionForm.projectId"
                                     clearable
@@ -59,7 +59,7 @@
                             </el-form-item>
                         </el-col>
                         <el-col :span="12">
-                            <el-form-item label="模块">
+                            <el-form-item :label="$t('hrmViews.webcase.module')">
                                 <el-select
                                     v-model="recordingActionForm.moduleId"
                                     clearable
@@ -76,7 +76,7 @@
                             </el-form-item>
                         </el-col>
                         <el-col :span="24">
-                            <el-form-item label="起始地址">
+                            <el-form-item :label="$t('hrmViews.webcase.startUrl')">
                                 <el-input
                                     v-model="recordingActionForm.startUrl"
                                     placeholder="https://example.com"
@@ -84,14 +84,14 @@
                             </el-form-item>
                         </el-col>
                         <el-col :span="12">
-                            <el-form-item label="无头模式">
+                            <el-form-item :label="$t('hrmViews.webcase.headless')">
                                 <el-switch
                                     v-model="recordingActionForm.headless"
                                 />
                             </el-form-item>
                         </el-col>
                         <el-col :span="24">
-                            <el-form-item label="说明">
+                            <el-form-item :label="$t('hrmViews.webcase.notes')">
                                 <el-input
                                     v-model="recordingActionForm.notes"
                                     type="textarea"
@@ -102,7 +102,7 @@
                     </el-row>
                 </template>
                 <template v-else>
-                    <el-form-item label="目标用例">
+                    <el-form-item :label="$t('hrmViews.recordingAction.targetCase')">
                         <el-select
                             v-model="recordingActionForm.webCaseId"
                             clearable
@@ -110,7 +110,7 @@
                             remote
                             reserve-keyword
                             style="width: 100%"
-                            placeholder="请输入目标用例名称"
+                            :placeholder="$t('hrmViews.recordingAction.targetCasePlaceholder')"
                             :remote-method="searchCaseOptions"
                             :loading="caseSelectLoading"
                             @visible-change="handleCaseSelectVisibleChange"
@@ -126,7 +126,7 @@
                 </template>
             </el-form>
             <template #footer>
-                <el-button @click="showRecordingActionDialog = false">取消</el-button>
+                <el-button @click="showRecordingActionDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
                 <el-button
                     type="primary"
                     :loading="loading.recordingAction"
@@ -138,7 +138,7 @@
 
         <el-dialog
             v-model="showReplayDialog"
-            title="录制回放"
+            :title="$t('hrmViews.recordingAction.replayTitle')"
             width="80%"
             destroy-on-close
             append-to-body
@@ -146,17 +146,17 @@
             :close-on-press-escape="false"
         >
             <el-form :model="replayForm" label-width="120px">
-                <el-form-item label="录制会话">
+                <el-form-item :label="$t('hrmViews.recordingAction.recordingSession')">
                     <el-input :model-value="selectedReplayLabel" readonly />
                 </el-form-item>
-                <el-form-item label="执行 Agent">
+                <el-form-item :label="$t('hrmViews.recordingAction.runAgent')">
                     <AgentSelect
                         v-model="replayForm.agentId"
                         value-type="agentId"
-                        placeholder="请选择 Agent"
+                        :placeholder="$t('hrmViews.recordingAction.agentPlaceholder')"
                     />
                 </el-form-item>
-                <el-form-item label="浏览器">
+                <el-form-item :label="$t('hrmViews.webcase.browser')">
                     <el-select
                         v-model="replayForm.browserName"
                         style="width: 100%"
@@ -169,29 +169,29 @@
                         />
                     </el-select>
                 </el-form-item>
-                <el-form-item label="无头模式">
+                <el-form-item :label="$t('hrmViews.webcase.headless')">
                     <el-switch v-model="replayForm.headless" />
                 </el-form-item>
-                <el-form-item label="结束后关闭浏览器">
+                <el-form-item :label="$t('hrmViews.recordingAction.closeBrowserOnFinish')">
                     <el-switch v-model="replayForm.closeBrowserOnFinish" />
                 </el-form-item>
-                <el-form-item label="多匹配直接按Nth">
+                <el-form-item :label="$t('hrmViews.recordingAction.immediateLocatorIndex')">
                     <el-switch
                         v-model="replayForm.immediateLocatorIndexMode"
                         inline-prompt
-                        active-text="开启"
-                        inactive-text="学习"
+                        :active-text="$t('hrmViews.recordingAction.switchOn')"
+                        :inactive-text="$t('hrmViews.recordingAction.switchLearn')"
                     />
                 </el-form-item>
-                <el-form-item label="凭证绑定">
-                    <el-select v-model="replayForm.credentialBindingId" clearable filterable style="width: 100%" placeholder="可选：选择 Web 浏览器凭证绑定">
+                <el-form-item :label="$t('hrmViews.recordingAction.credentialBinding')">
+                    <el-select v-model="replayForm.credentialBindingId" clearable filterable style="width: 100%" :placeholder="$t('hrmViews.recordingAction.credentialPlaceholder')">
                         <el-option v-for="item in webCredentialBindingOptions" :key="item.bindingId" :label="`${item.bindingName} / ${item.credentialName}`" :value="item.bindingId" />
                     </el-select>
                 </el-form-item>
                 <el-row v-if="replayForm.credentialBindingId">
                     <el-col :span="12">
                         <el-form-item
-                            label="本地浏览器缓存"
+                            :label="$t('hrmViews.recordingAction.localBrowserCache')"
                             v-hasPermi="['hrm:webCase:persistContext']"
                         >
                             <el-switch
@@ -202,12 +202,12 @@
                 </el-row>
             </el-form>
             <template #footer>
-                <el-button @click="showReplayDialog = false">取消</el-button>
+                <el-button @click="showReplayDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
                 <el-button
                     type="primary"
                     :loading="loading.replay"
                     @click="submitReplay"
-                    >开始回放</el-button
+                    >{{ $t('hrmViews.recordingAction.startReplay') }}</el-button
                 >
             </template>
         </el-dialog>
@@ -226,8 +226,8 @@
                     :title="
                         replayFailureMessage ||
                         (replayResult.status === 'passed'
-                            ? '回放执行成功'
-                            : '回放执行失败')
+                            ? $t('hrmViews.recordingAction.replaySuccess')
+                            : $t('hrmViews.recordingAction.replayFailed'))
                     "
                     :type="
                         replayResult.status === 'passed' ? 'success' : 'error'
@@ -243,11 +243,11 @@
                     class="mb16"
                 >
                     <el-table-column
-                        label="步骤"
+                        :label="$t('hrmViews.recordingAction.step')"
                         prop="stepName"
                         min-width="220"
                     />
-                    <el-table-column label="状态" width="110">
+                    <el-table-column :label="$t('hrmViews.common.status')" width="110">
                         <template #default="scope">
                             <el-tag
                                 :type="getStepStatusTagType(scope.row.status)"
@@ -255,19 +255,19 @@
                             >
                         </template>
                     </el-table-column>
-                    <el-table-column label="耗时" width="110">
+                    <el-table-column :label="$t('hrmViews.recordingAction.duration')" width="110">
                         <template #default="scope">{{
                             formatDuration(scope.row.durationMs)
                         }}</template>
                     </el-table-column>
                     <el-table-column
-                        label="页面"
+                        :label="$t('hrmViews.recordingAction.page')"
                         prop="pageUrl"
                         min-width="220"
                         show-overflow-tooltip
                     />
                     <el-table-column
-                        label="失败原因"
+                        :label="$t('hrmViews.recordingAction.failureReason')"
                         min-width="260"
                         show-overflow-tooltip
                     >

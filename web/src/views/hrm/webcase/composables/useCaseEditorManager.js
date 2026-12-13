@@ -1,4 +1,5 @@
 import { computed, ref, toRaw, watch } from "vue";
+import i18n from "@/language/i18n";
 
 /**
  * 用例编辑域组合式逻辑。
@@ -249,7 +250,7 @@ export function useCaseEditorManager(options) {
         return (
             actionOptions.find((item) => item.value === actionType)?.label ||
             actionType ||
-            "未设置"
+            i18n.global.t("hrmViews.caseEditor.notSet")
         );
     }
 
@@ -398,7 +399,7 @@ export function useCaseEditorManager(options) {
     function createEmptyCase() {
         return {
             webCaseId: undefined,
-            caseName: "新增 Web 用例",
+            caseName: i18n.global.t("hrmViews.caseEditor.newCaseDefaultName"),
             projectId: undefined,
             moduleId: undefined,
             startUrl: "",
@@ -446,20 +447,22 @@ export function useCaseEditorManager(options) {
         );
     });
 
-    const caseDialogTitle = computed(
-        () => `${form.value.webCaseId ? "编辑" : "新增"} Web 用例`,
+    const caseDialogTitle = computed(() =>
+        form.value.webCaseId
+            ? i18n.global.t("hrmViews.caseEditor.editTitle")
+            : i18n.global.t("hrmViews.caseEditor.addTitle"),
     );
 
     function getCaseValidationError() {
-        if (!form.value.caseName?.trim()) return "用例名称不能为空";
-        if (!form.value.steps.length) return "至少需要一个测试步骤";
+        if (!form.value.caseName?.trim()) return i18n.global.t("hrmViews.caseEditor.caseNameRequired");
+        if (!form.value.steps.length) return i18n.global.t("hrmViews.caseEditor.stepsRequired");
 
         for (let index = 0; index < form.value.steps.length; index += 1) {
             const step = normalizeStep(form.value.steps[index], index);
-            if (!step.stepName?.trim()) return `步骤${index + 1}名称不能为空`;
-            if (!step.actionType) return `步骤${index + 1}缺少动作类型`;
+            if (!step.stepName?.trim()) return i18n.global.t("hrmViews.caseEditor.stepNameRequired", { index: index + 1 });
+            if (!step.actionType) return i18n.global.t("hrmViews.caseEditor.stepActionRequired", { index: index + 1 });
             if (step.actionType === "goto" && !step.params.url?.trim()) {
-                return `步骤${index + 1}缺少跳转地址`;
+                return i18n.global.t("hrmViews.caseEditor.stepUrlRequired", { index: index + 1 });
             }
             if (
                 step.actionType === "set_window_size" &&
@@ -468,22 +471,22 @@ export function useCaseEditorManager(options) {
                     !Number.isFinite(Number(step.params.height)) ||
                     Number(step.params.height) <= 0)
             ) {
-                return `步骤${index + 1}窗口尺寸必须为正整数`;
+                return i18n.global.t("hrmViews.caseEditor.stepWindowSizeInvalid", { index: index + 1 });
             }
             if (step.actionType === "press" && !step.params.key?.trim()) {
-                return `步骤${index + 1}缺少按键值`;
+                return i18n.global.t("hrmViews.caseEditor.stepKeyRequired", { index: index + 1 });
             }
             if (
                 step.actionType === "select_option" &&
                 (!Array.isArray(step.params.values) || !step.params.values.length)
             ) {
-                return `步骤${index + 1}至少需要一个下拉项值`;
+                return i18n.global.t("hrmViews.caseEditor.stepOptionRequired", { index: index + 1 });
             }
             if (
                 ["sleep", "wait"].includes(step.actionType) &&
                 Number(step.params.waitMs ?? 0) < 0
             ) {
-                return `步骤${index + 1}等待时间不能小于0`;
+                return i18n.global.t("hrmViews.caseEditor.stepWaitInvalid", { index: index + 1 });
             }
             if (
                 ["assert_page_contains", "assert_page_not_contains"].includes(
@@ -491,19 +494,19 @@ export function useCaseEditorManager(options) {
                 ) &&
                 !`${step.params.text ?? ""}`.trim()
             ) {
-                return `步骤${index + 1}缺少页面断言文本`;
+                return i18n.global.t("hrmViews.caseEditor.stepPageAssertRequired", { index: index + 1 });
             }
             if (
                 step.actionType === "assert_title_contains" &&
                 !`${step.params.title ?? ""}`.trim()
             ) {
-                return `步骤${index + 1}缺少标题断言文本`;
+                return i18n.global.t("hrmViews.caseEditor.stepTitleAssertRequired", { index: index + 1 });
             }
             if (
                 step.actionType === "assert_url_contains" &&
                 !`${step.params.urlPart ?? ""}`.trim()
             ) {
-                return `步骤${index + 1}缺少URL断言文本`;
+                return i18n.global.t("hrmViews.caseEditor.stepUrlAssertRequired", { index: index + 1 });
             }
             if (
                 ["assert_text_equals", "assert_text_contains"].includes(
@@ -511,13 +514,13 @@ export function useCaseEditorManager(options) {
                 ) &&
                 !`${step.params.expected ?? ""}`.trim()
             ) {
-                return `步骤${index + 1}缺少元素文本断言值`;
+                return i18n.global.t("hrmViews.caseEditor.stepTextAssertRequired", { index: index + 1 });
             }
             if (stepNeedsTarget(step.actionType)) {
                 const locators = step.targetSnapshot?.locators || [];
-                if (!locators.length) return `步骤${index + 1}至少需要一个定位器`;
+                if (!locators.length) return i18n.global.t("hrmViews.caseEditor.stepLocatorRequired", { index: index + 1 });
                 if (!locators.some(isLocatorFilled)) {
-                    return `步骤${index + 1}至少需要一个可用定位器`;
+                    return i18n.global.t("hrmViews.caseEditor.stepUsableLocatorRequired", { index: index + 1 });
                 }
             }
         }
@@ -656,7 +659,7 @@ export function useCaseEditorManager(options) {
         return {
             stepId: normalized.stepId,
             stepIndex: index,
-            stepName: normalized.stepName?.trim() || `步骤${index}`,
+            stepName: normalized.stepName?.trim() || i18n.global.t("hrmViews.caseEditor.stepDefaultName", { index }),
             actionType: normalized.actionType,
             enabled: normalized.enabled !== false,
             timeoutMs: normalized.timeoutMs ?? undefined,
@@ -714,7 +717,7 @@ export function useCaseEditorManager(options) {
             : addWebCase(payload);
         request
             .then(async () => {
-                ElMessage.success("保存成功");
+                ElMessage.success(i18n.global.t("hrmViews.common.saveSuccess"));
                 showCaseDialog.value = false;
                 await refreshCaseTab();
                 await loadAllCaseOptions(true);

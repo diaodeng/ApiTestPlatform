@@ -1,9 +1,12 @@
 <script setup>
 import EnvSelector from "@/components/hrm/common/env-selector.vue";
 import AgentSelect from "@/components/common/AgentSelect.vue";
+import {useI18n} from "vue-i18n";
 import {all as getAllForwardRules} from "@/api/hrm/forward";
 import {allPushConfig as getAllPushRules} from "@/api/hrm/push.js";
 import {initRunConfig} from "@/components/hrm/data-template.js";
+
+const {t} = useI18n();
 
 const configData = defineModel('configData');
 const emits = defineEmits(['update']);
@@ -57,7 +60,7 @@ onMounted(() => {
 });
 
 const runConfigRules = ref({
-  env: [{required: true, message: "运行环境不能为空", trigger: 'blur'}],
+  env: [{required: true, message: t('hrmWidgets.run.envRequired'), trigger: 'blur'}],
 });
 
 </script>
@@ -65,28 +68,28 @@ const runConfigRules = ref({
 <template>
   <el-form :model="form" :rules="runConfigRules">
 
-    <el-form-item label="测试环境" prop="env">
+    <el-form-item :label="t('hrmWidgets.run.envLabel')" prop="env">
       <EnvSelector v-model:selected-env="form.env" selector-width="100%"></EnvSelector>
     </el-form-item>
-    <el-form-item label="报告名称">
-      <el-input v-model="form.reportName" autocomplete="off" placeholder="报告名称，默认为执行时间"/>
+    <el-form-item :label="t('hrmWidgets.run.reportName')">
+      <el-input v-model="form.reportName" autocomplete="off" :placeholder="t('hrmWidgets.run.reportNamePlaceholder')"/>
     </el-form-item>
 
-    <el-form-item label="执行次数">
+    <el-form-item :label="t('hrmWidgets.run.repeatNumLabel')">
       <el-input-number :min="1" controls-position="right" v-model="form.repeatNum"/>
     </el-form-item>
-    <el-form-item label="同步执行">
-      <el-select v-model="form.isAsync" placeholder="选择本次执行方式">
-        <el-option label="同步" :value="false"/>
-        <el-option label="异步" :value="true"/>
+    <el-form-item :label="t('hrmWidgets.run.syncLabel')">
+      <el-select v-model="form.isAsync" :placeholder="t('hrmWidgets.run.syncModePlaceholder')">
+        <el-option :label="t('hrmWidgets.run.sync')" :value="false"/>
+        <el-option :label="t('hrmWidgets.run.async')" :value="true"/>
       </el-select>
     </el-form-item>
-    <el-form-item label="并发数量">
+    <el-form-item :label="t('hrmWidgets.run.concurrentLabel')">
       <el-input-number :min="1" controls-position="right" v-model="form.concurrent"
-                       placeholder="输入并发执行的用例数量" :disabled="form.runBySort"></el-input-number>
+                       :placeholder="t('hrmWidgets.run.concurrentPlaceholder')" :disabled="form.runBySort"></el-input-number>
     </el-form-item>
-    <el-form-item label="日志等级">
-      <el-select v-model="form.logLevel" placeholder="选择日志等级">
+    <el-form-item :label="t('hrmWidgets.run.logLevelLabel')">
+      <el-select v-model="form.logLevel" :placeholder="t('hrmWidgets.run.logLevelPlaceholder')">
         <el-option label="DEBUG" :value="10"/>
         <el-option label="INFO" :value="20"/>
         <el-option label="WARNING" :value="30"/>
@@ -95,7 +98,7 @@ const runConfigRules = ref({
       </el-select>
     </el-form-item>
 
-    <el-form-item label="转发配置">
+    <el-form-item :label="t('hrmWidgets.run.forwardLabel')">
       <div style="display: flex;flex-direction: row;flex-grow: 1">
         <el-checkbox v-model="form.forwardConfig.forward" style="margin-right: 20px"></el-checkbox>
         <el-row style="flex-grow: 1" :gutter="10">
@@ -103,13 +106,13 @@ const runConfigRules = ref({
             <AgentSelect
                 v-model="form.forwardConfig.agentId"
                 value-type="agentId"
-                placeholder="请选择客户机"
+                :placeholder="t('hrmWidgets.run.agentPlaceholder')"
                 clearable
             />
           </el-col>
           <el-col :span="12">
             <el-select multiple
-                       placeholder="请选择转发规则"
+                       :placeholder="t('hrmWidgets.run.forwardRulePlaceholder')"
                        v-model="form.forwardConfig.forwardRuleIds"
             >
               <el-option
@@ -124,11 +127,11 @@ const runConfigRules = ref({
       </div>
     </el-form-item>
 
-    <el-form-item label="顺序执行">
+    <el-form-item :label="t('hrmWidgets.run.runBySortLabel')">
       <!--        <el-input v-model="form.push" type="checkbox"></el-input>-->
       <el-checkbox v-model="form.runBySort"></el-checkbox>
     </el-form-item>
-    <el-form-item label="结果通知">
+    <el-form-item :label="t('hrmWidgets.run.notifyLabel')">
       <div style="display: flex;flex-direction: column;flex-grow: 1">
 
         <!--        <el-row>-->
@@ -143,7 +146,7 @@ const runConfigRules = ref({
           <el-checkbox v-model="form.push"></el-checkbox>
           <el-col :span="18" v-if="form.push">
             <el-select multiple
-                       placeholder="请选择推送对象"
+                       :placeholder="t('hrmWidgets.run.pushTargetPlaceholder')"
                        v-model="form.pushConfig.pushIds"
             >
               <el-option
@@ -161,23 +164,23 @@ const runConfigRules = ref({
           <el-col>
             <el-row>
               <el-col :span="5">
-                <el-checkbox v-model="form.pushConfig.success.push">成功</el-checkbox>
+                <el-checkbox v-model="form.pushConfig.success.push">{{ t('hrmWidgets.run.successLabel') }}</el-checkbox>
               </el-col>
               <el-col :span="19">
                 <el-radio-group v-model="form.pushConfig.success.reminder" :disabled="!form.pushConfig.success.push">
-                  <el-radio :value="1">不@提醒</el-radio>
-                  <el-radio :value="2">@提醒所有人</el-radio>
+                  <el-radio :value="1">{{ t('hrmWidgets.run.mentionNone') }}</el-radio>
+                  <el-radio :value="2">{{ t('hrmWidgets.run.mentionAll') }}</el-radio>
                 </el-radio-group>
               </el-col>
             </el-row>
             <el-row>
               <el-col :span="5">
-                <el-checkbox v-model="form.pushConfig.failed.push">失败</el-checkbox>
+                <el-checkbox v-model="form.pushConfig.failed.push">{{ t('hrmWidgets.run.failedLabel') }}</el-checkbox>
               </el-col>
               <el-col :span="19">
                 <el-radio-group v-model="form.pushConfig.failed.reminder" :disabled="!form.pushConfig.failed.push">
-                  <el-radio :value="1">不@提醒</el-radio>
-                  <el-radio :value="2">@提醒所有人</el-radio>
+                  <el-radio :value="1">{{ t('hrmWidgets.run.mentionNone') }}</el-radio>
+                  <el-radio :value="2">{{ t('hrmWidgets.run.mentionAll') }}</el-radio>
                 </el-radio-group>
               </el-col>
             </el-row>

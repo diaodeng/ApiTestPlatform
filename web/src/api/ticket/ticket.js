@@ -1,6 +1,10 @@
 import request from '@/utils/request';
 import { getToken } from '@/utils/auth';
 import { tansParams } from '@/utils/ruoyi';
+import i18n from '@/language/i18n';
+
+// 纯 .js 模块取当前语言文案的全局实例句柄
+const gt = (key, params) => i18n.global.t(key, params);
 
 function sanitizeQueryParams(query) {
   return Object.fromEntries(
@@ -969,7 +973,7 @@ export async function streamTicketLogPullContent(recordId, query, handlers = {})
   }
   const response = await fetch(url, { method: 'GET', headers });
   if (!response.ok || !response.body) {
-    throw new Error(`日志内容流式读取失败: ${response.status}`);
+    throw new Error(`${gt('ticketPages.api.streamReadFailed')}: ${response.status}`);
   }
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
@@ -986,7 +990,7 @@ export async function streamTicketLogPullContent(recordId, query, handlers = {})
     } else if (event.type === 'done') {
       handlers.onDone?.(data);
     } else if (event.type === 'error') {
-      throw new Error(data.message || '日志内容流式读取失败');
+      throw new Error(data.message || gt('ticketPages.api.streamReadFailed'));
     }
   };
   while (true) {
@@ -1018,7 +1022,7 @@ export async function streamTicketLogMemoryMetrics(query, handlers = {}) {
   const response = await fetch(url, { method: 'GET', headers, signal: handlers.signal });
   if (!response.ok || !response.body) {
     // 携带状态码，便于调用方针对 404（旧后端无流式接口）做降级处理
-    const error = new Error(`内存分析流式读取失败: ${response.status}`);
+    const error = new Error(`${gt('ticketPages.api.memoryMetricsStreamReadFailed')}: ${response.status}`);
     error.status = response.status;
     throw error;
   }
@@ -1036,7 +1040,7 @@ export async function streamTicketLogMemoryMetrics(query, handlers = {}) {
     } else if (event.type === 'result') {
       handlers.onResult?.(event.data || null);
     } else if (event.type === 'error') {
-      throw new Error(event.message || '内存分析失败');
+      throw new Error(event.message || gt('ticketPages.api.memoryMetricsFailed'));
     }
   };
   while (true) {

@@ -1,4 +1,9 @@
 import { toRaw } from 'vue';
+import i18n from '@/language/i18n';
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案；
+// label 用 getter 在访问时实时翻译，保证切换语言后无需刷新即可生效
+const gt = (key, params) => i18n.global.t(key, params);
 
 /**
  * 浏览器选项。
@@ -23,66 +28,67 @@ export const runtimeTargetOptions = [
 ];
 
 /**
- * Web 动作选项。
+ * Web 动作选项。value 为逻辑值（后端动作类型标识），禁止翻译；label 为展示名。
  * @type {Array<{label: string, value: string}>}
  */
 export const actionOptions = [
-  { label: '打开页面', value: 'goto' },
-  { label: '窗口最大化', value: 'window_maximize' },
-  { label: '设置窗口尺寸', value: 'set_window_size' },
-  { label: '点击元素', value: 'click' },
-  { label: '双击元素', value: 'double_click' },
-  { label: '悬停元素', value: 'hover' },
-  { label: '填写内容', value: 'fill' },
-  { label: '上传文件', value: 'upload_file' },
-  { label: '清空输入', value: 'clear' },
-  { label: '键盘按键', value: 'press' },
-  { label: '逐键输入文本', value: 'type_text' },
-  { label: '勾选元素', value: 'check' },
-  { label: '取消勾选', value: 'uncheck' },
-  { label: '选择下拉项', value: 'select_option' },
-  { label: '等待元素可见', value: 'wait_visible' },
-  { label: '等待元素隐藏', value: 'wait_hidden' },
-  { label: '固定等待', value: 'sleep' },
-  { label: '截图 / 采集证据', value: 'capture_screenshot' },
-  { label: '断言页面包含文本', value: 'assert_page_contains' },
-  { label: '断言页面不包含文本', value: 'assert_page_not_contains' },
-  { label: '断言元素文本等于', value: 'assert_text_equals' },
-  { label: '断言元素文本包含', value: 'assert_text_contains' },
-  { label: '断言页面标题包含', value: 'assert_title_contains' },
-  { label: '断言URL包含', value: 'assert_url_contains' },
+  { get label() { return gt('hrmCase.options.actionGoto'); }, value: 'goto' },
+  { get label() { return gt('hrmCase.options.actionWindowMaximize'); }, value: 'window_maximize' },
+  { get label() { return gt('hrmCase.options.actionSetWindowSize'); }, value: 'set_window_size' },
+  { get label() { return gt('hrmCase.options.actionClick'); }, value: 'click' },
+  { get label() { return gt('hrmCase.options.actionDoubleClick'); }, value: 'double_click' },
+  { get label() { return gt('hrmCase.options.actionHover'); }, value: 'hover' },
+  { get label() { return gt('hrmCase.options.actionFill'); }, value: 'fill' },
+  { get label() { return gt('hrmCase.options.actionUploadFile'); }, value: 'upload_file' },
+  { get label() { return gt('hrmCase.options.actionClear'); }, value: 'clear' },
+  { get label() { return gt('hrmCase.options.actionPress'); }, value: 'press' },
+  { get label() { return gt('hrmCase.options.actionTypeText'); }, value: 'type_text' },
+  { get label() { return gt('hrmCase.options.actionCheck'); }, value: 'check' },
+  { get label() { return gt('hrmCase.options.actionUncheck'); }, value: 'uncheck' },
+  { get label() { return gt('hrmCase.options.actionSelectOption'); }, value: 'select_option' },
+  { get label() { return gt('hrmCase.options.actionWaitVisible'); }, value: 'wait_visible' },
+  { get label() { return gt('hrmCase.options.actionWaitHidden'); }, value: 'wait_hidden' },
+  { get label() { return gt('hrmCase.options.actionSleep'); }, value: 'sleep' },
+  { get label() { return gt('hrmCase.options.actionCaptureScreenshot'); }, value: 'capture_screenshot' },
+  { get label() { return gt('hrmCase.options.actionAssertPageContains'); }, value: 'assert_page_contains' },
+  { get label() { return gt('hrmCase.options.actionAssertPageNotContains'); }, value: 'assert_page_not_contains' },
+  { get label() { return gt('hrmCase.options.actionAssertTextEquals'); }, value: 'assert_text_equals' },
+  { get label() { return gt('hrmCase.options.actionAssertTextContains'); }, value: 'assert_text_contains' },
+  { get label() { return gt('hrmCase.options.actionAssertTitleContains'); }, value: 'assert_title_contains' },
+  { get label() { return gt('hrmCase.options.actionAssertUrlContains'); }, value: 'assert_url_contains' },
 ];
 
 /**
  * 动作类型说明文案：步骤详情弹窗左栏类型下拉下方展示，
  * 帮助用户不背 24 种类型的差异；缺省类型显示通用兜底文案。
+ * key 为逻辑值（动作类型标识），仅 value 展示侧走 i18n。
  * @type {Record<string, string>}
  */
 export const actionTypeHints = {
-  goto: '打开指定 URL；支持 ${变量名} 运行时变量。',
-  window_maximize: '将当前窗口最大化，无需额外参数。',
-  set_window_size: '按宽 × 高设置浏览器窗口尺寸。',
-  click: '点击定位到的元素；请在下方「元素定位」配置定位器。',
-  double_click: '双击定位到的元素；请在下方「元素定位」配置定位器。',
-  hover: '鼠标悬停到定位到的元素上，常用于展开菜单；请配置定位器。',
-  fill: '先清空再整体填入内容，适配普通输入框；支持 ${变量名}。',
-  upload_file: '向文件输入框上传文件；文件来源支持资源绑定或 Agent 目录文件。',
-  clear: '清空定位到的输入框内容；请配置定位器。',
-  press: '发送单个键盘按键（如 Enter/Tab/Esc）；需要定位器接收焦点。',
-  type_text: '逐字符真实键盘输入，适配 Chosen 等监听键盘事件的控件；支持 ${变量名}。',
-  check: '勾选复选框/单选框；请配置定位器。',
-  uncheck: '取消勾选；请配置定位器。',
-  select_option: '在原生 select 下拉中按选项值选择，可多选。',
-  wait_visible: '等待定位到的元素变为可见；请配置定位器。',
-  wait_hidden: '等待定位到的元素隐藏或消失；请配置定位器。',
-  sleep: '固定等待指定毫秒数，与元素无关。',
-  capture_screenshot: '采集业务证据截图；截图正文保存在 Agent 受控目录。',
-  assert_page_contains: '断言页面正文包含指定文本，无需定位器。',
-  assert_page_not_contains: '断言页面正文不包含指定文本，无需定位器。',
-  assert_text_equals: '断言定位元素的文本与期望值完全相等；请配置定位器。',
-  assert_text_contains: '断言定位元素的文本包含期望值；请配置定位器。',
-  assert_title_contains: '断言页面标题包含关键字，无需定位器。',
-  assert_url_contains: '断言当前 URL 包含关键字，无需定位器。',
+  get goto() { return gt('hrmCase.hints.goto'); },
+  get window_maximize() { return gt('hrmCase.hints.window_maximize'); },
+  get set_window_size() { return gt('hrmCase.hints.set_window_size'); },
+  get click() { return gt('hrmCase.hints.click'); },
+  get double_click() { return gt('hrmCase.hints.double_click'); },
+  get hover() { return gt('hrmCase.hints.hover'); },
+  get fill() { return gt('hrmCase.hints.fill'); },
+  get upload_file() { return gt('hrmCase.hints.upload_file'); },
+  get clear() { return gt('hrmCase.hints.clear'); },
+  get press() { return gt('hrmCase.hints.press'); },
+  get type_text() { return gt('hrmCase.hints.type_text'); },
+  get check() { return gt('hrmCase.hints.check'); },
+  get uncheck() { return gt('hrmCase.hints.uncheck'); },
+  get select_option() { return gt('hrmCase.hints.select_option'); },
+  get wait_visible() { return gt('hrmCase.hints.wait_visible'); },
+  get wait_hidden() { return gt('hrmCase.hints.wait_hidden'); },
+  get sleep() { return gt('hrmCase.hints.sleep'); },
+  get capture_screenshot() { return gt('hrmCase.hints.capture_screenshot'); },
+  get assert_page_contains() { return gt('hrmCase.hints.assert_page_contains'); },
+  get assert_page_not_contains() { return gt('hrmCase.hints.assert_page_not_contains'); },
+  get assert_text_equals() { return gt('hrmCase.hints.assert_text_equals'); },
+  get assert_text_contains() { return gt('hrmCase.hints.assert_text_contains'); },
+  get assert_title_contains() { return gt('hrmCase.hints.assert_title_contains'); },
+  get assert_url_contains() { return gt('hrmCase.hints.assert_url_contains'); },
 };
 
 /**
@@ -102,17 +108,17 @@ export const locatorTypeOptions = [
 ];
 
 /**
- * 断言类型选项。
+ * 断言类型选项。value 为逻辑值（断言类型标识），禁止翻译；label 为展示名。
  * @type {Array<{label: string, value: string}>}
  */
 export const assertionTypeOptions = [
-  { label: '文本包含', value: 'text_contains' },
-  { label: '文本相等', value: 'text_equals' },
-  { label: '元素可见', value: 'visible' },
-  { label: '页面包含', value: 'page_contains' },
-  { label: '标题包含', value: 'title_contains' },
-  { label: 'URL包含', value: 'url_contains' },
-  { label: 'URL相等', value: 'url_equals' },
+  { get label() { return gt('hrmCase.options.assertionTextContains'); }, value: 'text_contains' },
+  { get label() { return gt('hrmCase.options.assertionTextEquals'); }, value: 'text_equals' },
+  { get label() { return gt('hrmCase.options.assertionVisible'); }, value: 'visible' },
+  { get label() { return gt('hrmCase.options.assertionPageContains'); }, value: 'page_contains' },
+  { get label() { return gt('hrmCase.options.assertionTitleContains'); }, value: 'title_contains' },
+  { get label() { return gt('hrmCase.options.assertionUrlContains'); }, value: 'url_contains' },
+  { get label() { return gt('hrmCase.options.assertionUrlEquals'); }, value: 'url_equals' },
 ];
 
 /**
@@ -162,27 +168,27 @@ export const keyboardKeyOptions = [
 ];
 
 /**
- * 执行状态选项。
+ * 执行状态选项。value 为逻辑值（数字状态码），禁止翻译；label 为展示名。
  * @type {Array<{label: string, value: number, type: string}>}
  */
 export const runStatusOptions = [
-  { label: '成功', value: 1, type: 'success' },
-  { label: '失败', value: 2, type: 'danger' },
-  { label: '已跳过', value: 3, type: 'info' },
-  { label: '异常', value: 8, type: 'danger' },
-  { label: '执行中', value: 9, type: 'warning' },
+  { get label() { return gt('hrmCase.options.runStatusSuccess'); }, value: 1, type: 'success' },
+  { get label() { return gt('hrmCase.options.runStatusFail'); }, value: 2, type: 'danger' },
+  { get label() { return gt('hrmCase.options.runStatusSkipped'); }, value: 3, type: 'info' },
+  { get label() { return gt('hrmCase.options.runStatusError'); }, value: 8, type: 'danger' },
+  { get label() { return gt('hrmCase.options.runStatusRunning'); }, value: 9, type: 'warning' },
 ];
 
 /**
- * 录制状态选项。
+ * 录制状态选项。value 为逻辑值（数字状态码），禁止翻译；label 为展示名。
  * @type {Array<{label: string, value: number, type: string}>}
  */
 export const recordingStatusOptions = [
-  { label: '草稿', value: 1, type: 'info' },
-  { label: '录制中', value: 2, type: 'warning' },
-  { label: '已完成', value: 3, type: 'success' },
-  { label: '失败', value: 4, type: 'danger' },
-  { label: '已停止', value: 5, type: 'info' },
+  { get label() { return gt('hrmCase.options.recordingDraft'); }, value: 1, type: 'info' },
+  { get label() { return gt('hrmCase.options.recordingRecording'); }, value: 2, type: 'warning' },
+  { get label() { return gt('hrmCase.options.recordingDone'); }, value: 3, type: 'success' },
+  { get label() { return gt('hrmCase.options.recordingFail'); }, value: 4, type: 'danger' },
+  { get label() { return gt('hrmCase.options.recordingStopped'); }, value: 5, type: 'info' },
 ];
 
 /**
@@ -348,10 +354,10 @@ export function parseOptionalJsonObject(text, label) {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw new Error(`${label} 解析失败：${error.message}`);
+    throw new Error(gt('hrmCase.parse.jsonFailed', { label, error: error.message }));
   }
   if (!isPlainObject(parsed)) {
-    throw new Error(`${label} 必须是 JSON 对象`);
+    throw new Error(gt('hrmCase.parse.mustBeObject', { label }));
   }
   return parsed;
 }
@@ -369,10 +375,10 @@ export function parseOptionalJsonArray(text, label) {
   try {
     parsed = JSON.parse(raw);
   } catch (error) {
-    throw new Error(`${label} 解析失败：${error.message}`);
+    throw new Error(gt('hrmCase.parse.jsonFailed', { label, error: error.message }));
   }
   if (!Array.isArray(parsed)) {
-    throw new Error(`${label} 必须是 JSON 数组`);
+    throw new Error(gt('hrmCase.parse.mustBeArray', { label }));
   }
   return parsed;
 }

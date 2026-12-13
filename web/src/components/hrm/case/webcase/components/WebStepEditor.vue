@@ -1,11 +1,11 @@
 <template>
   <div class="web-step-editor">
     <el-tabs v-model="activeTab" class="case-editor-tabs">
-      <el-tab-pane label="可视化步骤" name="visual">
+      <el-tab-pane :label="t('hrmCase.webEditor.visualTab')" name="visual">
         <div class="step-table-toolbar">
-          <div class="panel-title">测试步骤</div>
+          <div class="panel-title">{{ t('hrmCase.webEditor.panelTitle') }}</div>
           <div class="step-table-toolbar-actions">
-            <el-button type="primary" icon="Plus" @click="addStep()">新增步骤 </el-button>
+            <el-button type="primary" icon="Plus" @click="addStep()">{{ t('hrmCase.webEditor.addStep') }} </el-button>
           </div>
         </div>
         <el-table
@@ -13,12 +13,12 @@
           border
           class="step-edit-table"
           :max-height="tableMaxHeight || undefined"
-          empty-text="暂无步骤，可手动新增或通过录制生成"
+          :empty-text="t('hrmCase.webEditor.emptyText')"
           :row-class-name="getRowClassName"
           :span-method="stageGroups.length ? stageHeaderSpanMethod : undefined"
           @row-click="handleRowClick"
         >
-          <el-table-column label="序号" width="100" fixed="left">
+          <el-table-column :label="t('hrmCase.webEditor.columnNo')" width="100" fixed="left">
             <template #default="scope">
               <!-- 阶段分组头行：展示展开/收起开关与阶段概要，占据整行 -->
               <div v-if="scope.row.__isStageHeader" class="stage-header-cell">
@@ -26,11 +26,11 @@
                   :underline="false"
                   :icon="scope.row.expanded ? 'ArrowDown' : 'ArrowRight'"
                   @click.stop="toggleStageExpand(scope.row)"
-                >{{ scope.row.expanded ? '收起' : '展开' }}</el-link>
+                >{{ scope.row.expanded ? t('hrmCase.webEditor.collapse') : t('hrmCase.webEditor.expand') }}</el-link>
                 <el-tag :type="stageTagType(scope.row.mode)" size="small">{{ scope.row.stageName }}</el-tag>
                 <span class="stage-header-mode">{{ scope.row.mode }}</span>
-                <span class="stage-header-count">{{ scope.row.stepCount }} 步</span>
-                <span class="stage-header-order">执行顺序 {{ scope.row.stageOrder }}</span>
+                <span class="stage-header-count">{{ t('hrmCase.webEditor.stepCountUnit', { count: scope.row.stepCount }) }}</span>
+                <span class="stage-header-order">{{ t('hrmCase.webEditor.stageOrder', { order: scope.row.stageOrder }) }}</span>
               </div>
               <div v-else class="step-order-cell">
                 <span>#{{ stepDisplayNo(scope.$index) }}</span>
@@ -38,14 +38,14 @@
                   v-model="scope.row.enabled"
                   size="small"
                   inline-prompt
-                  active-text="启"
-                  inactive-text="停"
+                  :active-text="t('hrmCase.common.on')"
+                  :inactive-text="t('hrmCase.common.off')"
                   @click.stop
                 />
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="动作" width="170">
+          <el-table-column :label="t('hrmCase.webEditor.columnAction')" width="170">
             <template #default="scope">
               <div
                 class="step-edit-cell"
@@ -80,7 +80,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="步骤名称" min-width="220" show-overflow-tooltip>
+          <el-table-column :label="t('hrmCase.webEditor.columnStepName')" min-width="220" show-overflow-tooltip>
             <template #default="scope">
               <div
                 class="step-edit-cell"
@@ -91,7 +91,7 @@
                   v-model="scope.row.stepName"
                   @click.stop
                   @blur="finishStepCellEditing"
-                  placeholder="请输入步骤名称"
+                  :placeholder="t('hrmCase.webEditor.stepNamePlaceholder')"
                 />
                 <span v-else class="step-cell-text">
                   {{ scope.row.stepName || '-' }}
@@ -99,7 +99,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="定位信息" min-width="320" show-overflow-tooltip>
+          <el-table-column :label="t('hrmCase.webEditor.columnLocator')" min-width="320" show-overflow-tooltip>
             <template #default="scope">
               <div
                 class="step-edit-cell"
@@ -125,12 +125,12 @@
                       <template v-if="getPrimaryLocator(scope.row)?.locatorType === 'role'">
                         <el-input
                           :model-value="getPrimaryLocator(scope.row)?.locatorValue?.role || ''"
-                          placeholder="角色"
+                          :placeholder="t('hrmCase.webStepDialog.fieldRole')"
                           @update:model-value="updatePrimaryLocatorValue(scope.row, 'role', $event)"
                         />
                         <el-input
                           :model-value="getPrimaryLocator(scope.row)?.locatorValue?.name || ''"
-                          placeholder="名称"
+                          :placeholder="t('hrmCase.webStepDialog.fieldName')"
                           @update:model-value="updatePrimaryLocatorValue(scope.row, 'name', $event)"
                         />
                       </template>
@@ -141,7 +141,7 @@
                           )
                         "
                         :model-value="getPrimaryLocator(scope.row)?.locatorValue?.text || ''"
-                        placeholder="定位文本"
+                        :placeholder="t('hrmCase.webStepDialog.fieldTextPlaceholder')"
                         @update:model-value="updatePrimaryLocatorValue(scope.row, 'text', $event)"
                       />
                       <el-input
@@ -153,13 +153,13 @@
                       <el-input
                         v-else-if="getPrimaryLocator(scope.row)?.locatorType === 'id'"
                         :model-value="getPrimaryLocator(scope.row)?.locatorValue?.id || ''"
-                        placeholder="元素 id"
+                        :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderId')"
                         @update:model-value="updatePrimaryLocatorValue(scope.row, 'id', $event)"
                       />
                       <el-input
                         v-else-if="getPrimaryLocator(scope.row)?.locatorType === 'name'"
                         :model-value="getPrimaryLocator(scope.row)?.locatorValue?.name || ''"
-                        placeholder="元素 name"
+                        :placeholder="t('hrmCase.locatorBuilder.attrPlaceholderName')"
                         @update:model-value="updatePrimaryLocatorValue(scope.row, 'name', $event)"
                       />
                       <el-input
@@ -174,7 +174,7 @@
                       />
                     </div>
                   </template>
-                  <span v-else class="step-cell-placeholder">当前动作无需定位器</span>
+                  <span v-else class="step-cell-placeholder">{{ t('hrmCase.webEditor.currentActionNoLocator') }}</span>
                 </template>
                 <span v-else class="step-cell-text">
                   {{ describeStepTarget(scope.row) }}
@@ -182,7 +182,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="输入/参数" min-width="260" show-overflow-tooltip>
+          <el-table-column :label="t('hrmCase.webEditor.columnParams')" min-width="260" show-overflow-tooltip>
             <template #default="scope">
               <div
                 class="step-edit-cell"
@@ -206,7 +206,7 @@
                           :step="100"
                           controls-position="right"
                           style="width: 100%"
-                          placeholder="宽度"
+                          :placeholder="t('hrmCase.webStepDialog.paramWindowWidth')"
                         />
                       </el-col>
                       <el-col :span="12">
@@ -216,7 +216,7 @@
                           :step="100"
                           controls-position="right"
                           style="width: 100%"
-                          placeholder="高度"
+                          :placeholder="t('hrmCase.webStepDialog.paramWindowHeight')"
                         />
                       </el-col>
                     </el-row>
@@ -226,7 +226,7 @@
                       v-model="scope.row.params.value"
                       @click.stop
                       @blur="finishStepCellEditing"
-                      placeholder="请输入内容"
+                      :placeholder="t('hrmCase.webStepDialog.paramInput')"
                     />
                   </template>
                   <template v-else-if="scope.row.actionType === 'upload_file'">
@@ -245,7 +245,7 @@
                       allow-create
                       default-first-option
                       style="width: 100%"
-                      placeholder="选择或输入按键"
+                      :placeholder="t('hrmCase.webStepDialog.paramPressKey')"
                       @click.stop
                       @visible-change="
                         (visible) => {
@@ -266,7 +266,7 @@
                       v-model="scope.row.params.text"
                       @click.stop
                       @blur="finishStepCellEditing"
-                      placeholder="逐键输入内容，支持 ${变量}"
+                      :placeholder="t('hrmCase.hints.typeTextPlaceholder')"
                     />
                   </template>
                   <template v-else-if="scope.row.actionType === 'select_option'">
@@ -279,7 +279,7 @@
                       collapse-tags
                       collapse-tags-tooltip
                       style="width: 100%"
-                      placeholder="输入或选择选项值"
+                      :placeholder="t('hrmCase.webStepDialog.paramSelectValuesPlaceholder')"
                       @click.stop
                     />
                   </template>
@@ -303,7 +303,7 @@
                       v-model="scope.row.params.text"
                       @click.stop
                       @blur="finishStepCellEditing"
-                      placeholder="请输入断言文本"
+                      :placeholder="t('hrmCase.webStepDialog.paramPageTextPlaceholder')"
                     />
                   </template>
                   <template v-else-if="scope.row.actionType === 'assert_title_contains'">
@@ -311,7 +311,7 @@
                       v-model="scope.row.params.title"
                       @click.stop
                       @blur="finishStepCellEditing"
-                      placeholder="请输入页面标题关键字"
+                      :placeholder="t('hrmCase.webStepDialog.paramTitleKeyword')"
                     />
                   </template>
                   <template v-else-if="scope.row.actionType === 'assert_url_contains'">
@@ -319,7 +319,7 @@
                       v-model="scope.row.params.urlPart"
                       @click.stop
                       @blur="finishStepCellEditing"
-                      placeholder="请输入URL关键字"
+                      :placeholder="t('hrmCase.webStepDialog.paramUrlKeyword')"
                     />
                   </template>
                   <template
@@ -331,10 +331,10 @@
                       v-model="scope.row.params.expected"
                       @click.stop
                       @blur="finishStepCellEditing"
-                      placeholder="请输入元素文本期望值"
+                      :placeholder="t('hrmCase.webStepDialog.expectedPlaceholder')"
                     />
                   </template>
-                  <span v-else class="step-cell-placeholder">当前动作无额外参数</span>
+                  <span v-else class="step-cell-placeholder">{{ t('hrmCase.webEditor.currentActionNoParams') }}</span>
                 </template>
                 <span v-else class="step-cell-text">
                   {{ summarizeStepParams(scope.row) }}
@@ -342,37 +342,37 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column v-if="hasEvidenceStep" label="证据" min-width="180" show-overflow-tooltip>
+          <el-table-column v-if="hasEvidenceStep" :label="t('hrmCase.webEditor.columnEvidence')" min-width="180" show-overflow-tooltip>
             <template #default="{ row }">
               <template v-if="row.actionType === 'capture_screenshot'">
                 <el-tag size="small" type="info">{{ row.params?.evidenceType || 'checkpoint_screenshot' }}</el-tag>
-                <el-tag v-if="row.params?.required" size="small" type="warning" class="ml4">必需</el-tag>
+                <el-tag v-if="row.params?.required" size="small" type="warning" class="ml4">{{ t('hrmCase.common.required') }}</el-tag>
                 <span v-if="row.params?.evidenceKey" class="step-cell-text">{{ row.params.evidenceKey }}</span>
               </template>
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="230" fixed="right">
+          <el-table-column :label="t('hrmCase.webEditor.columnOp')" width="230" fixed="right">
             <template #default="scope">
               <div class="step-op-buttons">
                 <el-button
                   link
                   type="primary"
                   icon="Plus"
-                  title="前插"
+                  :title="t('hrmCase.webEditor.titleInsertBefore')"
                   @click.stop="insertStep(realStepIndex(scope))"
                 />
                 <el-button
                   link
                   icon="Top"
-                  title="上移"
+                  :title="t('hrmCase.webEditor.titleMoveUp')"
                   :disabled="realStepIndex(scope) === 0"
                   @click.stop="moveStep(realStepIndex(scope), -1)"
                 />
                 <el-button
                   link
                   icon="Bottom"
-                  title="下移"
+                  :title="t('hrmCase.webEditor.titleMoveDown')"
                   :disabled="realStepIndex(scope) === steps.length - 1"
                   @click.stop="moveStep(realStepIndex(scope), 1)"
                 />
@@ -380,14 +380,14 @@
                   link
                   type="primary"
                   icon="EditPen"
-                  title="编辑"
+                  :title="t('hrmCase.webEditor.titleEdit')"
                   @click.stop="openStepDetailByIndex(realStepIndex(scope))"
                 />
                 <el-button
                   link
                   type="danger"
                   icon="Delete"
-                  title="删除"
+                  :title="t('hrmCase.common.delete')"
                   @click.stop="removeStep(realStepIndex(scope))"
                 />
               </div>
@@ -396,13 +396,13 @@
         </el-table>
       </el-tab-pane>
 
-      <el-tab-pane label="高级 JSON" name="json">
+      <el-tab-pane :label="t('hrmCase.webEditor.jsonTab')" name="json">
         <div class="json-toolbar">
           <el-button type="primary" icon="Check" @click="handleApplyJson"
-            >应用 JSON 到可视化
+            >{{ t('hrmCase.webEditor.applyJson') }}
           </el-button>
           <el-button icon="RefreshRight" @click="syncStepsTextFromForm"
-            >使用当前可视化刷新 JSON
+            >{{ t('hrmCase.webEditor.refreshJsonFromVisual') }}
           </el-button>
         </div>
         <AceEditor v-model:content="stepsText" lang="json" :can-set="true" height="560px" />
@@ -423,11 +423,14 @@
 <script setup>
   import { ref, computed, onMounted } from 'vue';
   import { ElMessage } from 'element-plus';
+  import { useI18n } from 'vue-i18n';
   import AceEditor from '@/components/hrm/common/ace-editor.vue';
   import WebStepDetailDialog from './WebStepDetailDialog.vue';
   import UploadFileSourceEditor from './UploadFileSourceEditor.vue';
   import { actionOptions, keyboardKeyOptions, locatorTypeOptions } from '../utils/shared.js';
   import { useStepEditorTable } from '../composables/useStepEditorTable.js';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     // 步骤数组：由调用方持有，组件只做原地变更（push/splice），
@@ -635,7 +638,7 @@
     if (editor.flushJsonToSteps()) {
       return true;
     }
-    ElMessage.error('步骤 JSON 应用失败，请修正后再保存');
+    ElMessage.error(t('hrmCase.webEditor.flushFailed'));
     return false;
   }
 

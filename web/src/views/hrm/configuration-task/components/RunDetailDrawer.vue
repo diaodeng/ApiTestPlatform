@@ -1,35 +1,35 @@
 <template>
-    <el-drawer :model-value="modelValue" title="运行详情" size="60%" append-to-body @update:model-value="$emit('update:modelValue', $event)">
+    <el-drawer :model-value="modelValue" :title="$t('hrmViews.runDetail.title')" size="60%" append-to-body @update:model-value="$emit('update:modelValue', $event)">
         <div v-loading="loading">
             <template v-if="run">
                 <el-descriptions :column="2" border size="small" class="mb8">
-                    <el-descriptions-item label="业务状态">
+                    <el-descriptions-item :label="$t('hrmViews.runDetail.businessStatus')">
                         <el-tag :type="statusType(run.businessStatus || run.status)">{{ run.businessStatus || run.status }}</el-tag>
                     </el-descriptions-item>
-                    <el-descriptions-item label="证据状态">
+                    <el-descriptions-item :label="$t('hrmViews.runDetail.evidenceStatus')">
                         <el-tag :type="evidenceStatusType(run.evidenceStatus)">{{ run.evidenceStatus || "NOT_REQUIRED" }}</el-tag>
                     </el-descriptions-item>
-                    <el-descriptions-item label="运行ID">{{ run.taskRunId }}</el-descriptions-item>
-                    <el-descriptions-item label="版本">v{{ run.versionNo }}</el-descriptions-item>
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.runId')">{{ run.taskRunId }}</el-descriptions-item>
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.version')">v{{ run.versionNo }}</el-descriptions-item>
                     <el-descriptions-item label="Agent">{{ run.agentCode }}</el-descriptions-item>
-                    <el-descriptions-item label="触发方式">
-                        <el-tag v-if="run.triggerType === 'debug'" type="warning" effect="plain" size="small">调试运行</el-tag>
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.triggerType')">
+                        <el-tag v-if="run.triggerType === 'debug'" type="warning" effect="plain" size="small">{{ $t('hrmViews.runConfirm.debugTitle') }}</el-tag>
                         <span v-else>{{ run.triggerType }}</span>
                     </el-descriptions-item>
-                    <el-descriptions-item label="时长">{{ run.durationMs }} ms</el-descriptions-item>
-                    <el-descriptions-item label="开始时间">{{ run.startedAt || "-" }}</el-descriptions-item>
-                    <el-descriptions-item label="结束时间">{{ run.endedAt || "-" }}</el-descriptions-item>
+                    <el-descriptions-item :label="$t('hrmViews.runDetail.duration')">{{ run.durationMs }} ms</el-descriptions-item>
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.startTime')">{{ run.startedAt || "-" }}</el-descriptions-item>
+                    <el-descriptions-item :label="$t('hrmViews.runRecord.endTime')">{{ run.endedAt || "-" }}</el-descriptions-item>
                 </el-descriptions>
                 <el-alert
                     v-if="run.evidenceMissing?.length"
-                    title="业务执行状态与证据完整状态独立计算，以下证据尚未满足策略要求。"
+                    :title="$t('hrmViews.runDetail.evidenceMissingTip')"
                     type="warning"
                     :closable="false"
                     class="mb8"
                 >
                     <ul class="missing-list">
                         <li v-for="(item, index) in run.evidenceMissing" :key="`${item.evidenceKey || item.evidenceType}-${index}`">
-                            {{ item.evidenceType || "证据" }}{{ item.evidenceKey ? ` / ${item.evidenceKey}` : "" }}：{{ item.reason || "未满足" }}
+                            {{ item.evidenceType || $t('hrmViews.runDetail.evidence') }}{{ item.evidenceKey ? ` / ${item.evidenceKey}` : "" }}：{{ item.reason || $t('hrmViews.runDetail.notSatisfied') }}
                         </li>
                     </ul>
                 </el-alert>
@@ -42,44 +42,44 @@
                 />
 
                 <el-tabs>
-                    <el-tab-pane label="阶段">
+                    <el-tab-pane :label="$t('hrmViews.runDetail.stages')">
                         <el-table :data="stages" border size="small">
-                            <el-table-column label="顺序" prop="stageOrder" width="60" />
-                            <el-table-column label="阶段" prop="stageName" min-width="120" />
-                            <el-table-column label="模式" prop="mode" width="140" />
-                                    <el-table-column label="状态" width="150">
+                            <el-table-column :label="$t('hrmViews.runDetail.order')" prop="stageOrder" width="60" />
+                            <el-table-column :label="$t('hrmViews.runDetail.stage')" prop="stageName" min-width="120" />
+                            <el-table-column :label="$t('hrmViews.runDetail.mode')" prop="mode" width="140" />
+                                    <el-table-column :label="$t('hrmViews.common.status')" width="150">
                                 <template #default="{ row }">
                                     <el-tag :type="stageStatusType(row.status)" size="small">{{ row.status }}</el-tag>
-                                    <el-tag :type="evidenceStatusType(row.evidenceStatus)" size="small" class="ml4">证据 {{ row.evidenceStatus || "NOT_REQUIRED" }}</el-tag>
+                                    <el-tag :type="evidenceStatusType(row.evidenceStatus)" size="small" class="ml4">{{ $t('hrmViews.runDetail.evidence') }} {{ row.evidenceStatus || "NOT_REQUIRED" }}</el-tag>
                                 </template>
                             </el-table-column>
-                            <el-table-column label="审批人" prop="approvedBy" width="90" />
-                            <el-table-column label="重试" prop="retryCount" width="60" />
-                            <el-table-column label="操作" width="140">
+                            <el-table-column :label="$t('hrmViews.runDetail.approver')" prop="approvedBy" width="90" />
+                            <el-table-column :label="$t('hrmViews.runDetail.retry')" prop="retryCount" width="60" />
+                            <el-table-column :label="$t('hrmViews.common.operate')" width="140">
                                 <template #default="{ row }">
                                     <el-button
                                         v-if="row.status === 'WAITING_APPROVAL' && row.mode === 'WRITE'"
                                         link
                                         type="success"
                                         @click="approve(row, true)"
-                                    >通过</el-button>
+                                    >{{ $t('hrmViews.runDetail.approve') }}</el-button>
                                     <el-button
                                         v-if="row.status === 'WAITING_APPROVAL' && row.mode === 'WRITE'"
                                         link
                                         type="danger"
                                         @click="approve(row, false)"
-                                    >拒绝</el-button>
+                                    >{{ $t('hrmViews.runDetail.reject') }}</el-button>
                                     <el-button
                                         v-if="row.status === 'FAILED'"
                                         link
                                         type="warning"
                                         @click="retry(row)"
-                                    >重试</el-button>
+                                    >{{ $t('hrmViews.runDetail.retryAction') }}</el-button>
                                 </template>
                             </el-table-column>
                         </el-table>
                     </el-tab-pane>
-                    <el-tab-pane label="步骤结果">
+                    <el-tab-pane :label="$t('hrmViews.runDetail.stepResults')">
                         <!-- 上传文件步骤：展开行展示实际注入的文件摘要（留存于执行 Agent，SHA-256 供核对插值结果） -->
                         <el-table :data="stepResults" border size="small" row-key="stepIndex">
                             <el-table-column type="expand">
@@ -88,58 +88,58 @@
                                         <div v-for="file in row.uploadFiles" :key="file.historyPath" class="upload-file-item">
                                             <span class="upload-file-name">{{ file.fileName }}</span>
                                             <el-tag size="small" :type="file.interpolated ? 'warning' : 'info'">
-                                                {{ file.interpolated ? '已插值' : '原始内容' }}
+                                                {{ file.interpolated ? $t('hrmViews.runDetail.interpolated') : $t('hrmViews.runDetail.originalContent') }}
                                             </el-tag>
                                             <span class="upload-file-meta">{{ formatFileSize(file.fileSize) }} · SHA-256 {{ String(file.sha256 || '').slice(0, 8) }}…</span>
                                         </div>
-                                        <div class="upload-file-tip">文件本体留存于执行 Agent 的 storage/upload_history/ 目录（按运行ID/步骤序号归档），可直接打开核对变量替换结果。</div>
+                                        <div class="upload-file-tip">{{ $t('hrmViews.runDetail.uploadFileTip') }}</div>
                                     </div>
-                                    <span v-else class="upload-file-none">本步骤无上传文件留存</span>
+                                    <span v-else class="upload-file-none">{{ $t('hrmViews.runDetail.noUploadFiles') }}</span>
                                 </template>
                             </el-table-column>
-                            <el-table-column label="序号" prop="stepIndex" width="60" />
-                            <el-table-column label="步骤" prop="stepName" min-width="140" />
-                            <el-table-column label="状态" prop="status" width="90" />
-                            <el-table-column label="耗时(ms)" prop="durationMs" width="90" />
-                            <el-table-column label="消息" prop="message" min-width="180" show-overflow-tooltip />
+                            <el-table-column :label="$t('hrmViews.runDetail.index')" prop="stepIndex" width="60" />
+                            <el-table-column :label="$t('hrmViews.recordingAction.step')" prop="stepName" min-width="140" />
+                            <el-table-column :label="$t('hrmViews.common.status')" prop="status" width="90" />
+                            <el-table-column :label="$t('hrmViews.runDetail.durationMs')" prop="durationMs" width="90" />
+                            <el-table-column :label="$t('hrmViews.runDetail.message')" prop="message" min-width="180" show-overflow-tooltip />
                         </el-table>
                     </el-tab-pane>
-                    <el-tab-pane v-if="run.triggerType === 'debug' && (run.stepsSnapshot?.length || 0) > 0" label="运行步骤快照">
+                    <el-tab-pane v-if="run.triggerType === 'debug' && (run.stepsSnapshot?.length || 0) > 0" :label="$t('hrmViews.runDetail.stepsSnapshot')">
                         <!-- 调试运行专属：运行创建时冻结的草稿步骤，草稿后续被编辑也能还原当时执行内容 -->
                         <el-alert
-                            title="调试运行在发起时冻结了草稿当时的步骤内容；草稿随后被编辑不影响本记录的还原。"
+                            :title="$t('hrmViews.runDetail.snapshotTip')"
                             type="info"
                             :closable="false"
                             class="mb8"
                         />
                         <el-table :data="run.stepsSnapshot" border size="small">
-                            <el-table-column label="序号" width="60">
+                            <el-table-column :label="$t('hrmViews.runDetail.index')" width="60">
                                 <template #default="{ $index }">{{ $index + 1 }}</template>
                             </el-table-column>
-                            <el-table-column label="动作" prop="actionType" width="130" />
-                            <el-table-column label="步骤名" min-width="140">
+                            <el-table-column :label="$t('hrmViews.runDetail.action')" prop="actionType" width="130" />
+                            <el-table-column :label="$t('hrmViews.runDetail.stepName')" min-width="140">
                                 <template #default="{ row }">{{ row.stepName || row.stepKey || row.stepId || "-" }}</template>
                             </el-table-column>
-                            <el-table-column label="参数" min-width="260" show-overflow-tooltip>
+                            <el-table-column :label="$t('hrmViews.runDetail.params')" min-width="260" show-overflow-tooltip>
                                 <template #default="{ row }">{{ JSON.stringify(row.params || {}) }}</template>
                             </el-table-column>
                         </el-table>
                     </el-tab-pane>
-                    <el-tab-pane label="产物">
+                    <el-tab-pane :label="$t('hrmViews.runDetail.artifacts')">
                         <el-table :data="artifacts" border size="small">
-                            <el-table-column label="类型" prop="artifactType" width="150" />
-                            <el-table-column label="证据键" prop="evidenceKey" min-width="140" show-overflow-tooltip />
-                            <el-table-column label="步骤ID" prop="stepId" min-width="150" show-overflow-tooltip />
-                            <el-table-column label="可取回状态" prop="availabilityStatus" width="130" />
-                            <el-table-column label="过期时间" width="160">
+                            <el-table-column :label="$t('hrmViews.runDetail.type')" prop="artifactType" width="150" />
+                            <el-table-column :label="$t('hrmViews.runDetail.evidenceKey')" prop="evidenceKey" min-width="140" show-overflow-tooltip />
+                            <el-table-column :label="$t('hrmViews.runDetail.stepId')" prop="stepId" min-width="150" show-overflow-tooltip />
+                            <el-table-column :label="$t('hrmViews.runDetail.availability')" prop="availabilityStatus" width="130" />
+                            <el-table-column :label="$t('hrmViews.runDetail.expiresAt')" width="160">
                                 <template #default="{ row }">
                                     <span>{{ formatExpires(row.expiresAt) }}</span>
                                 </template>
                             </el-table-column>
-                            <el-table-column label="文件名" prop="originalFileName" min-width="160" />
-                            <el-table-column label="资源ID" prop="resourceId" width="180" />
-                            <el-table-column label="大小" prop="fileSize" width="90" />
-                            <el-table-column label="操作" width="130" fixed="right">
+                            <el-table-column :label="$t('hrmViews.resource.fileName')" prop="originalFileName" min-width="160" />
+                            <el-table-column :label="$t('hrmViews.resource.resourceId')" prop="resourceId" width="180" />
+                            <el-table-column :label="$t('hrmViews.resource.size')" prop="fileSize" width="90" />
+                            <el-table-column :label="$t('hrmViews.common.operate')" width="130" fixed="right">
                                 <template #default="{ row }">
                                     <el-button
                                         v-if="canPreview(row)"
@@ -148,35 +148,35 @@
                                         icon="View"
                                         :loading="busyId === row.artifactId"
                                         @click="previewArtifactRow(row)"
-                                    >预览</el-button>
+                                    >{{ $t('hrmViews.runDetail.preview') }}</el-button>
                                     <el-button
                                         link
                                         type="primary"
                                         icon="Download"
                                         :loading="busyId === row.artifactId"
                                         @click="downloadArtifactRow(row)"
-                                    >下载</el-button>
+                                    >{{ $t('hrmViews.runDetail.download') }}</el-button>
                                 </template>
                             </el-table-column>
                         </el-table>
                         <el-alert
-                            title="截图/日志类产物本体保存在执行 Agent 本机受控目录，下载时实时从 Agent 取回（Agent 离线不可下载）；报告类产物保存在服务端。"
+                            :title="$t('hrmViews.runDetail.artifactStorageTip')"
                             type="info"
                             :closable="false"
                             class="mt8"
                         />
                         <div class="mt8">
                             <el-button type="primary" size="small" :loading="reporting" @click="generateReport(false)">
-                                生成报告
+                                {{ $t('hrmViews.runDetail.generateReport') }}
                             </el-button>
                             <el-button type="success" size="small" :loading="reporting" @click="generateReport(true)">
-                                生成报告并通知飞书
+                                {{ $t('hrmViews.runDetail.generateReportNotify') }}
                             </el-button>
                         </div>
                     </el-tab-pane>
                 </el-tabs>
             </template>
-            <el-empty v-else-if="!loading" description="运行不存在" />
+            <el-empty v-else-if="!loading" :description="$t('hrmViews.runDetail.notExist')" />
         </div>
     </el-drawer>
 </template>
@@ -185,6 +185,7 @@
 import { ref, computed, watch } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { saveAs } from "file-saver";
+import { useI18n } from "vue-i18n";
 import {
     getRun,
     listRunStages,
@@ -195,6 +196,8 @@ import {
     downloadArtifact,
     previewArtifact
 } from "@/api/hrm/configuration_task";
+
+const { t } = useI18n();
 
 const props = defineProps({ modelValue: Boolean, taskRunId: String });
 const emit = defineEmits(["update:modelValue"]);
@@ -237,7 +240,7 @@ function triggerSave(blob, row) {
 
 async function downloadArtifactRow(row) {
     if (row.availabilityStatus && row.availabilityStatus !== "ONLINE") {
-        ElMessage.warning(`产物当前不可取回（${row.availabilityStatus}），Agent 离线或资源过期时无法下载`);
+        ElMessage.warning(t('hrmViews.runDetail.artifactUnavailable', { status: row.availabilityStatus }));
         return;
     }
     busyId.value = row.artifactId;
@@ -245,7 +248,7 @@ async function downloadArtifactRow(row) {
         const blob = await downloadArtifact(row.artifactId);
         triggerSave(blob, row);
     } catch (e) {
-        ElMessage.error(e.message || "产物下载失败");
+        ElMessage.error(e.message || t('hrmViews.runDetail.downloadFailed'));
     } finally {
         busyId.value = "";
     }
@@ -260,7 +263,7 @@ async function previewArtifactRow(row) {
         // 稍后回收对象 URL，给新窗口留出加载时间。
         setTimeout(() => URL.revokeObjectURL(url), 60000);
     } catch (e) {
-        ElMessage.error(e.message || "产物预览失败");
+        ElMessage.error(e.message || t('hrmViews.runDetail.previewFailed'));
     } finally {
         busyId.value = "";
     }
@@ -301,7 +304,7 @@ async function loadAll() {
         stages.value = stageRes.data || [];
         artifacts.value = artifactRes.data || [];
     } catch (e) {
-        ElMessage.error(e.message || "运行详情加载失败");
+        ElMessage.error(e.message || t('hrmViews.runDetail.loadFailed'));
     } finally {
         loading.value = false;
     }
@@ -311,7 +314,7 @@ async function approve(row, approved) {
     let comment = "";
     if (!approved) {
         try {
-            const res = await ElMessageBox.prompt("请输入拒绝原因", "拒绝审批", { type: "warning" });
+            const res = await ElMessageBox.prompt(t('hrmViews.runDetail.rejectReasonPlaceholder'), t('hrmViews.runDetail.rejectTitle'), { type: "warning" });
             comment = res.value || "";
         } catch {
             return;
@@ -319,8 +322,8 @@ async function approve(row, approved) {
     } else {
         try {
             await ElMessageBox.confirm(
-                `确认允许执行 WRITE 阶段「${row.stageName}」？该阶段将执行保存/导入等写操作。`,
-                "审批确认",
+                t('hrmViews.runDetail.approveConfirmMsg', { name: row.stageName }),
+                t('hrmViews.runDetail.approveConfirmTitle'),
                 { type: "warning" }
             );
         } catch {
@@ -329,16 +332,16 @@ async function approve(row, approved) {
     }
     try {
         await approveRunStage(row.runStageId, { approved, comment });
-        ElMessage.success(approved ? "审批通过" : "已拒绝");
+        ElMessage.success(approved ? t('hrmViews.runDetail.approved') : t('hrmViews.runDetail.rejected'));
         loadAll();
     } catch (e) {
-        ElMessage.error(e.message || "审批操作失败");
+        ElMessage.error(e.message || t('hrmViews.runDetail.approveFailed'));
     }
 }
 
 async function retry(row) {
     try {
-        await ElMessageBox.confirm(`重试阶段「${row.stageName}」？WRITE 阶段重试需重新审批。`, "重试确认", {
+        await ElMessageBox.confirm(t('hrmViews.runDetail.retryConfirmMsg', { name: row.stageName }), t('hrmViews.runDetail.retryConfirmTitle'), {
             type: "warning"
         });
     } catch {
@@ -346,10 +349,10 @@ async function retry(row) {
     }
     try {
         await retryRunStage(row.runStageId);
-        ElMessage.success("阶段已重置");
+        ElMessage.success(t('hrmViews.runDetail.stageReset'));
         loadAll();
     } catch (e) {
-        ElMessage.error(e.message || "重试失败");
+        ElMessage.error(e.message || t('hrmViews.runDetail.retryFailed'));
     }
 }
 
@@ -357,7 +360,7 @@ async function generateReport(notifyFeishu) {
     reporting.value = true;
     try {
         const res = await generateRunReport(props.taskRunId, notifyFeishu);
-        ElMessage.success("报告归档成功，可在产物列表中下载");
+        ElMessage.success(t('hrmViews.runDetail.reportArchived'));
         // 报告登记为 report 产物后可直接用返回的 artifactId 下载。
         const artifactId = res?.data?.artifactId || res?.artifactId;
         if (artifactId) {
@@ -366,7 +369,7 @@ async function generateReport(notifyFeishu) {
         }
         loadAll();
     } catch (e) {
-        ElMessage.error(e.message || "报告生成失败");
+        ElMessage.error(e.message || t('hrmViews.runDetail.reportFailed'));
     } finally {
         reporting.value = false;
     }

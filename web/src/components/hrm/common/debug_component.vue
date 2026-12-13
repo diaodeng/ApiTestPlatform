@@ -5,7 +5,10 @@ import AgentSelect from "@/components/common/AgentSelect.vue";
 import {RunTypeEnum} from "@/components/hrm/enum";
 import {debugCase} from "@/api/hrm/case";
 import {ElMessage} from "element-plus";
+import {useI18n} from "vue-i18n";
 import {all as getAllForwardRules} from "@/api/hrm/forward";
+
+const {t} = useI18n();
 
 const props = defineProps({
   caseData: {
@@ -47,7 +50,7 @@ function getForwardRule() {
 
 function debug() {
   if (!debugForm.value.caseData){
-    ElMessage.warning("没有可调试的数据");
+    ElMessage.warning(t('hrmWidgets.debug.noData'));
     return;
   }
   loading.value.debug = true;
@@ -90,14 +93,14 @@ onMounted(() => {
         type="warning"
         style="margin-left: 5px;margin-right: 5px"
     >
-      调试
+      {{ t('hrmWidgets.debug.run') }}
     </el-button>
     <EnvSelector v-model:selected-env="debugForm.env" :disable="loading.debug"></EnvSelector>
 
     <AgentSelect
         v-model="debugForm.forwardConfig.agentId"
         value-type="agentId"
-        placeholder="请选择客户机"
+        :placeholder="t('hrmWidgets.debug.agentPlaceholder')"
         clearable
         width="200px"
         :disabled="loading.debug"
@@ -105,7 +108,7 @@ onMounted(() => {
     />
 
     <el-select multiple
-               placeholder="请选择转发规则"
+               :placeholder="t('hrmWidgets.debug.forwardRulePlaceholder')"
                v-model="debugForm.forwardConfig.forwardRuleIds"
                clearable
                style="width: 200px;"

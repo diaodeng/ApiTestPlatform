@@ -1,65 +1,65 @@
 <template>
   <div class="app-container desktopcase-page">
     <el-tabs v-model="activeTab">
-      <el-tab-pane label="用例管理" name="case">
+      <el-tab-pane :label="$t('hrmViews.webcasePage.caseTab')" name="case">
         <el-form :inline="true" :model="queryParams" class="mb8">
-          <el-form-item label="用例名称">
-            <el-input v-model="queryParams.caseName" placeholder="请输入桌面用例名称" clearable @keyup.enter="getList" />
+          <el-form-item :label="$t('hrmViews.caseTab.caseNameLabel')">
+            <el-input v-model="queryParams.caseName" :placeholder="$t('hrmViews.desktopCase.caseNamePlaceholder')" clearable @keyup.enter="getList" />
           </el-form-item>
-          <el-form-item label="项目">
-            <el-select v-model="queryParams.projectId" clearable filterable placeholder="全部项目" style="width: 180px">
+          <el-form-item :label="$t('hrmViews.webcase.project')">
+            <el-select v-model="queryParams.projectId" clearable filterable :placeholder="$t('hrmViews.caseTab.allProjects')" style="width: 180px">
               <el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" />
             </el-select>
           </el-form-item>
-          <el-form-item label="模块">
-            <el-select v-model="queryParams.moduleId" clearable filterable placeholder="全部模块" style="width: 180px">
+          <el-form-item :label="$t('hrmViews.webcase.module')">
+            <el-select v-model="queryParams.moduleId" clearable filterable :placeholder="$t('hrmViews.caseTab.allModules')" style="width: 180px">
               <el-option v-for="item in filteredModules" :key="item.moduleId" :label="item.moduleName" :value="item.moduleId" />
             </el-select>
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" icon="Search" @click="getList">搜索</el-button>
-            <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+            <el-button type="primary" icon="Search" @click="getList">{{ $t('hrmViews.common.search') }}</el-button>
+            <el-button icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
           </el-form-item>
         </el-form>
 
         <el-row :gutter="10" class="mb8">
           <el-col :span="1.5">
-            <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['hrm:desktopCase:add']">新增</el-button>
+            <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['hrm:desktopCase:add']">{{ $t('hrmViews.common.add') }}</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button type="warning" plain icon="VideoPlay" @click="openRecordingDialog()" v-hasPermi="['hrm:desktopCase:record']">独立录制</el-button>
+            <el-button type="warning" plain icon="VideoPlay" @click="openRecordingDialog()" v-hasPermi="['hrm:desktopCase:record']">{{ $t('hrmViews.caseTab.standaloneRecording') }}</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button type="info" plain icon="Setting" @click="openDesktopSettingsDialog" v-hasPermi="['hrm:desktopCase:config']">桌面设置</el-button>
+            <el-button type="info" plain icon="Setting" @click="openDesktopSettingsDialog" v-hasPermi="['hrm:desktopCase:config']">{{ $t('hrmViews.desktopCase.desktopSettings') }}</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button type="default" plain icon="Refresh" @click="getList">刷新</el-button>
+            <el-button type="default" plain icon="Refresh" @click="getList">{{ $t('hrmViews.common.refresh') }}</el-button>
           </el-col>
         </el-row>
 
         <el-table v-loading="loading.page" :data="pageDataList" border table-layout="fixed" max-height="calc(100vh - 340px)">
-          <el-table-column label="桌面用例ID" prop="desktopCaseId" width="180" />
-          <el-table-column label="用例名称" prop="caseName" min-width="200" />
-          <el-table-column label="项目" min-width="140">
+          <el-table-column :label="$t('hrmViews.desktopCase.caseId')" prop="desktopCaseId" width="180" />
+          <el-table-column :label="$t('hrmViews.webcase.caseName')" prop="caseName" min-width="200" />
+          <el-table-column :label="$t('hrmViews.webcase.project')" min-width="140">
             <template #default="scope">{{ getProjectName(scope.row.projectId) || scope.row.projectId || "-" }}</template>
           </el-table-column>
-          <el-table-column label="模块" min-width="140">
+          <el-table-column :label="$t('hrmViews.webcase.module')" min-width="140">
             <template #default="scope">{{ getModuleName(scope.row.moduleId) || scope.row.moduleId || "-" }}</template>
           </el-table-column>
-          <el-table-column label="应用路径" prop="appPath" min-width="220" show-overflow-tooltip />
-          <el-table-column label="步骤数" width="90">
+          <el-table-column :label="$t('hrmViews.desktopCase.appPath')" prop="appPath" min-width="220" show-overflow-tooltip />
+          <el-table-column :label="$t('hrmViews.desktopCase.stepCount')" width="90">
             <template #default="scope">{{ (scope.row.steps || []).length || scope.row.stepCount || 0 }}</template>
           </el-table-column>
-          <el-table-column label="更新时间" min-width="170">
+          <el-table-column :label="$t('hrmViews.common.updateTime')" min-width="170">
             <template #default="scope">{{ formatTime(scope.row.updateTime || scope.row.createTime) }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="370" fixed="right">
+          <el-table-column :label="$t('hrmViews.common.operate')" width="370" fixed="right">
             <template #default="scope">
-              <el-button link type="primary" icon="Edit" @click="handleEdit(scope.row)" v-hasPermi="['hrm:desktopCase:edit']">编辑</el-button>
-              <el-button link type="success" icon="CaretRight" @click="openRunDialog(scope.row)" v-hasPermi="['hrm:desktopCase:run']">执行</el-button>
-              <el-button link type="warning" icon="VideoPlay" @click="openRecordingDialog(scope.row)" v-hasPermi="['hrm:desktopCase:record']">录制</el-button>
-              <el-button link type="info" icon="Histogram" @click="openRunHistory(scope.row)" v-hasPermi="['hrm:desktopCase:history']">记录</el-button>
-              <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['hrm:desktopCase:remove']">删除</el-button>
+              <el-button link type="primary" icon="Edit" @click="handleEdit(scope.row)" v-hasPermi="['hrm:desktopCase:edit']">{{ $t('hrmViews.common.edit') }}</el-button>
+              <el-button link type="success" icon="CaretRight" @click="openRunDialog(scope.row)" v-hasPermi="['hrm:desktopCase:run']">{{ $t('hrmViews.common.run') }}</el-button>
+              <el-button link type="warning" icon="VideoPlay" @click="openRecordingDialog(scope.row)" v-hasPermi="['hrm:desktopCase:record']">{{ $t('hrmViews.desktopCase.record') }}</el-button>
+              <el-button link type="info" icon="Histogram" @click="openRunHistory(scope.row)" v-hasPermi="['hrm:desktopCase:history']">{{ $t('hrmViews.caseTab.records') }}</el-button>
+              <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['hrm:desktopCase:remove']">{{ $t('hrmViews.common.delete') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -77,51 +77,51 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="执行记录" name="run">
+      <el-tab-pane :label="$t('hrmViews.webcasePage.runTab')" name="run">
         <el-form :inline="true" :model="runQueryParams" class="mb8">
-          <el-form-item label="所属用例">
-            <el-select v-model="runQueryParams.desktopCaseId" clearable filterable placeholder="全部用例" style="width: 260px">
+          <el-form-item :label="$t('hrmViews.desktopCase.belongCase')">
+            <el-select v-model="runQueryParams.desktopCaseId" clearable filterable :placeholder="$t('hrmViews.desktopCase.allCases')" style="width: 260px">
               <el-option v-for="item in caseOptions" :key="item.desktopCaseId" :label="item.caseName" :value="item.desktopCaseId" />
             </el-select>
           </el-form-item>
-          <el-form-item label="执行状态">
-            <el-select v-model="runQueryParams.status" clearable placeholder="全部状态" style="width: 160px">
+          <el-form-item :label="$t('hrmViews.desktopCase.runStatus')">
+            <el-select v-model="runQueryParams.status" clearable :placeholder="$t('hrmViews.desktopCase.allStatus')" style="width: 160px">
               <el-option v-for="item in runStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
             </el-select>
           </el-form-item>
-          <el-form-item label="Agent编码">
-            <el-input v-model="runQueryParams.agentCode" placeholder="支持精确筛选" clearable />
+          <el-form-item :label="$t('hrmViews.desktopCase.agentCode')">
+            <el-input v-model="runQueryParams.agentCode" :placeholder="$t('hrmViews.desktopCase.agentCodePlaceholder')" clearable />
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" icon="Search" @click="getRunList">搜索</el-button>
-            <el-button icon="Refresh" @click="resetRunQuery">重置</el-button>
+            <el-button type="primary" icon="Search" @click="getRunList">{{ $t('hrmViews.common.search') }}</el-button>
+            <el-button icon="Refresh" @click="resetRunQuery">{{ $t('hrmViews.common.reset') }}</el-button>
           </el-form-item>
         </el-form>
 
         <el-table v-loading="loading.runPage" :data="runRecordList" border table-layout="fixed" max-height="calc(100vh - 320px)">
-          <el-table-column label="执行记录ID" prop="desktopCaseRunId" width="180" />
-          <el-table-column label="用例名称" min-width="220">
+          <el-table-column :label="$t('hrmViews.desktopCase.runId')" prop="desktopCaseRunId" width="180" />
+          <el-table-column :label="$t('hrmViews.webcase.caseName')" min-width="220">
             <template #default="scope">{{ getCaseName(scope.row.desktopCaseId) || scope.row.desktopCaseId || "-" }}</template>
           </el-table-column>
           <el-table-column label="Agent" prop="agentCode" min-width="160" show-overflow-tooltip />
-          <el-table-column label="触发方式" prop="triggerType" width="110" />
-          <el-table-column label="状态" width="100">
+          <el-table-column :label="$t('hrmViews.desktopCase.triggerType')" prop="triggerType" width="110" />
+          <el-table-column :label="$t('hrmViews.common.status')" width="100">
             <template #default="scope">
               <el-tag :type="getRunStatusMeta(scope.row.status).type">{{ getRunStatusMeta(scope.row.status).label }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="开始时间" min-width="170">
+          <el-table-column :label="$t('hrmViews.desktopCase.startTime')" min-width="170">
             <template #default="scope">{{ formatTime(scope.row.startedAt) }}</template>
           </el-table-column>
-          <el-table-column label="耗时" width="120">
+          <el-table-column :label="$t('hrmViews.desktopCase.duration')" width="120">
             <template #default="scope">{{ formatDuration(scope.row.durationMs) }}</template>
           </el-table-column>
-          <el-table-column label="失败原因" min-width="260" show-overflow-tooltip>
+          <el-table-column :label="$t('hrmViews.desktopCase.failureReason')" min-width="260" show-overflow-tooltip>
             <template #default="scope">{{ scope.row.errorMessage || "-" }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column :label="$t('hrmViews.common.operate')" width="120" fixed="right">
             <template #default="scope">
-              <el-button link type="primary" icon="View" @click="openRunDetail(scope.row)">查看详情</el-button>
+              <el-button link type="primary" icon="View" @click="openRunDetail(scope.row)">{{ $t('hrmViews.desktopCase.viewDetail') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -139,64 +139,64 @@
         </div>
       </el-tab-pane>
 
-      <el-tab-pane label="录制记录" name="recording">
+      <el-tab-pane :label="$t('hrmViews.webcasePage.recordingTab')" name="recording">
         <el-form :inline="true" :model="recordingQueryParams" class="mb8">
-          <el-form-item label="录制名称">
-            <el-input v-model="recordingQueryParams.sessionName" placeholder="请输入录制名称" clearable @keyup.enter="getRecordingList" />
+          <el-form-item :label="$t('hrmViews.liveRecording.recordingName')">
+            <el-input v-model="recordingQueryParams.sessionName" :placeholder="$t('hrmViews.desktopCase.recordingNamePlaceholder')" clearable @keyup.enter="getRecordingList" />
           </el-form-item>
-          <el-form-item label="所属用例">
-            <el-select v-model="recordingQueryParams.desktopCaseId" clearable filterable placeholder="全部用例" style="width: 260px">
+          <el-form-item :label="$t('hrmViews.desktopCase.belongCase')">
+            <el-select v-model="recordingQueryParams.desktopCaseId" clearable filterable :placeholder="$t('hrmViews.desktopCase.allCases')" style="width: 260px">
               <el-option v-for="item in caseOptions" :key="item.desktopCaseId" :label="item.caseName" :value="item.desktopCaseId" />
             </el-select>
           </el-form-item>
-          <el-form-item label="录制状态">
-            <el-select v-model="recordingQueryParams.status" clearable placeholder="全部状态" style="width: 160px">
+          <el-form-item :label="$t('hrmViews.desktopCase.recordingStatus')">
+            <el-select v-model="recordingQueryParams.status" clearable :placeholder="$t('hrmViews.desktopCase.allStatus')" style="width: 160px">
               <el-option v-for="item in recordingStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
             </el-select>
           </el-form-item>
           <el-form-item>
-            <el-button type="primary" icon="Search" @click="getRecordingList">搜索</el-button>
-            <el-button icon="Refresh" @click="resetRecordingQuery">重置</el-button>
+            <el-button type="primary" icon="Search" @click="getRecordingList">{{ $t('hrmViews.common.search') }}</el-button>
+            <el-button icon="Refresh" @click="resetRecordingQuery">{{ $t('hrmViews.common.reset') }}</el-button>
           </el-form-item>
         </el-form>
 
         <el-row :gutter="10" class="mb8">
           <el-col :span="1.5">
-            <el-button type="warning" plain icon="VideoPlay" @click="openRecordingDialog()" v-hasPermi="['hrm:desktopCase:record']">新建录制</el-button>
+            <el-button type="warning" plain icon="VideoPlay" @click="openRecordingDialog()" v-hasPermi="['hrm:desktopCase:record']">{{ $t('hrmViews.desktopCase.newRecording') }}</el-button>
           </el-col>
           <el-col :span="1.5">
-            <el-button type="default" plain icon="Refresh" @click="getRecordingList">刷新</el-button>
+            <el-button type="default" plain icon="Refresh" @click="getRecordingList">{{ $t('hrmViews.common.refresh') }}</el-button>
           </el-col>
         </el-row>
 
         <el-table v-loading="loading.recordingPage" :data="recordingList" border table-layout="fixed" max-height="calc(100vh - 360px)">
-          <el-table-column label="录制ID" prop="recordingId" width="180" />
-          <el-table-column label="录制名称" prop="sessionName" min-width="220" />
-          <el-table-column label="所属用例" min-width="220">
-            <template #default="scope">{{ getCaseName(scope.row.desktopCaseId) || scope.row.desktopCaseId || "独立录制" }}</template>
+          <el-table-column :label="$t('hrmViews.liveRecording.recordingId')" prop="recordingId" width="180" />
+          <el-table-column :label="$t('hrmViews.liveRecording.recordingName')" prop="sessionName" min-width="220" />
+          <el-table-column :label="$t('hrmViews.desktopCase.belongCase')" min-width="220">
+            <template #default="scope">{{ getCaseName(scope.row.desktopCaseId) || scope.row.desktopCaseId || $t('hrmViews.recordingManager.standalone') }}</template>
           </el-table-column>
           <el-table-column label="Agent" prop="agentCode" min-width="160" show-overflow-tooltip />
-          <el-table-column label="状态" width="110">
+          <el-table-column :label="$t('hrmViews.common.status')" width="110">
             <template #default="scope">
               <el-tag :type="getRecordingStatusMeta(scope.row.status).type">{{ getRecordingStatusMeta(scope.row.status).label }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="开始时间" min-width="170">
+          <el-table-column :label="$t('hrmViews.desktopCase.startTime')" min-width="170">
             <template #default="scope">{{ formatTime(scope.row.startedAt) }}</template>
           </el-table-column>
-          <el-table-column label="最近事件" min-width="170">
+          <el-table-column :label="$t('hrmViews.desktopCase.lastEventTime')" min-width="170">
             <template #default="scope">{{ formatTime(scope.row.lastEventAt) }}</template>
           </el-table-column>
-          <el-table-column label="失败原因" min-width="220" show-overflow-tooltip>
+          <el-table-column :label="$t('hrmViews.desktopCase.failureReason')" min-width="220" show-overflow-tooltip>
             <template #default="scope">{{ scope.row.errorMessage || "-" }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="360" fixed="right">
+          <el-table-column :label="$t('hrmViews.common.operate')" width="360" fixed="right">
             <template #default="scope">
-              <el-button link type="primary" icon="View" @click="openRecordingDetail(scope.row)">查看</el-button>
-              <el-button link type="success" icon="VideoPlay" :disabled="!canUseRecordingResult(scope.row.status)" @click="openReplayDialog(scope.row)" v-hasPermi="['hrm:desktopCase:run']">回放</el-button>
-              <el-button link type="warning" icon="Plus" :disabled="!canUseRecordingResult(scope.row.status)" @click="openRecordingActionDialog('create', scope.row)" v-hasPermi="['hrm:desktopCase:add']">保存新用例</el-button>
-              <el-button link type="info" icon="DocumentAdd" :disabled="!canUseRecordingResult(scope.row.status)" @click="openRecordingActionDialog('append', scope.row)" v-hasPermi="['hrm:desktopCase:edit']">追加</el-button>
-              <el-button link type="danger" icon="EditPen" :disabled="!canUseRecordingResult(scope.row.status)" @click="openRecordingActionDialog('replace', scope.row)" v-hasPermi="['hrm:desktopCase:edit']">覆盖</el-button>
+              <el-button link type="primary" icon="View" @click="openRecordingDetail(scope.row)">{{ $t('hrmViews.common.view') }}</el-button>
+              <el-button link type="success" icon="VideoPlay" :disabled="!canUseRecordingResult(scope.row.status)" @click="openReplayDialog(scope.row)" v-hasPermi="['hrm:desktopCase:run']">{{ $t('hrmViews.desktopCase.replay') }}</el-button>
+              <el-button link type="warning" icon="Plus" :disabled="!canUseRecordingResult(scope.row.status)" @click="openRecordingActionDialog('create', scope.row)" v-hasPermi="['hrm:desktopCase:add']">{{ $t('hrmViews.desktopCase.saveAsNewCase') }}</el-button>
+              <el-button link type="info" icon="DocumentAdd" :disabled="!canUseRecordingResult(scope.row.status)" @click="openRecordingActionDialog('append', scope.row)" v-hasPermi="['hrm:desktopCase:edit']">{{ $t('hrmViews.desktopCase.append') }}</el-button>
+              <el-button link type="danger" icon="EditPen" :disabled="!canUseRecordingResult(scope.row.status)" @click="openRecordingActionDialog('replace', scope.row)" v-hasPermi="['hrm:desktopCase:edit']">{{ $t('hrmViews.desktopCase.replace') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -215,110 +215,110 @@
       </el-tab-pane>
     </el-tabs>
 
-    <el-dialog v-model="showCaseDialog" :title="form.desktopCaseId ? '编辑桌面用例' : '新增桌面用例'" width="1320px" destroy-on-close>
+    <el-dialog v-model="showCaseDialog" :title="form.desktopCaseId ? $t('hrmViews.desktopCase.editCaseTitle') : $t('hrmViews.desktopCase.addCaseTitle')" width="1320px" destroy-on-close>
       <el-form :model="form" label-width="100px" class="mb16">
         <el-row :gutter="16">
           <el-col :span="8">
-            <el-form-item label="用例名称">
+            <el-form-item :label="$t('hrmViews.webcase.caseName')">
               <el-input v-model="form.caseName" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="项目">
+            <el-form-item :label="$t('hrmViews.webcase.project')">
               <el-select v-model="form.projectId" clearable filterable style="width: 100%">
                 <el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="模块">
+            <el-form-item :label="$t('hrmViews.webcase.module')">
               <el-select v-model="form.moduleId" clearable filterable style="width: 100%">
                 <el-option v-for="item in formModules" :key="item.moduleId" :label="item.moduleName" :value="item.moduleId" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="16">
-            <el-form-item label="应用路径">
-              <el-input v-model="form.appPath" placeholder="例如 C:\\Program Files\\Demo\\demo.exe" />
+            <el-form-item :label="$t('hrmViews.desktopCase.appPath')">
+              <el-input v-model="form.appPath" placeholder="C:\\Program Files\\Demo\\demo.exe" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="状态">
+            <el-form-item :label="$t('hrmViews.common.status')">
               <el-radio-group v-model="form.status">
-                <el-radio :value="2">启用</el-radio>
-                <el-radio :value="1">停用</el-radio>
+                <el-radio :value="2">{{ $t('hrmViews.common.enabled') }}</el-radio>
+                <el-radio :value="1">{{ $t('hrmViews.common.disabled') }}</el-radio>
               </el-radio-group>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="启动参数">
-              <el-input v-model="form.appArgsText" type="textarea" :rows="3" placeholder="每行一个参数" />
+            <el-form-item :label="$t('hrmViews.desktopCase.launchArgs')">
+              <el-input v-model="form.appArgsText" type="textarea" :rows="3" :placeholder="$t('hrmViews.desktopCase.argsPerLine')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="说明">
+            <el-form-item :label="$t('hrmViews.common.description')">
               <el-input v-model="form.notes" type="textarea" :rows="3" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-divider content-position="left">逻辑视口</el-divider>
+            <el-divider content-position="left">{{ $t('hrmViews.desktopCase.logicalViewport') }}</el-divider>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="视口模式">
+            <el-form-item :label="$t('hrmViews.desktopCase.viewportMode')">
               <el-select v-model="form.viewportMode" style="width: 100%">
                 <el-option v-for="item in viewportModeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="逻辑宽度">
-              <el-input-number v-model="form.logicalWidth" :min="1" controls-position="right" style="width: 100%" placeholder="默认跟随实际截图宽度" />
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalWidth')">
+              <el-input-number v-model="form.logicalWidth" :min="1" controls-position="right" style="width: 100%" :placeholder="$t('hrmViews.desktopCase.logicalWidthPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="逻辑高度">
-              <el-input-number v-model="form.logicalHeight" :min="1" controls-position="right" style="width: 100%" placeholder="默认跟随实际截图高度" />
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalHeight')">
+              <el-input-number v-model="form.logicalHeight" :min="1" controls-position="right" style="width: 100%" :placeholder="$t('hrmViews.desktopCase.logicalHeightPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col v-if="form.viewportMode !== 'screen'" :span="8">
-            <el-form-item label="区域宽度">
-              <el-input-number v-model="form.viewportWidth" :min="1" controls-position="right" style="width: 100%" placeholder="活动窗口模式下可用于自动调整窗口尺寸" />
+            <el-form-item :label="$t('hrmViews.desktopCase.regionWidth')">
+              <el-input-number v-model="form.viewportWidth" :min="1" controls-position="right" style="width: 100%" :placeholder="$t('hrmViews.desktopCase.regionWidthPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col v-if="form.viewportMode !== 'screen'" :span="8">
-            <el-form-item label="区域高度">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionHeight')">
               <el-input-number v-model="form.viewportHeight" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="form.viewportMode === 'manual_region'" :span="8">
-            <el-form-item label="区域起点 X">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartX')">
               <el-input-number v-model="form.viewportX" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="form.viewportMode === 'manual_region'" :span="8">
-            <el-form-item label="区域起点 Y">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartY')">
               <el-input-number v-model="form.viewportY" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="form.viewportMode === 'active_window'" :span="8">
-            <el-form-item label="自动调整窗口">
+            <el-form-item :label="$t('hrmViews.desktopCase.autoResizeWindow')">
               <el-switch v-model="form.resizeActiveWindow" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
             <div class="form-tip">
-              录制和执行时，坐标、模板匹配、截图、视觉比对都会基于这个逻辑视口；活动窗口模式会尽量只看当前应用窗口，手工区域模式则只看指定区域。
+              {{ $t('hrmViews.desktopCase.viewportTip') }}
             </div>
           </el-col>
         </el-row>
       </el-form>
 
       <div class="case-steps-toolbar">
-        <div class="case-steps-title">步骤列表</div>
+        <div class="case-steps-title">{{ $t('hrmViews.desktopCase.stepsTitle') }}</div>
         <div class="case-steps-actions">
-          <el-button size="small" type="primary" plain icon="Plus" @click="addStep()">新增步骤</el-button>
-          <el-button size="small" plain @click="toggleCaseEditorMode">{{ caseEditorMode === 'visual' ? '切换高级 JSON' : '切换可视化' }}</el-button>
-          <el-button v-if="caseEditorMode === 'json'" size="small" type="success" plain @click="applyStepsJsonText">应用 JSON</el-button>
+          <el-button size="small" type="primary" plain icon="Plus" @click="addStep()">{{ $t('hrmViews.desktopCase.addStep') }}</el-button>
+          <el-button size="small" plain @click="toggleCaseEditorMode">{{ caseEditorMode === 'visual' ? $t('hrmViews.desktopCase.switchToJson') : $t('hrmViews.desktopCase.switchToVisual') }}</el-button>
+          <el-button v-if="caseEditorMode === 'json'" size="small" type="success" plain @click="applyStepsJsonText">{{ $t('hrmViews.desktopCase.applyJson') }}</el-button>
         </div>
       </div>
 
@@ -327,48 +327,48 @@
           <el-table-column label="#" width="60">
             <template #default="scope">{{ scope.$index + 1 }}</template>
           </el-table-column>
-          <el-table-column label="步骤名称" prop="stepName" min-width="180" />
-          <el-table-column label="级别" prop="stepLevel" width="90" />
-          <el-table-column label="动作" min-width="140">
+          <el-table-column :label="$t('hrmViews.liveRecording.stepName')" prop="stepName" min-width="180" />
+          <el-table-column :label="$t('hrmViews.desktopCase.stepLevel')" prop="stepLevel" width="90" />
+          <el-table-column :label="$t('hrmViews.liveRecording.action')" min-width="140">
             <template #default="scope">{{ getActionLabel(scope.row.actionType) }}</template>
           </el-table-column>
-          <el-table-column label="摘要" min-width="280" show-overflow-tooltip>
+          <el-table-column :label="$t('hrmViews.desktopCase.summary')" min-width="280" show-overflow-tooltip>
             <template #default="scope">{{ summarizeStep(scope.row) }}</template>
           </el-table-column>
-          <el-table-column label="超时(ms)" prop="timeoutMs" width="110" />
-          <el-table-column label="基准图" width="90">
+          <el-table-column :label="$t('hrmViews.desktopCase.timeoutMs')" prop="timeoutMs" width="110" />
+          <el-table-column :label="$t('hrmViews.desktopCase.baselineCount')" width="90">
             <template #default="scope">{{ scope.row.baselineImages?.length || 0 }}</template>
           </el-table-column>
-          <el-table-column label="操作" width="240" fixed="right">
+          <el-table-column :label="$t('hrmViews.common.operate')" width="240" fixed="right">
             <template #default="scope">
-              <el-button link type="primary" @click="openStepDialog(scope.$index)">编辑</el-button>
-              <el-button link type="primary" :disabled="scope.$index === 0" @click="moveStep(scope.$index, -1)">上移</el-button>
-              <el-button link type="primary" :disabled="scope.$index === form.steps.length - 1" @click="moveStep(scope.$index, 1)">下移</el-button>
-              <el-button link type="danger" @click="removeStep(scope.$index)">删除</el-button>
+              <el-button link type="primary" @click="openStepDialog(scope.$index)">{{ $t('hrmViews.common.edit') }}</el-button>
+              <el-button link type="primary" :disabled="scope.$index === 0" @click="moveStep(scope.$index, -1)">{{ $t('hrmViews.desktopCase.moveUp') }}</el-button>
+              <el-button link type="primary" :disabled="scope.$index === form.steps.length - 1" @click="moveStep(scope.$index, 1)">{{ $t('hrmViews.desktopCase.moveDown') }}</el-button>
+              <el-button link type="danger" @click="removeStep(scope.$index)">{{ $t('hrmViews.common.delete') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
       </div>
       <div v-else>
-        <el-input v-model="stepsJsonText" type="textarea" :rows="18" placeholder="请输入步骤 JSON 数组" />
+        <el-input v-model="stepsJsonText" type="textarea" :rows="18" :placeholder="$t('hrmViews.desktopCase.stepsJsonPlaceholder')" />
       </div>
 
       <template #footer>
-        <el-button @click="showCaseDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading.save" @click="saveCase">保存</el-button>
+        <el-button @click="showCaseDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="loading.save" @click="saveCase">{{ $t('hrmViews.common.save') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showStepDialog" :title="stepEditorContext.mode === 'recording' ? '编辑录制步骤' : '编辑步骤'" width="1180px" destroy-on-close>
+    <el-dialog v-model="showStepDialog" :title="stepEditorContext.mode === 'recording' ? $t('hrmViews.desktopCase.editRecordingStep') : $t('hrmViews.desktopCase.editStep')" width="1180px" destroy-on-close>
       <el-form :model="stepDraft" label-width="110px">
         <el-row :gutter="16">
           <el-col :span="12">
-            <el-form-item label="步骤名称">
+            <el-form-item :label="$t('hrmViews.liveRecording.stepName')">
               <el-input v-model="stepDraft.stepName" />
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="步骤级别">
+            <el-form-item :label="$t('hrmViews.desktopCase.stepLevel')">
               <el-select v-model="stepDraft.stepLevel" style="width: 100%">
                 <el-option label="NAV" value="NAV" />
                 <el-option label="MID" value="MID" />
@@ -377,46 +377,46 @@
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="动作类型">
+            <el-form-item :label="$t('hrmViews.desktopCase.actionType')">
               <el-select v-model="stepDraft.actionType" style="width: 100%" @change="handleStepActionTypeChange">
                 <el-option v-for="item in actionOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="超时(ms)">
+            <el-form-item :label="$t('hrmViews.desktopCase.timeoutMs')">
               <el-input-number v-model="stepDraft.timeoutMs" :min="0" :step="500" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="思考(ms)">
+            <el-form-item :label="$t('hrmViews.desktopCase.thinkMs')">
               <el-input-number v-model="stepDraft.params.thinkTimeMs" :min="0" :step="100" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="失败继续">
+            <el-form-item :label="$t('hrmViews.desktopCase.continueOnFailure')">
               <el-switch v-model="stepDraft.continueOnFailure" />
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="启用">
+            <el-form-item :label="$t('hrmViews.common.enabled')">
               <el-switch v-model="stepDraft.enabled" />
             </el-form-item>
           </el-col>
 
           <template v-if="['click', 'double_click', 'right_click', 'move', 'find_image', 'wait_image'].includes(stepDraft.actionType)">
             <el-col :span="6">
-              <el-form-item label="坐标X">
+              <el-form-item :label="$t('hrmViews.desktopCase.coordX')">
                 <el-input-number v-model="stepDraft.params.position.x" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="坐标Y">
+              <el-form-item :label="$t('hrmViews.desktopCase.coordY')">
                 <el-input-number v-model="stepDraft.params.position.y" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="按钮">
+              <el-form-item :label="$t('hrmViews.desktopCase.mouseButton')">
                 <el-select v-model="stepDraft.params.button" style="width: 100%" :disabled="stepDraft.actionType === 'right_click'">
                   <el-option label="left" value="left" />
                   <el-option label="right" value="right" />
@@ -425,7 +425,7 @@
               </el-form-item>
             </el-col>
             <el-col v-if="stepDraft.actionType === 'move'" :span="6">
-              <el-form-item label="移动耗时(s)">
+              <el-form-item :label="$t('hrmViews.desktopCase.moveDurationSec')">
                 <el-input-number v-model="stepDraft.params.duration" :min="0" :step="0.1" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
@@ -433,27 +433,27 @@
 
           <template v-if="stepDraft.actionType === 'drag'">
             <el-col :span="6">
-              <el-form-item label="起点X">
+              <el-form-item :label="$t('hrmViews.desktopCase.startX')">
                 <el-input-number v-model="stepDraft.params.position.x" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="起点Y">
+              <el-form-item :label="$t('hrmViews.desktopCase.startY')">
                 <el-input-number v-model="stepDraft.params.position.y" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="终点X">
+              <el-form-item :label="$t('hrmViews.desktopCase.endX')">
                 <el-input-number v-model="stepDraft.params.endPosition.x" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="终点Y">
+              <el-form-item :label="$t('hrmViews.desktopCase.endY')">
                 <el-input-number v-model="stepDraft.params.endPosition.y" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="鼠标按钮">
+              <el-form-item :label="$t('hrmViews.desktopCase.mouseButton')">
                 <el-select v-model="stepDraft.params.button" style="width: 100%">
                   <el-option label="left" value="left" />
                   <el-option label="right" value="right" />
@@ -462,12 +462,12 @@
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="拖拽耗时(s)">
+              <el-form-item :label="$t('hrmViews.desktopCase.dragDurationSec')">
                 <el-input-number v-model="stepDraft.params.duration" :min="0" :step="0.1" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="预移动耗时(s)">
+              <el-form-item :label="$t('hrmViews.desktopCase.preMoveDurationSec')">
                 <el-input-number v-model="stepDraft.params.moveDuration" :min="0" :step="0.1" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
@@ -475,22 +475,22 @@
 
           <template v-if="stepDraft.actionType === 'scroll'">
             <el-col :span="6">
-              <el-form-item label="定位X">
+              <el-form-item :label="$t('hrmViews.desktopCase.locateX')">
                 <el-input-number v-model="stepDraft.params.position.x" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="定位Y">
+              <el-form-item :label="$t('hrmViews.desktopCase.locateY')">
                 <el-input-number v-model="stepDraft.params.position.y" :min="0" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="纵向滚动">
+              <el-form-item :label="$t('hrmViews.desktopCase.verticalScroll')">
                 <el-input-number v-model="stepDraft.params.scrollAmount" :step="1" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="横向滚动">
+              <el-form-item :label="$t('hrmViews.desktopCase.horizontalScroll')">
                 <el-input-number v-model="stepDraft.params.horizontalScroll" :step="1" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
@@ -498,12 +498,12 @@
 
           <template v-if="stepDraft.actionType === 'typewrite'">
             <el-col :span="18">
-              <el-form-item label="输入文本">
+              <el-form-item :label="$t('hrmViews.desktopCase.inputText')">
                 <el-input v-model="stepDraft.params.text" type="textarea" :rows="3" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="输入间隔(s)">
+              <el-form-item :label="$t('hrmViews.desktopCase.typeIntervalSec')">
                 <el-input-number v-model="stepDraft.params.interval" :min="0" :step="0.01" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
@@ -511,7 +511,7 @@
 
           <template v-if="stepDraft.actionType === 'press'">
             <el-col :span="12">
-              <el-form-item label="按键">
+              <el-form-item :label="$t('hrmViews.desktopCase.key')">
                 <el-select v-model="stepDraft.params.key" filterable allow-create default-first-option style="width: 100%">
                   <el-option v-for="item in pressKeyOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
@@ -521,14 +521,14 @@
 
           <template v-if="stepDraft.actionType === 'hotkey'">
             <el-col :span="24">
-              <el-form-item label="常用组合">
-                <el-select v-model="stepUi.hotkeyPreset" clearable placeholder="可直接套用常用快捷键" style="width: 100%" @change="applyHotkeyPreset">
+              <el-form-item :label="$t('hrmViews.desktopCase.commonCombo')">
+                <el-select v-model="stepUi.hotkeyPreset" clearable :placeholder="$t('hrmViews.desktopCase.commonComboPlaceholder')" style="width: 100%" @change="applyHotkeyPreset">
                   <el-option v-for="item in commonHotkeyOptions" :key="item.label" :label="item.label" :value="item.value" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item label="组合按键">
+              <el-form-item :label="$t('hrmViews.desktopCase.comboKeys')">
                 <el-select v-model="stepDraft.params.keys" multiple filterable allow-create default-first-option style="width: 100%">
                   <el-option v-for="item in pressKeyOptions" :key="item.value" :label="item.label" :value="item.value" />
                 </el-select>
@@ -538,7 +538,7 @@
 
           <template v-if="['wait', 'sleep'].includes(stepDraft.actionType)">
             <el-col :span="8">
-              <el-form-item label="等待时长(ms)">
+              <el-form-item :label="$t('hrmViews.desktopCase.waitMs')">
                 <el-input-number v-model="stepDraft.params.waitMs" :min="0" :step="500" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
@@ -546,112 +546,112 @@
 
           <template v-if="stepDraft.actionType === 'launch_app'">
             <el-col :span="24">
-              <el-form-item label="应用路径">
+              <el-form-item :label="$t('hrmViews.desktopCase.appPath')">
                 <el-input v-model="stepDraft.params.appPath" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="应用参数">
-                <el-input v-model="stepUi.appArgsText" type="textarea" :rows="2" placeholder="每行一个参数" />
+              <el-form-item :label="$t('hrmViews.desktopCase.appArgs')">
+                <el-input v-model="stepUi.appArgsText" type="textarea" :rows="2" :placeholder="$t('hrmViews.desktopCase.argsPerLine')" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="启动等待(ms)">
+              <el-form-item :label="$t('hrmViews.desktopCase.launchWaitMs')">
                 <el-input-number v-model="stepDraft.params.waitMs" :min="0" :step="500" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
           </template>
         </el-row>
 
-        <el-divider content-position="left">图像与标注</el-divider>
+        <el-divider content-position="left">{{ $t('hrmViews.desktopCase.imageAndAnnotation') }}</el-divider>
         <div class="step-asset-toolbar">
-          <el-button size="small" plain @click="openTargetAnnotation">裁剪目标图</el-button>
-          <el-button size="small" plain @click="openMaskAnnotation(stepUi.baselineIndex)">图形标注忽略区域</el-button>
-          <el-button size="small" plain @click="stepUi.showAdvanced = !stepUi.showAdvanced">{{ stepUi.showAdvanced ? '收起高级 JSON' : '展开高级 JSON' }}</el-button>
+          <el-button size="small" plain @click="openTargetAnnotation">{{ $t('hrmViews.desktopCase.cropTargetImage') }}</el-button>
+          <el-button size="small" plain @click="openMaskAnnotation(stepUi.baselineIndex)">{{ $t('hrmViews.desktopCase.annotateMaskRegions') }}</el-button>
+          <el-button size="small" plain @click="stepUi.showAdvanced = !stepUi.showAdvanced">{{ stepUi.showAdvanced ? $t('hrmViews.desktopCase.collapseAdvanced') : $t('hrmViews.desktopCase.expandAdvanced') }}</el-button>
         </div>
         <el-row :gutter="16" class="mb12">
           <el-col :span="8">
             <div class="asset-card">
               <div class="asset-card-header">
-                <span>目标图</span>
-                <el-tag size="small" :type="stepDraft.targetImage ? 'success' : 'info'">{{ stepDraft.targetImage ? '已配置' : '未配置' }}</el-tag>
+                <span>{{ $t('hrmViews.desktopCase.targetImage') }}</span>
+                <el-tag size="small" :type="stepDraft.targetImage ? 'success' : 'info'">{{ stepDraft.targetImage ? $t('hrmViews.desktopCase.configured') : $t('hrmViews.desktopCase.notConfigured') }}</el-tag>
               </div>
               <el-image v-if="getAssetPreviewSrc(stepDraft.targetImage)" :src="getAssetPreviewSrc(stepDraft.targetImage)" fit="contain" class="asset-preview" :preview-src-list="[getAssetPreviewSrc(stepDraft.targetImage)]" />
-              <el-empty v-else description="暂无目标图" :image-size="60" />
+              <el-empty v-else :description="$t('hrmViews.desktopCase.noTargetImage')" :image-size="60" />
             </div>
           </el-col>
           <el-col :span="16">
             <div class="asset-card">
               <div class="asset-card-header">
-                <span>基准图</span>
-                <el-tag size="small">{{ stepDraft.baselineImages?.length || 0 }} 张</el-tag>
+                <span>{{ $t('hrmViews.desktopCase.baselineImage') }}</span>
+                <el-tag size="small">{{ $t('hrmViews.desktopCase.imageCount', { count: stepDraft.baselineImages?.length || 0 }) }}</el-tag>
               </div>
               <div v-if="stepDraft.baselineImages?.length" class="baseline-grid">
                 <div v-for="(item, index) in stepDraft.baselineImages" :key="item.assetId || item.filePath || index" class="baseline-item">
                   <div class="baseline-item-header">
-                    <span>{{ item.resolutionKey || `基准图${index + 1}` }}</span>
+                    <span>{{ item.resolutionKey || $t('hrmViews.desktopCase.baselineN', { index: index + 1 }) }}</span>
                     <div class="baseline-item-actions">
-                      <el-button link type="primary" @click="openBaselineAnnotation(index)">裁剪</el-button>
-                      <el-button link type="danger" @click="removeBaselineImage(index)">删除</el-button>
+                      <el-button link type="primary" @click="openBaselineAnnotation(index)">{{ $t('hrmViews.desktopCase.crop') }}</el-button>
+                      <el-button link type="danger" @click="removeBaselineImage(index)">{{ $t('hrmViews.common.delete') }}</el-button>
                     </div>
                   </div>
                   <el-image :src="getAssetPreviewSrc(item)" fit="cover" class="thumb-image" :preview-src-list="[getAssetPreviewSrc(item)]" />
                 </div>
               </div>
-              <el-empty v-else description="暂无基准图" :image-size="60" />
+              <el-empty v-else :description="$t('hrmViews.desktopCase.noBaselineImage')" :image-size="60" />
             </div>
           </el-col>
         </el-row>
 
         <div class="asset-card mb12">
           <div class="asset-card-header">
-            <span>忽略区域</span>
-            <el-tag size="small">{{ stepDraft.maskRegions?.length || 0 }} 个</el-tag>
+            <span>{{ $t('hrmViews.desktopCase.maskRegions') }}</span>
+            <el-tag size="small">{{ $t('hrmViews.desktopCase.regionCount', { count: stepDraft.maskRegions?.length || 0 }) }}</el-tag>
           </div>
           <el-table v-if="stepDraft.maskRegions?.length" :data="stepDraft.maskRegions" size="small" border max-height="220px">
             <el-table-column label="#" width="54">
               <template #default="scope">{{ scope.$index + 1 }}</template>
             </el-table-column>
-            <el-table-column label="名称" prop="name" min-width="120" />
+            <el-table-column :label="$t('hrmViews.desktopAnnotation.name')" prop="name" min-width="120" />
             <el-table-column label="X" prop="x" width="80" />
             <el-table-column label="Y" prop="y" width="80" />
-            <el-table-column label="宽" prop="width" width="90" />
-            <el-table-column label="高" prop="height" width="90" />
-            <el-table-column label="类型" width="90">
+            <el-table-column :label="$t('hrmViews.desktopAnnotation.width')" prop="width" width="90" />
+            <el-table-column :label="$t('hrmViews.desktopAnnotation.height')" prop="height" width="90" />
+            <el-table-column :label="$t('hrmViews.desktopAnnotation.type')" width="90">
               <template #default="scope">
-                <el-tag :type="scope.row.exclude !== false ? 'danger' : 'success'">{{ scope.row.exclude !== false ? '忽略' : '保留' }}</el-tag>
+                <el-tag :type="scope.row.exclude !== false ? 'danger' : 'success'">{{ scope.row.exclude !== false ? $t('hrmViews.desktopAnnotation.ignore') : $t('hrmViews.desktopAnnotation.keep') }}</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="90" fixed="right">
+            <el-table-column :label="$t('hrmViews.common.operate')" width="90" fixed="right">
               <template #default="scope">
-                <el-button link type="danger" @click="removeMaskRegion(scope.$index)">删除</el-button>
+                <el-button link type="danger" @click="removeMaskRegion(scope.$index)">{{ $t('hrmViews.common.delete') }}</el-button>
               </template>
             </el-table-column>
           </el-table>
-          <el-empty v-else description="暂无忽略区域" :image-size="60" />
+          <el-empty v-else :description="$t('hrmViews.desktopCase.noMaskRegions')" :image-size="60" />
         </div>
 
         <div v-if="stepUi.showAdvanced">
-          <el-divider content-position="left">高级 JSON</el-divider>
+          <el-divider content-position="left">{{ $t('hrmViews.desktopCase.advancedJson') }}</el-divider>
           <el-row :gutter="16">
             <el-col :span="12">
-              <el-form-item label="目标图片 JSON">
-                <el-input v-model="stepJson.targetImage" type="textarea" :rows="5" placeholder="可为空" />
+              <el-form-item :label="$t('hrmViews.desktopCase.targetImageJson')">
+                <el-input v-model="stepJson.targetImage" type="textarea" :rows="5" :placeholder="$t('hrmViews.desktopCase.canBeEmpty')" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="基准图 JSON">
-                <el-input v-model="stepJson.baselineImages" type="textarea" :rows="5" placeholder="图片数组" />
+              <el-form-item :label="$t('hrmViews.desktopCase.baselineJson')">
+                <el-input v-model="stepJson.baselineImages" type="textarea" :rows="5" :placeholder="$t('hrmViews.desktopCase.imageArrayPlaceholder')" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="忽略区域 JSON">
-                <el-input v-model="stepJson.maskRegions" type="textarea" :rows="5" placeholder="maskRegions 数组" />
+              <el-form-item :label="$t('hrmViews.desktopCase.maskRegionsJson')">
+                <el-input v-model="stepJson.maskRegions" type="textarea" :rows="5" placeholder="maskRegions" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="比对配置 JSON">
-                <el-input v-model="stepJson.compareConfig" type="textarea" :rows="5" placeholder="留空或 {} 使用系统默认；高级模式可写 compareConfig 对象" />
+              <el-form-item :label="$t('hrmViews.desktopCase.compareConfigJson')">
+                <el-input v-model="stepJson.compareConfig" type="textarea" :rows="5" :placeholder="$t('hrmViews.desktopCase.compareConfigPlaceholder')" />
               </el-form-item>
             </el-col>
           </el-row>
@@ -659,111 +659,111 @@
       </el-form>
 
       <template #footer>
-        <el-button @click="showStepDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading.stepSave" @click="saveStepDraft">保存步骤</el-button>
+        <el-button @click="showStepDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="loading.stepSave" @click="saveStepDraft">{{ $t('hrmViews.desktopCase.saveStep') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showRunDialog" title="执行桌面用例" width="640px">
+    <el-dialog v-model="showRunDialog" :title="$t('hrmViews.desktopCase.runDialogTitle')" width="640px">
       <el-form :model="runForm" label-width="110px">
-        <el-form-item label="执行 Agent">
-          <AgentSelect v-model="runForm.agentId" value-type="agentId" placeholder="请选择 Agent" />
+        <el-form-item :label="$t('hrmViews.liveRecording.agent')">
+          <AgentSelect v-model="runForm.agentId" value-type="agentId" :placeholder="$t('hrmViews.liveRecording.agentPlaceholder')" />
         </el-form-item>
-        <el-form-item label="执行结束关闭应用">
+        <el-form-item :label="$t('hrmViews.desktopCase.closeAppOnFinish')">
           <el-switch v-model="runForm.closeAppOnFinish" />
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="8">
-            <el-form-item label="消息超时(秒)">
+            <el-form-item :label="$t('hrmViews.desktopCase.runTimeoutSec')">
               <el-input-number v-model="runForm.runTimeoutSec" :min="1" :step="10" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="单步超时(ms)">
+            <el-form-item :label="$t('hrmViews.desktopCase.stepTimeoutMs')">
               <el-input-number v-model="runForm.stepTimeoutMs" :min="500" :step="500" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="步骤思考(ms)">
+            <el-form-item :label="$t('hrmViews.desktopCase.stepThinkMs')">
               <el-input-number v-model="runForm.stepThinkTimeMs" :min="0" :step="100" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-divider content-position="left">逻辑视口覆盖</el-divider>
-        <el-form-item label="视口模式">
+        <el-divider content-position="left">{{ $t('hrmViews.desktopCase.viewportOverride') }}</el-divider>
+        <el-form-item :label="$t('hrmViews.desktopCase.viewportMode')">
           <el-select v-model="runForm.viewportMode" style="width: 100%">
             <el-option v-for="item in viewportModeOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
         </el-form-item>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="逻辑宽度">
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalWidth')">
               <el-input-number v-model="runForm.logicalWidth" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="逻辑高度">
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalHeight')">
               <el-input-number v-model="runForm.logicalHeight" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="runForm.viewportMode !== 'screen'" :span="12">
-            <el-form-item label="区域宽度">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionWidth')">
               <el-input-number v-model="runForm.viewportWidth" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="runForm.viewportMode !== 'screen'" :span="12">
-            <el-form-item label="区域高度">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionHeight')">
               <el-input-number v-model="runForm.viewportHeight" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="runForm.viewportMode === 'manual_region'" :span="12">
-            <el-form-item label="区域起点 X">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartX')">
               <el-input-number v-model="runForm.viewportX" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="runForm.viewportMode === 'manual_region'" :span="12">
-            <el-form-item label="区域起点 Y">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartY')">
               <el-input-number v-model="runForm.viewportY" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="runForm.viewportMode === 'active_window'" :span="24">
-            <el-form-item label="自动调整窗口">
+            <el-form-item :label="$t('hrmViews.desktopCase.autoResizeWindow')">
               <el-switch v-model="runForm.resizeActiveWindow" />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="比对配置覆盖">
+        <el-form-item :label="$t('hrmViews.desktopCase.compareConfigOverride')">
           <el-input
             v-model="runForm.compareConfigText"
             type="textarea"
             :rows="6"
-            placeholder="可选，输入 JSON 对象；为空时按步骤配置和系统默认执行"
+            :placeholder="$t('hrmViews.desktopCase.runComparePlaceholder')"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showRunDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading.run" @click="submitRun">开始执行</el-button>
+        <el-button @click="showRunDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="loading.run" @click="submitRun">{{ $t('hrmViews.desktopCase.startRun') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showRunDetailDialog" title="执行详情" width="1200px" destroy-on-close>
+    <el-dialog v-model="showRunDetailDialog" :title="$t('hrmViews.runManager.detailTitle')" width="1200px" destroy-on-close>
       <div v-if="runDetail">
         <el-descriptions :column="3" border class="mb16">
-          <el-descriptions-item label="执行记录ID">{{ runDetail.desktopCaseRunId }}</el-descriptions-item>
-          <el-descriptions-item label="所属用例">{{ runDetail.caseName || getCaseName(runDetail.desktopCaseId) || runDetail.desktopCaseId }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
+          <el-descriptions-item :label="$t('hrmViews.desktopCase.runId')">{{ runDetail.desktopCaseRunId }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.desktopCase.belongCase')">{{ runDetail.caseName || getCaseName(runDetail.desktopCaseId) || runDetail.desktopCaseId }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.common.status')">
             <el-tag :type="getRunStatusMeta(runDetail.status).type">{{ getRunStatusMeta(runDetail.status).label }}</el-tag>
           </el-descriptions-item>
           <el-descriptions-item label="Agent">{{ runDetail.agentCode || "-" }}</el-descriptions-item>
-          <el-descriptions-item label="开始时间">{{ formatTime(runDetail.startedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="结束时间">{{ formatTime(runDetail.endedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="耗时">{{ formatDuration(runDetail.durationMs) }}</el-descriptions-item>
-          <el-descriptions-item label="失败原因" :span="2">{{ runDetail.errorMessage || "-" }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.desktopCase.startTime')">{{ formatTime(runDetail.startedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.liveRecording.endTime')">{{ formatTime(runDetail.endedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.desktopCase.duration')">{{ formatDuration(runDetail.durationMs) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.desktopCase.failureReason')" :span="2">{{ runDetail.errorMessage || "-" }}</el-descriptions-item>
         </el-descriptions>
 
         <div v-if="getAssetPreviewSrc(runDetail.result?.finalScreenshot)" class="image-panel mb16">
-          <div class="image-panel-title">最终截图</div>
+          <div class="image-panel-title">{{ $t('hrmViews.desktopCase.finalScreenshot') }}</div>
           <el-image :src="getAssetPreviewSrc(runDetail.result.finalScreenshot)" fit="contain" class="preview-image" :preview-src-list="[getAssetPreviewSrc(runDetail.result.finalScreenshot)]" />
         </div>
 
@@ -771,20 +771,20 @@
           <el-table-column label="#" width="60">
             <template #default="scope">{{ scope.$index + 1 }}</template>
           </el-table-column>
-          <el-table-column label="步骤名称" prop="stepName" min-width="180" />
-          <el-table-column label="动作" prop="actionType" min-width="120" />
-          <el-table-column label="状态" width="100">
+          <el-table-column :label="$t('hrmViews.liveRecording.stepName')" prop="stepName" min-width="180" />
+          <el-table-column :label="$t('hrmViews.liveRecording.action')" prop="actionType" min-width="120" />
+          <el-table-column :label="$t('hrmViews.common.status')" width="100">
             <template #default="scope">
               <el-tag :type="scope.row.status === 'passed' ? 'success' : 'danger'">{{ scope.row.status }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="耗时" width="100">
+          <el-table-column :label="$t('hrmViews.desktopCase.duration')" width="100">
             <template #default="scope">{{ formatDuration(scope.row.durationMs) }}</template>
           </el-table-column>
-          <el-table-column label="错误信息" min-width="220" show-overflow-tooltip>
+          <el-table-column :label="$t('hrmViews.desktopCase.errorInfo')" min-width="220" show-overflow-tooltip>
             <template #default="scope">{{ scope.row.error || "-" }}</template>
           </el-table-column>
-          <el-table-column label="图片" min-width="280">
+          <el-table-column :label="$t('hrmViews.desktopCase.images')" min-width="280">
             <template #default="scope">
               <div class="run-step-images">
                 <el-image v-if="getAssetPreviewSrc(scope.row.currentImage)" :src="getAssetPreviewSrc(scope.row.currentImage)" fit="cover" class="thumb-image" :preview-src-list="[getAssetPreviewSrc(scope.row.currentImage)]" />
@@ -793,7 +793,7 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="120" fixed="right">
+          <el-table-column :label="$t('hrmViews.common.operate')" width="120" fixed="right">
             <template #default="scope">
               <el-button
                 v-if="scope.row.currentImage?.assetId && scope.row.stepId"
@@ -802,7 +802,7 @@
                 @click="replaceBaseline(scope.row)"
                 v-hasPermi="['hrm:desktopCase:edit']"
               >
-                替换基准
+                {{ $t('hrmViews.desktopCase.replaceBaseline') }}
               </el-button>
             </template>
           </el-table-column>
@@ -810,68 +810,68 @@
       </div>
     </el-dialog>
 
-    <el-dialog v-model="showRecordingDialog" title="桌面录制" width="980px" destroy-on-close>
+    <el-dialog v-model="showRecordingDialog" :title="$t('hrmViews.desktopCase.recordingDialogTitle')" width="980px" destroy-on-close>
       <el-form :model="recordingForm" label-width="120px">
         <el-row :gutter="16">
           <el-col :span="12">
-            <el-form-item label="关联用例">
+            <el-form-item :label="$t('hrmViews.liveRecording.linkedCase')">
               <el-select v-model="recordingForm.desktopCaseId" clearable filterable style="width: 100%">
                 <el-option v-for="item in caseOptions" :key="item.desktopCaseId" :label="item.caseName" :value="item.desktopCaseId" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="录制名称">
+            <el-form-item :label="$t('hrmViews.liveRecording.recordingName')">
               <el-input v-model="recordingForm.sessionName" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="执行 Agent">
-              <AgentSelect v-model="recordingForm.agentId" value-type="agentId" only-online placeholder="请选择 Agent" />
+            <el-form-item :label="$t('hrmViews.liveRecording.agent')">
+              <AgentSelect v-model="recordingForm.agentId" value-type="agentId" only-online :placeholder="$t('hrmViews.liveRecording.agentPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="录制结束关闭应用">
+            <el-form-item :label="$t('hrmViews.desktopCase.closeAppOnStop')">
               <el-switch v-model="recordingForm.closeAppOnStop" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="采集基准图">
+            <el-form-item :label="$t('hrmViews.desktopCase.captureBaseline')">
               <el-switch v-model="recordingForm.captureBaselineAfterAction" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="采集目标图">
+            <el-form-item :label="$t('hrmViews.desktopCase.captureTarget')">
               <el-switch v-model="recordingForm.captureTargetImage" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="记录键盘文本">
+            <el-form-item :label="$t('hrmViews.desktopCase.includeKeyboardText')">
               <el-switch v-model="recordingForm.includeKeyboardText" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="目标图尺寸">
+            <el-form-item :label="$t('hrmViews.desktopCase.targetImageSize')">
               <el-input-number v-model="recordingForm.targetImageSize" :min="32" :step="16" controls-position="right" style="width: 100%" :disabled="!recordingForm.captureTargetImage" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="截图延迟(ms)">
+            <el-form-item :label="$t('hrmViews.desktopCase.captureDelayMs')">
               <el-input-number v-model="recordingForm.captureDelayMs" :min="0" :step="100" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="双击判定(ms)">
+            <el-form-item :label="$t('hrmViews.desktopCase.doubleClickMs')">
               <el-input-number v-model="recordingForm.doubleClickIntervalMs" :min="120" :step="20" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="拖拽阈值(px)">
+            <el-form-item :label="$t('hrmViews.desktopCase.dragThresholdPx')">
               <el-input-number v-model="recordingForm.dragThresholdPx" :min="2" :step="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="录制中标注">
+            <el-form-item :label="$t('hrmViews.desktopCase.annotationWaitMode')">
               <el-select v-model="recordingForm.annotationWaitMode" style="width: 100%">
                 <el-option v-for="item in annotationWaitModeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
@@ -879,137 +879,137 @@
           </el-col>
           <el-col :span="24">
             <div class="form-tip">
-              开启后，Agent 会在每步截图前或截图后暂停，并显示桌面悬浮工具栏，等待你标记验证区域、忽略区域或新增断言；这段标注操作本身不会被录制成步骤。
+              {{ $t('hrmViews.desktopCase.annotationTip') }}
             </div>
           </el-col>
           <el-col :span="24">
-            <el-divider content-position="left">逻辑视口</el-divider>
+            <el-divider content-position="left">{{ $t('hrmViews.desktopCase.logicalViewport') }}</el-divider>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="视口模式">
+            <el-form-item :label="$t('hrmViews.desktopCase.viewportMode')">
               <el-select v-model="recordingForm.viewportMode" style="width: 100%">
                 <el-option v-for="item in viewportModeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="逻辑宽度">
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalWidth')">
               <el-input-number v-model="recordingForm.logicalWidth" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="逻辑高度">
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalHeight')">
               <el-input-number v-model="recordingForm.logicalHeight" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="recordingForm.viewportMode !== 'screen'" :span="8">
-            <el-form-item label="区域宽度">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionWidth')">
               <el-input-number v-model="recordingForm.viewportWidth" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="recordingForm.viewportMode !== 'screen'" :span="8">
-            <el-form-item label="区域高度">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionHeight')">
               <el-input-number v-model="recordingForm.viewportHeight" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="recordingForm.viewportMode === 'manual_region'" :span="8">
-            <el-form-item label="区域起点 X">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartX')">
               <el-input-number v-model="recordingForm.viewportX" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="recordingForm.viewportMode === 'manual_region'" :span="8">
-            <el-form-item label="区域起点 Y">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartY')">
               <el-input-number v-model="recordingForm.viewportY" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="recordingForm.viewportMode === 'active_window'" :span="8">
-            <el-form-item label="自动调整窗口">
+            <el-form-item :label="$t('hrmViews.desktopCase.autoResizeWindow')">
               <el-switch v-model="recordingForm.resizeActiveWindow" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
             <div class="form-tip">
-              使用整屏模式时，如果只填写逻辑宽高，客户端会默认取屏幕左上角对应大小的逻辑区域；如果希望跟随实际应用窗口，请使用“当前活动窗口”或“手工区域”。
+              {{ $t('hrmViews.desktopCase.viewportScreenTip') }}
             </div>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="启动应用路径">
-              <el-input v-model="recordingForm.appPath" placeholder="Agent 本机可执行文件路径，可为空" />
+            <el-form-item :label="$t('hrmViews.desktopCase.launchAppPath')">
+              <el-input v-model="recordingForm.appPath" :placeholder="$t('hrmViews.desktopCase.launchAppPathPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
             <div class="form-tip">
-              这里填写的是执行 Agent 所在机器上的本地应用路径。点击“开始录制”后，Agent 会先尝试启动这个应用，再进入录制；留空则只录制当前桌面，不会主动拉起程序。
+              {{ $t('hrmViews.desktopCase.launchAppTip') }}
             </div>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="启动参数">
-              <el-input v-model="recordingForm.appArgsText" type="textarea" :rows="2" placeholder="每行一个参数" />
+            <el-form-item :label="$t('hrmViews.desktopCase.launchArgs')">
+              <el-input v-model="recordingForm.appArgsText" type="textarea" :rows="2" :placeholder="$t('hrmViews.desktopCase.argsPerLine')" />
             </el-form-item>
           </el-col>
         </el-row>
       </el-form>
 
       <div class="recording-toolbar mb12">
-        <el-button type="primary" :loading="loading.recording" @click="startRecording">开始录制</el-button>
-        <el-button type="warning" :loading="loading.recordingStop" :disabled="!recordingForm.recordingId || loading.recordingStop" @click="stopRecording">停止录制</el-button>
-        <el-button :disabled="!recordingForm.recordingId" @click="refreshRecording">刷新</el-button>
+        <el-button type="primary" :loading="loading.recording" @click="startRecording">{{ $t('hrmViews.liveRecording.start') }}</el-button>
+        <el-button type="warning" :loading="loading.recordingStop" :disabled="!recordingForm.recordingId || loading.recordingStop" @click="stopRecording">{{ $t('hrmViews.liveRecording.stop') }}</el-button>
+        <el-button :disabled="!recordingForm.recordingId" @click="refreshRecording">{{ $t('hrmViews.common.refresh') }}</el-button>
       </div>
 
       <div class="recording-live-header mb12">
         <div class="recording-live-title">
-          <span>实时步骤</span>
-          <el-tag size="small">{{ recordingLiveSteps.length }} 步</el-tag>
+          <span>{{ $t('hrmViews.desktopCase.liveSteps') }}</span>
+          <el-tag size="small">{{ $t('hrmViews.desktopCase.stepsUnit', { count: recordingLiveSteps.length }) }}</el-tag>
           <el-tag size="small" :type="liveRecordingStatusMeta.type">{{ liveRecordingStatusMeta.label }}</el-tag>
         </div>
-        <span class="recording-live-tip">录制进行中就可以点击“编辑/标注”，直接裁剪目标图、裁剪基准图并配置忽略区域。</span>
+        <span class="recording-live-tip">{{ $t('hrmViews.desktopCase.liveTip') }}</span>
       </div>
 
       <el-table :data="recordingLiveSteps" border table-layout="fixed" max-height="320px">
         <el-table-column label="#" width="60">
           <template #default="scope">{{ scope.$index + 1 }}</template>
         </el-table-column>
-        <el-table-column label="步骤名称" prop="stepName" min-width="200" />
-        <el-table-column label="动作" prop="actionType" min-width="140" />
-        <el-table-column label="摘要" min-width="260" show-overflow-tooltip>
+        <el-table-column :label="$t('hrmViews.liveRecording.stepName')" prop="stepName" min-width="200" />
+        <el-table-column :label="$t('hrmViews.liveRecording.action')" prop="actionType" min-width="140" />
+        <el-table-column :label="$t('hrmViews.desktopCase.summary')" min-width="260" show-overflow-tooltip>
           <template #default="scope">{{ summarizeStep(scope.row) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column :label="$t('hrmViews.common.operate')" width="160" fixed="right">
           <template #default="scope">
-            <el-button link type="primary" @click="openRecordingStepDialog(scope.row)">编辑/标注</el-button>
+            <el-button link type="primary" @click="openRecordingStepDialog(scope.row)">{{ $t('hrmViews.desktopCase.editAnnotate') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-dialog>
 
-    <el-dialog v-model="showRecordingDetailDialog" title="录制详情" width="1200px" destroy-on-close>
+    <el-dialog v-model="showRecordingDetailDialog" :title="$t('hrmViews.recordingManager.detailTitle')" width="1200px" destroy-on-close>
       <div v-if="recordingDetail">
         <el-descriptions :column="3" border class="mb16">
-          <el-descriptions-item label="录制ID">{{ recordingDetail.recordingId }}</el-descriptions-item>
-          <el-descriptions-item label="录制名称">{{ recordingDetail.sessionName }}</el-descriptions-item>
-          <el-descriptions-item label="状态">
+          <el-descriptions-item :label="$t('hrmViews.liveRecording.recordingId')">{{ recordingDetail.recordingId }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.liveRecording.recordingName')">{{ recordingDetail.sessionName }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.common.status')">
             <el-tag :type="getRecordingStatusMeta(recordingDetail.status).type">{{ getRecordingStatusMeta(recordingDetail.status).label }}</el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="关联用例">{{ getCaseName(recordingDetail.desktopCaseId) || recordingDetail.desktopCaseId || "独立录制" }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.liveRecording.linkedCase')">{{ getCaseName(recordingDetail.desktopCaseId) || recordingDetail.desktopCaseId || $t('hrmViews.recordingManager.standalone') }}</el-descriptions-item>
           <el-descriptions-item label="Agent">{{ recordingDetail.agentCode || "-" }}</el-descriptions-item>
-          <el-descriptions-item label="应用路径">{{ recordingDetail.appPath || "-" }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('hrmViews.desktopCase.appPath')">{{ recordingDetail.appPath || "-" }}</el-descriptions-item>
         </el-descriptions>
         <div class="mb12">
-          <el-button type="success" icon="VideoPlay" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openReplayDialog(recordingDetail)" v-hasPermi="['hrm:desktopCase:run']">回放录制</el-button>
-          <el-button type="success" plain icon="Plus" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openRecordingActionDialog('create', recordingDetail)" v-hasPermi="['hrm:desktopCase:add']">保存为新用例</el-button>
-          <el-button type="info" plain icon="DocumentAdd" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openRecordingActionDialog('append', recordingDetail)" v-hasPermi="['hrm:desktopCase:edit']">追加到用例</el-button>
-          <el-button type="danger" plain icon="EditPen" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openRecordingActionDialog('replace', recordingDetail)" v-hasPermi="['hrm:desktopCase:edit']">覆盖到用例</el-button>
+          <el-button type="success" icon="VideoPlay" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openReplayDialog(recordingDetail)" v-hasPermi="['hrm:desktopCase:run']">{{ $t('hrmViews.liveRecording.replay') }}</el-button>
+          <el-button type="success" plain icon="Plus" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openRecordingActionDialog('create', recordingDetail)" v-hasPermi="['hrm:desktopCase:add']">{{ $t('hrmViews.liveRecording.saveAsCase') }}</el-button>
+          <el-button type="info" plain icon="DocumentAdd" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openRecordingActionDialog('append', recordingDetail)" v-hasPermi="['hrm:desktopCase:edit']">{{ $t('hrmViews.liveRecording.appendToCase') }}</el-button>
+          <el-button type="danger" plain icon="EditPen" :disabled="!canUseRecordingResult(recordingDetail.status)" @click="openRecordingActionDialog('replace', recordingDetail)" v-hasPermi="['hrm:desktopCase:edit']">{{ $t('hrmViews.liveRecording.replaceCase') }}</el-button>
         </div>
         <el-table :data="recordingDetail.steps || []" border table-layout="fixed" max-height="460px">
           <el-table-column label="#" width="60">
             <template #default="scope">{{ scope.$index + 1 }}</template>
           </el-table-column>
-          <el-table-column label="步骤名称" prop="stepName" min-width="200" />
-          <el-table-column label="动作" prop="actionType" min-width="120" />
-          <el-table-column label="摘要" min-width="260" show-overflow-tooltip>
+          <el-table-column :label="$t('hrmViews.liveRecording.stepName')" prop="stepName" min-width="200" />
+          <el-table-column :label="$t('hrmViews.liveRecording.action')" prop="actionType" min-width="120" />
+          <el-table-column :label="$t('hrmViews.desktopCase.summary')" min-width="260" show-overflow-tooltip>
             <template #default="scope">{{ summarizeStep(scope.row) }}</template>
           </el-table-column>
-          <el-table-column label="截图" min-width="220">
+          <el-table-column :label="$t('hrmViews.desktopCase.screenshots')" min-width="220">
             <template #default="scope">
               <div class="run-step-images">
                 <el-image v-if="getAssetPreviewSrc(scope.row.targetImage)" :src="getAssetPreviewSrc(scope.row.targetImage)" fit="cover" class="thumb-image" :preview-src-list="[getAssetPreviewSrc(scope.row.targetImage)]" />
@@ -1017,131 +1017,131 @@
               </div>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="160" fixed="right">
+          <el-table-column :label="$t('hrmViews.common.operate')" width="160" fixed="right">
             <template #default="scope">
-              <el-button link type="primary" @click="openRecordingStepDialog(scope.row)">编辑/标注</el-button>
+              <el-button link type="primary" @click="openRecordingStepDialog(scope.row)">{{ $t('hrmViews.desktopCase.editAnnotate') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
       </div>
     </el-dialog>
 
-    <el-dialog v-model="showRecordingActionDialog" :title="recordingActionMode === 'create' ? '录制保存为新用例' : '录制应用到现有用例'" width="700px" destroy-on-close>
+    <el-dialog v-model="showRecordingActionDialog" :title="recordingActionMode === 'create' ? $t('hrmViews.desktopCase.actionCreateTitle') : $t('hrmViews.desktopCase.actionApplyTitle')" width="700px" destroy-on-close>
       <el-form :model="recordingActionForm" label-width="120px">
-        <el-form-item v-if="recordingActionMode === 'create'" label="新用例名称">
+        <el-form-item v-if="recordingActionMode === 'create'" :label="$t('hrmViews.desktopCase.newCaseName')">
           <el-input v-model="recordingActionForm.caseName" />
         </el-form-item>
         <template v-else>
-          <el-form-item label="目标用例">
+          <el-form-item :label="$t('hrmViews.desktopCase.targetCase')">
             <el-select v-model="recordingActionForm.desktopCaseId" filterable style="width: 100%">
               <el-option v-for="item in caseOptions" :key="item.desktopCaseId" :label="item.caseName" :value="item.desktopCaseId" />
             </el-select>
           </el-form-item>
         </template>
-        <el-form-item v-if="recordingActionMode === 'create'" label="项目">
+        <el-form-item v-if="recordingActionMode === 'create'" :label="$t('hrmViews.webcase.project')">
           <el-select v-model="recordingActionForm.projectId" clearable filterable style="width: 100%">
             <el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" />
           </el-select>
         </el-form-item>
-        <el-form-item v-if="recordingActionMode === 'create'" label="模块">
+        <el-form-item v-if="recordingActionMode === 'create'" :label="$t('hrmViews.webcase.module')">
           <el-select v-model="recordingActionForm.moduleId" clearable filterable style="width: 100%">
             <el-option v-for="item in actionFormModules" :key="item.moduleId" :label="item.moduleName" :value="item.moduleId" />
           </el-select>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showRecordingActionDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading.recordingAction" @click="submitRecordingAction">确认</el-button>
+        <el-button @click="showRecordingActionDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="loading.recordingAction" @click="submitRecordingAction">{{ $t('hrmViews.common.confirm') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showReplayDialog" title="录制回放" width="640px" destroy-on-close>
+    <el-dialog v-model="showReplayDialog" :title="$t('hrmViews.desktopCase.replayDialogTitle')" width="640px" destroy-on-close>
       <el-form :model="replayForm" label-width="110px">
-        <el-form-item label="执行 Agent">
-          <AgentSelect v-model="replayForm.agentId" value-type="agentId" placeholder="请选择 Agent" />
+        <el-form-item :label="$t('hrmViews.liveRecording.agent')">
+          <AgentSelect v-model="replayForm.agentId" value-type="agentId" :placeholder="$t('hrmViews.liveRecording.agentPlaceholder')" />
         </el-form-item>
-        <el-form-item label="回放结束关闭应用">
+        <el-form-item :label="$t('hrmViews.desktopCase.closeAppOnFinish')">
           <el-switch v-model="replayForm.closeAppOnFinish" />
         </el-form-item>
-        <el-divider content-position="left">逻辑视口覆盖</el-divider>
+        <el-divider content-position="left">{{ $t('hrmViews.desktopCase.viewportOverride') }}</el-divider>
         <el-row :gutter="12">
           <el-col :span="24">
-            <el-form-item label="视口模式">
+            <el-form-item :label="$t('hrmViews.desktopCase.viewportMode')">
               <el-select v-model="replayForm.viewportMode" style="width: 100%">
                 <el-option v-for="item in viewportModeOptions" :key="item.value" :label="item.label" :value="item.value" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="逻辑宽度">
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalWidth')">
               <el-input-number v-model="replayForm.logicalWidth" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="逻辑高度">
+            <el-form-item :label="$t('hrmViews.desktopCase.logicalHeight')">
               <el-input-number v-model="replayForm.logicalHeight" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="replayForm.viewportMode !== 'screen'" :span="12">
-            <el-form-item label="区域宽度">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionWidth')">
               <el-input-number v-model="replayForm.viewportWidth" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="replayForm.viewportMode !== 'screen'" :span="12">
-            <el-form-item label="区域高度">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionHeight')">
               <el-input-number v-model="replayForm.viewportHeight" :min="1" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="replayForm.viewportMode === 'manual_region'" :span="12">
-            <el-form-item label="区域起点 X">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartX')">
               <el-input-number v-model="replayForm.viewportX" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="replayForm.viewportMode === 'manual_region'" :span="12">
-            <el-form-item label="区域起点 Y">
+            <el-form-item :label="$t('hrmViews.desktopCase.regionStartY')">
               <el-input-number v-model="replayForm.viewportY" controls-position="right" style="width: 100%" />
             </el-form-item>
           </el-col>
           <el-col v-if="replayForm.viewportMode === 'active_window'" :span="24">
-            <el-form-item label="自动调整窗口">
+            <el-form-item :label="$t('hrmViews.desktopCase.autoResizeWindow')">
               <el-switch v-model="replayForm.resizeActiveWindow" />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="比对配置覆盖">
+        <el-form-item :label="$t('hrmViews.desktopCase.compareConfigOverride')">
           <el-input
             v-model="replayForm.compareConfigText"
             type="textarea"
             :rows="6"
-            placeholder="可选，输入 JSON 对象；为空时按录制步骤配置和系统默认执行"
+            :placeholder="$t('hrmViews.desktopCase.replayComparePlaceholder')"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="showReplayDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading.replay" @click="submitReplay">开始回放</el-button>
+        <el-button @click="showReplayDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="loading.replay" @click="submitReplay">{{ $t('hrmViews.desktopCase.startReplay') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="showDesktopSettingsDialog" title="桌面设置" width="780px" destroy-on-close>
+    <el-dialog v-model="showDesktopSettingsDialog" :title="$t('hrmViews.desktopCase.desktopSettings')" width="780px" destroy-on-close>
       <el-tabs v-model="settingsActiveTab">
         <!-- Tab1：截图存储（原截图存储弹窗内容） -->
-        <el-tab-pane label="截图存储" name="storage">
+        <el-tab-pane :label="$t('hrmViews.desktopCase.storageTab')" name="storage">
       <el-form :model="storageConfigForm" label-width="120px">
-        <el-form-item label="存储方式">
+        <el-form-item :label="$t('hrmViews.desktopCase.storageMode')">
           <el-radio-group v-model="storageConfigForm.mode">
-            <el-radio :value="'local'">本地目录</el-radio>
+            <el-radio :value="'local'">{{ $t('hrmViews.desktopCase.storageLocal') }}</el-radio>
             <el-radio :value="'ftp'">FTP</el-radio>
             <el-radio :value="'sftp'">SFTP</el-radio>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="本地存储目录">
-          <el-input v-model="storageConfigForm.localDirectory" placeholder="留空则使用项目根目录下 case_data/image" />
-          <div class="form-tip">当前默认目录：{{ storageConfigForm.effectiveLocalDirectory || '-' }}</div>
+        <el-form-item :label="$t('hrmViews.desktopCase.localDirectory')">
+          <el-input v-model="storageConfigForm.localDirectory" :placeholder="$t('hrmViews.desktopCase.localDirectoryPlaceholder')" />
+          <div class="form-tip">{{ $t('hrmViews.desktopCase.currentDefaultDirectory') }}{{ storageConfigForm.effectiveLocalDirectory || '-' }}</div>
         </el-form-item>
 
         <template v-if="storageConfigForm.mode === 'ftp'">
-          <el-divider content-position="left">FTP 配置</el-divider>
+          <el-divider content-position="left">FTP</el-divider>
           <el-row :gutter="12">
             <el-col :span="12">
               <el-form-item label="Host">
@@ -1154,32 +1154,32 @@
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="用户名">
+              <el-form-item :label="$t('hrmViews.desktopCase.username')">
                 <el-input v-model="storageConfigForm.ftp.username" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="密码">
+              <el-form-item :label="$t('hrmViews.desktopCase.password')">
                 <el-input v-model="storageConfigForm.ftp.password" type="password" show-password />
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item label="远端目录">
-                <el-input v-model="storageConfigForm.ftp.baseDir" placeholder="例如 /data/api-test-platform/images" />
+              <el-form-item :label="$t('hrmViews.desktopCase.remoteDirectory')">
+                <el-input v-model="storageConfigForm.ftp.baseDir" placeholder="/data/api-test-platform/images" />
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="被动模式">
+              <el-form-item :label="$t('hrmViews.desktopCase.passiveMode')">
                 <el-switch v-model="storageConfigForm.ftp.passive" />
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="超时(秒)">
+              <el-form-item :label="$t('hrmViews.desktopCase.timeoutSec')">
                 <el-input-number v-model="storageConfigForm.ftp.timeoutSec" :min="1" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="编码">
+              <el-form-item :label="$t('hrmViews.desktopCase.encoding')">
                 <el-input v-model="storageConfigForm.ftp.encoding" />
               </el-form-item>
             </el-col>
@@ -1187,9 +1187,9 @@
         </template>
 
         <template v-if="storageConfigForm.mode === 'sftp'">
-          <el-divider content-position="left">SFTP 配置</el-divider>
+          <el-divider content-position="left">SFTP</el-divider>
           <div v-if="!storageConfigForm.sftpAvailable" class="form-tip form-tip-warning">
-            当前后端环境尚未安装 `paramiko`，保存配置后需在后端环境补齐该依赖才能真正使用 SFTP。
+            {{ $t('hrmViews.desktopCase.sftpUnavailableTip') }}
           </div>
           <el-row :gutter="12">
             <el-col :span="12">
@@ -1203,22 +1203,22 @@
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="用户名">
+              <el-form-item :label="$t('hrmViews.desktopCase.username')">
                 <el-input v-model="storageConfigForm.sftp.username" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="密码">
+              <el-form-item :label="$t('hrmViews.desktopCase.password')">
                 <el-input v-model="storageConfigForm.sftp.password" type="password" show-password />
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item label="远端目录">
-                <el-input v-model="storageConfigForm.sftp.baseDir" placeholder="例如 /data/api-test-platform/images" />
+              <el-form-item :label="$t('hrmViews.desktopCase.remoteDirectory')">
+                <el-input v-model="storageConfigForm.sftp.baseDir" placeholder="/data/api-test-platform/images" />
               </el-form-item>
             </el-col>
             <el-col :span="12">
-              <el-form-item label="超时(秒)">
+              <el-form-item :label="$t('hrmViews.desktopCase.timeoutSec')">
                 <el-input-number v-model="storageConfigForm.sftp.timeoutSec" :min="1" controls-position="right" style="width: 100%" />
               </el-form-item>
             </el-col>
@@ -1227,88 +1227,88 @@
       </el-form>
         </el-tab-pane>
         <!-- Tab2：图像比对默认管线（hrm.desktop.compare.default，执行/步骤级可覆盖） -->
-        <el-tab-pane label="比对配置" name="compare">
+        <el-tab-pane :label="$t('hrmViews.desktopCase.compareTab')" name="compare">
           <el-alert type="info" :closable="false" show-icon style="margin-bottom: 12px"
-            title="此处为系统默认值：执行/回放弹窗与步骤 JSON 中的 compareConfig 会覆盖这里设置的字段；留空的覆盖项使用本默认值。" />
+            :title="$t('hrmViews.desktopCase.compareDefaultTip')" />
           <el-form :model="compareConfigForm" label-width="150px">
-            <el-divider content-position="left">比对算法开关</el-divider>
+            <el-divider content-position="left">{{ $t('hrmViews.desktopCase.compareSwitches') }}</el-divider>
             <el-row :gutter="12">
               <el-col :span="12">
-                <el-form-item label="感知哈希比对">
+                <el-form-item :label="$t('hrmViews.desktopCase.useHash')">
                   <el-switch v-model="compareConfigForm.useHash" />
-                  <div class="form-tip">快速粗筛：哈希距离超阈值判定差异</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.useHashTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="SSIM 结构相似度">
+                <el-form-item :label="$t('hrmViews.desktopCase.useSsim')">
                   <el-switch v-model="compareConfigForm.useSsim" />
-                  <div class="form-tip">结构级精细比对，误报更少但更慢</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.useSsimTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="OCR 文字比对">
+                <el-form-item :label="$t('hrmViews.desktopCase.useOcr')">
                   <el-switch v-model="compareConfigForm.useOcr" />
-                  <div class="form-tip">提取图中文字差异（依赖 OCR，较慢）</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.useOcrTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="局部差异标注">
+                <el-form-item :label="$t('hrmViews.desktopCase.useLocalDiff')">
                   <el-switch v-model="compareConfigForm.useLocalDiff" />
-                  <div class="form-tip">在结果图上框出差异区域</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.useLocalDiffTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="全图差异图">
+                <el-form-item :label="$t('hrmViews.desktopCase.useFullDiff')">
                   <el-switch v-model="compareConfigForm.useFullDiff" />
-                  <div class="form-tip">生成整图 diff 对比图</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.useFullDiffTip') }}</div>
                 </el-form-item>
               </el-col>
             </el-row>
-            <el-divider content-position="left">判定阈值（越小/越高越严格）</el-divider>
+            <el-divider content-position="left">{{ $t('hrmViews.desktopCase.thresholds') }}</el-divider>
             <el-row :gutter="12">
               <el-col :span="12">
-                <el-form-item label="哈希距离容差">
+                <el-form-item :label="$t('hrmViews.desktopCase.hashThreshold')">
                   <el-input-number v-model="compareConfigForm.hashThreshold" :min="0" :max="64" controls-position="right" style="width: 100%" />
-                  <div class="form-tip">感知哈希汉明距离容忍上限，超过判为差异</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.hashThresholdTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="SSIM 相似度阈值">
+                <el-form-item :label="$t('hrmViews.desktopCase.ssimThreshold')">
                   <el-input-number v-model="compareConfigForm.ssimThreshold" :min="0" :max="1" :step="0.001" :precision="3" controls-position="right" style="width: 100%" />
-                  <div class="form-tip">低于该相似度判为差异（1 为完全一致）</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.ssimThresholdTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="像素差异率阈值">
+                <el-form-item :label="$t('hrmViews.desktopCase.pixelDiffThreshold')">
                   <el-input-number v-model="compareConfigForm.pixelDiffThreshold" :min="0" :max="1" :step="0.001" :precision="3" controls-position="right" style="width: 100%" />
-                  <div class="form-tip">差异像素占比超过该值判为差异</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.pixelDiffThresholdTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="模板匹配阈值">
+                <el-form-item :label="$t('hrmViews.desktopCase.templateThreshold')">
                   <el-input-number v-model="compareConfigForm.templateThreshold" :min="0" :max="1" :step="0.01" :precision="2" controls-position="right" style="width: 100%" />
-                  <div class="form-tip">模板元素匹配置信度下限</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.templateThresholdTip') }}</div>
                 </el-form-item>
               </el-col>
             </el-row>
-            <el-divider content-position="left">图像预处理</el-divider>
+            <el-divider content-position="left">{{ $t('hrmViews.desktopCase.preprocess') }}</el-divider>
             <el-row :gutter="12">
               <el-col :span="12">
-                <el-form-item label="灰度化">
+                <el-form-item :label="$t('hrmViews.desktopCase.grayscale')">
                   <el-switch v-model="compareConfigForm.preprocessGrayscale" />
-                  <div class="form-tip">比对前转灰度，降低颜色噪声干扰</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.grayscaleTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="高斯模糊">
+                <el-form-item :label="$t('hrmViews.desktopCase.blur')">
                   <el-switch v-model="compareConfigForm.preprocessBlur" />
-                  <div class="form-tip">比对前模糊降噪</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.blurTip') }}</div>
                 </el-form-item>
               </el-col>
               <el-col :span="12">
-                <el-form-item label="模糊核大小">
+                <el-form-item :label="$t('hrmViews.desktopCase.blurKernel')">
                   <el-input-number v-model="compareConfigForm.blurKernel" :min="1" :max="31" :step="2" controls-position="right" style="width: 100%" />
-                  <div class="form-tip">高斯模糊核尺寸（奇数），越大降噪越强</div>
+                  <div class="form-tip">{{ $t('hrmViews.desktopCase.blurKernelTip') }}</div>
                 </el-form-item>
               </el-col>
             </el-row>
@@ -1316,8 +1316,8 @@
         </el-tab-pane>
       </el-tabs>
       <template #footer>
-        <el-button @click="showDesktopSettingsDialog = false">取消</el-button>
-        <el-button type="primary" :loading="loading.storageConfig || loading.compareConfig" @click="saveDesktopSettings">保存</el-button>
+        <el-button @click="showDesktopSettingsDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="loading.storageConfig || loading.compareConfig" @click="saveDesktopSettings">{{ $t('hrmViews.common.save') }}</el-button>
       </template>
     </el-dialog>
 
@@ -1337,6 +1337,7 @@
 <script setup name="desktopcase">
 import { computed, getCurrentInstance, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import DesktopAnnotationDialog from './components/DesktopAnnotationDialog.vue'
 
 import {
@@ -1366,25 +1367,27 @@ import { showModulList } from '@/api/hrm/module'
 import { listProject } from '@/api/hrm/project'
 import AgentSelect from '@/components/common/AgentSelect.vue'
 
+const { t } = useI18n()
 const { proxy } = getCurrentInstance()
 
-const actionOptions = [
-  { label: '点击', value: 'click' },
-  { label: '双击', value: 'double_click' },
-  { label: '右键', value: 'right_click' },
-  { label: '移动', value: 'move' },
-  { label: '拖拽', value: 'drag' },
-  { label: '滚轮', value: 'scroll' },
-  { label: '输入文本', value: 'typewrite' },
-  { label: '按键', value: 'press' },
-  { label: '快捷键', value: 'hotkey' },
-  { label: '等待', value: 'wait' },
-  { label: '查找图片', value: 'find_image' },
-  { label: '等待图片', value: 'wait_image' },
-  { label: '视觉断言', value: 'assert_visual' },
-  { label: '启动应用', value: 'launch_app' },
-  { label: '关闭应用', value: 'close_app' }
-]
+// 动作类型选项：label 走 i18n（computed 保证语言切换响应），value 为动作标识（逻辑值，保留原样）。
+const actionOptions = computed(() => [
+  { label: t('hrmViews.desktopActions.click'), value: 'click' },
+  { label: t('hrmViews.desktopActions.doubleClick'), value: 'double_click' },
+  { label: t('hrmViews.desktopActions.rightClick'), value: 'right_click' },
+  { label: t('hrmViews.desktopActions.move'), value: 'move' },
+  { label: t('hrmViews.desktopActions.drag'), value: 'drag' },
+  { label: t('hrmViews.desktopActions.scroll'), value: 'scroll' },
+  { label: t('hrmViews.desktopActions.typewrite'), value: 'typewrite' },
+  { label: t('hrmViews.desktopActions.press'), value: 'press' },
+  { label: t('hrmViews.desktopActions.hotkey'), value: 'hotkey' },
+  { label: t('hrmViews.desktopActions.wait'), value: 'wait' },
+  { label: t('hrmViews.desktopActions.findImage'), value: 'find_image' },
+  { label: t('hrmViews.desktopActions.waitImage'), value: 'wait_image' },
+  { label: t('hrmViews.desktopActions.assertVisual'), value: 'assert_visual' },
+  { label: t('hrmViews.desktopActions.launchApp'), value: 'launch_app' },
+  { label: t('hrmViews.desktopActions.closeApp'), value: 'close_app' }
+])
 
 const alphabetKeyOptions = 'abcdefghijklmnopqrstuvwxyz'.split('').map((value) => ({ label: value.toUpperCase(), value }))
 const numberKeyOptions = Array.from({ length: 10 }, (_, index) => ({ label: `${index}`, value: `${index}` }))
@@ -1472,53 +1475,58 @@ const pressKeyOptions = [
   ...advancedKeyOptions
 ]
 
-const commonHotkeyOptions = [
-  { label: '复制 Ctrl+C', value: ['ctrl', 'c'] },
-  { label: '粘贴 Ctrl+V', value: ['ctrl', 'v'] },
-  { label: '剪切 Ctrl+X', value: ['ctrl', 'x'] },
-  { label: '全选 Ctrl+A', value: ['ctrl', 'a'] },
-  { label: '查找 Ctrl+F', value: ['ctrl', 'f'] },
-  { label: '打印 Ctrl+P', value: ['ctrl', 'p'] },
-  { label: '保存 Ctrl+S', value: ['ctrl', 's'] },
-  { label: '另存为 Ctrl+Shift+S', value: ['ctrl', 'shift', 's'] },
-  { label: '撤销 Ctrl+Z', value: ['ctrl', 'z'] },
-  { label: '重做 Ctrl+Y', value: ['ctrl', 'y'] },
-  { label: '复制 Ctrl+Insert', value: ['ctrl', 'insert'] },
-  { label: '粘贴 Shift+Insert', value: ['shift', 'insert'] },
-  { label: '剪切 Shift+Delete', value: ['shift', 'delete'] },
-  { label: '关闭窗口 Alt+F4', value: ['alt', 'f4'] },
-  { label: '切换窗口 Alt+Tab', value: ['alt', 'tab'] },
-  { label: '任务管理器 Ctrl+Shift+Esc', value: ['ctrl', 'shift', 'esc'] },
-  { label: '运行 Win+R', value: ['win', 'r'] },
-  { label: '资源管理器 Win+E', value: ['win', 'e'] },
-  { label: '显示桌面 Win+D', value: ['win', 'd'] }
-]
+// 常用快捷键组合：label 走 i18n，value 为按键数组（逻辑值，保留原样）。
+const commonHotkeyOptions = computed(() => [
+  { label: t('hrmViews.hotkeyPresets.copy'), value: ['ctrl', 'c'] },
+  { label: t('hrmViews.hotkeyPresets.paste'), value: ['ctrl', 'v'] },
+  { label: t('hrmViews.hotkeyPresets.cut'), value: ['ctrl', 'x'] },
+  { label: t('hrmViews.hotkeyPresets.selectAll'), value: ['ctrl', 'a'] },
+  { label: t('hrmViews.hotkeyPresets.find'), value: ['ctrl', 'f'] },
+  { label: t('hrmViews.hotkeyPresets.print'), value: ['ctrl', 'p'] },
+  { label: t('hrmViews.hotkeyPresets.save'), value: ['ctrl', 's'] },
+  { label: t('hrmViews.hotkeyPresets.saveAs'), value: ['ctrl', 'shift', 's'] },
+  { label: t('hrmViews.hotkeyPresets.undo'), value: ['ctrl', 'z'] },
+  { label: t('hrmViews.hotkeyPresets.redo'), value: ['ctrl', 'y'] },
+  { label: t('hrmViews.hotkeyPresets.copyInsert'), value: ['ctrl', 'insert'] },
+  { label: t('hrmViews.hotkeyPresets.pasteInsert'), value: ['shift', 'insert'] },
+  { label: t('hrmViews.hotkeyPresets.cutDelete'), value: ['shift', 'delete'] },
+  { label: t('hrmViews.hotkeyPresets.closeWindow'), value: ['alt', 'f4'] },
+  { label: t('hrmViews.hotkeyPresets.switchWindow'), value: ['alt', 'tab'] },
+  { label: t('hrmViews.hotkeyPresets.taskManager'), value: ['ctrl', 'shift', 'esc'] },
+  { label: t('hrmViews.hotkeyPresets.run'), value: ['win', 'r'] },
+  { label: t('hrmViews.hotkeyPresets.explorer'), value: ['win', 'e'] },
+  { label: t('hrmViews.hotkeyPresets.showDesktop'), value: ['win', 'd'] }
+])
 
-const runStatusOptions = [
-  { value: 1, label: '成功', type: 'success' },
-  { value: 2, label: '失败', type: 'danger' },
-  { value: 9, label: '运行中', type: 'warning' }
-]
+// 执行状态选项：label 走 i18n，value 为状态枚举值（逻辑值，保留原样）。
+const runStatusOptions = computed(() => [
+  { value: 1, label: t('hrmViews.runStatus.success'), type: 'success' },
+  { value: 2, label: t('hrmViews.runStatus.failed'), type: 'danger' },
+  { value: 9, label: t('hrmViews.runStatus.running'), type: 'warning' }
+])
 
-const recordingStatusOptions = [
-  { value: 1, label: '草稿', type: 'info' },
-  { value: 2, label: '录制中', type: 'warning' },
-  { value: 3, label: '已完成', type: 'success' },
-  { value: 4, label: '失败', type: 'danger' },
-  { value: 5, label: '已停止', type: 'info' }
-]
+// 录制状态选项：label 走 i18n，value 为状态枚举值（逻辑值，保留原样）。
+const recordingStatusOptions = computed(() => [
+  { value: 1, label: t('hrmViews.recordingStatus.draft'), type: 'info' },
+  { value: 2, label: t('hrmViews.recordingStatus.running'), type: 'warning' },
+  { value: 3, label: t('hrmViews.recordingStatus.done'), type: 'success' },
+  { value: 4, label: t('hrmViews.recordingStatus.failed'), type: 'danger' },
+  { value: 5, label: t('hrmViews.recordingStatus.stopped'), type: 'info' }
+])
 
-const viewportModeOptions = [
-  { label: '使用整屏', value: 'screen' },
-  { label: '当前活动窗口', value: 'active_window' },
-  { label: '手工区域', value: 'manual_region' }
-]
+// 视口模式选项：label 走 i18n，value 为模式标识（逻辑值，保留原样）。
+const viewportModeOptions = computed(() => [
+  { label: t('hrmViews.desktopViewport.fullScreen'), value: 'screen' },
+  { label: t('hrmViews.desktopViewport.activeWindow'), value: 'active_window' },
+  { label: t('hrmViews.desktopViewport.manualRegion'), value: 'manual_region' }
+])
 
-const annotationWaitModeOptions = [
-  { label: '不暂停标注', value: 'disabled' },
-  { label: '截图后暂停标注', value: 'after_capture' },
-  { label: '截图前暂停标注', value: 'before_capture' }
-]
+// 录制中标注等待模式选项：label 走 i18n，value 为模式标识（逻辑值，保留原样）。
+const annotationWaitModeOptions = computed(() => [
+  { label: t('hrmViews.annotationWait.disabled'), value: 'disabled' },
+  { label: t('hrmViews.annotationWait.afterCapture'), value: 'after_capture' },
+  { label: t('hrmViews.annotationWait.beforeCapture'), value: 'before_capture' }
+])
 
 const activeTab = ref('case')
 const projectOptions = ref([])
@@ -1663,7 +1671,7 @@ function createStorageConfigForm() {
 function createDefaultStep(actionType = 'click') {
   return {
     stepId: undefined,
-    stepName: '新步骤',
+    stepName: t('hrmViews.desktopCase.newStepName'),
     stepLevel: 'MID',
     actionType,
     enabled: true,
@@ -1787,7 +1795,7 @@ const stepEditorContext = reactive({
 })
 const annotationDialog = reactive({
   mode: 'mask',
-  title: '图像标注',
+  title: '',
   sourceAsset: null,
   sourceSrc: '',
   initialCropRect: null,
@@ -1842,7 +1850,7 @@ function parseJsonText(text, fallback, label) {
   try {
     return JSON.parse(text)
   } catch (error) {
-    throw new Error(`${label} 解析失败: ${error.message}`)
+    throw new Error(`${label} ${t('hrmViews.jsonParse.parseFailedColon')}${error.message}`)
   }
 }
 
@@ -1851,7 +1859,7 @@ function parseOptionalJsonObject(text, label) {
   if (!raw) return undefined
   const parsed = parseJsonText(raw, {}, label)
   if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object') {
-    throw new Error(`${label} 必须是 JSON 对象`)
+    throw new Error(`${label} ${t('hrmViews.jsonParse.mustBeObject')}`)
   }
   return parsed
 }
@@ -1911,7 +1919,7 @@ function normalizeStep(step, index = 0) {
   const normalized = {
     ...base,
     ...cloneData(step || {}),
-    stepName: step?.stepName || step?.step_name || `步骤${index + 1}`,
+    stepName: step?.stepName || step?.step_name || t('hrmViews.desktopCase.stepN', { index: index + 1 }),
     stepLevel: step?.stepLevel || step?.step_level || 'MID',
     actionType: step?.actionType || step?.action_type || 'click',
     params: {
@@ -2082,26 +2090,26 @@ function getActionLabel(actionType) {
 function summarizeStep(step) {
   const params = step?.params || {}
   const thinkTimeMs = Number(params.thinkTimeMs ?? params.think_time_ms ?? 0)
-  const thinkSuffix = Number.isFinite(thinkTimeMs) && thinkTimeMs > 0 ? ` / 思考${Math.round(thinkTimeMs)}ms` : ''
+  const thinkSuffix = Number.isFinite(thinkTimeMs) && thinkTimeMs > 0 ? t('hrmViews.desktopCase.thinkSuffix', { ms: Math.round(thinkTimeMs) }) : ''
   const withThink = (text) => `${text || '-'}${thinkSuffix}`
   if (['click', 'double_click', 'right_click', 'move', 'find_image', 'wait_image'].includes(step?.actionType)) {
     const point = params.position || {}
-    return withThink(`坐标(${point.x ?? '-'}, ${point.y ?? '-'}) / 目标图 ${step?.targetImage ? '已配置' : '未配置'}`)
+    return withThink(t('hrmViews.desktopCase.summaryPoint', { x: point.x ?? '-', y: point.y ?? '-', target: step?.targetImage ? t('hrmViews.desktopCase.configured') : t('hrmViews.desktopCase.notConfigured') }))
   }
   if (step?.actionType === 'drag') {
     const point = params.position || {}
     const endPoint = params.endPosition || {}
-    return withThink(`起点(${point.x ?? '-'}, ${point.y ?? '-'}) -> 终点(${endPoint.x ?? '-'}, ${endPoint.y ?? '-'})`)
+    return withThink(t('hrmViews.desktopCase.summaryDrag', { sx: point.x ?? '-', sy: point.y ?? '-', ex: endPoint.x ?? '-', ey: endPoint.y ?? '-' }))
   }
   if (step?.actionType === 'scroll') {
-    return withThink(`纵向 ${params.scrollAmount ?? 0} / 横向 ${params.horizontalScroll ?? 0}`)
+    return withThink(t('hrmViews.desktopCase.summaryScroll', { v: params.scrollAmount ?? 0, h: params.horizontalScroll ?? 0 }))
   }
   if (step?.actionType === 'typewrite') return withThink(params.text || '-')
   if (step?.actionType === 'press') return withThink(params.key || '-')
   if (step?.actionType === 'hotkey') return withThink(params.semantic || (Array.isArray(params.keys) ? params.keys.join(' + ') : '-'))
   if (['wait', 'sleep'].includes(step?.actionType)) return withThink(`${params.waitMs || 0}ms`)
   if (step?.actionType === 'launch_app') return withThink(params.appPath || '-')
-  if (step?.actionType === 'assert_visual') return withThink(`基准图 ${step?.baselineImages?.length || 0} 张`)
+  if (step?.actionType === 'assert_visual') return withThink(t('hrmViews.desktopCase.summaryBaseline', { count: step?.baselineImages?.length || 0 }))
   return withThink('-')
 }
 
@@ -2170,13 +2178,13 @@ function toggleCaseEditorMode() {
 
 function applyStepsJsonText() {
   try {
-    const parsed = parseJsonText(stepsJsonText.value, [], '步骤 JSON')
+    const parsed = parseJsonText(stepsJsonText.value, [], t('hrmViews.desktopCase.stepsJsonLabel'))
     if (!Array.isArray(parsed)) {
-      throw new Error('步骤 JSON 必须是数组')
+      throw new Error(t('hrmViews.desktopCase.stepsJsonMustBeArray'))
     }
     form.value.steps = parsed.map((item, index) => normalizeStep(item, index))
     caseEditorMode.value = 'visual'
-    ElMessage.success('步骤 JSON 已应用')
+    ElMessage.success(t('hrmViews.desktopCase.stepsJsonApplied'))
   } catch (error) {
     ElMessage.error(error.message)
   }
@@ -2239,7 +2247,7 @@ function saveStorageConfig() {
   delete payload.effectiveLocalDirectory
   delete payload.sftpAvailable
   saveDesktopStorageConfig(payload).then((response) => {
-    ElMessage.success(response.msg || '存储配置已保存')
+    ElMessage.success(response.msg || t('hrmViews.desktopCase.storageSaved'))
   }).finally(() => {
     loading.storageConfig = false
   })
@@ -2248,7 +2256,7 @@ function saveStorageConfig() {
 function saveCompareConfig() {
   loading.compareConfig = true
   saveDesktopCompareConfig(cloneData(compareConfigForm.value)).then((response) => {
-    ElMessage.success(response.msg || '比对配置已保存')
+    ElMessage.success(response.msg || t('hrmViews.desktopCase.compareSaved'))
   }).finally(() => {
     loading.compareConfig = false
   })
@@ -2322,8 +2330,8 @@ function handleEdit(row) {
 }
 
 function handleDelete(row) {
-  ElMessageBox.confirm(`是否确认删除桌面用例【${row.caseName}】？`, '提示', { type: 'warning' }).then(() => delDesktopCase(row.desktopCaseId)).then(() => {
-    ElMessage.success('删除成功')
+  ElMessageBox.confirm(t('hrmViews.desktopCase.deleteConfirm', { name: row.caseName }), t('hrmViews.common.notice'), { type: 'warning' }).then(() => delDesktopCase(row.desktopCaseId)).then(() => {
+    ElMessage.success(t('hrmViews.common.deleteSuccess'))
     loadBaseData()
     getList()
   }).catch(() => {})
@@ -2427,7 +2435,7 @@ function openAnnotationDialog(config, applyHandler) {
   const sourceAsset = config.sourceAsset
   const sourceSrc = getAssetPreviewSrc(sourceAsset)
   if (!sourceAsset || !sourceSrc) {
-    ElMessage.error('当前步骤缺少可标注图片，请先使用录制生成基准图，或在高级模式中补充图片数据')
+    ElMessage.error(t('hrmViews.desktopCase.noAnnotationSource'))
     return
   }
   annotationApplyHandler = applyHandler
@@ -2447,7 +2455,7 @@ function openTargetAnnotation() {
   openAnnotationDialog(
     {
       mode: 'target',
-      title: '裁剪目标图',
+      title: t('hrmViews.desktopCase.cropTargetImage'),
       sourceAsset,
       initialCropRect: stepDraft.value.targetImage?.region || null
     },
@@ -2464,7 +2472,7 @@ function openBaselineAnnotation(index = stepUi.baselineIndex) {
   openAnnotationDialog(
     {
       mode: 'baseline',
-      title: `裁剪基准图 ${stepDraft.value.baselineImages?.[index]?.resolutionKey || index + 1}`,
+      title: t('hrmViews.desktopCase.cropBaselineN', { name: stepDraft.value.baselineImages?.[index]?.resolutionKey || index + 1 }),
       sourceAsset,
       initialCropRect: stepDraft.value.baselineImages?.[index]?.region || sourceAsset?.region || null
     },
@@ -2483,7 +2491,7 @@ function openMaskAnnotation(index = stepUi.baselineIndex) {
   openAnnotationDialog(
     {
       mode: 'mask',
-      title: '标注忽略区域',
+      title: t('hrmViews.desktopCase.annotateMaskRegions'),
       sourceAsset,
       initialRegions: stepDraft.value.maskRegions || []
     },
@@ -2529,17 +2537,17 @@ async function saveStepDraft() {
     if (stepDraft.value.actionType === 'launch_app') {
       stepDraft.value.params.appArgs = parseArgsText(stepUi.appArgsText)
     }
-    stepDraft.value.targetImage = parseJsonText(stepJson.targetImage, null, '目标图片 JSON')
-    stepDraft.value.baselineImages = parseJsonText(stepJson.baselineImages, [], '基准图 JSON')
-    stepDraft.value.maskRegions = parseJsonText(stepJson.maskRegions, [], '忽略区域 JSON')
-    stepDraft.value.compareConfig = parseJsonText(stepJson.compareConfig, {}, '比对配置 JSON')
+    stepDraft.value.targetImage = parseJsonText(stepJson.targetImage, null, t('hrmViews.desktopCase.targetImageJson'))
+    stepDraft.value.baselineImages = parseJsonText(stepJson.baselineImages, [], t('hrmViews.desktopCase.baselineJson'))
+    stepDraft.value.maskRegions = parseJsonText(stepJson.maskRegions, [], t('hrmViews.desktopCase.maskRegionsJson'))
+    stepDraft.value.compareConfig = parseJsonText(stepJson.compareConfig, {}, t('hrmViews.desktopCase.compareConfigJson'))
     const normalizedStep = sanitizeStepForPersist(
       stepDraft.value,
       stepEditorContext.mode === 'case' ? stepEditIndex.value : (stepEditorContext.eventIndex || 1) - 1
     )
     if (stepEditorContext.mode === 'recording') {
       if (!stepEditorContext.recordingId) {
-        throw new Error('缺少录制会话ID，无法保存录制步骤')
+        throw new Error(t('hrmViews.desktopCase.missingRecordingId'))
       }
       loading.stepSave = true
       await updateDesktopRecordingEvent({
@@ -2548,7 +2556,7 @@ async function saveStepDraft() {
         eventIndex: stepEditorContext.eventIndex,
         payload: normalizedStep
       })
-      ElMessage.success('录制步骤已更新')
+      ElMessage.success(t('hrmViews.desktopCase.recordingStepUpdated'))
       showStepDialog.value = false
       await loadRecordingDetailById(stepEditorContext.recordingId, {
         syncLive: `${recordingForm.value.recordingId}` === `${stepEditorContext.recordingId}`,
@@ -2570,7 +2578,7 @@ async function saveStepDraft() {
 function saveCase() {
   if (caseEditorMode.value === 'json') {
     try {
-      const parsed = parseJsonText(stepsJsonText.value, [], '步骤 JSON')
+      const parsed = parseJsonText(stepsJsonText.value, [], t('hrmViews.desktopCase.stepsJsonLabel'))
       form.value.steps = parsed.map((item, index) => normalizeStep(item, index))
     } catch (error) {
       ElMessage.error(error.message)
@@ -2578,11 +2586,11 @@ function saveCase() {
     }
   }
   if (!form.value.caseName?.trim()) {
-    ElMessage.error('用例名称不能为空')
+    ElMessage.error(t('hrmViews.desktopCase.caseNameRequired'))
     return
   }
   if (!form.value.steps.length) {
-    ElMessage.error('至少需要一个步骤')
+    ElMessage.error(t('hrmViews.desktopCase.stepRequired'))
     return
   }
   loading.save = true
@@ -2597,7 +2605,7 @@ function saveCase() {
   }
   const request = payload.desktopCaseId ? updateDesktopCase(payload) : addDesktopCase(payload)
   request.then(() => {
-    ElMessage.success('保存成功')
+    ElMessage.success(t('hrmViews.common.saveSuccess'))
     showCaseDialog.value = false
     loadBaseData()
     getList()
@@ -2639,30 +2647,30 @@ function openRunHistory(row) {
 
 function submitRun() {
   if (!selectedCase.value?.desktopCaseId) {
-    ElMessage.error('请选择要执行的用例')
+    ElMessage.error(t('hrmViews.runManager.selectCaseRequired'))
     return
   }
   if (!runForm.value.agentId) {
-    ElMessage.error('请选择执行 Agent')
+    ElMessage.error(t('hrmViews.runManager.selectAgentRequired'))
     return
   }
   let compareConfig
   try {
-    compareConfig = parseOptionalJsonObject(runForm.value.compareConfigText, '执行比对配置')
+    compareConfig = parseOptionalJsonObject(runForm.value.compareConfigText, t('hrmViews.desktopCase.runCompareLabel'))
   } catch (error) {
     ElMessage.error(error.message)
     return
   }
   const runTimeoutSec = Number(runForm.value.runTimeoutSec)
   if (!Number.isFinite(runTimeoutSec) || runTimeoutSec <= 0) {
-    ElMessage.error('消息超时必须大于 0 秒')
+    ElMessage.error(t('hrmViews.desktopCase.runTimeoutInvalid'))
     return
   }
   const stepTimeoutMs = runForm.value.stepTimeoutMs
   if (stepTimeoutMs !== undefined && stepTimeoutMs !== null && stepTimeoutMs !== '') {
     const normalizedStepTimeoutMs = Number(stepTimeoutMs)
     if (!Number.isFinite(normalizedStepTimeoutMs) || normalizedStepTimeoutMs < 500) {
-      ElMessage.error('单步超时必须大于等于 500ms')
+      ElMessage.error(t('hrmViews.desktopCase.stepTimeoutInvalid'))
       return
     }
   }
@@ -2670,7 +2678,7 @@ function submitRun() {
   if (stepThinkTimeRaw !== undefined && stepThinkTimeRaw !== null && stepThinkTimeRaw !== '') {
     const normalizedStepThinkTimeMs = Number(stepThinkTimeRaw)
     if (!Number.isFinite(normalizedStepThinkTimeMs) || normalizedStepThinkTimeMs < 0) {
-      ElMessage.error('步骤思考时间必须大于等于 0ms')
+      ElMessage.error(t('hrmViews.desktopCase.stepThinkTimeInvalid'))
       return
     }
   }
@@ -2697,7 +2705,7 @@ function submitRun() {
     payload.runtimeOverrides = runtimeOverrides
   }
   runDesktopCase(payload).then((response) => {
-    ElMessage.success(response.msg || '执行完成')
+    ElMessage.success(response.msg || t('hrmViews.runManager.runFinished'))
     showRunDialog.value = false
     activeTab.value = 'run'
     runQueryParams.desktopCaseId = selectedCase.value.desktopCaseId
@@ -2722,13 +2730,13 @@ function openRunDetail(row) {
 
 function replaceBaseline(stepRow) {
   if (!runDetail.value?.desktopCaseRunId || !stepRow?.stepId || !stepRow?.currentImage?.assetId) return
-  ElMessageBox.confirm('确认使用当前截图替换该步骤基准图吗？', '提示', { type: 'warning' }).then(() => replaceDesktopBaseline({
+  ElMessageBox.confirm(t('hrmViews.desktopCase.replaceBaselineConfirm'), t('hrmViews.common.notice'), { type: 'warning' }).then(() => replaceDesktopBaseline({
     desktopCaseRunId: runDetail.value.desktopCaseRunId,
     stepId: stepRow.stepId,
     assetId: stepRow.currentImage.assetId,
     resolutionKey: stepRow.currentImage.resolutionKey
   })).then(() => {
-    ElMessage.success('基准图已替换')
+    ElMessage.success(t('hrmViews.desktopCase.baselineReplaced'))
     return openRunDetail(runDetail.value)
   }).catch(() => {})
 }
@@ -2780,7 +2788,7 @@ function openRecordingDialog(row = null) {
   recordingForm.value = {
     ...createRecordingForm(),
     desktopCaseId: baseCase?.desktopCaseId,
-    sessionName: baseCase ? `${baseCase.caseName}-录制` : '',
+    sessionName: baseCase ? t('hrmViews.recordingManager.sessionNameFromCase', { name: baseCase.caseName }) : '',
     appPath: baseCase?.appPath || '',
     appArgsText: baseCase?.appArgsText || '',
     ...createViewportFields(baseCase?.runtimeSettings || {})
@@ -2794,7 +2802,7 @@ function openRecordingDialog(row = null) {
 
 function startRecording() {
   if (!recordingForm.value.agentId) {
-    ElMessage.error('请选择执行 Agent')
+    ElMessage.error(t('hrmViews.runManager.selectAgentRequired'))
     return
   }
   loading.recording = true
@@ -2819,7 +2827,7 @@ function startRecording() {
   }).then((response) => {
     recordingForm.value.recordingId = response.data?.recordingId
     loading.recordingStop = false
-    ElMessage.success(response.msg || '录制已启动')
+    ElMessage.success(response.msg || t('hrmViews.recordingManager.started'))
     refreshRecording()
     stopRecordingPoll()
     recordingTimer = window.setInterval(() => refreshRecording(), 3000)
@@ -2837,7 +2845,7 @@ function stopRecording() {
     agentId: recordingForm.value.agentId,
     closeAppOnStop: recordingForm.value.closeAppOnStop
   }).then((response) => {
-    ElMessage.success(response.msg || '已发送停止录制指令')
+    ElMessage.success(response.msg || t('hrmViews.recordingManager.stopSent'))
     refreshRecording()
     getRecordingList()
   }).catch(() => {
@@ -2872,7 +2880,7 @@ function openRecordingActionDialog(mode, record) {
       ...createRecordingActionForm(),
       recordingId: detail.recordingId,
       desktopCaseId: detail.desktopCaseId,
-      caseName: `${detail.sessionName || '录制结果'}-${detail.recordingId}`,
+      caseName: t('hrmViews.desktopCase.recordingResultName', { name: detail.sessionName || t('hrmViews.desktopCase.recordingResultFallback'), id: detail.recordingId }),
       projectId: sourceCase?.projectId,
       moduleId: sourceCase?.moduleId
     }
@@ -2896,7 +2904,7 @@ function submitRecordingAction() {
       replaceSteps: recordingActionMode.value === 'replace'
     })
   request.then(() => {
-    ElMessage.success('操作成功')
+    ElMessage.success(t('hrmViews.common.operationSuccess'))
     showRecordingActionDialog.value = false
     loadBaseData()
     getList()
@@ -2918,12 +2926,12 @@ function openReplayDialog(record) {
 
 function submitReplay() {
   if (!replayForm.value.recordingId || !replayForm.value.agentId) {
-    ElMessage.error('请选择回放 Agent')
+    ElMessage.error(t('hrmViews.desktopCase.replayAgentRequired'))
     return
   }
   let compareConfig
   try {
-    compareConfig = parseOptionalJsonObject(replayForm.value.compareConfigText, '回放比对配置')
+    compareConfig = parseOptionalJsonObject(replayForm.value.compareConfigText, t('hrmViews.desktopCase.replayCompareLabel'))
   } catch (error) {
     ElMessage.error(error.message)
     return
@@ -2944,7 +2952,7 @@ function submitReplay() {
     payload.runtimeOverrides = runtimeOverrides
   }
   replayDesktopRecording(payload).then((response) => {
-    ElMessage.success(response.msg || '回放完成')
+    ElMessage.success(response.msg || t('hrmViews.desktopCase.replayFinished'))
     showReplayDialog.value = false
     activeTab.value = 'run'
     getRunList()

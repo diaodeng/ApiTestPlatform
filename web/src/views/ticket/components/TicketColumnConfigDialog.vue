@@ -1,6 +1,6 @@
 <template>
   <el-dialog
-    title="工单列表列设置"
+    :title="$t('ticketMain.columnConfig.title')"
     :model-value="modelValue"
     width="620px"
     append-to-body
@@ -11,7 +11,7 @@
       type="info"
       :closable="false"
       show-icon
-      title="勾选控制列显示；拖动行或修改编号可调整列顺序（工单编号、标题为必选列不可取消）"
+      :title="$t('ticketMain.columnConfig.tip')"
       class="mb12"
     />
     <div ref="listRef" class="column-config-list">
@@ -21,7 +21,7 @@
         class="column-config-row"
         :class="{ 'is-hidden': !editingVisible.includes(item.key) }"
       >
-        <span class="drag-handle" title="拖动调整顺序">
+        <span class="drag-handle" :title="$t('ticketMain.columnConfig.dragTip')">
           <el-icon><Rank /></el-icon>
         </span>
         <span class="order-number">
@@ -45,9 +45,9 @@
       </div>
     </div>
     <template #footer>
-      <el-button @click="emit('update:modelValue', false)">取消</el-button>
-      <el-button @click="handleReset">恢复默认</el-button>
-      <el-button type="primary" @click="handleSave">保存</el-button>
+      <el-button @click="emit('update:modelValue', false)">{{ $t('ticketMain.common.cancel') }}</el-button>
+      <el-button @click="handleReset">{{ $t('ticketMain.columnConfig.resetDefault') }}</el-button>
+      <el-button type="primary" @click="handleSave">{{ $t('ticketMain.common.save') }}</el-button>
     </template>
   </el-dialog>
 </template>
@@ -56,6 +56,7 @@
   import { ref, nextTick, onBeforeUnmount, watch, getCurrentInstance } from 'vue';
   import Sortable from 'sortablejs';
   import { Rank } from '@element-plus/icons-vue';
+  import { useI18n } from 'vue-i18n';
   import {
     ticketColumnOptions,
     visibleTicketColumnKeys,
@@ -64,6 +65,7 @@
     resetTicketColumnConfig,
   } from '../hooks/useTicketColumnsState';
 
+  const { t } = useI18n();
   const { proxy } = getCurrentInstance();
 
   const props = defineProps({
@@ -186,7 +188,7 @@
       snapshotFromShared();
       return;
     }
-    proxy.$modal.msgSuccess('保存成功');
+    proxy.$modal.msgSuccess(t('ticketMain.index.msgSaveSuccess'));
     emit('update:modelValue', false);
   }
 </script>

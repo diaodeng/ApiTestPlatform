@@ -9,7 +9,7 @@
             icon="Plus"
             @click="handleAdd"
             v-hasPermi="['hrm:module:add']"
-          >新增
+          >{{ $t('hrmViews.common.add') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -20,7 +20,7 @@
             :disabled="single"
             @click="handleUpdate"
             v-hasPermi="['hrm:module:edit']"
-          >修改
+          >{{ $t('hrmViews.common.edit') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -31,7 +31,7 @@
             :disabled="multiple"
             @click="handleDelete"
             v-hasPermi="['hrm:module:remove']"
-          >删除
+          >{{ $t('hrmViews.common.delete') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
@@ -41,13 +41,13 @@
             icon="Download"
             @click="handleExport"
             v-hasPermi="['hrm:module:export']"
-          >导出
+          >{{ $t('hrmViews.common.export') }}
           </el-button>
         </el-col>
         <el-col :span="1.5">
           <el-button type="warning" icon="CaretRight" @click="runTest"
-                     v-hasPermi="['hrm:case:run']" title="运行">
-            执行
+                     v-hasPermi="['hrm:case:run']" :title="$t('hrmViews.common.run')">
+            {{ $t('hrmViews.common.run') }}
           </el-button>
         </el-col>
       </template>
@@ -67,14 +67,14 @@
     <!-- 添加或修改模块对话框 -->
     <el-dialog :title="title" v-model="open" width="600px" append-to-body>
       <el-form ref="postRef" :model="form" :rules="rules" label-width="100px">
-        <el-form-item label="模块名称" prop="moduleName">
-          <el-input v-model="form.moduleName" placeholder="请输入模块名称" />
+        <el-form-item :label="$t('hrmViews.module.name')" prop="moduleName">
+          <el-input v-model="form.moduleName" :placeholder="$t('hrmViews.module.namePlaceholder')" />
         </el-form-item>
-        <el-form-item label="模块编码" prop="moduleCode">
-          <el-input v-model="form.moduleCode" placeholder="建议人工维护，同一项目下唯一" maxlength="128" />
+        <el-form-item :label="$t('hrmViews.module.code')" prop="moduleCode">
+          <el-input v-model="form.moduleCode" :placeholder="$t('hrmViews.module.codePlaceholder')" maxlength="128" />
         </el-form-item>
-        <el-form-item label="所属项目" prop="projectId">
-          <el-select v-model="form.projectId" placeholder="请选择">
+        <el-form-item :label="$t('hrmViews.module.belongProject')" prop="projectId">
+          <el-select v-model="form.projectId" :placeholder="$t('hrmViews.common.pleaseSelect')">
             <el-option
               v-for="option in projectOptions"
               :key="option.projectId"
@@ -83,13 +83,13 @@
             </el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="测试负责人" prop="testUser">
-          <el-input v-model="form.testUser" placeholder="请输入测试负责人" />
+        <el-form-item :label="$t('hrmViews.project.testOwner')" prop="testUser">
+          <el-input v-model="form.testUser" :placeholder="$t('hrmViews.project.testOwnerPlaceholder')" />
         </el-form-item>
-        <el-form-item label="模块排序" prop="sort">
+        <el-form-item :label="$t('hrmViews.module.sort')" prop="sort">
           <el-input-number v-model="form.sort" controls-position="right" :min="0" />
         </el-form-item>
-        <el-form-item label="模块状态" prop="status">
+        <el-form-item :label="$t('hrmViews.module.status')" prop="status">
           <el-radio-group v-model="form.status">
             <el-radio
               v-for="dict in qtr_data_status"
@@ -100,22 +100,22 @@
           </el-radio-group>
         </el-form-item>
 
-        <el-form-item label="简要描述" prop="simpleDesc">
-          <el-input type="textarea" :rows="4" v-model="form.simpleDesc" placeholder="简要描述" maxlength="100" />
+        <el-form-item :label="$t('hrmViews.project.simpleDesc')" prop="simpleDesc">
+          <el-input type="textarea" :rows="4" v-model="form.simpleDesc" :placeholder="$t('hrmViews.project.simpleDesc')" maxlength="100" />
         </el-form-item>
 
-        <el-form-item label="其他信息" prop="otherDesc">
-          <el-input type="textarea" :rows="4" v-model="form.otherDesc" placeholder="其他信息" maxlength="100" />
+        <el-form-item :label="$t('hrmViews.project.otherDesc')" prop="otherDesc">
+          <el-input type="textarea" :rows="4" v-model="form.otherDesc" :placeholder="$t('hrmViews.project.otherDesc')" maxlength="100" />
         </el-form-item>
 
-        <el-form-item label="备注" prop="remark">
-          <el-input v-model="form.remark" type="textarea" placeholder="请输入内容" />
+        <el-form-item :label="$t('hrmViews.common.remark')" prop="remark">
+          <el-input v-model="form.remark" type="textarea" :placeholder="$t('hrmViews.common.inputPlaceholder')" />
         </el-form-item>
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitForm">确认</el-button>
-          <el-button @click="cancel">取消</el-button>
+          <el-button type="primary" @click="submitForm">{{ $t('hrmViews.common.confirm') }}</el-button>
+          <el-button @click="cancel">{{ $t('hrmViews.common.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -132,6 +132,9 @@ import { RunTypeEnum, StatusNewEnum } from "@/components/hrm/enum.js";
 import RunDialog from "@/components/hrm/common/run/run_dialog.vue";
 import ModuleTableQuery from "@/components/hrm/util-data-table/module-table-query.vue";
 import { ElMessageBox } from "element-plus";
+import { useI18n } from "vue-i18n";
+
+const { t } = useI18n();
 
 const { proxy } = getCurrentInstance();
 const { qtr_data_status } = proxy.useDict("qtr_data_status");
@@ -163,10 +166,10 @@ const data = reactive({
     status: undefined
   },
   rules: {
-    moduleName: [{ required: true, message: "模块名称不能为空", trigger: "blur" }],
-    projectId: [{ required: true, message: "所属项目不能为空", trigger: "blur" }],
-    testUser: [{ required: true, message: "测试负责人不能为空", trigger: "blur" }],
-    sort: [{ required: true, message: "模块排序不能为空", trigger: "blur" }]
+    moduleName: [{ required: true, message: t("hrmViews.module.nameRequired"), trigger: "blur" }],
+    projectId: [{ required: true, message: t("hrmViews.module.projectRequired"), trigger: "blur" }],
+    testUser: [{ required: true, message: t("hrmViews.module.testUserRequired"), trigger: "blur" }],
+    sort: [{ required: true, message: t("hrmViews.module.sortRequired"), trigger: "blur" }]
   }
 });
 
@@ -211,7 +214,7 @@ function handleSelectionChange(selection) {
 function handleAdd() {
   reset();
   open.value = true;
-  title.value = "添加模块";
+  title.value = t("hrmViews.module.addTitle");
 }
 
 /** 修改按钮操作 */
@@ -222,7 +225,7 @@ function handleUpdate(row) {
   getModule(moduleId).then(response => {
     form.value = response.data;
     open.value = true;
-    title.value = "修改模块";
+    title.value = t("hrmViews.module.editTitle");
   }).finally(() => {
     loading.value = false;
   });
@@ -234,13 +237,13 @@ function submitForm() {
     if (valid) {
       if (form.value.moduleId != undefined) {
         updateModule(form.value).then(() => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t("hrmViews.common.updateSuccess"));
           open.value = false;
           moduleQueryViewRef.value.handleQuery();
         });
       } else {
         addModule(form.value).then(() => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t("hrmViews.common.addSuccess"));
           open.value = false;
           moduleQueryViewRef.value.handleQuery();
         });
@@ -252,11 +255,11 @@ function submitForm() {
 /** 删除按钮操作 */
 function handleDelete(row) {
   const moduleIds = row.moduleId || ids.value;
-  proxy.$modal.confirm('是否确认删除模块编号为 "' + moduleIds + '" 的数据项？').then(function () {
+  proxy.$modal.confirm(t("hrmViews.module.deleteConfirm", { ids: moduleIds })).then(function () {
     return delModule(moduleIds);
   }).then(() => {
     moduleQueryViewRef.value.handleQuery();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }
@@ -274,7 +277,7 @@ function runTest(row) {
     runIds.value = [row.moduleId];
   }
   if (!runIds.value || runIds.value.length === 0) {
-    ElMessageBox.alert('请选择要运行的模块', "提示", { type: 'warning' });
+    ElMessageBox.alert(t('hrmViews.module.selectToRun'), t('hrmViews.common.notice'), { type: 'warning' });
     return;
   }
   runDialogShow.value = true;

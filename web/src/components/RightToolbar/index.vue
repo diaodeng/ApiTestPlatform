@@ -1,16 +1,16 @@
 <template>
   <div class="top-right-btn" :style="style">
     <el-row>
-      <el-tooltip class="item" effect="dark" :content="showSearch ? '隐藏搜索' : '显示搜索'" placement="top" v-if="search">
+      <el-tooltip class="item" effect="dark" :content="showSearch ? $t('widgets.rightToolbar.hideSearch') : $t('widgets.rightToolbar.showSearch')" placement="top" v-if="search">
         <!-- badge：可选，搜索开关上的过滤条件数徽标（>0 时显示）；不传则与原有行为完全一致 -->
         <el-badge :value="badge" :hidden="!badge" type="warning">
           <el-button circle icon="Search" @click="toggleSearch()" />
         </el-badge>
       </el-tooltip>
-      <el-tooltip class="item" effect="dark" content="刷新" placement="top">
+      <el-tooltip class="item" effect="dark" :content="$t('widgets.rightToolbar.refresh')" placement="top">
         <el-button circle icon="Refresh" @click="refresh()" />
       </el-tooltip>
-      <el-tooltip class="item" effect="dark" content="显隐列" placement="top" v-if="columns">
+      <el-tooltip class="item" effect="dark" :content="$t('widgets.rightToolbar.columnToggle')" placement="top" v-if="columns">
         <el-button circle icon="Menu" @click="showColumn()" v-if="showColumnsType == 'transfer'"/>
         <el-dropdown trigger="click" :hide-on-click="false" style="padding-left: 12px" v-if="showColumnsType == 'checkbox'">
           <el-button circle icon="Menu" />
@@ -28,7 +28,7 @@
     </el-row>
     <el-dialog :title="title" v-model="open" append-to-body>
       <el-transfer
-        :titles="['显示', '隐藏']"
+        :titles="[$t('widgets.rightToolbar.show'), $t('widgets.rightToolbar.hide')]"
         v-model="value"
         :data="columns"
         @change="dataChange"
@@ -38,6 +38,9 @@
 </template>
 
 <script setup>
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 const props = defineProps({
   /* 是否显示检索条件 */
   showSearch: {
@@ -74,8 +77,8 @@ const emits = defineEmits(['update:showSearch', 'queryTable']);
 
 // 显隐数据
 const value = ref([]);
-// 弹出层标题
-const title = ref("显示/隐藏");
+// 弹出层标题（随语言切换联动，用计算属性而非静态值）
+const title = computed(() => t('widgets.rightToolbar.showHide'));
 // 是否显示弹出层
 const open = ref(false);
 

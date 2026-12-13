@@ -9,32 +9,32 @@
     <div class="rule-editor">
       <el-form :model="ruleForm" label-width="120px">
         <!-- 基础信息 -->
-        <el-card style="margin-bottom: 10px" header="基础配置">
+        <el-card style="margin-bottom: 10px" :header="t('hrmWidgets.mock.rule.baseConfig')">
           <el-row :gutter="20">
             <el-col :span="8">
-              <el-form-item label="规则名称" required>
+              <el-form-item :label="t('hrmWidgets.mock.rule.ruleNameLabel')" required>
                 <el-input v-model="ruleForm.name" />
               </el-form-item>
             </el-col>
             <el-col :span="8" v-if="false">
-              <el-form-item label="所属项目">
+              <el-form-item :label="t('hrmWidgets.mock.rule.belongProjectLabel')">
                 <el-select v-model="ruleForm.project_id">
                   <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :span="8">
-              <el-form-item label="优先级">
+              <el-form-item :label="t('hrmWidgets.common.priority')">
                 <el-input-number v-model="ruleForm.priority" :min="1" :max="100" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="mock数据">
+              <el-form-item :label="t('hrmWidgets.mock.rule.mockTypeLabel')">
                 <el-select v-model="ruleForm.mockType">
-                  <el-option :value="1" label="仅响应" />
-                  <el-option :value="2" label="仅请求" />
-                  <el-option :value="3" label="请求及响应" />
-                  <el-option :value="4" label="原始请求" />
+                  <el-option :value="1" :label="t('hrmWidgets.enum.mockOnlyResponse')" />
+                  <el-option :value="2" :label="t('hrmWidgets.enum.mockOnlyRequest')" />
+                  <el-option :value="3" :label="t('hrmWidgets.enum.mockRequestAndResponse')" />
+                  <el-option :value="4" :label="t('hrmWidgets.enum.mockOriginalRequest')" />
                 </el-select>
               </el-form-item>
             </el-col>
@@ -42,12 +42,12 @@
 
           <el-row :gutter="20">
             <el-col :span="12">
-              <el-form-item label="请求路径" required>
+              <el-form-item :label="t('hrmWidgets.mock.rule.requestPathLabel')" required>
                 <el-input v-model="ruleForm.path" placeholder="/api/users" />
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="HTTP方法">
+              <el-form-item :label="t('hrmWidgets.mock.rule.httpMethodLabel')">
                 <el-select v-model="ruleForm.method">
                   <el-option value="GET" />
                   <el-option value="POST" />
@@ -57,10 +57,10 @@
               </el-form-item>
             </el-col>
             <el-col :span="6">
-              <el-form-item label="启用规则">
+              <el-form-item :label="t('hrmWidgets.mock.rule.enableRuleLabel')">
                 <el-radio-group v-model="ruleForm.status">
-                  <el-radio :value="1">禁用</el-radio>
-                  <el-radio :value="2">启用</el-radio>
+                  <el-radio :value="1">{{ t('hrmWidgets.enum.statusDisabled') }}</el-radio>
+                  <el-radio :value="2">{{ t('hrmWidgets.enum.statusNormal') }}</el-radio>
                 </el-radio-group>
               </el-form-item>
             </el-col>
@@ -70,19 +70,19 @@
         <MockConditionEditor
           style="margin-bottom: 20px"
           v-model="ruleForm.ruleCondition"
-          title="匹配条件"
-          add-button-text="添加条件"
+          :title="t('hrmWidgets.mock.rule.matchConditionTitle')"
+          :add-button-text="t('hrmWidgets.mock.condition.addCondition')"
         ></MockConditionEditor>
 
         <MockResponseEditor v-model="ruleForm.response">
           <template #header>
-            响应信息配置
+            {{ t('hrmWidgets.mock.response.fallbackHeader') }}
             <el-select
               v-model="ruleForm.response.ruleResponseId"
               filterable
               remote
               reserve-keyword
-              placeholder="输入响应名称关键字"
+              :placeholder="t('hrmWidgets.mock.rule.nameKeywordPlaceholder')"
               remote-show-suffix
               :remote-method="getResponseList"
               :loading="doing.loadingResponseList"
@@ -96,17 +96,17 @@
                 :value="item.ruleResponseId"
               />
             </el-select>
-            <el-text style="margin-left: 10px">名称</el-text>
+            <el-text style="margin-left: 10px">{{ t('hrmWidgets.common.name') }}</el-text>
             <el-input v-model="ruleForm.response.name" style="width: 120px" />
-            <el-text style="margin-left: 10px">标签</el-text>
+            <el-text style="margin-left: 10px">{{ t('hrmWidgets.common.tag') }}</el-text>
             <el-input v-model="ruleForm.response.responseTag" style="width: 120px" />
             <el-button
               style="margin-left: 5px"
               @click="openCopyResponseDialog = !openCopyResponseDialog"
               type="primary"
               :disabled="!ruleForm.ruleId || doing.saving"
-              title="另存为"
-              >另存为
+              :title="t('hrmWidgets.mock.rule.saveAsLabel')"
+              >{{ t('hrmWidgets.mock.rule.saveAsLabel') }}
             </el-button>
 
             <el-button
@@ -114,59 +114,59 @@
               @click="addResponse"
               type="success"
               :disabled="!ruleForm.ruleId || doing.saving"
-              title="保存"
-              >保存
+              :title="t('hrmWidgets.common.save')"
+              >{{ t('hrmWidgets.common.save') }}
             </el-button>
             <el-button
               style="margin-left: 5px"
               @click="setRuleDefaultResponse(ruleForm.response.ruleResponseId)"
               type="success"
               :disabled="!ruleForm.ruleId || doing.saving"
-              title="设置为默认响应"
-              >设置为默认响应
+              :title="t('hrmWidgets.mock.rule.setDefaultButtonLabel')"
+              >{{ t('hrmWidgets.mock.rule.setDefaultButtonLabel') }}
             </el-button>
             <el-button
               style="margin-left: 5px"
               @click="getConditionResponse"
               type="success"
               :disabled="!ruleForm.ruleId || doing.saving || doing.loadingResponseList"
-              title="查看当前规则的响应"
-              >匹配
+              :title="t('hrmWidgets.mock.rule.viewRuleResponseTitle')"
+              >{{ t('hrmWidgets.mock.rule.matchLabel') }}
             </el-button>
             <el-button
               style="margin-left: 5px"
               @click="showResponseListDialog"
               type="primary"
               :disabled="!ruleForm.ruleId || doing.saving"
-              title="打开响应列表弹窗"
-              >响应列表
+              :title="t('hrmWidgets.mock.rule.responseListLabel')"
+              >{{ t('hrmWidgets.mock.rule.responseListLabel') }}
             </el-button>
           </template>
         </MockResponseEditor>
 
         <div class="form-actions">
-          <el-button type="primary" @click="saveRule" :loading="doing.saving">保存规则</el-button>
-          <el-button @click="resetForm" v-if="!ruleForm.ruleId && !doing.saving">重置</el-button>
+          <el-button type="primary" @click="saveRule" :loading="doing.saving">{{ t('hrmWidgets.mock.rule.saveRuleLabel') }}</el-button>
+          <el-button @click="resetForm" v-if="!ruleForm.ruleId && !doing.saving">{{ t('hrmWidgets.common.reset') }}</el-button>
         </div>
       </el-form>
     </div>
   </el-dialog>
 
   <el-dialog
-    title="复制mock规则响应"
+    :title="t('hrmWidgets.mock.rule.copyRuleResponseTitle')"
     v-model="openCopyResponseDialog"
     append-to-body
     destroy-on-close
   >
-    <el-input v-model="copyResponseName" placeholder="请输入响应名称"></el-input>
+    <el-input v-model="copyResponseName" :placeholder="t('hrmWidgets.mock.rule.responseNamePlaceholder')"></el-input>
     <template #footer>
-      <el-button @click="saveAsResponse" type="primary">保存</el-button>
+      <el-button @click="saveAsResponse" type="primary">{{ t('hrmWidgets.common.save') }}</el-button>
     </template>
   </el-dialog>
 
   <el-dialog
     v-model="isShow.dialogConditionMatchVisible"
-    title="当前条件匹配到的响应"
+    :title="t('hrmWidgets.mock.rule.matchedResponseTitle')"
     width="800"
     append-to-body
     destroy-on-close
@@ -174,13 +174,13 @@
     <template #header>
       {{ ruleForm.ruleId }}--{{ ruleForm.name }}
       <el-button @click="getConditionResponse" type="primary" :disabled="doing.loadingResponseList"
-        >刷新列表</el-button
+        >{{ t('hrmWidgets.mock.list.refreshList') }}</el-button
       >
     </template>
     <el-table :data="matchedData">
-      <el-table-column property="name" label="名称" />
-      <el-table-column property="responseTag" label="标签" width="200" />
-      <el-table-column property="priority" label="优先级" width="80">
+      <el-table-column property="name" :label="t('hrmWidgets.common.name')" />
+      <el-table-column property="responseTag" :label="t('hrmWidgets.common.tag')" width="200" />
+      <el-table-column property="priority" :label="t('hrmWidgets.common.priority')" width="80">
         <template #default="scope">
           <el-input
             v-model="scope.row.priority"
@@ -192,14 +192,14 @@
           />
         </template>
       </el-table-column>
-      <el-table-column property="isDefault" label="默认值" width="80" />
-      <el-table-column label="操作" width="120">
+      <el-table-column property="isDefault" :label="t('hrmWidgets.mock.rule.defaultValueLabel')" width="80" />
+      <el-table-column :label="t('hrmWidgets.common.operate')" width="120">
         <template #default="scope">
           <el-button
             type="primary"
             :disabled="!!scope.row.isDefault || doing.saving"
             @click="setRuleDefaultResponse(scope.row.ruleResponseId)"
-            >设为默认值</el-button
+            >{{ t('hrmWidgets.mock.rule.setAsDefaultLabel') }}</el-button
           >
         </template>
       </el-table-column>
@@ -215,6 +215,7 @@
 
 <script setup>
   import { reactive } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import {
     addMockRule,
     getMockRule,
@@ -232,6 +233,8 @@
   import MockResponseListDialog from '@/components/hrm/mock/response_list_dialog.vue';
   import { ElMessage, ElMessageBox } from 'element-plus';
   import { initMockRuleFormData } from '@/components/hrm/data-template.js';
+
+  const { t } = useI18n();
 
   // 初始表单结构
   const initialForm = () => JSON.parse(JSON.stringify(initMockRuleFormData));
@@ -261,10 +264,10 @@
     //   return;
     // }
 
-    ElMessageBox.confirm('退出前请保存数据', '确认退出', {
+    ElMessageBox.confirm(t('hrmWidgets.mock.rule.saveBeforeExit'), t('hrmWidgets.mock.rule.exitConfirmTitle'), {
       type: 'warning',
-      cancelButtonText: '返回保存',
-      confirmButtonText: '继续退出',
+      cancelButtonText: t('hrmWidgets.mock.rule.backToSave'),
+      confirmButtonText: t('hrmWidgets.mock.rule.continueExit'),
     })
       .then(() => {
         // resetForm();
@@ -280,7 +283,7 @@
     if (ruleForm.ruleId) {
       await updateMockRule(ruleForm)
         .then((res) => {
-          ElMessage.success('更新成功');
+          ElMessage.success(t('hrmWidgets.mock.rule.updateSuccess'));
         })
         .finally(() => {
           doing.saving = false;
@@ -289,7 +292,7 @@
       await addMockRule(ruleForm)
         .then((response) => {
           Object.assign(ruleForm, response.data);
-          ElMessage.success('保存成功');
+          ElMessage.success(t('hrmWidgets.mock.rule.saveSuccess'));
         })
         .catch((error) => {})
         .finally(() => {
@@ -299,9 +302,9 @@
   };
 
   const setRuleDefaultResponse = async (responseId) => {
-    ElMessageBox.confirm('确认将当前响应设置为默认响应吗？', '确认', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
+    ElMessageBox.confirm(t('hrmWidgets.mock.list.setDefaultConfirm'), t('hrmWidgets.common.notice'), {
+      confirmButtonText: t('hrmWidgets.common.confirm'),
+      cancelButtonText: t('hrmWidgets.common.cancel'),
       type: 'warning',
     })
       .then(() => {
@@ -324,7 +327,7 @@
             ) {
               ruleForm.response.isDefault = 1;
             }
-            ElMessage.success('更新成功');
+            ElMessage.success(t('hrmWidgets.mock.rule.updateSuccess'));
           })
           .finally(() => {
             doing.saving = false;
@@ -352,7 +355,7 @@
         ) {
           ruleForm.response.priority = row.priority;
         }
-        ElMessage.success('更新成功');
+        ElMessage.success(t('hrmWidgets.mock.rule.updateSuccess'));
       })
       .finally(() => {
         doing.saving = false;
@@ -380,7 +383,7 @@
 
   const showResponseListDialog = () => {
     if (!ruleForm.ruleId) {
-      ElMessage.warning('请先保存规则，再查看响应列表');
+      ElMessage.warning(t('hrmWidgets.mock.rule.saveRuleFirst'));
       return;
     }
     openResponseListDialog.value = true;
@@ -435,7 +438,7 @@
       await addResponseDetail(copyData)
         .then((response) => {
           ruleForm.response = response.data;
-          ElMessage.success('mock规则响应保存成功');
+          ElMessage.success(t('hrmWidgets.mock.rule.mockResponseSaved'));
         })
         .catch((error) => {})
         .finally(() => {
@@ -446,7 +449,7 @@
       await editResponseDetail(copyData)
         .then((response) => {
           // ruleForm.response = response.data;
-          ElMessage.success('mock规则响应更新成功');
+          ElMessage.success(t('hrmWidgets.mock.rule.mockResponseUpdated'));
         })
         .catch((error) => {})
         .finally(() => {
@@ -470,7 +473,7 @@
       .then((response) => {
         ruleForm.response = response.data;
         openCopyResponseDialog.value = false;
-        ElMessage.success('更新成功');
+        ElMessage.success(t('hrmWidgets.mock.rule.updateSuccess'));
       })
       .catch((error) => {})
       .finally(() => {

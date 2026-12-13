@@ -1,32 +1,31 @@
 ﻿<template>
   <div class="app-container ticket-sync-automation-page" v-loading="loading">
     <section class="sync-page-intro">
-      <div class="sync-page-intro__eyebrow">工单同步自动化</div>
-      <h2 class="sync-page-intro__title">按入库执行顺序管理同步、来源、通知与统计配置</h2>
+      <div class="sync-page-intro__eyebrow">{{ $t('ticketSyncInbound.page.eyebrow') }}</div>
+      <h2 class="sync-page-intro__title">{{ $t('ticketSyncInbound.page.title') }}</h2>
       <p class="sync-page-intro__desc">
-        Provider 和提示词正文统一在系统管理的 AI Provider 与 AI
-        提示词中维护，这里只选择编码并配置同步场景开关。
+        {{ $t('ticketSyncInbound.page.desc') }}
       </p>
     </section>
 
     <div class="config-tabs-wrap">
       <el-tabs v-model="activeConfigTab" @tab-change="handleConfigTabChange">
-        <el-tab-pane label="入库流程" name="入库流程" lazy>
+        <el-tab-pane :label="$t('ticketSyncInbound.tabs.inboundFlow')" name="入库流程" lazy>
           <TabInboundFlow />
         </el-tab-pane>
-        <el-tab-pane label="来源与拉取" name="来源与拉取" lazy>
+        <el-tab-pane :label="$t('ticketSyncInbound.tabs.sourcePull')" name="来源与拉取" lazy>
           <TabSourcePull />
         </el-tab-pane>
-        <el-tab-pane label="评论同步" name="评论同步" lazy>
+        <el-tab-pane :label="$t('ticketSyncInbound.tabs.commentSync')" name="评论同步" lazy>
           <TabCommentSync />
         </el-tab-pane>
-        <el-tab-pane label="通知任务" name="通知任务" lazy>
+        <el-tab-pane :label="$t('ticketSyncInbound.tabs.notifyTasks')" name="通知任务" lazy>
           <TabNotifyTasks />
         </el-tab-pane>
-        <el-tab-pane label="统计与分类" name="统计与分类" lazy>
+        <el-tab-pane :label="$t('ticketSyncInbound.tabs.statsClassify')" name="统计与分类" lazy>
           <TabStatsClassify />
         </el-tab-pane>
-        <el-tab-pane label="操作" name="操作" lazy>
+        <el-tab-pane :label="$t('ticketSyncInbound.tabs.operations')" name="操作" lazy>
           <TabOperations />
         </el-tab-pane>
       </el-tabs>
@@ -35,43 +34,43 @@
     <!-- ① 字段识别与映射设置弹窗：内容较多，收进弹窗维护；映射文本与正则跟随页面底部"保存配置"一起保存 -->
     <el-dialog
       v-model="mappingDialogVisible"
-      title="① 字段识别与映射设置"
+      :title="$t('ticketSyncInbound.mappingDialog.title')"
       width="80%"
       top="6vh"
       destroy-on-close
       class="config-dialog"
       append-to-body
     >
-      <el-divider content-position="left">正则识别规则</el-divider>
+      <el-divider content-position="left">{{ $t('ticketSyncInbound.mappingDialog.regexRules') }}</el-divider>
 
       <el-form ref="patternFormRef" :model="form" label-width="150px">
-        <el-form-item label="POS 正则规则">
+        <el-form-item :label="$t('ticketSyncInbound.mappingDialog.posRule')">
           <el-input
             v-model="posPatternsText"
             type="textarea"
             :rows="6"
-            placeholder='请输入 JSON 数组，例如 ["A", "B"]'
+            :placeholder="$t('ticketSyncInbound.common.jsonArrayPlaceholder')"
           />
         </el-form-item>
-        <el-form-item label="SCO 正则规则">
+        <el-form-item :label="$t('ticketSyncInbound.mappingDialog.scoRule')">
           <el-input
             v-model="scoPatternsText"
             type="textarea"
             :rows="6"
-            placeholder='请输入 JSON 数组，例如 ["A", "B"]'
+            :placeholder="$t('ticketSyncInbound.common.jsonArrayPlaceholder')"
           />
         </el-form-item>
-        <el-form-item label="版本号正则规则">
+        <el-form-item :label="$t('ticketSyncInbound.mappingDialog.versionRule')">
           <el-input
             v-model="versionPatternsText"
             type="textarea"
             :rows="6"
-            placeholder='请输入 JSON 数组，例如 ["A", "B"]'
+            :placeholder="$t('ticketSyncInbound.common.jsonArrayPlaceholder')"
           />
         </el-form-item>
       </el-form>
 
-      <el-divider content-position="left">映射配置（三方直推与内网拉取共用）</el-divider>
+      <el-divider content-position="left">{{ $t('ticketSyncInbound.mappingDialog.mappingConfig') }}</el-divider>
 
       <div class="mapping-blocks">
         <div v-for="item in mappingSections" :key="item.key" class="mapping-section">
@@ -81,26 +80,26 @@
             v-model="mappingTexts[item.key]"
             type="textarea"
             :rows="item.rows"
-            placeholder='请输入 JSON 数组，例如 [{"source":"A","target":"B"}]'
+            :placeholder="$t('ticketSyncInbound.common.jsonMappingPlaceholder')"
           />
           <!-- 模块映射专属：未命中是否保留原始文本开关（默认开启=现状行为，关闭后留空待人工/回填补齐） -->
           <div v-if="item.key === 'moduleMappings'" class="mapping-switch-row">
             <el-checkbox v-model="form.moduleNameKeepRawOnMiss">
-              映射未命中时保留原始文本（关闭后未命中工单的模块名称留空，等待人工/回填任务补齐；原始文本仍保存在工单扩展字段快照中可追溯）
+              {{ $t('ticketSyncInbound.mappingDialog.moduleKeepRaw') }}
             </el-checkbox>
           </div>
         </div>
       </div>
       <template #footer>
-        <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
-        <el-button type="primary" @click="mappingDialogVisible = false">完成</el-button>
+        <span class="config-dialog__tip">{{ $t('ticketSyncInbound.common.saveTip') }}</span>
+        <el-button type="primary" @click="mappingDialogVisible = false">{{ $t('ticketSyncInbound.common.done') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- ⑦ 日志拉取设置弹窗：拉日志默认值跟随主保存；存储与外部接口配置保持各自独立保存按钮 -->
     <el-dialog
       v-model="logPullDialogVisible"
-      title="⑦ 日志拉取设置"
+      :title="$t('ticketSyncInbound.logPull.title')"
       width="80%"
       top="4vh"
       destroy-on-close
@@ -111,25 +110,25 @@
         type="info"
         show-icon
         :closable="false"
-        title="保存方式说明"
-        description="「拉日志默认值」跟随页面底部「保存配置」一起保存；「存储与资源限制」和「日志拉取外部接口配置」相互独立，分别使用各自弹窗底部的保存按钮立即生效。"
+        :title="$t('ticketSyncInbound.logPull.saveMethodTitle')"
+        :description="$t('ticketSyncInbound.logPull.saveMethodDesc')"
       />
       <el-card shadow="never" class="sync-config-card mt16">
         <template #header>
           <div class="sync-card-header">
-            <span>拉日志默认值</span>
-            <el-tag type="info" effect="plain">提交参数默认值</el-tag>
+            <span>{{ $t('ticketSyncInbound.logPull.defaultsCard') }}</span>
+            <el-tag type="info" effect="plain">{{ $t('ticketSyncInbound.logPull.defaultsTag') }}</el-tag>
           </div>
         </template>
         <el-form :model="form.logPullDefaults" label-width="150px">
           <el-row :gutter="16">
             <el-col :xs="24" :md="12">
-              <el-form-item label="默认日志环境">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.defaultEnv')">
                 <el-select
                   v-model="form.logPullDefaults.environment"
                   filterable
                   clearable
-                  placeholder="选择环境分组和子环境"
+                  :placeholder="$t('ticketSyncInbound.logPull.envPlaceholder')"
                   style="width: 100%"
                 >
                   <el-option
@@ -139,11 +138,11 @@
                     :value="item.value"
                   />
                 </el-select>
-                <div class="form-tip">自动拉日志未单独指定环境时使用；格式为“分组:子环境”。</div>
+                <div class="form-tip">{{ $t('ticketSyncInbound.logPull.envTip') }}</div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="命令类型">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.commandType')">
                 <el-input-number
                   v-model="form.logPullDefaults.commandDataType"
                   :min="1"
@@ -153,7 +152,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="文件上限(MB)">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.fileMaxSize')">
                 <el-input-number
                   v-model="form.logPullDefaults.fileMaxSize"
                   :min="1"
@@ -163,7 +162,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="压缩包上限(MB)">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.zipMaxSize')">
                 <el-input-number
                   v-model="form.logPullDefaults.zipMaxSize"
                   :min="1"
@@ -173,20 +172,20 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="存储方式">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.storageMode')">
                 <el-select
                   v-model="form.logPullDefaults.storageMode"
-                  placeholder="请选择"
+                  :placeholder="$t('ticketSyncInbound.common.selectPlaceholder')"
                   style="width: 100%"
                 >
-                  <el-option label="本地" value="local" />
+                  <el-option :label="$t('ticketSyncInbound.logPull.storageLocal')" value="local" />
                   <el-option label="FTP" value="ftp" />
-                  <el-option label="对象存储" value="oss" />
+                  <el-option :label="$t('ticketSyncInbound.logPull.storageOss')" value="oss" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="前置分钟数">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.rangeBefore')">
                 <el-input-number
                   v-model="form.logPullDefaults.rangeBeforeMinutes"
                   :min="0"
@@ -196,7 +195,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="后置分钟数">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.rangeAfter')">
                 <el-input-number
                   v-model="form.logPullDefaults.rangeAfterMinutes"
                   :min="0"
@@ -206,36 +205,36 @@
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-divider content-position="left">日志拉取后自动 AI 分析</el-divider>
+              <el-divider content-position="left">{{ $t('ticketSyncInbound.logPull.autoAiSection') }}</el-divider>
               <div class="form-help-text form-help-text--section">
-                这里控制自动日志拉取成功后的 AI 分析行为，手工 AI 分析不受这里影响。
+                {{ $t('ticketSyncInbound.logPull.autoAiSectionDesc') }}
               </div>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="自动 AI 分析">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.autoAiEnabled')">
                 <el-switch
                   v-model="form.logPullDefaults.autoAiEnabled"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="Agent 编码">
+              <el-form-item :label="$t('ticketSyncInbound.common.agentCode')">
                 <AgentSelect
                   v-model="form.logPullDefaults.aiAgentCode"
                   value-type="agentCode"
-                  placeholder="留空则走默认 Agent"
+                  :placeholder="$t('ticketSyncInbound.common.agentPlaceholder')"
                   clearable
                 />
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item label="Provider 编码">
+              <el-form-item :label="$t('ticketSyncInbound.common.providerCode')">
                 <el-select
                   v-model="form.logPullDefaults.aiProviderCode"
-                  placeholder="留空则走默认 Provider"
+                  :placeholder="$t('ticketSyncInbound.common.providerPlaceholder')"
                   filterable
                   clearable
                   style="width: 100%"
@@ -250,20 +249,20 @@
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoAiEnabled" :xs="24" :md="12">
-              <el-form-item label="MCP 自助取证">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.mcpSelfService')">
                 <el-switch
                   v-model="form.logPullDefaults.aiMcpEnabled"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
                 <div class="form-help-text">
-                  自动 AI 分析时允许 AI 通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识、查询授权数据库
+                  {{ $t('ticketSyncInbound.logPull.mcpSelfServiceTip') }}
                 </div>
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoAiEnabled && form.logPullDefaults.aiMcpEnabled" :xs="24" :md="12">
-              <el-form-item label="MCP 拉取预算">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.mcpBudget')">
                 <el-input-number
                   v-model="form.logPullDefaults.mcpPosPullMaxPerTask"
                   :min="1"
@@ -273,25 +272,25 @@
                   style="width: 100%"
                 />
                 <div class="form-help-text">
-                  单次 AI 分析内 AI 自助拉取 POS 日志的次数上限（1~100，默认20）；多机台×多类离线日志场景建议不低于 20
+                  {{ $t('ticketSyncInbound.logPull.mcpBudgetTip') }}
                 </div>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="映射缺失自动派生">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.autoDeriveMapping')">
                 <el-switch
                   v-model="form.logPullDefaults.autoCreateRepoMapping"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
                 <div class="form-help-text">
-                  发起 AI 分析时项目+版本无仓库映射，按同项目既有映射的仓库地址自动建映射（分支留空由智能匹配解析）；关闭时直接提示先维护映射
+                  {{ $t('ticketSyncInbound.logPull.autoDeriveTip') }}
                 </div>
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoCreateRepoMapping" :xs="24" :md="12">
-              <el-form-item label="单项目派生上限">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.deriveLimit')">
                 <el-input-number
                   v-model="form.logPullDefaults.autoCreateRepoMappingMaxPerProject"
                   :min="1"
@@ -301,27 +300,27 @@
                   style="width: 100%"
                 />
                 <div class="form-help-text">
-                  同一项目自动派生映射的数量上限（1~50，默认3），超出后回退为提示维护映射，防版本号混乱被批量灌水
+                  {{ $t('ticketSyncInbound.logPull.deriveLimitTip') }}
                 </div>
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoAiEnabled" :xs="24" :md="12">
-              <el-form-item label="历史分析条件">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.analysisCondition')">
                 <el-radio-group v-model="form.logPullDefaults.autoAiAnalysisCondition.analysisMode">
-                  <el-radio-button label="always">允许重复分析</el-radio-button>
-                  <el-radio-button label="not_successful">仅无成功记录</el-radio-button>
+                  <el-radio-button label="always">{{ $t('ticketSyncInbound.logPull.conditionAlways') }}</el-radio-button>
+                  <el-radio-button label="not_successful">{{ $t('ticketSyncInbound.logPull.conditionNotSuccessful') }}</el-radio-button>
                 </el-radio-group>
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoAiEnabled" :xs="24" :md="12">
-              <el-form-item label="状态过滤">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.statusFilter')">
                 <el-switch
                   v-model="form.logPullDefaults.autoAiAnalysisCondition.statusFilterEnabled"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
-                <div class="form-help-text">仅自动分析受影响；手动分析不受影响</div>
+                <div class="form-help-text">{{ $t('ticketSyncInbound.logPull.statusFilterTip') }}</div>
               </el-form-item>
             </el-col>
             <el-col
@@ -331,14 +330,14 @@
               "
               :span="24"
             >
-              <el-form-item label="允许的工单状态" required>
+              <el-form-item :label="$t('ticketSyncInbound.logPull.allowedStatuses')" required>
                 <el-select
                   v-model="form.logPullDefaults.autoAiAnalysisCondition.statusCodes"
                   multiple
                   filterable
                   collapse-tags
                   collapse-tags-tooltip
-                  placeholder="请选择内部工作流状态（多选）"
+                  :placeholder="$t('ticketSyncInbound.logPull.statusPlaceholder')"
                   style="width: 100%"
                 >
                   <el-option
@@ -349,47 +348,47 @@
                   />
                 </el-select>
                 <div class="form-help-text">
-                  工单状态需先映射为内部状态；未满足条件时不会消耗 Token
+                  {{ $t('ticketSyncInbound.logPull.statusTip') }}
                 </div>
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-divider content-position="left">自动拉日志停止条件</el-divider>
+              <el-divider content-position="left">{{ $t('ticketSyncInbound.logPull.stopSection') }}</el-divider>
               <div class="form-help-text form-help-text--section">
-                这里控制哪些内部状态命中后不再自动拉日志，只影响自动任务，不影响手工拉日志。
+                {{ $t('ticketSyncInbound.logPull.stopSectionDesc') }}
               </div>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="自动拉日志停止条件">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.stopCondition')">
                 <el-switch
                   v-model="form.logPullDefaults.autoLogPullStopCondition.enabled"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
-                <div class="form-help-text">仅影响自动拉日志；手工拉日志不受影响</div>
+                <div class="form-help-text">{{ $t('ticketSyncInbound.logPull.stopConditionTip') }}</div>
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoLogPullStopCondition.enabled" :xs="24" :md="12">
-              <el-form-item label="停止运行中自动任务">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.cancelActive')">
                 <el-switch
                   v-model="form.logPullDefaults.autoLogPullStopCondition.cancelActiveRecords"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
-                <div class="form-help-text">命中状态后可自动停止仍在执行中的自动日志任务</div>
+                <div class="form-help-text">{{ $t('ticketSyncInbound.logPull.cancelActiveTip') }}</div>
               </el-form-item>
             </el-col>
             <el-col v-if="form.logPullDefaults.autoLogPullStopCondition.enabled" :span="24">
-              <el-form-item label="停止状态（多选）" required>
+              <el-form-item :label="$t('ticketSyncInbound.logPull.stopStatuses')" required>
                 <el-select
                   v-model="form.logPullDefaults.autoLogPullStopCondition.statusCodes"
                   multiple
                   filterable
                   collapse-tags
                   collapse-tags-tooltip
-                  placeholder="请选择命中后停止自动拉日志的内部工作流状态"
+                  :placeholder="$t('ticketSyncInbound.logPull.stopStatusPlaceholder')"
                   style="width: 100%"
                 >
                   <el-option
@@ -400,7 +399,7 @@
                   />
                 </el-select>
                 <div class="form-help-text">
-                  命中任一状态即停止自动拉日志，并不再发送无意义的拉取失败通知
+                  {{ $t('ticketSyncInbound.logPull.stopStatusTip') }}
                 </div>
               </el-form-item>
             </el-col>
@@ -410,14 +409,14 @@
       <el-card shadow="never" class="sync-config-card mt16">
         <template #header>
           <div class="sync-card-header">
-            <span>存储与资源限制</span>
-            <el-tag type="warning" effect="plain">运行态护栏</el-tag>
+            <span>{{ $t('ticketSyncInbound.logPull.storageCard') }}</span>
+            <el-tag type="warning" effect="plain">{{ $t('ticketSyncInbound.logPull.storageTag') }}</el-tag>
           </div>
         </template>
         <el-form :model="logPullStorage" label-width="170px">
           <el-row :gutter="16">
             <el-col :xs="24" :md="12">
-              <el-form-item label="最大并发数">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.maxWorkers')">
                 <el-input-number
                   v-model="logPullStorage.maxWorkers"
                   :min="1"
@@ -427,7 +426,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="轮询间隔(秒)">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.pollInterval')">
                 <el-input-number
                   v-model="logPullStorage.pollIntervalSec"
                   :min="3"
@@ -436,7 +435,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="轮询超时(秒)">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.pollTimeout')">
                 <el-input-number
                   v-model="logPullStorage.pollTimeoutSec"
                   :min="60"
@@ -445,7 +444,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="下载超时(秒)">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.downloadTimeout')">
                 <el-input-number
                   v-model="logPullStorage.downloadTimeoutSec"
                   :min="30"
@@ -454,7 +453,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="入库字符上限">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.maxContentChars')">
                 <el-input-number
                   v-model="logPullStorage.maxContentChars"
                   :min="10000"
@@ -464,7 +463,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="解压时限(秒)">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.extractSeconds')">
                 <el-input-number
                   v-model="logPullStorage.maxExtractSeconds"
                   :min="30"
@@ -473,7 +472,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="解压文件数上限">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.extractFileCount')">
                 <el-input-number
                   v-model="logPullStorage.maxExtractFileCount"
                   :min="100"
@@ -482,7 +481,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="解压总字节上限">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.extractTotalBytes')">
                 <el-input-number
                   v-model="logPullStorage.maxExtractTotalBytes"
                   :min="10485760"
@@ -492,7 +491,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="搜索时限(秒)">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.searchSeconds')">
                 <el-input-number
                   v-model="logPullStorage.maxSearchSeconds"
                   :min="3"
@@ -501,7 +500,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="搜索文件数上限">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.searchFileCount')">
                 <el-input-number
                   v-model="logPullStorage.maxSearchFileCount"
                   :min="10"
@@ -510,7 +509,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="降级搜索字节上限">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.searchFallbackBytes')">
                 <el-input-number
                   v-model="logPullStorage.maxPythonSearchBytes"
                   :min="10485760"
@@ -520,7 +519,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="搜索最大并发数">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.searchConcurrency')">
                 <el-input-number
                   v-model="logPullStorage.maxConcurrentSearches"
                   :min="1"
@@ -530,7 +529,7 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="搜索单行最大字节数">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.searchLineBytes')">
                 <el-input-number
                   v-model="logPullStorage.maxSearchLineBytes"
                   :min="256"
@@ -541,109 +540,107 @@
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12">
-              <el-form-item label="存储方式">
-                <el-select v-model="logPullStorage.mode" placeholder="请选择" style="width: 100%">
-                  <el-option label="本地" value="local" />
+              <el-form-item :label="$t('ticketSyncInbound.logPull.storageMode')">
+                <el-select v-model="logPullStorage.mode" :placeholder="$t('ticketSyncInbound.common.selectPlaceholder')" style="width: 100%">
+                  <el-option :label="$t('ticketSyncInbound.logPull.storageLocal')" value="local" />
                   <el-option label="FTP" value="ftp" />
                 </el-select>
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="12" v-if="logPullStorage.mode === 'local'">
-              <el-form-item label="本地保存目录">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.localDirectory')">
                 <el-input
                   v-model="logPullStorage.localDirectory"
-                  placeholder="留空则使用默认目录"
+                  :placeholder="$t('ticketSyncInbound.logPull.localDirPlaceholder')"
                 />
               </el-form-item>
             </el-col>
             <el-col :span="24" v-if="logPullStorage.mode === 'ftp'">
-              <el-form-item label="FTP 配置">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.ftpConfig')">
                 <div class="ftp-config-grid">
-                  <el-input v-model="logPullStorage.ftp.host" placeholder="主机" class="ftp-item" />
+                  <el-input v-model="logPullStorage.ftp.host" :placeholder="$t('ticketSyncInbound.logPull.ftpHost')" class="ftp-item" />
                   <el-input-number
                     v-model="logPullStorage.ftp.port"
                     :min="1"
-                    placeholder="端口"
+                    :placeholder="$t('ticketSyncInbound.logPull.ftpPort')"
                     class="ftp-item"
                   />
                   <el-input
                     v-model="logPullStorage.ftp.username"
-                    placeholder="用户名"
+                    :placeholder="$t('ticketSyncInbound.logPull.ftpUsername')"
                     class="ftp-item"
                   />
                   <el-input
                     v-model="logPullStorage.ftp.password"
                     type="password"
                     show-password
-                    placeholder="密码"
+                    :placeholder="$t('ticketSyncInbound.logPull.ftpPassword')"
                     class="ftp-item"
                   />
                   <el-input
                     v-model="logPullStorage.ftp.baseDir"
-                    placeholder="基础目录"
+                    :placeholder="$t('ticketSyncInbound.logPull.ftpBaseDir')"
                     class="ftp-item"
                   />
                   <el-input-number
                     v-model="logPullStorage.ftp.timeoutSec"
                     :min="1"
-                    placeholder="超时秒数"
+                    :placeholder="$t('ticketSyncInbound.logPull.ftpTimeout')"
                     class="ftp-item"
                   />
                   <el-input
                     v-model="logPullStorage.ftp.encoding"
-                    placeholder="编码"
+                    :placeholder="$t('ticketSyncInbound.logPull.ftpEncoding')"
                     class="ftp-item"
                   />
                 </div>
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-divider content-position="left">下载完成后处理</el-divider>
+              <el-divider content-position="left">{{ $t('ticketSyncInbound.logPull.postDownloadSection') }}</el-divider>
             </el-col>
             <el-col :xs="24" :md="8">
-              <el-form-item label="下载完成后解压">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.postExtract')">
                 <el-switch
                   v-model="logPullStorage.postDownloadExtractEnabled"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="8">
-              <el-form-item label="下载完成后提取版本">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.postVersionExtract')">
                 <el-switch
                   v-model="logPullStorage.postDownloadVersionExtractEnabled"
                   :disabled="!logPullStorage.postDownloadExtractEnabled"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
               </el-form-item>
             </el-col>
             <el-col :xs="24" :md="8">
-              <el-form-item label="下载完成后生成索引">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.postIndex')">
                 <el-switch
                   v-model="logPullStorage.postDownloadIndexEnabled"
                   :disabled="!logPullStorage.postDownloadExtractEnabled"
                   inline-prompt
-                  active-text="开"
-                  inactive-text="关"
+                  :active-text="$t('ticketSyncInbound.common.on')"
+                  :inactive-text="$t('ticketSyncInbound.common.off')"
                 />
               </el-form-item>
             </el-col>
             <el-col :span="24">
-              <el-form-item label="版本提取正则">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.versionPatterns')">
                 <el-input
                   v-model="logPullVersionExtractPatternsText"
                   type="textarea"
                   :rows="4"
-                  placeholder='请输入 JSON 数组，例如 ["ms_h\\s*:\\s*\\d+\\s*,\\s*ms_l\\s*:\\s*\\d+[^,\\n]*,\\s*version\\s*[:=]\\s*(\\d+(?:\\.\\d+){2,3})"]'
+                  :placeholder="$t('ticketSyncInbound.logPull.versionPatternsPlaceholder')"
                 />
                 <div class="form-help-text">
-                  用于日志拉取成功后从日志正文提取应用版本号，按顺序取第一个命中；每个正则的第一个分组作为版本号。
-                  默认锚定"ms_h:...version:"特征行，避免误提取 launcher_version（启动器版本）和 OpenGL
-                  解析版本。清空数组或全部非法时回退内置默认正则；非法正则会被自动忽略。
+                  {{ $t('ticketSyncInbound.logPull.versionPatternsTip') }}
                 </div>
               </el-form-item>
             </el-col>
@@ -654,35 +651,35 @@
             type="success"
             :loading="logPullStorageSaving"
             @click="logPullStorageHandleSave"
-            >保存存储与资源限制</el-button
+            >{{ $t('ticketSyncInbound.logPull.saveStorage') }}</el-button
           >
         </div>
       </el-card>
       <el-card shadow="never" class="sync-config-card mt16">
         <template #header>
           <div class="sync-card-header">
-            <span>日志拉取外部接口配置</span>
-            <el-tag type="warning" effect="plain">环境分组 + 子环境 + 商家映射</el-tag>
+            <span>{{ $t('ticketSyncInbound.logPull.externalCard') }}</span>
+            <el-tag type="warning" effect="plain">{{ $t('ticketSyncInbound.logPull.externalTag') }}</el-tag>
           </div>
         </template>
         <el-alert
           class="mb16"
-          title="配置说明"
+          :title="$t('ticketSyncInbound.logPull.externalAlertTitle')"
           type="info"
           :closable="false"
           show-icon
-          description="每个环境分组（如 prod、uat）下可配置多个子环境，每个子环境绑定独立凭证。商家选择后根据 vendorFilter 自动匹配子环境；「*」表示覆盖所有商家。未匹配到时可指定默认子环境兜底。"
+          :description="$t('ticketSyncInbound.logPull.externalAlertDesc')"
         />
         <div v-loading="logPullExternalLoading" class="env-groups-container">
           <el-empty
             v-if="!logPullExternalGroupKeys.length && !logPullExternalLoading"
-            description="暂无环境分组配置，请新增"
+            :description="$t('ticketSyncInbound.logPull.emptyGroups')"
           />
           <div v-for="groupKey in logPullExternalGroupKeys" :key="groupKey" class="env-group-card">
             <div class="env-group-header">
               <el-input
                 :model-value="logPullExternalGroups[groupKey].label"
-                placeholder="分组名称，如 生产环境"
+                :placeholder="$t('ticketSyncInbound.logPull.groupNamePlaceholder')"
                 style="width: 260px"
                 @update:model-value="(val) => logPullExternalUpdateGroupLabel(groupKey, val)"
               />
@@ -693,7 +690,7 @@
                   link
                   icon="Delete"
                   @click="logPullExternalRemoveGroup(groupKey)"
-                  >删除分组</el-button
+                  >{{ $t('ticketSyncInbound.logPull.deleteGroup') }}</el-button
                 >
               </div>
             </div>
@@ -703,12 +700,12 @@
               size="small"
               class="env-items-table"
             >
-              <el-table-column label="子环境 key" width="130">
+              <el-table-column :label="$t('ticketSyncInbound.logPull.colSubEnvKey')" width="130">
                 <template #default="{ row }">
                   <el-tag size="small">{{ row[0] }}</el-tag>
                 </template>
               </el-table-column>
-              <el-table-column label="名称" width="150">
+              <el-table-column :label="$t('ticketSyncInbound.logPull.colName')" width="150">
                 <template #default="{ row }">
                   <el-input
                     :model-value="row[1].label"
@@ -744,11 +741,11 @@
                   />
                 </template>
               </el-table-column>
-              <el-table-column label="凭证绑定" width="220">
+              <el-table-column :label="$t('ticketSyncInbound.logPull.colCredential')" width="220">
                 <template #default="{ row }">
                   <el-select
                     :model-value="row[1].credentialBindingId"
-                    placeholder="选择凭证绑定"
+                    :placeholder="$t('ticketSyncInbound.logPull.credentialPlaceholder')"
                     filterable
                     clearable
                     size="small"
@@ -784,7 +781,7 @@
                   />
                 </template>
               </el-table-column>
-              <el-table-column label="商家范围" width="280">
+              <el-table-column :label="$t('ticketSyncInbound.logPull.colVendorFilter')" width="280">
                 <template #default="{ row }">
                   <el-select
                     :model-value="row[1].vendorFilter"
@@ -792,7 +789,7 @@
                     filterable
                     collapse-tags
                     collapse-tags-tooltip
-                    placeholder="选择商家（* 表示全部）"
+                    :placeholder="$t('ticketSyncInbound.logPull.vendorPlaceholder')"
                     size="small"
                     style="width: 100%"
                     @update:model-value="
@@ -800,7 +797,7 @@
                         logPullExternalUpdateItemConfig(groupKey, row[0], 'vendorFilter', val)
                     "
                   >
-                    <el-option label="★ 全部商家" value="*" />
+                    <el-option :label="$t('ticketSyncInbound.logPull.vendorAll')" value="*" />
                     <el-option
                       v-for="opt in logPullExternalVendorFilterOptions"
                       :key="opt.value"
@@ -811,7 +808,7 @@
                   </el-select>
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="70" align="center">
+              <el-table-column :label="$t('ticketSyncInbound.common.actions')" width="70" align="center">
                 <template #default="{ row }">
                   <el-button
                     link
@@ -829,12 +826,12 @@
                 link
                 icon="Plus"
                 @click="logPullExternalAddEnvItem(groupKey)"
-                >新增子环境</el-button
+                >{{ $t('ticketSyncInbound.logPull.addSubEnv') }}</el-button
               >
-              <el-form-item label="默认子环境" label-width="100px" class="env-default-item">
+              <el-form-item :label="$t('ticketSyncInbound.logPull.defaultSubEnv')" label-width="100px" class="env-default-item">
                 <el-select
                   :model-value="logPullExternalGroups[groupKey].defaultItem"
-                  placeholder="商家未匹配时兜底"
+                  :placeholder="$t('ticketSyncInbound.logPull.defaultSubEnvPlaceholder')"
                   clearable
                   size="small"
                   style="width: 200px"
@@ -855,62 +852,62 @@
         </div>
         <div class="mt16">
           <el-button type="primary" icon="Plus" @click="logPullExternalAddGroup"
-            >新增环境分组</el-button
+            >{{ $t('ticketSyncInbound.logPull.addGroup') }}</el-button
           >
           <el-button
             type="success"
             :loading="logPullExternalSaving"
             @click="logPullExternalHandleSave"
             class="ml8"
-            >保存外部接口配置</el-button
+            >{{ $t('ticketSyncInbound.logPull.saveExternal') }}</el-button
           >
         </div>
       </el-card>
       <template #footer>
-        <el-button @click="logPullDialogVisible = false">关闭</el-button>
-        <el-button type="primary" :loading="saving" @click="handleSave">保存拉日志默认值</el-button>
+        <el-button @click="logPullDialogVisible = false">{{ $t('ticketSyncInbound.common.close') }}</el-button>
+        <el-button type="primary" :loading="saving" @click="handleSave">{{ $t('ticketSyncInbound.logPull.saveDefaults') }}</el-button>
       </template>
     </el-dialog>
 
     <el-dialog
       v-model="groupMessageDialog.visible"
-      title="发消息到工单群"
+      :title="$t('ticketSyncInbound.groupMessage.title')"
       width="720px"
       append-to-body
       destroy-on-close
     >
       <el-form label-width="110px">
-        <el-form-item label="目标群" required>
+        <el-form-item :label="$t('ticketSyncInbound.groupMessage.targetGroup')" required>
           <el-select
             v-model="groupMessageDialog.chatIds"
             multiple
             filterable
             allow-create
             default-first-option
-            placeholder="输入群 chat_id 后回车，可多选"
+            :placeholder="$t('ticketSyncInbound.groupMessage.chatPlaceholder')"
             style="width: 100%"
           />
           <div class="mapping-desc">
-            可选项来自群成员同步配置与已缓存群；输入框输入 @ 可搜索本地联系人（姓名/拼音/邮箱）。
+            {{ $t('ticketSyncInbound.groupMessage.optionsHint') }}
           </div>
         </el-form-item>
-        <el-form-item label="消息内容" required>
+        <el-form-item :label="$t('ticketSyncInbound.groupMessage.contentLabel')" required>
           <el-mention
             v-model="groupMessageDialog.content"
             type="textarea"
             :rows="6"
             :options="memberMentionOptions"
             :loading="memberSearchLoading"
-            placeholder="输入消息内容；输入 @ 后继续输入可按姓名/拼音全拼/拼音首字母/邮箱搜索群成员并插入 @ 标记"
+            :placeholder="$t('ticketSyncInbound.groupMessage.contentPlaceholder')"
             style="width: 100%"
             @search="handleMemberSearch"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="groupMessageDialog.visible = false">取消</el-button>
+        <el-button @click="groupMessageDialog.visible = false">{{ $t('ticketSyncInbound.common.cancel') }}</el-button>
         <el-button type="primary" :loading="groupMessageDialog.sending" @click="handleSendGroupMessage">
-          发送
+          {{ $t('ticketSyncInbound.common.send') }}
         </el-button>
       </template>
     </el-dialog>
@@ -921,9 +918,9 @@
         :loading="saving"
         @click="handleSave"
         v-hasPermi="['ticket:sync:config:edit']"
-        >保存配置</el-button
+        >{{ $t('ticketSyncInbound.common.saveConfig') }}</el-button
       >
-      <el-button @click="loadConfig">刷新数据</el-button>
+      <el-button @click="loadConfig">{{ $t('ticketSyncInbound.common.refreshData') }}</el-button>
     </div>
   </div>
 </template>
@@ -964,6 +961,7 @@
   import UserSelect from '@/views/ticket/components/UserSelect.vue';
   import HelpTip from '@/views/ticket/components/HelpTip.vue';
   import useAppStore from '@/store/modules/app';
+  import { useI18n } from 'vue-i18n';
   import { QuestionFilled } from '@element-plus/icons-vue';
   import './tabs/sync-automation.css';
   import TabInboundFlow from './tabs/TabInboundFlow.vue';
@@ -1008,15 +1006,16 @@
   });
 
   const mentionFieldOptions = [
-    { label: '内部负责人（internal_owner_name）', value: 'internal_owner_name' },
-    { label: '当前处理人（current_assignee_name）', value: 'current_assignee_name' },
-    { label: '1线人员（first_line_assignee_name）', value: 'first_line_assignee_name' },
-    { label: '提单人（reporter_name）', value: 'reporter_name' },
-    { label: '模块名称（module_name）', value: 'module_name' },
-    { label: '分类名称（category_name）', value: 'category_name' },
+    { label: t('ticketSyncInbound.fieldOptions.internalOwner'), value: 'internal_owner_name' },
+    { label: t('ticketSyncInbound.fieldOptions.currentAssignee'), value: 'current_assignee_name' },
+    { label: t('ticketSyncInbound.fieldOptions.firstLine'), value: 'first_line_assignee_name' },
+    { label: t('ticketSyncInbound.fieldOptions.reporter'), value: 'reporter_name' },
+    { label: t('ticketSyncInbound.fieldOptions.moduleName'), value: 'module_name' },
+    { label: t('ticketSyncInbound.fieldOptions.categoryName'), value: 'category_name' },
   ];
 
   const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
 
   // 配置管理已提取到 hooks/useSyncConfig.js
   const {
@@ -1116,32 +1115,32 @@
     }
   }
   const allStatisticFieldOptions = [
-    { value: 'issueTypeId', label: '工单类型' },
-    { value: 'isProblem', label: '是否问题' },
-    { value: 'status', label: '工单状态' },
-    { value: 'source', label: '来源' },
-    { value: 'rootCauseType', label: '根因分类' },
-    { value: 'solutionType', label: '解决方式' },
-    { value: 'resolutionCode', label: '关闭结果' },
-    { value: 'internalPriority', label: '内部优先级' },
-    { value: 'projectId', label: '项目' },
-    { value: 'moduleId', label: '模块' },
-    { value: 'moduleCode', label: '模块业务码' },
+    { value: 'issueTypeId', label: t('ticketSyncInbound.statFields.issueTypeId') },
+    { value: 'isProblem', label: t('ticketSyncInbound.statFields.isProblem') },
+    { value: 'status', label: t('ticketSyncInbound.statFields.status') },
+    { value: 'source', label: t('ticketSyncInbound.statFields.source') },
+    { value: 'rootCauseType', label: t('ticketSyncInbound.statFields.rootCauseType') },
+    { value: 'solutionType', label: t('ticketSyncInbound.statFields.solutionType') },
+    { value: 'resolutionCode', label: t('ticketSyncInbound.statFields.resolutionCode') },
+    { value: 'internalPriority', label: t('ticketSyncInbound.statFields.internalPriority') },
+    { value: 'projectId', label: t('ticketSyncInbound.statFields.projectId') },
+    { value: 'moduleId', label: t('ticketSyncInbound.statFields.moduleId') },
+    { value: 'moduleCode', label: t('ticketSyncInbound.statFields.moduleCode') },
   ];
   const customStatisticsFields = [
     ...allStatisticFieldOptions,
-    { value: 'moduleName', label: '模块名称' },
-    { value: 'problemPatternCode', label: '细分问题' },
-    { value: 'processedAt', label: '形成结论时间' },
-    { value: 'hasConclusion', label: '是否有结论（processedAt 不为空）' },
+    { value: 'moduleName', label: t('ticketSyncInbound.statFields.moduleName') },
+    { value: 'problemPatternCode', label: t('ticketSyncInbound.statFields.problemPatternCode') },
+    { value: 'processedAt', label: t('ticketSyncInbound.statFields.processedAt') },
+    { value: 'hasConclusion', label: t('ticketSyncInbound.statFields.hasConclusion') },
   ];
   const customStatisticsTimeFields = [
-    { value: 'submitTime', label: '提交时间' },
-    { value: 'createTime', label: '创建时间' },
-    { value: 'firstResponseAt', label: '首次响应时间' },
-    { value: 'processedAt', label: '形成结论时间' },
-    { value: 'resolvedAt', label: '处置完成时间' },
-    { value: 'closedAt', label: '关闭时间' },
+    { value: 'submitTime', label: t('ticketSyncInbound.timeFields.submitTime') },
+    { value: 'createTime', label: t('ticketSyncInbound.timeFields.createTime') },
+    { value: 'firstResponseAt', label: t('ticketSyncInbound.timeFields.firstResponseAt') },
+    { value: 'processedAt', label: t('ticketSyncInbound.timeFields.processedAt') },
+    { value: 'resolvedAt', label: t('ticketSyncInbound.timeFields.resolvedAt') },
+    { value: 'closedAt', label: t('ticketSyncInbound.timeFields.closedAt') },
   ];
   const statisticFieldOptions = computed(() =>
     allStatisticFieldOptions.filter((item) => form.statisticFieldKeys.includes(item.value))
@@ -1221,22 +1220,22 @@
   // 复用趋势指标的项目/模块字典（onMounted 已加载）；值统一转数字，与规则行 projectId/moduleId 的数字模型对齐，
   // 回显时按 ID 匹配显示"名称 (ID)"；首项 0=不写 兜住存量规则行 projectId=0 的回显，clearable 清空后保存归一化为 0。
   const fieldRuleProjectOptions = computed(() => [
-    { value: 0, label: '不写' },
+    { value: 0, label: t('ticketSyncInbound.common.noWrite') },
     ...customTrendEnumOptions.projectId.value
       .filter((item) => Number(item.value) > 0)
       .map((item) => ({ value: Number(item.value), label: `${item.label} (${item.value})` })),
   ]);
   const fieldRuleModuleOptions = computed(() => [
-    { value: 0, label: '不写' },
+    { value: 0, label: t('ticketSyncInbound.common.noWrite') },
     ...customTrendEnumOptions.moduleId.value
       .filter((item) => Number(item.value) > 0)
       .map((item) => ({ value: Number(item.value), label: `${item.label} (${item.value})` })),
   ]);
   // 工单→人员映射卡片的角色槽位定义（与后端 ticketAssignments 规则键一一对应）
   const assignmentRoleSlots = [
-    { key: 'currentAssignee', label: '当前处理人' },
-    { key: 'firstLine', label: '一线人员' },
-    { key: 'internalOwner', label: '内部负责人' },
+    { key: 'currentAssignee', label: t('ticketSyncInbound.assignmentRoles.currentAssignee') },
+    { key: 'firstLine', label: t('ticketSyncInbound.assignmentRoles.firstLine') },
+    { key: 'internalOwner', label: t('ticketSyncInbound.assignmentRoles.internalOwner') },
   ];
 
   // ===== 场景 × 步骤 开关总表 =====
@@ -1293,12 +1292,19 @@
   ];
   // 场景含义：外部推送=第三方系统直推；远端拉取=内网定时拉取公网工单；多维表格拉取=飞书多维表格定时拉取；
   // ServiceNow拉取=ServiceNow 实例定时拉取；手动创建=页面手工新增工单。
-  const sceneMatrixScenes = ['外部推送', '远端拉取', '多维表格拉取', 'ServiceNow拉取', 'SG拉取', '手动创建'];
+  const sceneMatrixScenes = [
+    t('ticketSyncInbound.scene.externalPush'),
+    t('ticketSyncInbound.scene.remotePull'),
+    t('ticketSyncInbound.scene.bitablePull'),
+    t('ticketSyncInbound.scene.snowPull'),
+    t('ticketSyncInbound.scene.sgPull'),
+    t('ticketSyncInbound.scene.manualCreate'),
+  ];
   const sceneMatrixRows = [
     {
       section: 'aiSyncExtract',
-      label: '③ AI 同步提取',
-      hint: '从标题/描述提取门店、POS/SCO、日期、版本等字段',
+      label: t('ticketSyncInbound.step.aiSyncExtract'),
+      hint: t('ticketSyncInbound.stepHint.aiSyncExtract'),
       fields: [
         'externalPushEnabled',
         'remotePullEnabled',
@@ -1310,8 +1316,8 @@
     },
     {
       section: 'translateConfig',
-      label: '⑤ 翻译',
-      hint: '翻译工单描述；已有成功翻译结果时跳过',
+      label: t('ticketSyncInbound.step.translate'),
+      hint: t('ticketSyncInbound.stepHint.translate'),
       master: 'enabled',
       fields: [
         'translateOnExternalSync',
@@ -1324,15 +1330,15 @@
     },
     {
       section: 'aiClassification',
-      label: '⑥ AI 自动分类',
-      hint: '状态变更触发的重归类在「AI 分类统计配置」卡片单独控制',
+      label: t('ticketSyncInbound.step.aiClassify'),
+      hint: t('ticketSyncInbound.stepHint.aiClassify'),
       master: 'enabled',
       fields: ['runOnExternalSync', 'runOnRemotePull', 'runOnBitablePull', 'runOnSnowPull', 'runOnSgPull', 'runOnManualCreate'],
     },
     {
       section: 'automationConfig',
-      label: '⑦ 自动识别',
-      hint: '识别结果回写项目/模块/人员/门店归属',
+      label: t('ticketSyncInbound.step.autoIdentify'),
+      hint: t('ticketSyncInbound.stepHint.autoIdentify'),
       fields: [
         'autoIdentifyOnExternalSync',
         'autoIdentifyOnRemotePull',
@@ -1344,8 +1350,8 @@
     },
     {
       section: 'automationConfig',
-      label: '⑦ 自动拉日志',
-      hint: '命中停止条件或参数不全时跳过；参数见「日志拉取配置」',
+      label: t('ticketSyncInbound.step.autoLogPull'),
+      hint: t('ticketSyncInbound.stepHint.autoLogPull'),
       fields: [
         'autoLogPullOnExternalSync',
         'autoLogPullOnRemotePull',
@@ -1357,8 +1363,8 @@
     },
     {
       section: 'automationConfig',
-      label: '⑦ 自动 AI 分析',
-      hint: '随自动拉日志执行；Agent/Provider 见「日志拉取配置」',
+      label: t('ticketSyncInbound.step.autoAiAnalysis'),
+      hint: t('ticketSyncInbound.stepHint.autoAiAnalysis'),
       fields: [
         'autoAiAnalysisOnExternalSync',
         'autoAiAnalysisOnRemotePull',
@@ -1370,8 +1376,8 @@
     },
     {
       section: 'groupPush',
-      label: '⑧ 自动群推送',
-      hint: '满足推送条件时发送；已自动推送过的工单不会重复推送',
+      label: t('ticketSyncInbound.step.groupPush'),
+      hint: t('ticketSyncInbound.stepHint.groupPush'),
       master: 'enabled',
       fields: [
         'sendAfterExternalSync',
@@ -1389,25 +1395,25 @@
   const connectionPreviewRows = computed(() => {
     const resolveWithAuth = (moduleValue, commonValue, authValue) => {
       const moduleText = String(moduleValue || '').trim();
-      if (moduleText) return { value: moduleText, source: '模块覆盖' };
+      if (moduleText) return { value: moduleText, source: t('ticketSyncInbound.connPreview.moduleOverride') };
       const commonText = String(commonValue || '').trim();
-      if (commonText) return { value: commonText, source: '公共配置' };
+      if (commonText) return { value: commonText, source: t('ticketSyncInbound.connPreview.commonConfig') };
       const authText = String(authValue || '').trim();
-      if (authText) return { value: authText, source: '统一凭证' };
-      return { value: '—', source: '未配置' };
+      if (authText) return { value: authText, source: t('ticketSyncInbound.connPreview.unifiedCredential') };
+      return { value: '—', source: t('ticketSyncInbound.common.notConfigured') };
     };
     const resolveCommon = (moduleValue, commonValue) => {
       const moduleText = String(moduleValue || '').trim();
-      if (moduleText) return { value: moduleText, source: '模块覆盖' };
+      if (moduleText) return { value: moduleText, source: t('ticketSyncInbound.connPreview.moduleOverride') };
       const commonText = String(commonValue || '').trim();
-      if (commonText) return { value: commonText, source: '公共配置' };
-      return { value: '—', source: '未配置' };
+      if (commonText) return { value: commonText, source: t('ticketSyncInbound.connPreview.commonConfig') };
+      return { value: '—', source: t('ticketSyncInbound.common.notConfigured') };
     };
     const consumers = [
-      { name: '外部推送邮箱补全', section: form.externalSyncBitable },
-      { name: '飞书多维表格主动拉取', section: form.bitablePull },
-      { name: '汇总统计通知', section: form.summaryReport },
-      { name: '按人催办通知', section: form.personReminder },
+      { name: t('ticketSyncInbound.connPreview.externalPushEmail'), section: form.externalSyncBitable },
+      { name: t('ticketSyncInbound.connPreview.bitablePull'), section: form.bitablePull },
+      { name: t('ticketSyncInbound.connPreview.summaryNotify'), section: form.summaryReport },
+      { name: t('ticketSyncInbound.connPreview.personReminder'), section: form.personReminder },
     ];
     return consumers.map((consumer) => ({
       name: consumer.name,
@@ -1456,7 +1462,7 @@
     const current = form.groupPush?.sendMode;
     const modes = Array.isArray(notifySendModes) ? notifySendModes : notifySendModes?.value || [];
     const hit = modes.find((item) => item.value === current);
-    return hit?.label || current || '未配置';
+    return hit?.label || current || t('ticketSyncInbound.common.notConfigured');
   });
   // ⑧ 圈人规则数量
   const groupPushMentionRuleCount = computed(
@@ -1742,7 +1748,7 @@
     const hasUserId = normalizeOptionalInt(personQueryForm.userId);
     const hasEmail = normalizeOptionalEmail(personQueryForm.email);
     if (!hasUserId && !hasEmail) {
-      proxy.$modal.msgWarning('请输入用户ID或邮箱');
+      proxy.$modal.msgWarning(t('ticketSyncInbound.msgs.inputUserIdOrEmail'));
       return null;
     }
     return {
@@ -1761,14 +1767,14 @@
       .then((response) => {
         personPreviewResult.value = response.data || null;
         if (response.data?.skipped) {
-          proxy.$modal.msgWarning(response.data?.skipReason || '统计已跳过');
+          proxy.$modal.msgWarning(response.data?.skipReason || t('ticketSyncInbound.msgs.statsSkipped'));
         } else {
-          proxy.$modal.msgSuccess('统计完成');
+          proxy.$modal.msgSuccess(t('ticketSyncInbound.msgs.statsDone'));
         }
       })
       .catch((error) => {
         personPreviewResult.value = null;
-        proxy.$modal.msgError(error?.message || '统计失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.statsFailed'));
       })
       .finally(() => {
         personPreviewLoading.value = false;
@@ -1784,13 +1790,13 @@
     runTicketSyncPersonReminder(payload)
       .then((response) => {
         if (response.data?.skipped) {
-          proxy.$modal.msgWarning(response.data?.skipReason || '催办已跳过');
+          proxy.$modal.msgWarning(response.data?.skipReason || t('ticketSyncInbound.msgs.reminderSkipped'));
         } else {
-          proxy.$modal.msgSuccess(`催办执行完成，已发送 ${response.data?.sentPeople || 0} 人`);
+          proxy.$modal.msgSuccess(t('ticketSyncInbound.msgs.reminderDone', { n: response.data?.sentPeople || 0 }));
         }
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '催办执行失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.reminderFailed'));
       })
       .finally(() => {
         personRunLoading.value = false;
@@ -1806,10 +1812,10 @@
     runTicketSyncSummaryReport(payload)
       .then((response) => {
         const totalCount = response.data?.statSummary?.totalCount || 0;
-        proxy.$modal.msgSuccess(`汇总通知已执行，统计工单 ${totalCount} 条`);
+        proxy.$modal.msgSuccess(t('ticketSyncInbound.msgs.summaryDone', { n: totalCount }));
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '汇总通知执行失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.summaryFailed'));
       })
       .finally(() => {
         summaryRunLoading.value = false;
@@ -1828,22 +1834,24 @@
       .then((response) => {
         versionCheckRunResult.value = response.data || {};
         if (response.data?.skipped) {
-          proxy.$modal.msgWarning(`版本登记对账已跳过：${response.data.skipReason || '未启用或配置不完整'}`);
+          proxy.$modal.msgWarning(
+            t('ticketSyncInbound.msgs.versionCheckSkipped', {
+              reason: response.data.skipReason || t('ticketSyncInbound.msgs.versionCheckSkippedDefault'),
+            })
+          );
           return;
         }
         const missing = response.data?.missingCount ?? 0;
         const mismatch = response.data?.mismatchCount ?? 0;
         if (versionCheckRunForm.dryRun) {
-          proxy.$modal.msgSuccess(`对账试运行完成（未发送），未登记工单 ${missing} 条，版本不一致 ${mismatch} 条`);
+          proxy.$modal.msgSuccess(t('ticketSyncInbound.msgs.versionCheckDryRun', { missing, mismatch }));
         } else {
-          proxy.$modal.msgSuccess(
-            `版本登记对账已执行并发送通知，未登记工单 ${missing} 条，版本不一致 ${mismatch} 条`
-          );
+          proxy.$modal.msgSuccess(t('ticketSyncInbound.msgs.versionCheckDone', { missing, mismatch }));
         }
       })
       .catch((error) => {
         versionCheckRunResult.value = null;
-        proxy.$modal.msgError(error?.message || '版本登记对账执行失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.versionCheckFailed'));
       })
       .finally(() => {
         versionCheckRunLoading.value = false;
@@ -1861,12 +1869,12 @@
       .then((response) => {
         customStatisticsRunResult.value = Array.isArray(response.data) ? response.data : [];
         proxy.$modal.msgSuccess(
-          `自定义统计执行完成，共 ${customStatisticsRunResult.value.length} 个方案`
+          t('ticketSyncInbound.msgs.customStatsDone', { n: customStatisticsRunResult.value.length })
         );
       })
       .catch((error) => {
         customStatisticsRunResult.value = [];
-        proxy.$modal.msgError(error?.message || '自定义统计执行失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.customStatsFailed'));
       })
       .finally(() => {
         customStatisticsRunLoading.value = false;
@@ -1908,7 +1916,7 @@
   function handleRunManualAutomation() {
     const ticketNo = String(manualAutomationForm.ticketNo || '').trim();
     if (!ticketNo) {
-      proxy.$modal.msgWarning('请先输入工单号');
+      proxy.$modal.msgWarning(t('ticketSyncInbound.msgs.inputTicketNo'));
       return;
     }
     manualAutomationLoading.value = true;
@@ -1917,13 +1925,18 @@
       source: manualAutomationForm.source,
     })
       .then((response) => {
-        const sourceLabel = manualAutomationForm.source === 'database' ? '数据库快照' : '多维表格';
+        const sourceLabel = manualAutomationForm.source === 'database'
+          ? t('ticketSyncInbound.msgs.sourceDatabase')
+          : t('ticketSyncInbound.msgs.sourceBitable');
         proxy.$modal.msgSuccess(
-          `${sourceLabel}工单自动化已执行完成：${response.data?.ticketNo || ticketNo}`
+          t('ticketSyncInbound.msgs.manualAutomationDone', {
+            source: sourceLabel,
+            ticketNo: response.data?.ticketNo || ticketNo,
+          })
         );
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '工单自动化执行失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.manualAutomationFailed'));
       })
       .finally(() => {
         manualAutomationLoading.value = false;
@@ -1940,14 +1953,14 @@
         bitablePullFieldsLoaded.value = true;
         proxy.$modal.msgSuccess(
           bitablePullFieldOptions.value.length
-            ? `已读取 ${bitablePullFieldOptions.value.length} 个字段`
-            : '未读取到字段，请检查过滤条件或表格是否有数据'
+            ? t('ticketSyncInbound.msgs.fieldsRead', { n: bitablePullFieldOptions.value.length })
+            : t('ticketSyncInbound.msgs.fieldsNotFoundBitable')
         );
       })
       .catch((error) => {
         bitablePullFieldOptions.value = [];
         bitablePullFieldsLoaded.value = false;
-        proxy.$modal.msgError(error?.message || '读取表格字段失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.readFieldsFailed'));
       })
       .finally(() => {
         bitablePullFieldsLoading.value = false;
@@ -2015,15 +2028,15 @@
         snowWritebackFieldsLoaded.value = true;
         proxy.$modal.msgSuccess(
           fields.length
-            ? `已读取 ${fields.length} 个字段`
-            : '未读取到字段，请检查目标表配置或表格是否有字段'
+            ? t('ticketSyncInbound.msgs.fieldsRead', { n: fields.length })
+            : t('ticketSyncInbound.msgs.fieldsNotFoundWriteback')
         );
       })
       .catch((error) => {
         snowWritebackFieldOptions.value = [];
         snowWritebackFieldNameSet.value = new Set();
         snowWritebackFieldsLoaded.value = false;
-        proxy.$modal.msgError(error?.message || '读取回写目标表字段失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.readWritebackFieldsFailed'));
       })
       .finally(() => {
         snowWritebackFieldsLoading.value = false;
@@ -2068,7 +2081,7 @@
         snowWritebackTicketFieldsLoaded.value = true;
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '读取内部字段选项失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.readInternalFieldsFailed'));
       })
       .finally(() => {
         snowWritebackTicketFieldsLoading.value = false;
@@ -2119,14 +2132,14 @@
         snowModuleBackfillFieldsLoaded.value = true;
         proxy.$modal.msgSuccess(
           fields.length
-            ? `已读取 ${fields.length} 个字段`
-            : '未读取到字段，请检查数据源表配置或表格是否有字段'
+            ? t('ticketSyncInbound.msgs.fieldsRead', { n: fields.length })
+            : t('ticketSyncInbound.msgs.fieldsNotFoundBackfill')
         );
       })
       .catch((error) => {
         snowModuleBackfillFieldOptions.value = [];
         snowModuleBackfillFieldsLoaded.value = false;
-        proxy.$modal.msgError(error?.message || '读取数据源表字段失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.readBackfillFieldsFailed'));
       })
       .finally(() => {
         snowModuleBackfillFieldsLoading.value = false;
@@ -2145,14 +2158,14 @@
         sgWritebackFieldsLoaded.value = true;
         proxy.$modal.msgSuccess(
           fields.length
-            ? `已读取 ${fields.length} 个字段`
-            : '未读取到字段，请检查目标表配置或表格是否有字段'
+            ? t('ticketSyncInbound.msgs.fieldsRead', { n: fields.length })
+            : t('ticketSyncInbound.msgs.fieldsNotFoundWriteback')
         );
       })
       .catch((error) => {
         sgWritebackFieldOptions.value = [];
         sgWritebackFieldsLoaded.value = false;
-        proxy.$modal.msgError(error?.message || '读取回写目标表字段失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.readWritebackFieldsFailed'));
       })
       .finally(() => {
         sgWritebackFieldsLoading.value = false;
@@ -2203,14 +2216,14 @@
         sgModuleBackfillFieldsLoaded.value = true;
         proxy.$modal.msgSuccess(
           fields.length
-            ? `已读取 ${fields.length} 个字段`
-            : '未读取到字段，请检查数据源表配置或表格是否有字段'
+            ? t('ticketSyncInbound.msgs.fieldsRead', { n: fields.length })
+            : t('ticketSyncInbound.msgs.fieldsNotFoundBackfill')
         );
       })
       .catch((error) => {
         sgModuleBackfillFieldOptions.value = [];
         sgModuleBackfillFieldsLoaded.value = false;
-        proxy.$modal.msgError(error?.message || '读取数据源表字段失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.readBackfillFieldsFailed'));
       })
       .finally(() => {
         sgModuleBackfillFieldsLoading.value = false;
@@ -2228,11 +2241,11 @@
     try {
       const parsed = JSON.parse(text);
       if (!Array.isArray(parsed)) {
-        throw new Error('正则规则必须是 JSON 数组');
+        throw new Error(t('ticketSyncInbound.msgs.regexMustBeArray'));
       }
       return parsed;
     } catch (error) {
-      throw new Error(error?.message || '正则规则JSON格式错误');
+      throw new Error(error?.message || t('ticketSyncInbound.msgs.regexJsonError'));
     }
   }
 
@@ -2250,7 +2263,7 @@
       )
     );
     if (!nos.length) {
-      throw new Error('指定工单号格式错误');
+      throw new Error(t('ticketSyncInbound.msgs.ticketNosError'));
     }
     return nos;
   }
@@ -2276,7 +2289,7 @@
     return { ...payload, ...overrides };
   }
 
-  function executeBatchReclassify(payload, successPrefix = '重归类执行完成') {
+  function executeBatchReclassify(payload, successPrefix = null) {
     autoCategoryRunLoading.value = true;
     batchReclassifyTicketSync(payload)
       .then((response) => {
@@ -2285,12 +2298,17 @@
         const skippedCount = Number(data.skippedCount || 0);
         const failedCount = Number(data.failedCount || 0);
         proxy.$modal.msgSuccess(
-          `${successPrefix}：成功 ${successCount}，跳过 ${skippedCount}，失败 ${failedCount}`
+          t('ticketSyncInbound.msgs.reclassifyResult', {
+            prefix: successPrefix || t('ticketSyncInbound.msgs.reclassifyDonePrefix'),
+            success: successCount,
+            skipped: skippedCount,
+            failed: failedCount,
+          })
         );
         handleLoadAutoCategoryStats();
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '批量重归类失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.reclassifyFailed'));
       })
       .finally(() => {
         autoCategoryRunLoading.value = false;
@@ -2302,11 +2320,11 @@
     getTicketSyncAutoCategoryStats()
       .then((response) => {
         autoCategoryStats.value = response.data || null;
-        proxy.$modal.msgSuccess('未归类统计完成，不会触发自动归类');
+        proxy.$modal.msgSuccess(t('ticketSyncInbound.msgs.uncategorizedStatsDone'));
       })
       .catch((error) => {
         autoCategoryStats.value = null;
-        proxy.$modal.msgError(error?.message || '未归类统计失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.uncategorizedStatsFailed'));
       })
       .finally(() => {
         autoCategoryStatsLoading.value = false;
@@ -2318,7 +2336,7 @@
       const payload = buildAutoCategoryPayload();
       executeBatchReclassify(payload);
     } catch (error) {
-      proxy.$modal.msgError(error?.message || '批量重归类参数错误');
+      proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.reclassifyParamError'));
     }
   }
 
@@ -2329,16 +2347,16 @@
         onlyUncategorized: false,
         forceReclassify: true,
       });
-      executeBatchReclassify(payload, '强制全量重归类完成');
+      executeBatchReclassify(payload, t('ticketSyncInbound.msgs.forceReclassifyDone'));
     } catch (error) {
-      proxy.$modal.msgError(error?.message || '强制全量重归类参数错误');
+      proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.forceReclassifyParamError'));
     }
   }
 
   function handleSendGroupPushByTicket() {
     const ticketNo = String(groupSendForm.ticketNo || '').trim();
     if (!ticketNo) {
-      proxy.$modal.msgWarning('请输入工单号');
+      proxy.$modal.msgWarning(t('ticketSyncInbound.msgs.inputTicketNoForPush'));
       return;
     }
     groupSendLoading.value = true;
@@ -2348,15 +2366,15 @@
     })
       .then((response) => {
         if (response.data?.skipped) {
-          proxy.$modal.msgWarning(response.data?.skipReason || '发送已跳过');
+          proxy.$modal.msgWarning(response.data?.skipReason || t('ticketSyncInbound.msgs.pushSkipped'));
           return;
         }
         const successCount = response.data?.pushSuccessCount || 0;
-        const stateUpdated = response.data?.groupPushSentOnceUpdated ? '，已更新去重状态' : '';
-        proxy.$modal.msgSuccess(`发送完成，成功渠道数：${successCount}${stateUpdated}`);
+        const stateUpdated = response.data?.groupPushSentOnceUpdated ? t('ticketSyncInbound.msgs.pushDedupUpdated') : '';
+        proxy.$modal.msgSuccess(t('ticketSyncInbound.msgs.pushDone', { n: successCount, suffix: stateUpdated }));
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '发送失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.sendFailed'));
       })
       .finally(() => {
         groupSendLoading.value = false;
@@ -2387,15 +2405,18 @@
       .then((response) => {
         const data = response.data || {};
         if (data.skipped) {
-          proxy.$modal.msgWarning(data.skipReason || '同步已跳过');
+          proxy.$modal.msgWarning(data.skipReason || t('ticketSyncInbound.msgs.syncSkipped'));
           return;
         }
         const failed = Array.isArray(data.failedChats) ? data.failedChats.length : 0;
-        const base = `同步完成：${data.chatCount || 0} 个群 / ${data.memberCount || 0} 人`;
-        proxy.$modal.msgSuccess(failed ? `${base}（${failed} 个群失败，详见服务端日志）` : base);
+        const base = t('ticketSyncInbound.msgs.memberSyncDone', {
+          chats: data.chatCount || 0,
+          members: data.memberCount || 0,
+        });
+        proxy.$modal.msgSuccess(failed ? base + t('ticketSyncInbound.msgs.memberSyncPartFailed', { n: failed }) : base);
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '群成员同步失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.memberSyncFailed'));
       })
       .finally(() => {
         memberSyncRefreshing.value = false;
@@ -2456,11 +2477,11 @@
     const chatIds = (groupMessageDialog.chatIds || []).map((item) => String(item || '').trim()).filter(Boolean);
     const content = String(groupMessageDialog.content || '').trim();
     if (!chatIds.length) {
-      proxy.$modal.msgWarning('请选择目标群');
+      proxy.$modal.msgWarning(t('ticketSyncInbound.msgs.selectTargetGroup'));
       return;
     }
     if (!content) {
-      proxy.$modal.msgWarning('请输入消息内容');
+      proxy.$modal.msgWarning(t('ticketSyncInbound.msgs.inputMessageContent'));
       return;
     }
     // 从正文提取 @xxx 占位，映射到 openId；映射不上的占位提示用户重新搜索选择
@@ -2476,19 +2497,24 @@
       }
     });
     if (unknownNames.length) {
-      proxy.$modal.msgWarning(`以下 @ 未匹配到联系人（请删除后重新通过搜索选择）：${unknownNames.join('、')}`);
+      proxy.$modal.msgWarning(t('ticketSyncInbound.msgs.mentionUnknown', { names: unknownNames.join('、') }));
       return;
     }
     groupMessageDialog.sending = true;
     sendTicketGroupMessage({ chatIds, content, mentions })
       .then((response) => {
         const data = response.data || {};
-        proxy.$modal.msgSuccess(`发送完成：成功 ${data.successCount || 0}/${data.chatCount || chatIds.length} 个群`);
+        proxy.$modal.msgSuccess(
+          t('ticketSyncInbound.msgs.groupMsgDone', {
+            success: data.successCount || 0,
+            total: data.chatCount || chatIds.length,
+          })
+        );
         groupMessageDialog.visible = false;
         groupMessageDialog.content = '';
       })
       .catch((error) => {
-        proxy.$modal.msgError(error?.message || '发送失败');
+        proxy.$modal.msgError(error?.message || t('ticketSyncInbound.msgs.sendFailed'));
       })
       .finally(() => {
         groupMessageDialog.sending = false;

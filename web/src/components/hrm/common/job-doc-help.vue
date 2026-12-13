@@ -11,17 +11,17 @@
           <div class="job-doc-help-content markdown-body" v-html="renderedHtml"></div>
         </template>
         <template v-else-if="!loading">
-          <el-empty :image-size="60" description="该任务暂无使用说明" />
+          <el-empty :image-size="60" :description="t('hrmWidgets.jobDocHelp.noDoc')" />
         </template>
       </div>
       <div v-if="hasDoc" class="job-doc-help-footer">
         <el-button size="small" type="primary" plain :disabled="!exampleJson" @click="copyExample">
-          复制参数示例
+          {{ t('hrmWidgets.jobDocHelp.copyExample') }}
         </el-button>
-        <el-button size="small" plain @click="fillExample">填入参数</el-button>
+        <el-button size="small" plain @click="fillExample">{{ t('hrmWidgets.jobDocHelp.fillExample') }}</el-button>
         <span class="job-doc-help-footer-tip">
-          完整说明见：帮助中心 →
-          <el-link type="primary" :underline="false" @click="openFullDoc">《定时任务使用说明》</el-link>
+          {{ t('hrmWidgets.jobDocHelp.fullDocTip') }}
+          <el-link type="primary" :underline="false" @click="openFullDoc">{{ t('hrmWidgets.jobDocHelp.fullDocLink') }}</el-link>
         </span>
       </div>
     </div>
@@ -31,12 +31,15 @@
 <script setup name="JobDocHelp">
 import { ref } from "vue";
 import { useRouter } from "vue-router";
+import { useI18n } from "vue-i18n";
 import { ElMessage } from "element-plus";
 import MarkdownIt from "markdown-it";
 import hljs from "highlight.js";
 import "highlight.js/styles/default.css";
 import { getTaskDoc as getMonitorTaskDoc } from "@/api/monitor/job";
 import { getTaskDoc as getQtrTaskDoc } from "@/api/qtr/job";
+
+const { t } = useI18n();
 
 const props = defineProps({
   /** 任务注册键，切换后点击问号按当前键取说明 */
@@ -132,25 +135,25 @@ async function loadDoc() {
 /** 复制参数示例 JSON 到剪贴板 */
 async function copyExample() {
   if (!exampleJson.value) {
-    ElMessage.warning("该任务说明中没有参数示例");
+    ElMessage.warning(t("hrmWidgets.jobDocHelp.noExample"));
     return;
   }
   try {
     await navigator.clipboard.writeText(exampleJson.value);
-    ElMessage.success("参数示例已复制");
+    ElMessage.success(t("hrmWidgets.jobDocHelp.exampleCopied"));
   } catch (e) {
-    ElMessage.error("复制失败，请手动选择文本复制");
+    ElMessage.error(t("hrmWidgets.jobDocHelp.copyFailManual"));
   }
 }
 
 /** 把参数示例填入任务参数编辑框（仅新增/编辑表单可用） */
 function fillExample() {
   if (!exampleJson.value) {
-    ElMessage.warning("该任务说明中没有参数示例");
+    ElMessage.warning(t("hrmWidgets.jobDocHelp.noExample"));
     return;
   }
   emit("fillExample", exampleJson.value);
-  ElMessage.success("示例已填入任务参数");
+  ElMessage.success(t("hrmWidgets.jobDocHelp.exampleFilled"));
 }
 
 /** 跳转帮助中心的完整文档（携带 file 与可选锚点参数） */

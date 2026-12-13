@@ -32,6 +32,10 @@ import {
   applyLogPullRecordToForm,
 } from '@/views/ticket/logPull.shared';
 import { useLogPrepareProgress } from './useLogPrepareProgress';
+import i18n from '@/language/i18n';
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params);
 
 export function useLogViewer(proxy, currentTicketId, options = {}) {
   const { detail, detailOpen, getList, refreshDetail, applyProjectVendorMapping } = options;
@@ -284,11 +288,11 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
     proxy.$refs.logPullRef.validate((valid) => {
       if (!valid) return;
       if (logPullForm.value.pullMethod === 'path' && !String(logPullForm.value.path || '').trim()) {
-        proxy.$modal.msgWarning('拉取方式为路径时，path 不能为空');
+        proxy.$modal.msgWarning(gt('ticketPages.logViewer.pathRequired'));
         return;
       }
       if (logPullForm.value.pullMethod !== 'path' && !logPullForm.value.modifyTime) {
-        proxy.$modal.msgWarning('拉取方式为时间时，modifyTime 不能为空');
+        proxy.$modal.msgWarning(gt('ticketPages.logViewer.modifyTimeRequired'));
         return;
       }
       const timeRangeError = getOptionalLogPullTimeRangeError(logPullForm.value);
@@ -301,26 +305,26 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
         !String(logPullForm.value.aiAgentCode || '').trim() &&
         !String(logPullForm.value.aiProviderCode || '').trim()
       ) {
-        proxy.$modal.msgWarning('启用自动AI分析时，请先选择Provider或Agent');
+        proxy.$modal.msgWarning(gt('ticketPages.logViewer.aiRequired'));
         return;
       }
       const envKey = String(logPullForm.value.environment || '').trim()
       const resolvedKey = String(logPullForm.value.resolvedItemKey || '').trim()
       if (envKey && logPullForm.value.vendorId && !resolvedKey) {
-        proxy.$modal.msgWarning('请先选择环境对应的子环境')
+        proxy.$modal.msgWarning(gt('ticketPages.logViewer.subEnvRequired'))
         return
       }
       // 校验门店：不能为空
       const storeId = String(logPullForm.value.storeId || '').trim()
       if (!storeId) {
-        proxy.$modal.msgWarning('门店（storeId）不能为空，请输入正确的 org_no')
+        proxy.$modal.msgWarning(gt('ticketPages.logViewer.storeIdRequired'))
         return
       }
       // 门店未匹配到当前商家配置时二次确认：既放行手输新店 org_no 的合法场景，
       // 也拦住误填/残留的来源门店编码（store_code），避免被当 org_no 提交到外部平台
       if (logPullStoreMatchState.value === 'unmatched') {
         proxy.$modal
-          .confirm(`门店 "${storeId}" 未匹配到当前商家的门店配置，确认按 org_no 直接提交？`)
+          .confirm(gt('ticketPages.logViewer.storeUnmatchedConfirm', { storeId }))
           .then(() => {
             doSubmitLogPull();
           })
@@ -361,7 +365,7 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
       logPullSubmitting.value = true;
       addTicketLogPull(currentTicketId.value, payload)
         .then(() => {
-          proxy.$modal.msgSuccess('日志拉取任务已提交');
+          proxy.$modal.msgSuccess(gt('ticketPages.logViewer.submitSuccess'));
           logPullSubmitOpen.value = false;
           resetLogPullForm();
           Promise.all([
@@ -394,17 +398,17 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
   function deleteLogPull(row) {
     if (!row?.id) return;
     if (activeLogPullStatuses.includes(String(row.status || '').toLowerCase())) {
-      proxy.$modal.msgWarning('当前日志拉取任务仍在执行中，不能删除');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.deleteWhileRunning'));
       return;
     }
     proxy.$modal
-      .confirm(`是否确认删除日志拉取记录 #${row.id}？删除后会同步清理关联文件数据。`)
+      .confirm(gt('ticketPages.logViewer.deleteConfirm', { id: row.id }))
       .then(() => {
         logPullActionLoading.value = true;
         return delTicketLogPull(row.id);
       })
       .then(() => {
-        proxy.$modal.msgSuccess('日志拉取记录已删除');
+        proxy.$modal.msgSuccess(gt('ticketPages.logViewer.deleteSuccess'));
         if (selectedLogPullRecord.value?.id === row.id) {
           logPullContentOpen.value = false;
           selectedLogPullRecord.value = null;
@@ -424,26 +428,26 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
   function retryLogPull(row) {
     if (!row?.id) return;
     if (activeLogPullStatuses.includes(String(row.status || '').toLowerCase())) {
-      proxy.$modal.msgWarning('当前日志拉取任务仍在执行中，不能重新拉取');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.retryWhileRunning'));
       return;
     }
-    runLogPullAction(retryTicketLogPull(row.id), '已重新提交拉取任务');
+    runLogPullAction(retryTicketLogPull(row.id), gt('ticketPages.logViewer.retrySuccess'));
   }
 
   function stopLogPull(row) {
     if (!row?.id) return;
     if (!activeLogPullStatuses.includes(String(row.status || '').toLowerCase())) {
-      proxy.$modal.msgWarning('当前日志拉取任务不在执行中，无需停止');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.stopWhenNotRunning'));
       return;
     }
     proxy.$modal
-      .confirm(`是否确认停止日志拉取记录 #${row.id}？停止后可重新拉取。`)
+      .confirm(gt('ticketPages.logViewer.stopConfirm', { id: row.id }))
       .then(() => {
         logPullActionLoading.value = true;
         return stopTicketLogPull(row.id);
       })
       .then(() => {
-        proxy.$modal.msgSuccess('已请求停止任务');
+        proxy.$modal.msgSuccess(gt('ticketPages.logViewer.stopSuccess'));
         return Promise.all([
           loadLogPullList(true),
           typeof refreshDetail === 'function' ? refreshDetail() : Promise.resolve(),
@@ -459,7 +463,7 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
   function handleCopyLogPull(row) {
     if (!row) return;
     if (activeLogPullStatuses.includes(String(row.status || '').toLowerCase())) {
-      proxy.$modal.msgWarning('当前日志拉取任务仍在执行中，不能复制');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.copyWhileRunning'));
       return;
     }
     resetLogPullForm();
@@ -473,10 +477,10 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
   function redownloadLogPull(row) {
     if (!row?.id) return;
     if (!row.commandResultUrl && !row.storagePath) {
-      proxy.$modal.msgWarning('当前记录缺少可用于重新下载的归档地址');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.noArchiveForRedownload'));
       return;
     }
-    runLogPullAction(redownloadTicketLogPull(row.id), '日志压缩包已重新下载');
+    runLogPullAction(redownloadTicketLogPull(row.id), gt('ticketPages.logViewer.redownloadSuccess'));
   }
 
   function openBrowserDownload(url) {
@@ -521,40 +525,40 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
   async function copyLogPullOriginalDownloadUrl(row) {
     const targetUrl = getLogPullOriginalDownloadUrl(row);
     if (!targetUrl) {
-      proxy.$modal.msgWarning('当前记录缺少原始压缩包地址');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.noOriginalUrl'));
       return;
     }
     try {
       const copied = await copyTextToClipboard(targetUrl);
       if (!copied) {
-        proxy.$modal.msgError('复制失败，请手动复制链接');
+        proxy.$modal.msgError(gt('ticketPages.logViewer.copyFailed'));
         return;
       }
-      proxy.$modal.msgSuccess('下载链接已复制');
+      proxy.$modal.msgSuccess(gt('ticketPages.logViewer.copySuccess'));
     } catch (error) {
       console.error(error);
-      proxy.$modal.msgError('复制失败，请手动复制链接');
+      proxy.$modal.msgError(gt('ticketPages.logViewer.copyFailed'));
     }
   }
 
   async function copyLogPullArchiveDownloadUrl(row) {
     const { url, needLogin } = resolveLogPullArchiveLink(row, 'service');
     if (!url) {
-      proxy.$modal.msgWarning('当前记录缺少本服务归档地址');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.noServiceArchive'));
       return;
     }
     try {
       const copied = await copyTextToClipboard(url);
       if (!copied) {
-        proxy.$modal.msgError('复制失败，请手动复制链接');
+        proxy.$modal.msgError(gt('ticketPages.logViewer.copyFailed'));
         return;
       }
       proxy.$modal.msgSuccess(
-        needLogin ? '下载链接已复制，访问时需要当前系统登录态' : '下载链接已复制'
+        needLogin ? gt('ticketPages.logViewer.copySuccessWithLogin') : gt('ticketPages.logViewer.copySuccess')
       );
     } catch (error) {
       console.error(error);
-      proxy.$modal.msgError('复制失败，请手动复制链接');
+      proxy.$modal.msgError(gt('ticketPages.logViewer.copyFailed'));
     }
   }
 
@@ -589,9 +593,9 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
         try {
           const text = await blob.text();
           const payload = JSON.parse(text);
-          proxy.$modal.msgError(payload.msg || emptyMessage || '下载失败');
+          proxy.$modal.msgError(payload.msg || emptyMessage || gt('ticketPages.logViewer.downloadFailed'));
         } catch (error) {
-          proxy.$modal.msgError(emptyMessage || '下载失败');
+          proxy.$modal.msgError(emptyMessage || gt('ticketPages.logViewer.downloadFailed'));
         }
         return;
       }
@@ -605,19 +609,19 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
 
   function downloadLogPullArchive(row) {
     if (!row?.storagePath) {
-      proxy.$modal.msgWarning('当前记录缺少本服务归档地址');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.noServiceArchive'));
       return;
     }
     if (/^https?:\/\//i.test(String(row.storagePath))) {
       openBrowserDownload(row.storagePath);
       return;
     }
-    downloadLogPullFile(row, 'service', '本服务归档文件不存在或不可下载');
+    downloadLogPullFile(row, 'service', gt('ticketPages.logViewer.archiveNotAvailable'));
   }
 
   function downloadLogPullOriginal(row) {
     if (!row?.commandResultUrl) {
-      proxy.$modal.msgWarning('当前记录缺少原始压缩包地址');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.noOriginalUrl'));
       return;
     }
     openBrowserDownload(row.commandResultUrl);
@@ -709,7 +713,7 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
       title: row?.title || detail?.value?.title || '',
     };
     if (!row?.id) {
-      proxy.$modal.msgWarning('当前日志记录缺少记录ID，无法查看日志');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.noRecordId'));
       return Promise.resolve();
     }
     selectedLogPullRecord.value = buildLogViewerRecord(row, ticketMeta);
@@ -872,7 +876,7 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
     );
     if (!selected) return;
     if (selected.length < 2) {
-      proxy.$modal.msgWarning('请选择至少 2 个字符用于高亮');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.highlightMinChars'));
       return;
     }
     const keywords = removeLogViewerSelectionOwnedKeyword();
@@ -913,7 +917,7 @@ export function useLogViewer(proxy, currentTicketId, options = {}) {
   function searchLogViewerKeyword() {
     const keywords = normalizeLogViewerSearchKeywords(logViewerForm.value.keywords);
     if (!keywords.length) {
-      proxy.$modal.msgWarning('请输入搜索关键字');
+      proxy.$modal.msgWarning(gt('ticketPages.logViewer.keywordRequired'));
       return;
     }
     logViewerForm.value.keywords = keywords.join('\n');

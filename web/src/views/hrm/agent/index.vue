@@ -4,16 +4,16 @@
       <el-form-item label="AgentCode" prop="agentId">
         <el-input
             v-model="queryParams.agentCode"
-            placeholder="请输入AgentCode"
+            :placeholder="$t('hrmViews.agent.codePlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="Agent名称" prop="agentName">
+      <el-form-item :label="$t('hrmViews.agent.name')" prop="agentName">
         <el-input
             v-model="queryParams.agentName"
-            placeholder="请输入Agent名称"
+            :placeholder="$t('hrmViews.agent.namePlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
@@ -21,9 +21,9 @@
       </el-form-item>
       <el-form-item>
         <el-button type="primary" icon="Search" @click="handleQuery" :loading="loading.page" :disabled="loading.page">
-          搜索
+          {{ $t('hrmViews.common.search') }}
         </el-button>
-        <el-button type="default" icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="default" icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -36,7 +36,7 @@
             :disabled="multiple"
             @click="handleDelete"
             v-hasPermi="['qtr:agent:remove']"
-        >删除
+        >{{ $t('hrmViews.common.delete') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
@@ -50,32 +50,32 @@
     >
       <el-table-column type="selection" width="55" align="center"/>
       <el-table-column label="AgentID" prop="agentId" width="150px"/>
-      <el-table-column label="Agent名称" prop="agentName" width="auto" min-width="200px"/>
+      <el-table-column :label="$t('hrmViews.agent.name')" prop="agentName" width="auto" min-width="200px"/>
       <el-table-column label="AgentCode" prop="agentCode" width="auto" min-width="200px"/>
-      <el-table-column label="状态" prop="status" width="100px" min-width="100px">
+      <el-table-column :label="$t('hrmViews.common.status')" prop="status" width="100px" min-width="100px">
         <template #default="scope">
           <TagEnum :options="Object.values(AgentStatusEnum)" :value="[scope.row.status]"/>
         </template>
       </el-table-column>
-      <el-table-column label="在线时间" align="center" prop="onlineTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.agent.onlineTime')" align="center" prop="onlineTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.onlineTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="离线时间" align="center" prop="offlineTime" class-name="small-padding fixed-width"
+      <el-table-column :label="$t('hrmViews.agent.offlineTime')" align="center" prop="offlineTime" class-name="small-padding fixed-width"
                        width="150px">
         <template #default="scope">
           <span>{{ parseTime(scope.row.offlineTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" width="170" align="center" class-name="small-padding fixed-width" fixed="right">
+      <el-table-column :label="$t('hrmViews.common.operate')" width="170" align="center" class-name="small-padding fixed-width" fixed="right">
         <template #default="scope">
           <el-button link type="warning" icon="Edit" :loading="loading.edite" @click="handleUpdate(scope.row)"
-                     v-hasPermi="['qtr:agent:edit']" title="编辑">
+                     v-hasPermi="['qtr:agent:edit']" :title="$t('hrmViews.common.edit')">
           </el-button>
           <el-button link type="danger" icon="Delete" @click="handleDelete(scope.row)"
-                     v-hasPermi="['qtr:agent:remove']" title="删除">
+                     v-hasPermi="['qtr:agent:remove']" :title="$t('hrmViews.common.delete')">
           </el-button>
         </template>
       </el-table-column>
@@ -97,22 +97,22 @@
         <el-main style="max-height: calc(100vh - 95px);">
 
           <el-form>
-            <el-form-item label="Agent名称：">
+            <el-form-item :label="$t('hrmViews.agent.nameLabel')">
               <el-input v-model="form.agentName"></el-input>
             </el-form-item>
             <el-form-item label="AgentCode：">
               <el-text>{{ form.agentCode }}</el-text>
             </el-form-item>
 
-            <el-form-item label="简要描述：">
+            <el-form-item :label="$t('hrmViews.project.simpleDescLabel')">
               <el-input v-model="form.simpleDesc"></el-input>
             </el-form-item>
           </el-form>
         </el-main>
         <el-footer>
           <div class="dialog-footer">
-            <el-button @click="showDetailDialog = false">取消</el-button>
-            <el-button type="primary" @click="saveAgent">保存</el-button>
+            <el-button @click="showDetailDialog = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+            <el-button type="primary" @click="saveAgent">{{ $t('hrmViews.common.save') }}</el-button>
           </div>
 
         </el-footer>
@@ -123,9 +123,9 @@
     <el-dialog :title="copyAgentInfo?.agentName" v-model="copyDialog" append-to-body destroy-on-close>
       <el-container style="height: 100%">
         <el-main style="max-height: calc(100vh - 95px);">
-          <el-input placeholder="请输入Agent名称" v-model="copyAgentInfo.agentName">
+          <el-input :placeholder="$t('hrmViews.agent.namePlaceholder')" v-model="copyAgentInfo.agentName">
             <template #suffix>
-              <el-button @click="copyAgentHandle">保存</el-button>
+              <el-button @click="copyAgentHandle">{{ $t('hrmViews.common.save') }}</el-button>
             </template>
           </el-input>
         </el-main>
@@ -142,6 +142,9 @@ import {initAgentFormData} from "@/components/hrm/data-template";
 import {ElMessage} from "element-plus";
 import {AgentStatusEnum} from "@/components/hrm/enum.js";
 import TagEnum from "@/components/hrm/common/tag-enum.vue";
+import { useI18n } from "vue-i18n";
+
+const { t } = useI18n();
 
 const {proxy} = getCurrentInstance();
 
@@ -216,7 +219,7 @@ function handleSelectionChange(selection) {
 /** 新增按钮操作 */
 function handleAdd() {
 
-  title.value = "添加Agent";
+  title.value = t("hrmViews.agent.addTitle");
   form.value = JSON.parse(JSON.stringify(initAgentFormData));
   showDetailDialog.value = true;
 }
@@ -227,12 +230,12 @@ function handleUpdate(row) {
   const agentId = row.agentId || checkedIds.value;
   agentApi.getDetail(agentId).then(response => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      ElMessage.warning("未查到对应数据！");
+      ElMessage.warning(t("hrmViews.agent.notFound"));
       return;
     }
     form.value = response.data;
 
-    title.value = "修改Agent";
+    title.value = t("hrmViews.agent.editTitle");
     showDetailDialog.value = true;
   }).finally(() => {
     loading.value.edite = false;
@@ -243,11 +246,11 @@ function handleUpdate(row) {
 /** 删除按钮操作 */
 function handleDelete(row) {
   const agentIds = row.agentId ? [row.agentId] : checkedIds.value;
-  proxy.$modal.confirm('是否确认删除ID为"' + agentIds + '"的数据项？').then(function () {
+  proxy.$modal.confirm(t("hrmViews.agent.deleteConfirm", { ids: agentIds })).then(function () {
     return agentApi.delAgent({"agentIds": agentIds});
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("hrmViews.common.deleteSuccess"));
   }).catch(() => {
   });
 }
@@ -262,7 +265,7 @@ function saveAgent() {
     ElMessage.success(response.msg);
     showDetailDialog.value = false;
   }).catch((e) => {
-    ElMessage.error("操作失败：" + e);
+    ElMessage.error(t("hrmViews.agent.operateFailed", { error: e }));
   }).finally(() => {
     loading.value.edite = false;
   });

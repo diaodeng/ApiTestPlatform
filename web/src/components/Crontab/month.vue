@@ -2,30 +2,30 @@
     <el-form>
         <el-form-item>
             <el-radio v-model='radioValue' :label="1">
-                月，允许的通配符[, - * /]
+                {{ $t('misc.crontab.monthAny') }}
             </el-radio>
         </el-form-item>
 
         <el-form-item>
             <el-radio v-model='radioValue' :label="2">
-                周期从
+                {{ $t('misc.crontab.minCyclePrefix') }}
                 <el-input-number v-model='cycle01' :min="1" :max="11" /> -
-                <el-input-number v-model='cycle02' :min="cycle01 + 1" :max="12" /> 月
+                <el-input-number v-model='cycle02' :min="cycle01 + 1" :max="12" /> {{ $t('misc.crontab.monthCycleSuffix') }}
             </el-radio>
         </el-form-item>
 
         <el-form-item>
             <el-radio v-model='radioValue' :label="3">
-                从
-                <el-input-number v-model='average01' :min="1" :max="11" /> 月开始，每
-                <el-input-number v-model='average02' :min="1" :max="12 - average01" /> 月月执行一次
+                {{ $t('misc.crontab.minFromPrefix') }}
+                <el-input-number v-model='average01' :min="1" :max="11" /> {{ $t('misc.crontab.monthFromMiddle') }}
+                <el-input-number v-model='average02' :min="1" :max="12 - average01" /> {{ $t('misc.crontab.monthEverySuffix') }}
             </el-radio>
         </el-form-item>
 
         <el-form-item>
             <el-radio v-model='radioValue' :label="4">
-                指定
-                <el-select clearable v-model="checkboxList" placeholder="可多选" multiple :multiple-limit="8">
+                {{ $t('misc.crontab.monthAssign') }}
+                <el-select clearable v-model="checkboxList" :placeholder="$t('misc.crontab.multiSelectPlaceholder')" multiple :multiple-limit="8">
                     <el-option v-for="item in monthList" :key="item.key" :label="item.value" :value="item.key" />
                 </el-select>
             </el-radio>
@@ -34,6 +34,9 @@
 </template>
 
 <script setup>
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 const emit = defineEmits(['update'])
 const props = defineProps({
     cron: {
@@ -61,19 +64,20 @@ const average01 = ref(1)
 const average02 = ref(1)
 const checkboxList = ref([])
 const checkCopy = ref([1])
-const monthList = ref([
-    {key: 1, value: '一月'},
-    {key: 2, value: '二月'},
-    {key: 3, value: '三月'},
-    {key: 4, value: '四月'},
-    {key: 5, value: '五月'},
-    {key: 6, value: '六月'},
-    {key: 7, value: '七月'},
-    {key: 8, value: '八月'},
-    {key: 9, value: '九月'},
-    {key: 10, value: '十月'},
-    {key: 11, value: '十一月'},
-    {key: 12, value: '十二月'}
+// 月份下拉选项：value 存 i18n key，展示时翻译（computed 保证语言切换后刷新）
+const monthList = computed(() => [
+    {key: 1, value: t('misc.crontab.month1')},
+    {key: 2, value: t('misc.crontab.month2')},
+    {key: 3, value: t('misc.crontab.month3')},
+    {key: 4, value: t('misc.crontab.month4')},
+    {key: 5, value: t('misc.crontab.month5')},
+    {key: 6, value: t('misc.crontab.month6')},
+    {key: 7, value: t('misc.crontab.month7')},
+    {key: 8, value: t('misc.crontab.month8')},
+    {key: 9, value: t('misc.crontab.month9')},
+    {key: 10, value: t('misc.crontab.month10')},
+    {key: 11, value: t('misc.crontab.month11')},
+    {key: 12, value: t('misc.crontab.month12')}
 ])
 const cycleTotal = computed(() => {
     cycle01.value = props.check(cycle01.value, 1, 11)

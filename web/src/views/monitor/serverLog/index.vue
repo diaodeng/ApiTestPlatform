@@ -3,49 +3,49 @@
     <!-- 顶部条件区：日期、日志类型、视图模式 -->
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" @submit.prevent>
-        <el-form-item label="日期">
+        <el-form-item :label="$t('monitor.serverLog.date')">
           <el-select v-model="queryDate" filterable style="width: 150px" @change="handleDateChange">
             <el-option v-for="item in dateOptions" :key="item.date" :label="item.date" :value="item.date">
               <span>{{ item.date }}</span>
-              <span class="date-option-file-count">{{ item.fileCount }} 个文件</span>
+              <span class="date-option-file-count">{{ $t('monitor.serverLog.fileCount', { n: item.fileCount }) }}</span>
             </el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="日志类型">
+        <el-form-item :label="$t('monitor.serverLog.logType')">
           <el-radio-group v-model="queryType" @change="handleTypeChange">
             <el-radio-button v-for="opt in typeOptions" :key="opt.value" :value="opt.value">{{ opt.label }}</el-radio-button>
           </el-radio-group>
         </el-form-item>
-        <el-form-item label="视图">
+        <el-form-item :label="$t('monitor.serverLog.view')">
           <el-radio-group v-model="viewMode" @change="handleViewModeChange">
-            <el-radio-button value="tail">末尾</el-radio-button>
-            <el-radio-button value="page">分页</el-radio-button>
+            <el-radio-button value="tail">{{ $t('monitor.serverLog.tail') }}</el-radio-button>
+            <el-radio-button value="page">{{ $t('monitor.serverLog.page') }}</el-radio-button>
           </el-radio-group>
         </el-form-item>
         <el-form-item>
-          <el-checkbox v-model="liveMode" @change="handleLiveToggle">实时刷新</el-checkbox>
+          <el-checkbox v-model="liveMode" @change="handleLiveToggle">{{ $t('monitor.serverLog.liveRefresh') }}</el-checkbox>
         </el-form-item>
         <el-form-item>
-          <el-button icon="Refresh" @click="reloadCurrent">重新加载</el-button>
-          <el-button icon="Setting" @click="alertConfigVisible = true">异常告警设置</el-button>
+          <el-button icon="Refresh" @click="reloadCurrent">{{ $t('monitor.serverLog.reload') }}</el-button>
+          <el-button icon="Setting" @click="alertConfigVisible = true">{{ $t('monitor.serverLog.alertSettings') }}</el-button>
         </el-form-item>
       </el-form>
       <el-form :inline="true" @submit.prevent>
-        <el-form-item label="关键字">
+        <el-form-item :label="$t('monitor.serverLog.keyword')">
           <el-input
             v-model="searchKeyword"
-            placeholder="多个关键字用空格分隔"
+            :placeholder="$t('monitor.serverLog.keywordPlaceholder')"
             clearable
             style="width: 280px"
             @keyup.enter="handleSearch"
           />
         </el-form-item>
         <el-form-item>
-          <el-checkbox v-model="ignoreCase">忽略大小写</el-checkbox>
+          <el-checkbox v-model="ignoreCase">{{ $t('monitor.serverLog.ignoreCase') }}</el-checkbox>
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" icon="Search" :loading="searchLoading" @click="handleSearch">搜索</el-button>
-          <el-button v-if="searchResult" @click="clearSearch">返回浏览</el-button>
+          <el-button type="primary" icon="Search" :loading="searchLoading" @click="handleSearch">{{ $t('monitor.common.search') }}</el-button>
+          <el-button v-if="searchResult" @click="clearSearch">{{ $t('monitor.serverLog.backToBrowse') }}</el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -54,8 +54,7 @@
     <el-card v-if="searchResult" shadow="never" class="result-card">
       <template #header>
         <span>
-          搜索命中 {{ searchResult.total }} 条（日期 {{ queryDate }}{{ searchTypeLabel }}，
-          仅显示前 {{ searchResult.hits.length }} 条）
+          {{ $t('monitor.serverLog.searchHitSummary', { n: searchResult.total, date: queryDate, type: searchTypeLabel, shown: searchResult.hits.length }) }}
         </span>
       </template>
       <div class="log-viewer" v-loading="searchLoading">
@@ -68,7 +67,7 @@
           <span class="log-line-meta">{{ shortFile(hit.file) }}:{{ hit.lineNo }}</span>
           <span class="log-line-content" v-html="renderContent(hit.content)"></span>
         </div>
-        <el-empty v-if="!searchResult.hits.length && !searchLoading" description="无命中" :image-size="60" />
+        <el-empty v-if="!searchResult.hits.length && !searchLoading" :description="$t('monitor.serverLog.noHits')" :image-size="60" />
       </div>
     </el-card>
 
@@ -77,22 +76,22 @@
       <template #header>
         <div class="result-header">
           <span>
-            {{ queryDate }} / {{ typeLabel }} · 共 {{ totalLines }} 行
-            <el-tag v-if="liveMode" type="success" size="small" class="live-tag">实时</el-tag>
+            {{ $t('monitor.serverLog.logSummary', { date: queryDate, type: typeLabel, n: totalLines }) }}
+            <el-tag v-if="liveMode" type="success" size="small" class="live-tag">{{ $t('monitor.serverLog.live') }}</el-tag>
           </span>
           <span class="result-header-actions">
             <el-button
               size="small"
               :disabled="viewMode !== 'page' || currentPage <= 1"
               @click="goPage(currentPage - 1)"
-            >上一页</el-button>
+            >{{ $t('monitor.serverLog.prevPage') }}</el-button>
             <span v-if="viewMode === 'page'" class="page-indicator">{{ currentPage }} / {{ totalPages }}</span>
             <el-button
               size="small"
               :disabled="viewMode !== 'page' || currentPage >= totalPages"
               @click="goPage(currentPage + 1)"
-            >下一页</el-button>
-            <el-button size="small" icon="Bottom" :disabled="liveMode" @click="backToTail">跳到末尾</el-button>
+            >{{ $t('monitor.serverLog.nextPage') }}</el-button>
+            <el-button size="small" icon="Bottom" :disabled="liveMode" @click="backToTail">{{ $t('monitor.serverLog.jumpToTail') }}</el-button>
           </span>
         </div>
       </template>
@@ -103,7 +102,7 @@
         </div>
         <el-empty
           v-if="!visibleLines.length && !loading"
-          :description="`${queryDate} ${typeLabel} 无日志内容`"
+          :description="$t('monitor.serverLog.emptyLog', { date: queryDate, type: typeLabel })"
           :image-size="60"
         />
       </div>
@@ -112,7 +111,7 @@
     <!-- 异常告警设置弹窗（懒加载配置卡；保存需 monitor:exceptionAlert:config 权限） -->
     <el-dialog
       v-model="alertConfigVisible"
-      title="异常告警设置"
+      :title="$t('monitor.serverLog.alertSettings')"
       width="920px"
       top="5vh"
       destroy-on-close
@@ -134,6 +133,9 @@ import {
   listServerLogFiles,
   searchServerLogs,
 } from '@/api/monitor/serverLog';
+import { useI18n } from 'vue-i18n';
+
+const { t } = useI18n();
 
 // 异常告警设置弹窗：配置卡懒加载（destroy-on-close），点设置按钮才拉取配置与推送渠道
 const exceptionAlertConfigCard = defineAsyncComponent(() => import('./ExceptionAlertConfigCard.vue'));
@@ -169,10 +171,11 @@ const logViewerRef = ref(null);
 // 用户是否手动向上滚动（实时模式下暂停自动滚底）
 const userScrolledUp = ref(false);
 
-const TYPE_LABELS = { app: '运行日志', error: '错误日志', mock: 'Mock日志' };
-const typeLabel = computed(() => TYPE_LABELS[typePrefix(queryType.value)] || queryType.value);
+// 类型展示标签（展示文案走 i18n，value 为后端逻辑值保持原样）
+const TYPE_LABELS = computed(() => ({ app: t('monitor.serverLog.typeApp'), error: t('monitor.serverLog.typeError'), mock: t('monitor.serverLog.typeMock') }));
+const typeLabel = computed(() => TYPE_LABELS.value[typePrefix(queryType.value)] || queryType.value);
 const searchTypeLabel = computed(() =>
-  queryType.value ? ` / ${TYPE_LABELS[typePrefix(queryType.value)] || queryType.value}` : ' / 全部类型'
+  queryType.value ? ` / ${TYPE_LABELS.value[typePrefix(queryType.value)] || queryType.value}` : ` / ${t('monitor.serverLog.allTypes')}`
 );
 // 复合类型拆前缀（app-api → app），用于标签回显
 function typePrefix(logType) {
@@ -182,7 +185,11 @@ function typePrefix(logType) {
 // 类型选择器选项：按当前日期目录里实际存在的文件动态生成（同类型多角色各占一项）。
 // 目录文件清单接口返回 type（形如 app / app-api / app-celery_worker），按类型代码聚合排序；
 // 无清单数据（首次加载/旧日期目录为空）时回退本机角色默认三项。
-const typeOptions = ref([{ value: 'app', label: '运行日志' }, { value: 'error', label: '错误日志' }, { value: 'mock', label: 'Mock日志' }]);
+const typeOptions = ref([
+  { value: 'app', label: t('monitor.serverLog.typeApp') },
+  { value: 'error', label: t('monitor.serverLog.typeError') },
+  { value: 'mock', label: t('monitor.serverLog.typeMock') },
+]);
 
 // 拉取当前日期的文件清单并重建类型选项
 async function loadTypeOptions(date) {
@@ -199,12 +206,12 @@ async function loadTypeOptions(date) {
     const code = String(file.type || '');
     if (!code || !file.lineCount) continue;
     const prefix = typePrefix(code);
-    if (!TYPE_LABELS[prefix]) continue;
+    if (!TYPE_LABELS.value[prefix]) continue;
     if (!seen.has(code)) {
       // 角色（app-celery_worker → celery_worker）转换为可读标签；无角色段用默认标签
       const role = code.includes('-') ? code.split('-').slice(1).join('-') : '';
       const roleText = role ? `（${role.replace('celery_', '').replace('_', ' ')}）` : '';
-      seen.set(code, { value: code, label: `${TYPE_LABELS[prefix]}${roleText}` });
+      seen.set(code, { value: code, label: `${TYPE_LABELS.value[prefix]}${roleText}` });
     }
   }
   if (seen.size) {
@@ -307,7 +314,7 @@ async function reloadCurrent() {
       await goPage(currentPage.value || 1);
     }
   } catch (e) {
-    ElMessage.error(e.message || '日志加载失败');
+    ElMessage.error(e.message || t('monitor.serverLog.loadFailed'));
   } finally {
     loading.value = false;
   }
@@ -332,7 +339,7 @@ async function goPage(page) {
     await nextTick();
     logViewerRef.value?.scrollTo?.({ top: 0 });
   } catch (e) {
-    ElMessage.error(e.message || '日志加载失败');
+    ElMessage.error(e.message || t('monitor.serverLog.loadFailed'));
   } finally {
     loading.value = false;
   }
@@ -389,7 +396,7 @@ async function pollIncrement() {
     // 偏移失效（文件轮转）等错误：停实时并提示重新加载
     stopLive();
     liveMode.value = false;
-    ElMessage.warning(`实时刷新已停止：${e.message || '增量读取失败'}`);
+    ElMessage.warning(t('monitor.serverLog.liveStopped', { msg: e.message || t('monitor.serverLog.incrementFailed') }));
   } finally {
     livePolling = false;
   }
@@ -423,7 +430,7 @@ function scrollBottom() {
 async function handleSearch() {
   const keyword = searchKeyword.value.trim();
   if (!keyword) {
-    ElMessage.warning('请输入搜索关键字');
+    ElMessage.warning(t('monitor.serverLog.keywordRequired'));
     return;
   }
   searchLoading.value = true;
@@ -437,7 +444,7 @@ async function handleSearch() {
     });
     searchResult.value = res.data || { hits: [], total: 0 };
   } catch (e) {
-    ElMessage.error(e.message || '搜索失败');
+    ElMessage.error(e.message || t('monitor.serverLog.searchFailed'));
   } finally {
     searchLoading.value = false;
   }

@@ -1,4 +1,5 @@
 import { parseTime } from './ruoyi'
+import i18n from '@/language/i18n'
 
 /**
  * 表格时间格式化
@@ -30,31 +31,28 @@ export function formatTime(time, option) {
   const now = Date.now()
 
   const diff = (now - d) / 1000
+  // 纯 js 工具：通过全局 i18n 实例取当前语言文案
+  const t = i18n.global.t
 
   if (diff < 30) {
-    return '刚刚'
+    return t('utilsMsg.time.justNow')
   } else if (diff < 3600) {
     // less 1 hour
-    return Math.ceil(diff / 60) + '分钟前'
+    return t('utilsMsg.time.minutesAgo', { n: Math.ceil(diff / 60) })
   } else if (diff < 3600 * 24) {
-    return Math.ceil(diff / 3600) + '小时前'
+    return t('utilsMsg.time.hoursAgo', { n: Math.ceil(diff / 3600) })
   } else if (diff < 3600 * 24 * 2) {
-    return '1天前'
+    return t('utilsMsg.time.oneDayAgo')
   }
   if (option) {
     return parseTime(time, option)
   } else {
-    return (
-      d.getMonth() +
-      1 +
-      '月' +
-      d.getDate() +
-      '日' +
-      d.getHours() +
-      '时' +
-      d.getMinutes() +
-      '分'
-    )
+    return t('utilsMsg.time.monthDayHourMinute', {
+      month: d.getMonth() + 1,
+      date: d.getDate(),
+      hour: d.getHours(),
+      minute: d.getMinutes(),
+    })
   }
 }
 

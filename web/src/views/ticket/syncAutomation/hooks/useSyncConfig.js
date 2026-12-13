@@ -13,6 +13,8 @@ import {
 } from '@/api/ticket/ticket'
 import { listCredentialBindingOptions } from '@/api/system/credential'
 import { validateRulesSyntax, validateConditionSyntax } from '../utils/conditionSyntax'
+// i18n：本文件为纯 js composable，统一走 i18n.global.t 取当前语言文案
+import i18n from '@/language/i18n'
 
 export function useSyncConfig(proxy) {
   const loading = ref(false)
@@ -30,60 +32,62 @@ export function useSyncConfig(proxy) {
 
   const mappingSections = [
     {
-      key: 'projectMappings', label: '项目映射',
-      description: '示例：[{"keywords":["支付中心","pay-center"],"matchType":"prefix","projectId":1001,"projectName":"支付平台"}]（matchType 可选 exact 精确/prefix 开头为/contains 包含，缺省精确）',
+      key: 'projectMappings', label: i18n.global.t('ticketSyncPanels.config.projectMapping'),
+      description: i18n.global.t('ticketSyncPanels.config.projectMappingDesc'),
       rows: 6,
     },
     {
-      key: 'moduleMappings', label: '模块映射',
-      description: '示例：[{"keywords":["订单服务","order-service"],"moduleCode":"order","moduleId":2001,"moduleName":"订单模块","projectId":1001}]',
+      key: 'moduleMappings', label: i18n.global.t('ticketSyncPanels.config.moduleMapping'),
+      description: i18n.global.t('ticketSyncPanels.config.moduleMappingDesc'),
       rows: 6,
     },
     {
-      key: 'vendorMappings', label: '商家映射',
-      description: '示例：[{"keywords":["SGCS"],"matchType":"prefix","vendorId":3001,"vendorName":"京东商户"}]（matchType 可选 exact/prefix/contains，缺省精确）',
+      key: 'vendorMappings', label: i18n.global.t('ticketSyncPanels.config.vendorMapping'),
+      description: i18n.global.t('ticketSyncPanels.config.vendorMappingDesc'),
       rows: 6,
     },
     {
-      key: 'storeMappings', label: '门店映射',
-      description: '示例：[{"keywords":["北京一店","bj-01"],"storeId":4001,"storeName":"北京一店"}]',
+      key: 'storeMappings', label: i18n.global.t('ticketSyncPanels.config.storeMapping'),
+      description: i18n.global.t('ticketSyncPanels.config.storeMappingDesc'),
       rows: 6,
     },
     {
-      key: 'statusMappings', label: '状态映射',
-      description: '示例：[{"keywords":["处理中","processing"],"status":"PROCESSING"}]',
+      key: 'statusMappings', label: i18n.global.t('ticketSyncPanels.config.statusMapping'),
+      description: i18n.global.t('ticketSyncPanels.config.statusMappingDesc'),
       rows: 6,
     },
     {
-      key: 'assigneeMappings', label: '处理人映射',
-      description: '示例：[{"keywords":["张三"],"userId":5001,"userName":"张三","email":"zhangsan@example.com"}]',
+      key: 'assigneeMappings', label: i18n.global.t('ticketSyncPanels.config.assigneeMapping'),
+      description: i18n.global.t('ticketSyncPanels.config.assigneeMappingDesc'),
       rows: 6,
     },
   ]
 
+  // 发送模式下拉选项：label 走 i18n，value 为后端枚举值不可翻译
   const notifySendModes = [
-    { label: '推送配置(机器人)', value: 'push_config' },
-    { label: '飞书应用身份', value: 'feishu_app' },
-    { label: '两种都发', value: 'hybrid' },
+    { label: i18n.global.t('ticketSyncPanels.config.sendModePushConfig'), value: 'push_config' },
+    { label: i18n.global.t('ticketSyncPanels.config.sendModeFeishuApp'), value: 'feishu_app' },
+    { label: i18n.global.t('ticketSyncPanels.config.sendModeHybrid'), value: 'hybrid' },
   ]
 
+  // 外部同步必填字段选项：label 中的中文名走 i18n，value 为字段名逻辑值不可翻译
   const externalSyncRequiredFieldOptions = [
-    { label: 'ticketNo - 工单号', value: 'ticketNo' },
-    { label: 'description - 问题描述', value: 'description' },
-    { label: 'customerPriority - 对方优先级', value: 'customerPriority' },
-    { label: 'internalPriority - 内部优先级', value: 'internalPriority' },
-    { label: 'ticketVender - 商家/供应商', value: 'ticketVender' },
-    { label: 'ticketModle - 模块', value: 'ticketModle' },
-    { label: 'createTime - 创建时间', value: 'createTime' },
-    { label: 'reporterName - 报告人', value: 'reporterName' },
-    { label: 'reporterEmail - 报告人邮箱', value: 'reporterEmail' },
-    { label: 'firstLineAssigneeName - 一线人员', value: 'firstLineAssigneeName' },
-    { label: 'firstLineAssigneeEmail - 一线人员邮箱', value: 'firstLineAssigneeEmail' },
-    { label: 'currentAssigneeName - 当前处理人', value: 'currentAssigneeName' },
-    { label: 'currentAssigneeEmail - 当前处理人邮箱', value: 'currentAssigneeEmail' },
-    { label: 'internalOwner - 内部负责人', value: 'internalOwner' },
-    { label: 'internalOwnerEmail - 内部负责人邮箱', value: 'internalOwnerEmail' },
-    { label: 'recordId - 飞书多维记录ID', value: 'recordId' },
+    { label: `ticketNo - ${i18n.global.t('ticketSyncPanels.config.fieldTicketNo')}`, value: 'ticketNo' },
+    { label: `description - ${i18n.global.t('ticketSyncPanels.config.fieldDescription')}`, value: 'description' },
+    { label: `customerPriority - ${i18n.global.t('ticketSyncPanels.config.fieldCustomerPriority')}`, value: 'customerPriority' },
+    { label: `internalPriority - ${i18n.global.t('ticketSyncPanels.config.fieldInternalPriority')}`, value: 'internalPriority' },
+    { label: `ticketVender - ${i18n.global.t('ticketSyncPanels.config.fieldTicketVender')}`, value: 'ticketVender' },
+    { label: `ticketModle - ${i18n.global.t('ticketSyncPanels.config.fieldModule')}`, value: 'ticketModle' },
+    { label: `createTime - ${i18n.global.t('ticketSyncPanels.config.fieldCreateTime')}`, value: 'createTime' },
+    { label: `reporterName - ${i18n.global.t('ticketSyncPanels.config.fieldReporterName')}`, value: 'reporterName' },
+    { label: `reporterEmail - ${i18n.global.t('ticketSyncPanels.config.fieldReporterEmail')}`, value: 'reporterEmail' },
+    { label: `firstLineAssigneeName - ${i18n.global.t('ticketSyncPanels.config.fieldFirstLineAssignee')}`, value: 'firstLineAssigneeName' },
+    { label: `firstLineAssigneeEmail - ${i18n.global.t('ticketSyncPanels.config.fieldFirstLineAssigneeEmail')}`, value: 'firstLineAssigneeEmail' },
+    { label: `currentAssigneeName - ${i18n.global.t('ticketSyncPanels.config.fieldCurrentAssignee')}`, value: 'currentAssigneeName' },
+    { label: `currentAssigneeEmail - ${i18n.global.t('ticketSyncPanels.config.fieldCurrentAssigneeEmail')}`, value: 'currentAssigneeEmail' },
+    { label: `internalOwner - ${i18n.global.t('ticketSyncPanels.config.fieldInternalOwner')}`, value: 'internalOwner' },
+    { label: `internalOwnerEmail - ${i18n.global.t('ticketSyncPanels.config.fieldInternalOwnerEmail')}`, value: 'internalOwnerEmail' },
+    { label: `recordId - ${i18n.global.t('ticketSyncPanels.config.fieldRecordId')}`, value: 'recordId' },
   ]
 
   /** 外部字段模型选项：基于 form.externalFieldModel.fields 派生，用于接口字段下拉。 */
@@ -98,33 +102,34 @@ export function useSyncConfig(proxy) {
       : []
   )
 
+  // 数据源/时间字段下拉选项：label 走 i18n，value 为逻辑值不可翻译
   const personDataSourceOptions = [
-    { label: '飞书多维表格统计', value: 'bitable' },
-    { label: '本地工单数据统计', value: 'local' },
+    { label: i18n.global.t('ticketSyncPanels.config.bitableStat'), value: 'bitable' },
+    { label: i18n.global.t('ticketSyncPanels.config.localStat'), value: 'local' },
   ]
 
   const summaryDataSourceOptions = [
-    { label: '本地工单数据统计', value: 'local' },
-    { label: '飞书多维表格统计', value: 'bitable' },
+    { label: i18n.global.t('ticketSyncPanels.config.localStat'), value: 'local' },
+    { label: i18n.global.t('ticketSyncPanels.config.bitableStat'), value: 'bitable' },
   ]
 
   const personLocalTimeFieldOptions = [
-    { label: '更新时间(update_time)', value: 'update_time' },
-    { label: '创建时间(create_time)', value: 'create_time' },
-    { label: '开始时间(started_at)', value: 'started_at' },
-    { label: '解决时间(resolved_at)', value: 'resolved_at' },
-    { label: '关闭时间(closed_at)', value: 'closed_at' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeUpdateTime'), value: 'update_time' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeCreateTime'), value: 'create_time' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeStartedAt'), value: 'started_at' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeResolvedAt'), value: 'resolved_at' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeClosedAt'), value: 'closed_at' },
   ]
 
   const summaryTimeFieldOptions = [
-    { label: '创建时间', value: 'create_time' },
-    { label: '更新时间', value: 'update_time' },
-    { label: '关闭时间', value: 'closed_at' },
-    { label: '解决时间', value: 'resolved_at' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeCreateTimeShort'), value: 'create_time' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeUpdateTimeShort'), value: 'update_time' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeClosedAtShort'), value: 'closed_at' },
+    { label: i18n.global.t('ticketSyncPanels.config.timeResolvedAtShort'), value: 'resolved_at' },
   ]
 
   const rules = {
-    defaultPullLimit: [{ required: true, message: '默认拉取数量不能为空', trigger: 'change' }],
+    defaultPullLimit: [{ required: true, message: i18n.global.t('ticketSyncPanels.config.defaultPullLimitRequired'), trigger: 'change' }],
   }
 
   function createRemoteRequiredValidator(message) {
@@ -142,11 +147,11 @@ export function useSyncConfig(proxy) {
   }
 
   const remoteRules = {
-    pullUrl: [{ validator: createRemoteRequiredValidator('拉取地址不能为空'), trigger: 'blur' }],
-    ackUrl: [{ validator: createRemoteRequiredValidator('回写地址不能为空'), trigger: 'blur' }],
-    consumer: [{ validator: createRemoteRequiredValidator('消费者标识不能为空'), trigger: 'blur' }],
-    limit: [{ required: true, message: '每次拉取数量不能为空', trigger: 'change' }],
-    timeoutSec: [{ required: true, message: '抓取超时不能为空', trigger: 'change' }],
+    pullUrl: [{ validator: createRemoteRequiredValidator(i18n.global.t('ticketSyncPanels.config.pullUrlRequired')), trigger: 'blur' }],
+    ackUrl: [{ validator: createRemoteRequiredValidator(i18n.global.t('ticketSyncPanels.config.ackUrlRequired')), trigger: 'blur' }],
+    consumer: [{ validator: createRemoteRequiredValidator(i18n.global.t('ticketSyncPanels.config.consumerRequired')), trigger: 'blur' }],
+    limit: [{ required: true, message: i18n.global.t('ticketSyncPanels.config.limitRequired'), trigger: 'change' }],
+    timeoutSec: [{ required: true, message: i18n.global.t('ticketSyncPanels.config.timeoutRequired'), trigger: 'change' }],
   }
 
   const defaultStatClassification = {
@@ -757,7 +762,7 @@ export function useSyncConfig(proxy) {
       const parsed = JSON.parse(text)
       return Array.isArray(parsed) ? parsed : fallback
     } catch (error) {
-      throw new Error('请检查JSON数组格式是否正确')
+      throw new Error(i18n.global.t('ticketSyncPanels.config.jsonArrayInvalid'))
     }
   }
 
@@ -1633,7 +1638,7 @@ export function useSyncConfig(proxy) {
       condition.statusFilterEnabled &&
       (!Array.isArray(condition.statusCodes) || condition.statusCodes.length === 0)
     ) {
-      proxy.$modal.msgWarning('启用工单状态过滤时，至少选择一个内部工单状态')
+      proxy.$modal.msgWarning(i18n.global.t('ticketSyncPanels.config.statusFilterWarning'))
       return
     }
 
@@ -1642,19 +1647,19 @@ export function useSyncConfig(proxy) {
       stopCondition.enabled &&
       (!Array.isArray(stopCondition.statusCodes) || stopCondition.statusCodes.length === 0)
     ) {
-      proxy.$modal.msgWarning('启用自动拉日志停止条件时，至少选择一个内部工单状态')
+      proxy.$modal.msgWarning(i18n.global.t('ticketSyncPanels.config.stopConditionWarning'))
       return
     }
 
     // 圈人规则/催办规则条件语法预校验：有错误时逐条列出，阻断保存（页面数据原样保留）。
     const conditionErrors = [
-      ...validateRulesSyntax(form.groupPush?.mentionRules, '圈人规则'),
-      ...validateRulesSyntax(form.personReminder?.receiverRules, '催办收件人规则'),
+      ...validateRulesSyntax(form.groupPush?.mentionRules, i18n.global.t('ticketSyncPanels.config.mentionRulesLabel')),
+      ...validateRulesSyntax(form.personReminder?.receiverRules, i18n.global.t('ticketSyncPanels.config.urgeReceiverRulesLabel')),
     ]
     const autoPushConditionText = String(form.groupPush?.autoPushCondition || '').trim()
     if (autoPushConditionText) {
       for (const issue of validateConditionSyntax(autoPushConditionText)) {
-        conditionErrors.push(`群推送条件表达式有误：${issue}`)
+        conditionErrors.push(`${i18n.global.t('ticketSyncPanels.config.groupPushConditionError')}${issue}`)
       }
     }
     if (conditionErrors.length > 0) {
@@ -2505,10 +2510,10 @@ export function useSyncConfig(proxy) {
       payload.statClassification = normalizeStatClassificationConfig(payload.statClassification)
 
       await saveTicketSyncAutomationConfig(payload)
-      proxy.$modal.msgSuccess('保存成功')
+      proxy.$modal.msgSuccess(i18n.global.t('ticketSyncPanels.config.saveSuccess'))
       loadConfig()
     } catch (error) {
-      proxy.$modal.msgError(error?.message || '保存失败，请检查配置内容')
+      proxy.$modal.msgError(error?.message || i18n.global.t('ticketSyncPanels.config.saveFailed'))
     } finally {
       saving.value = false
     }
@@ -2546,11 +2551,11 @@ export function useSyncConfig(proxy) {
 
   /** 新增一个旧分类候选：弹输入框，非空且不重复时加入清单。 */
   function addCategoryCandidate() {
-    ElMessageBox.prompt('请输入分类名称', '新增分类', {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
+    ElMessageBox.prompt(i18n.global.t('ticketSyncPanels.config.categoryNamePrompt'), i18n.global.t('ticketSyncPanels.config.addCategoryTitle'), {
+      confirmButtonText: i18n.global.t('ticketSyncPanels.common.confirm'),
+      cancelButtonText: i18n.global.t('ticketSyncPanels.common.cancel'),
       inputPattern: /\S+/,
-      inputErrorMessage: '分类名称不能为空',
+      inputErrorMessage: i18n.global.t('ticketSyncPanels.config.categoryNameRequired'),
     })
       .then(({ value }) => {
         const text = String(value || '').trim()
@@ -2559,7 +2564,7 @@ export function useSyncConfig(proxy) {
           form.statClassification.categories = []
         }
         if (form.statClassification.categories.includes(text)) {
-          ElMessage.warning(`分类「${text}」已存在`)
+          ElMessage.warning(i18n.global.t('ticketSyncPanels.config.categoryExists', { text }))
           return
         }
         form.statClassification.categories.push(text)

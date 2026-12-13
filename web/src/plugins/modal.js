@@ -1,4 +1,8 @@
 import { ElMessage, ElMessageBox, ElNotification, ElLoading } from 'element-plus'
+import i18n from '@/language/i18n'
+
+// modal 插件运行在组件上下文之外，直接用 i18n 全局实例取当前语言文案
+const gt = (key) => i18n.global.t(key)
 
 let loadingInstance;
 
@@ -21,23 +25,23 @@ export default {
   },
   // 弹出提示
   alert(content) {
-    ElMessageBox.alert(content, "系统提示")
+    ElMessageBox.alert(content, gt("request.systemTip"))
   },
   // 错误提示
   alertError(content) {
-    ElMessageBox.alert(content, "系统提示", { type: 'error' })
+    ElMessageBox.alert(content, gt("request.systemTip"), { type: 'error' })
   },
   // 成功提示
   alertSuccess(content) {
-    ElMessageBox.alert(content, "系统提示", { type: 'success' })
+    ElMessageBox.alert(content, gt("request.systemTip"), { type: 'success' })
   },
   // 警告提示
   alertWarning(content) {
-    ElMessageBox.alert(content, "系统提示", { type: 'warning' })
+    ElMessageBox.alert(content, gt("request.systemTip"), { type: 'warning' })
   },
   // HTML 警告提示（content 含 <br/> 等标签时使用；仅用于内部拼装的受控内容）
   alertWarningHtml(content) {
-    ElMessageBox.alert(content, "系统提示", { type: 'warning', dangerouslyUseHTMLString: true })
+    ElMessageBox.alert(content, gt("request.systemTip"), { type: 'warning', dangerouslyUseHTMLString: true })
   },
   // 通知提示
   notify(content) {
@@ -57,17 +61,17 @@ export default {
   },
   // 确认窗体
   confirm(content) {
-    return ElMessageBox.confirm(content, "系统提示", {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
+    return ElMessageBox.confirm(content, gt("request.systemTip"), {
+      confirmButtonText: gt("common.navbar.confirm"),
+      cancelButtonText: gt("common.navbar.cancel"),
       type: "warning",
     })
   },
   // 提交内容
   prompt(content) {
-    return ElMessageBox.prompt(content, "系统提示", {
-      confirmButtonText: '确定',
-      cancelButtonText: '取消',
+    return ElMessageBox.prompt(content, gt("request.systemTip"), {
+      confirmButtonText: gt("common.navbar.confirm"),
+      cancelButtonText: gt("common.navbar.cancel"),
       type: "warning",
     })
   },

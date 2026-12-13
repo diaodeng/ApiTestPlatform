@@ -4,7 +4,7 @@
       v-model="iconName"
       class="icon-search"
       clearable
-      placeholder="请输入图标名称搜索"
+      :placeholder="$t('widgets.iconSelect.searchPlaceholder')"
     >
       <template #suffix><el-icon class="el-input__icon"><search /></el-icon></template>
     </el-input>
@@ -24,7 +24,7 @@
           </div>
         </div>
       </el-tab-pane>
-      <el-tab-pane label="本地图标" name="local">
+      <el-tab-pane :label="$t('widgets.iconSelect.localIcons')" name="local">
         <div class="icon-list">
           <div class="list-container">
             <div v-for="(item, index) in localList" :key="'local-' + index" class="icon-item-wrapper" @click="selectedIcon(item)">

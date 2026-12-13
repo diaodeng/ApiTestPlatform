@@ -6,6 +6,10 @@ import { tansParams, blobValidate } from '@/utils/ruoyi'
 import cache from '@/plugins/cache'
 import { saveAs } from 'file-saver'
 import useUserStore from '@/store/modules/user'
+import i18n from '@/language/i18n'
+
+// 全局拦截器文案翻译：拦截器运行在组件上下文之外，直接用 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params)
 
 let downloadLoadingInstance;
 // 是否显示重新登录
@@ -139,7 +143,7 @@ service.interceptors.request.use(config => {
       const s_time = sessionObj.time;              // 请求时间
       const interval = 1000;                       // 间隔时间(ms)，小于此时间视为重复提交
       if (s_data === requestObj.data && requestObj.time - s_time < interval && s_url === requestObj.url) {
-        const message = '数据正在处理，请勿重复提交';
+        const message = gt('request.duplicateSubmit');
         console.warn(`[${s_url}]: ` + message)
         return Promise.reject(new Error(message))
       } else {
@@ -166,7 +170,7 @@ service.interceptors.response.use(res => {
     if (code === 401) {
       if (!isRelogin.show) {
         isRelogin.show = true;
-        ElMessageBox.confirm('登录状态已过期，您可以继续留在该页面，或者重新登录', '系统提示', { confirmButtonText: '重新登录', cancelButtonText: '取消', type: 'warning' }).then(() => {
+        ElMessageBox.confirm(gt('request.sessionExpired'), gt('request.systemTip'), { confirmButtonText: gt('request.relogin'), cancelButtonText: gt('common.navbar.cancel'), type: 'warning' }).then(() => {
           isRelogin.show = false;
           useUserStore().logOut().then(() => {
             location.href = '/#/index';
@@ -175,7 +179,7 @@ service.interceptors.response.use(res => {
         isRelogin.show = false;
       });
     }
-      return Promise.reject('无效的会话，或者会话已过期，请重新登录。')
+      return Promise.reject(gt('request.invalidSession'))
     } else if (code === 500) {
       if (shouldUseGlobalMessage(res.config)) {
         ElMessage({ message: msg, type: 'error' })
@@ -199,16 +203,16 @@ service.interceptors.response.use(res => {
     console.log('err' + error)
     let message = normalizeErrorMessage(error, errorCode['default']);
     if (message == "Network Error") {
-      message = "后端接口连接异常";
+      message = gt('request.networkError');
     } else if (message.includes("timeout")) {
-      message = "系统接口请求超时";
+      message = gt('request.timeout');
     } else if (message.includes("Request failed with status code")) {
       if (!error.response){
-        message = "系统接口" + message.substr(message.length - 3) + "异常";
+        message = gt('request.apiAbnormal', { code: message.substr(message.length - 3) });
       } else if (error.response.status == 422) {
-          message = normalizeErrorMessage(error.response.data, '请求参数校验失败');
+          message = normalizeErrorMessage(error.response.data, gt('request.validationFailed'));
       } else {
-          message = "系统接口" + error.response.status + "异常";}
+          message = gt('request.apiStatusAbnormal', { code: error.response.status });}
 
     }
     if (shouldUseGlobalMessage(error.config)) {
@@ -220,7 +224,7 @@ service.interceptors.response.use(res => {
 
 // 通用下载方法
 export function download(url, params, filename, config) {
-  downloadLoadingInstance = ElLoading.service({ text: "正在下载数据，请稍候", background: "rgba(0, 0, 0, 0.7)", })
+  downloadLoadingInstance = ElLoading.service({ text: gt('request.downloading'), background: "rgba(0, 0, 0, 0.7)", })
   return service.post(url, params, {
     transformRequest: [(params) => { return tansParams(params) }],
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -240,7 +244,7 @@ export function download(url, params, filename, config) {
     downloadLoadingInstance.close();
   }).catch((r) => {
     console.error(r)
-    ElMessage.error('下载文件出现错误，请联系管理员！')
+    ElMessage.error(gt('request.downloadFailed'))
     downloadLoadingInstance.close();
   })
 }

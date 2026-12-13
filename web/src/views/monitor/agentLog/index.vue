@@ -3,11 +3,11 @@
     <!-- 顶部条件区：Agent、日志文件、模式与显示控制 -->
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" @submit.prevent>
-        <el-form-item label="客户端">
+        <el-form-item :label="$t('monitor.agentLog.client')">
           <el-select
             v-model="agentCode"
             filterable
-            placeholder="选择在线客户端"
+            :placeholder="$t('monitor.agentLog.clientPlaceholder')"
             style="width: 220px"
             :loading="agentsLoading"
             @change="handleAgentChange"
@@ -16,11 +16,11 @@
           </el-select>
           <el-button icon="Refresh" circle style="margin-left: 8px" @click="loadAgents" />
         </el-form-item>
-        <el-form-item label="日志文件">
+        <el-form-item :label="$t('monitor.agentLog.logFile')">
           <el-select
             v-model="logFile"
             filterable
-            placeholder="选择日志文件"
+            :placeholder="$t('monitor.agentLog.filePlaceholder')"
             style="width: 220px"
             :loading="filesLoading"
             @change="handleFileChange"
@@ -35,21 +35,21 @@
         </el-form-item>
         <el-form-item>
           <el-checkbox v-model="liveMode" :disabled="!agentCode || !logFile" @change="handleLiveToggle">
-            实时刷新
+            {{ $t('monitor.serverLog.liveRefresh') }}
           </el-checkbox>
         </el-form-item>
         <el-form-item>
-          <el-checkbox v-model="wrapLines" border>自动换行</el-checkbox>
+          <el-checkbox v-model="wrapLines" border>{{ $t('monitor.agentLog.wrapLines') }}</el-checkbox>
         </el-form-item>
         <el-form-item>
-          <el-button icon="Refresh" :disabled="!agentCode || !logFile" @click="reloadCurrent">重新加载</el-button>
+          <el-button icon="Refresh" :disabled="!agentCode || !logFile" @click="reloadCurrent">{{ $t('monitor.serverLog.reload') }}</el-button>
         </el-form-item>
       </el-form>
       <el-form :inline="true" @submit.prevent>
-        <el-form-item label="关键字">
+        <el-form-item :label="$t('monitor.serverLog.keyword')">
           <el-input
             v-model="searchKeyword"
-            placeholder="多个关键字用空格分隔"
+            :placeholder="$t('monitor.serverLog.keywordPlaceholder')"
             clearable
             style="width: 280px"
             :disabled="!agentCode || !logFile"
@@ -57,13 +57,13 @@
           />
         </el-form-item>
         <el-form-item>
-          <el-checkbox v-model="ignoreCase">忽略大小写</el-checkbox>
+          <el-checkbox v-model="ignoreCase">{{ $t('monitor.serverLog.ignoreCase') }}</el-checkbox>
         </el-form-item>
         <el-form-item>
           <el-button type="primary" icon="Search" :loading="searchLoading" :disabled="!agentCode || !logFile" @click="handleSearch">
-            搜索
+            {{ $t('monitor.common.search') }}
           </el-button>
-          <el-button v-if="searchResult" @click="clearSearch">返回浏览</el-button>
+          <el-button v-if="searchResult" @click="clearSearch">{{ $t('monitor.serverLog.backToBrowse') }}</el-button>
         </el-form-item>
       </el-form>
     </el-card>
@@ -72,8 +72,7 @@
     <el-card v-if="searchResult" shadow="never" class="result-card">
       <template #header>
         <span>
-          搜索命中 {{ searchResult.total }} 条（{{ agentCode }} / {{ logFile }}，
-          已扫描 {{ searchResult.scannedLines }} 行{{ searchResult.truncated ? '，达到上限截断' : '' }}）
+          {{ $t('monitor.agentLog.searchHitSummary', { n: searchResult.total, agent: agentCode, file: logFile, scanned: searchResult.scannedLines }) }}{{ searchResult.truncated ? $t('monitor.agentLog.scanTruncatedSuffix') : '' }}
         </span>
       </template>
       <div class="log-viewer" :class="{ 'no-wrap': !wrapLines }" v-loading="searchLoading">
@@ -81,7 +80,7 @@
           <span class="log-line-no">{{ hit.lineNo }}</span>
           <span class="log-line-content" v-html="renderContent(hit.content)"></span>
         </div>
-        <el-empty v-if="!searchResult.hits.length && !searchLoading" description="无命中" :image-size="60" />
+        <el-empty v-if="!searchResult.hits.length && !searchLoading" :description="$t('monitor.serverLog.noHits')" :image-size="60" />
       </div>
     </el-card>
 
@@ -90,27 +89,27 @@
       <template #header>
         <div class="result-header">
           <span>
-            {{ agentCode || '未选择客户端' }} / {{ logFile || '未选择文件' }}
-            <el-tag v-if="liveMode" type="success" size="small" class="live-tag">实时</el-tag>
-            <el-tag v-else type="info" size="small" class="live-tag">浏览</el-tag>
+            {{ agentCode || $t('monitor.agentLog.noClientSelected') }} / {{ logFile || $t('monitor.agentLog.noFileSelected') }}
+            <el-tag v-if="liveMode" type="success" size="small" class="live-tag">{{ $t('monitor.serverLog.live') }}</el-tag>
+            <el-tag v-else type="info" size="small" class="live-tag">{{ $t('monitor.agentLog.browse') }}</el-tag>
             <span v-if="fileSize" class="file-size">（{{ formatSize(fileSize) }}）</span>
           </span>
           <!-- 浏览模式分页条 -->
           <span v-if="!liveMode" class="pager-bar">
-            <el-button size="small" icon="DArrowLeft" :disabled="!agentCode || !logFile || page <= 1" @click="goPage(1)">首页</el-button>
-            <el-button size="small" icon="ArrowLeft" :disabled="!agentCode || !logFile || page <= 1" @click="goPage(page - 1)">上一页</el-button>
-            <span class="pager-info">第 {{ page }} / {{ maxPage }} 页，共 {{ totalLines }} 行</span>
+            <el-button size="small" icon="DArrowLeft" :disabled="!agentCode || !logFile || page <= 1" @click="goPage(1)">{{ $t('monitor.agentLog.firstPage') }}</el-button>
+            <el-button size="small" icon="ArrowLeft" :disabled="!agentCode || !logFile || page <= 1" @click="goPage(page - 1)">{{ $t('monitor.serverLog.prevPage') }}</el-button>
+            <span class="pager-info">{{ $t('monitor.agentLog.pageInfo', { page: page, max: maxPage, n: totalLines }) }}</span>
             <el-button size="small" :disabled="!agentCode || !logFile || page >= maxPage" @click="goPage(page + 1)">
-              下一页<el-icon class="el-icon--right"><ArrowRight /></el-icon>
+              {{ $t('monitor.serverLog.nextPage') }}<el-icon class="el-icon--right"><ArrowRight /></el-icon>
             </el-button>
             <el-button size="small" :disabled="!agentCode || !logFile || page >= maxPage" @click="goPage(maxPage)">
-              末页<el-icon class="el-icon--right"><DArrowRight /></el-icon>
+              {{ $t('monitor.agentLog.lastPage') }}<el-icon class="el-icon--right"><DArrowRight /></el-icon>
             </el-button>
             <el-button size="small" type="primary" plain :disabled="!agentCode || !logFile || page >= maxPage" @click="goPage(-1)">
-              跳到最新
+              {{ $t('monitor.agentLog.jumpToLatest') }}
             </el-button>
           </span>
-          <span v-else class="result-header-tip">增量轮询模式：从文件末尾开始，仅追加新内容</span>
+          <span v-else class="result-header-tip">{{ $t('monitor.agentLog.liveModeTip') }}</span>
         </div>
       </template>
       <div
@@ -123,16 +122,16 @@
         <div v-for="line in visibleLines" :key="line.lineNo" class="log-line" :class="lineClass(line.content)">
           <span class="log-line-no">{{ line.lineNo }}</span>
           <span class="log-line-content" v-html="renderContent(line.content)"></span>
-          <el-tag v-if="line.truncated" type="warning" size="small" class="line-truncated-tag">超长截断</el-tag>
+          <el-tag v-if="line.truncated" type="warning" size="small" class="line-truncated-tag">{{ $t('monitor.agentLog.lineTruncated') }}</el-tag>
         </div>
         <el-empty
           v-if="!visibleLines.length && !loading && agentCode && logFile"
-          description="暂无日志内容"
+          :description="$t('monitor.agentLog.emptyLog')"
           :image-size="60"
         />
         <el-empty
           v-if="!agentCode"
-          description="请选择在线客户端后查看日志"
+          :description="$t('monitor.agentLog.selectClientEmpty')"
           :image-size="60"
         />
       </div>
@@ -144,6 +143,7 @@
 import { nextTick, onBeforeUnmount, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { ArrowRight, DArrowRight } from '@element-plus/icons-vue';
+import { useI18n } from 'vue-i18n';
 import {
   getAgentLogIncrement,
   getAgentLogPage,
@@ -151,6 +151,8 @@ import {
   listLogAgents,
   searchAgentLogs,
 } from '@/api/monitor/agentLog';
+
+const { t } = useI18n();
 
 // 在线 Agent 清单与当前选择
 const agentOptions = ref([]);
@@ -233,7 +235,7 @@ async function loadAgents() {
       await loadFiles();
     }
   } catch (e) {
-    ElMessage.error(e.message || '获取客户端清单失败');
+    ElMessage.error(e.message || t('monitor.agentLog.loadAgentsFailed'));
   } finally {
     agentsLoading.value = false;
   }
@@ -255,7 +257,7 @@ async function loadFiles() {
       await reloadCurrent();
     }
   } catch (e) {
-    ElMessage.error(e.message || '获取日志文件清单失败');
+    ElMessage.error(e.message || t('monitor.agentLog.loadFilesFailed'));
     fileOptions.value = [];
   } finally {
     filesLoading.value = false;
@@ -293,7 +295,7 @@ async function reloadCurrent() {
       await loadPage(-1);
     }
   } catch (e) {
-    ElMessage.error(e.message || '日志加载失败');
+    ElMessage.error(e.message || t('monitor.serverLog.loadFailed'));
   } finally {
     loading.value = false;
   }
@@ -329,7 +331,7 @@ async function loadPage(targetPage, keepScroll) {
       }
     }
   } catch (e) {
-    ElMessage.error(e.message || '日志分页加载失败');
+    ElMessage.error(e.message || t('monitor.agentLog.pageLoadFailed'));
   } finally {
     loading.value = false;
   }
@@ -389,7 +391,7 @@ async function pollIncrement() {
     const data = res.data || {};
     if (data.rotated) {
       // 文件轮转（跨天）：从 0 重读
-      ElMessage.warning('日志文件已轮转，自动从头加载');
+      ElMessage.warning(t('monitor.agentLog.fileRotated'));
       liveOffset.value = 0;
       visibleLines.value = [];
     } else if (data.text) {
@@ -412,7 +414,7 @@ async function pollIncrement() {
   } catch (e) {
     stopLive();
     liveMode.value = false;
-    ElMessage.warning(`实时刷新已停止：${e.message || '增量读取失败'}`);
+    ElMessage.warning(t('monitor.serverLog.liveStopped', { msg: e.message || t('monitor.serverLog.incrementFailed') }));
   } finally {
     livePolling = false;
   }
@@ -450,11 +452,11 @@ function scrollTop() {
 async function handleSearch() {
   const keyword = searchKeyword.value.trim();
   if (!keyword) {
-    ElMessage.warning('请输入搜索关键字');
+    ElMessage.warning(t('monitor.serverLog.keywordRequired'));
     return;
   }
   if (!agentCode.value || !logFile.value) {
-    ElMessage.warning('请先选择客户端与日志文件');
+    ElMessage.warning(t('monitor.agentLog.selectAgentFileFirst'));
     return;
   }
   searchLoading.value = true;
@@ -468,7 +470,7 @@ async function handleSearch() {
     });
     searchResult.value = res.data || { hits: [], total: 0, scannedLines: 0 };
   } catch (e) {
-    ElMessage.error(e.message || '搜索失败');
+    ElMessage.error(e.message || t('monitor.serverLog.searchFailed'));
   } finally {
     searchLoading.value = false;
   }

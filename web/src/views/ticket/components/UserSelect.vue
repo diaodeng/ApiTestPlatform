@@ -10,19 +10,19 @@
     :collapse-tags-tooltip="multiple"
     :remote-method="remoteSearch"
     :loading="loading"
-    placeholder="输入用户名/昵称/手机号搜索"
+    :placeholder="$t('ticketMain.userSelect.searchPlaceholder')"
     style="width: 100%"
     @change="handleChange"
   >
     <el-option
       v-if="emptyOption"
       key="__person_empty_sentinel__"
-      label="（未指定）"
+      :label="$t('ticketMain.userSelect.unspecified')"
       :value="emptySentinelValue"
     >
       <div class="user-option">
-        <span>（未指定）</span>
-        <span class="phone">人员为空</span>
+        <span>{{ $t('ticketMain.userSelect.unspecified') }}</span>
+        <span class="phone">{{ $t('ticketMain.userSelect.emptyPerson') }}</span>
       </div>
     </el-option>
     <el-option

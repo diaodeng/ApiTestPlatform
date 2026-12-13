@@ -21,19 +21,19 @@
     </el-upload>
     <!-- 上传提示 -->
     <div class="el-upload__tip" v-if="showTip">
-      请上传
+      {{ $t('widgets.imageUpload.uploadPrefix') }}
       <template v-if="fileSize">
-        大小不超过 <b style="color: #f56c6c">{{ fileSize }}MB</b>
+        {{ $t('widgets.imageUpload.sizeLimit') }} <b style="color: #f56c6c">{{ fileSize }}MB</b>
       </template>
       <template v-if="fileType">
-        格式为 <b style="color: #f56c6c">{{ fileType.join("/") }}</b>
+        {{ $t('widgets.imageUpload.formatIs') }} <b style="color: #f56c6c">{{ fileType.join("/") }}</b>
       </template>
-      的文件
+      {{ $t('widgets.imageUpload.uploadSuffix') }}
     </div>
 
     <el-dialog
       v-model="dialogVisible"
-      title="预览"
+      :title="$t('widgets.imageUpload.preview')"
       width="800px"
       append-to-body
     >
@@ -47,6 +47,7 @@
 
 <script setup>
 import { getToken } from "@/utils/auth";
+import { useI18n } from "vue-i18n";
 
 const props = defineProps({
   modelValue: [String, Object, Array],
@@ -73,6 +74,7 @@ const props = defineProps({
 });
 
 const { proxy } = getCurrentInstance();
+const { t } = useI18n();
 const emit = defineEmits();
 const number = ref(0);
 const uploadList = ref([]);
@@ -125,24 +127,24 @@ function handleBeforeUpload(file) {
   }
   if (!isImg) {
     proxy.$modal.msgError(
-      `文件格式不正确, 请上传${props.fileType.join("/")}图片格式文件!`
+      t("widgets.imageUpload.badFormat", { types: props.fileType.join("/") })
     );
     return false;
   }
   if (props.fileSize) {
     const isLt = file.size / 1024 / 1024 < props.fileSize;
     if (!isLt) {
-      proxy.$modal.msgError(`上传头像图片大小不能超过 ${props.fileSize} MB!`);
+      proxy.$modal.msgError(t("widgets.imageUpload.avatarSizeExceed", { size: props.fileSize }));
       return false;
     }
   }
-  proxy.$modal.loading("正在上传图片，请稍候...");
+  proxy.$modal.loading(t("widgets.imageUpload.uploading"));
   number.value++;
 }
 
 // 文件个数超出
 function handleExceed() {
-  proxy.$modal.msgError(`上传文件数量不能超过 ${props.limit} 个!`);
+  proxy.$modal.msgError(t("widgets.imageUpload.countExceed", { limit: props.limit }));
 }
 
 // 上传成功回调
@@ -182,7 +184,7 @@ function uploadedSuccessfully() {
 
 // 上传失败
 function handleUploadError() {
-  proxy.$modal.msgError("上传图片失败");
+  proxy.$modal.msgError(t("widgets.imageUpload.uploadFailed"));
   proxy.$modal.closeLoading();
 }
 

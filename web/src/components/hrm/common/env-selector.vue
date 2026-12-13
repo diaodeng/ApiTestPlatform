@@ -1,6 +1,9 @@
 <script setup>
 
 import {allEnv} from "@/api/hrm/env.js";
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 const selectedEnv = defineModel("selectedEnv");
 const props = defineProps({
@@ -22,25 +25,25 @@ onMounted(() => {
 </script>
 
 <template>
-  <el-select placeholder="选择环境" v-model="selectedEnv" :style="{width: selectorWidth}" :disabled="disable" filterable>
+  <el-select :placeholder="t('hrmWidgets.envSelector.placeholder')" v-model="selectedEnv" :style="{width: selectorWidth}" :disabled="disable" filterable>
     <template #label="{ label, value }">
       <template v-for="item in envOptions">
         <template v-if="item.envId === value">
-          <el-tag round size="small" type="success" v-if="item.isSelf">可管理</el-tag>
-          <el-tag round size="small" type="info" v-if="!item.isSelf">可使用</el-tag>
+          <el-tag round size="small" type="success" v-if="item.isSelf">{{ t('hrmWidgets.common.manageable') }}</el-tag>
+          <el-tag round size="small" type="info" v-if="!item.isSelf">{{ t('hrmWidgets.common.usable') }}</el-tag>
         </template>
       </template>
       {{ label }}
     </template>
-    <template #loading>加载中。。。</template>
+    <template #loading>{{ t('hrmWidgets.common.loading') }}</template>
     <el-option
         v-for="option in envOptions"
         :key="option.envId"
         :label="option.envName"
         :value="option.envId">
       <template #default>
-        <el-tag round size="small" type="success" v-if="option.isSelf">可管理</el-tag>
-        <el-tag round size="small" type="info" v-if="!option.isSelf">可使用</el-tag>
+        <el-tag round size="small" type="success" v-if="option.isSelf">{{ t('hrmWidgets.common.manageable') }}</el-tag>
+        <el-tag round size="small" type="info" v-if="!option.isSelf">{{ t('hrmWidgets.common.usable') }}</el-tag>
         {{ option.envName }}
       </template>
     </el-option>

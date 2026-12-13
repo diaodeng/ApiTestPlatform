@@ -7,8 +7,8 @@
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>工单评论同步</span>
-                <el-tag type="warning" effect="plain">默认关闭</el-tag>
+                <span>{{ $t('ticketSyncPanels.commentSync.cardTitle') }}</span>
+                <el-tag type="warning" effect="plain">{{ $t('ticketSyncPanels.commentSync.disabledByDefault') }}</el-tag>
                 <el-button
                   type="primary"
                   plain
@@ -16,36 +16,36 @@
                   class="card-setting-btn"
                   @click="messageSyncDialogVisible = true"
                 >
-                  设置
+                  {{ $t('ticketSyncPanels.common.settings') }}
                 </el-button>
               </div>
             </template>
             <div class="card-summary-grid">
               <div class="card-summary-item">
-                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.common.enabledStatus') }}</div>
                 <div class="card-summary-item__value">
                   <el-switch
                     v-model="form.messageSync.enabled"
                     inline-prompt
-                    active-text="开"
-                    inactive-text="关"
-                  />；Webhook 入站：
-                  {{ form.messageSync.feishuEventEnabled ? '开' : '关' }}；长连接入站：
-                  {{ form.messageSync.feishuWsEnabled ? '开' : '关' }}
+                    :active-text="$t('ticketSyncPanels.common.on')"
+                    :inactive-text="$t('ticketSyncPanels.common.off')"
+                  />{{ $t('ticketSyncPanels.commentSync.webhookInbound') }}：
+                  {{ form.messageSync.feishuEventEnabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}{{ $t('ticketSyncPanels.commentSync.wsInbound') }}：
+                  {{ form.messageSync.feishuWsEnabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">机器人能力</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.commentSync.botCapability') }}</div>
                 <div class="card-summary-item__value">
-                  卡片快捷操作：{{ form.messageSync.cardActionEnabled ? '开' : '关' }}；@机器人AI指令：
-                  {{ form.messageSync.aiCommandEnabled ? '开' : '关' }}；自由问答：
-                  {{ form.messageSync.aiFreeCommandEnabled ? '开' : '关' }}
+                  {{ $t('ticketSyncPanels.commentSync.cardQuickAction') }}：{{ form.messageSync.cardActionEnabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}{{ $t('ticketSyncPanels.commentSync.botAiCommand') }}：
+                  {{ form.messageSync.aiCommandEnabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}{{ $t('ticketSyncPanels.commentSync.freeQa') }}：
+                  {{ form.messageSync.aiFreeCommandEnabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">评论互通</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.commentSync.commentInterop') }}</div>
                 <div class="card-summary-item__value">
-                  飞书评论→工单：{{ form.messageSync.syncFeishuCommentToTicket ? '开' : '关' }}；飞书评论→多维：{{ form.messageSync.syncFeishuCommentToBitable ? '开' : '关' }}；系统评论→多维：{{ form.messageSync.syncTicketCommentToBitable ? '开' : '关' }}；系统评论→话题：{{ form.messageSync.syncTicketCommentToFeishuThread ? '开' : '关' }}；多维新增→话题：{{ form.messageSync.syncBitableNewStepToFeishuThread ? '开' : '关' }}
+                  {{ $t('ticketSyncPanels.commentSync.feishuToTicket') }}：{{ form.messageSync.syncFeishuCommentToTicket ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}{{ $t('ticketSyncPanels.commentSync.feishuToBitable') }}：{{ form.messageSync.syncFeishuCommentToBitable ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}{{ $t('ticketSyncPanels.commentSync.ticketToBitable') }}：{{ form.messageSync.syncTicketCommentToBitable ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}{{ $t('ticketSyncPanels.commentSync.ticketToThread') }}：{{ form.messageSync.syncTicketCommentToFeishuThread ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}{{ $t('ticketSyncPanels.commentSync.bitableNewToThread') }}：{{ form.messageSync.syncBitableNewStepToFeishuThread ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}
                 </div>
               </div>
             </div>
@@ -54,7 +54,7 @@
           <!-- 评论同步设置弹窗：入站/机器人/互通/对账参数收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
           <el-dialog
             v-model="messageSyncDialogVisible"
-            title="工单评论同步设置"
+            :title="$t('ticketSyncPanels.commentSync.dialogTitle')"
             class="config-dialog"
             append-to-body
             destroy-on-close
@@ -63,94 +63,94 @@
             <el-form :model="form.messageSync" label-width="170px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="启用评论同步">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.enableCommentSync')">
                     <el-switch
                       v-model="form.messageSync.enabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="Webhook 入站">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.webhookInboundLabel')">
                     <el-switch
                       v-model="form.messageSync.feishuEventEnabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="长连接入站">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.wsInboundLabel')">
                     <el-switch
                       v-model="form.messageSync.feishuWsEnabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="长连接 Token">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.wsToken')">
                     <el-input
                       v-model="form.messageSync.feishuWsVerificationToken"
-                      placeholder="飞书事件订阅 Verification Token，可空"
+                      :placeholder="$t('ticketSyncPanels.commentSync.wsTokenPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="长连接 Encrypt Key">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.wsEncryptKey')">
                     <el-input
                       v-model="form.messageSync.feishuWsEncryptKey"
-                      placeholder="飞书事件订阅 Encrypt Key，可空"
+                      :placeholder="$t('ticketSyncPanels.commentSync.wsEncryptKeyPlaceholder')"
                       show-password
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="卡片快捷操作">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.cardQuickActionLabel')">
                     <el-switch
                       v-model="form.messageSync.cardActionEnabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="@机器人AI指令">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.botAiCommandLabel')">
                     <el-switch
                       v-model="form.messageSync.aiCommandEnabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="@机器人自由问答">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.freeQaBotLabel')">
                     <el-switch
                       v-model="form.messageSync.aiFreeCommandEnabled"
                       :disabled="!form.messageSync.aiCommandEnabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                     <div class="switch-inline-desc__text">
-                      开启后 @机器人 说任意问题（非指令消息）时，AI 结合工单上下文回答并回帖话题；指令意图（分析/统计/拉日志/帮助）不受此开关影响
+                      {{ $t('ticketSyncPanels.commentSync.freeQaBotDesc') }}
                     </div>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="自由问答Provider">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.freeQaProvider')">
                     <el-select
                       v-model="form.messageSync.aiFreeCommandConfig.providerCode"
                       :disabled="!form.messageSync.aiFreeCommandEnabled"
                       filterable
                       clearable
-                      placeholder="留空回退 AI 分类任务配置"
+                      :placeholder="$t('ticketSyncPanels.commentSync.freeQaProviderPlaceholder')"
                       style="width: 100%"
                     >
                       <el-option
@@ -163,16 +163,16 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="自由问答模型">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.freeQaModel')">
                     <el-input
                       v-model="form.messageSync.aiFreeCommandConfig.modelName"
                       :disabled="!form.messageSync.aiFreeCommandEnabled"
-                      placeholder="留空用 Provider 默认模型"
+                      :placeholder="$t('ticketSyncPanels.commentSync.freeQaModelPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="自由问答超时(秒)">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.freeQaTimeout')">
                     <el-input-number
                       v-model="form.messageSync.aiFreeCommandConfig.timeoutSec"
                       :disabled="!form.messageSync.aiFreeCommandEnabled"
@@ -183,33 +183,33 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="允许群 chat_id">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.allowedChatIds')">
                     <el-select
                       v-model="form.messageSync.allowedChatIds"
                       multiple
                       filterable
                       allow-create
                       default-first-option
-                      placeholder="留空表示不限制群"
+                      :placeholder="$t('ticketSyncPanels.commentSync.allowedChatIdsPlaceholder')"
                       style="width: 100%"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="忽略机器人 open_id">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.ignoreBotOpenIds')">
                     <el-select
                       v-model="form.messageSync.ignoreBotOpenIds"
                       multiple
                       filterable
                       allow-create
                       default-first-option
-                      placeholder="用于避免机器人自发消息回流"
+                      :placeholder="$t('ticketSyncPanels.commentSync.ignoreBotOpenIdsPlaceholder')"
                       style="width: 100%"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="对账回看窗口(分钟)">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.reconcileLookback')">
                     <el-input-number
                       v-model="form.messageSync.reconcileLookbackMinutes"
                       :min="5"
@@ -218,103 +218,103 @@
                       style="width: 100%"
                     />
                     <HelpTip :width="440">
-                      <p>长连接无法保证消息必达（断链、重启、队列满都可能漏消息），建议配合「飞书群消息对账兜底」定时任务按回看窗口定时拉取群历史消息自动补录。</p>
-                      <p>对账群必须同时在该页「允许群 chat_id」白名单内。</p>
+                      <p>{{ $t('ticketSyncPanels.commentSync.reconcileTip1') }}</p>
+                      <p>{{ $t('ticketSyncPanels.commentSync.reconcileTip2') }}</p>
                     </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="对账群 chat_id">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.reconcileChatIds')">
                     <el-select
                       v-model="form.messageSync.reconcileChatIds"
                       multiple
                       filterable
                       allow-create
                       default-first-option
-                      placeholder="留空回退使用允许群 chat_id"
+                      :placeholder="$t('ticketSyncPanels.commentSync.reconcileChatIdsPlaceholder')"
                       style="width: 100%"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="飞书评论写入工单">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.feishuToTicketLabel')">
                     <el-switch
                       v-model="form.messageSync.syncFeishuCommentToTicket"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="飞书评论写入多维">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.feishuToBitableLabel')">
                     <el-switch
                       v-model="form.messageSync.syncFeishuCommentToBitable"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="系统评论写入多维">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.ticketToBitableLabel')">
                     <el-switch
                       v-model="form.messageSync.syncTicketCommentToBitable"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="系统评论发到话题">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.ticketToThreadLabel')">
                     <el-switch
                       v-model="form.messageSync.syncTicketCommentToFeishuThread"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="多维新增同步话题">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.bitableNewToThreadLabel')">
                     <el-switch
                       v-model="form.messageSync.syncBitableNewStepToFeishuThread"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="排查过程字段">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.stepReasonField')">
                     <el-input
                       v-model="form.messageSync.bitableStepReasonField"
-                      placeholder="默认 stepReason"
+                      :placeholder="$t('ticketSyncPanels.commentSync.stepReasonFieldPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="工单号字段">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.ticketNoField')">
                     <el-input
                       v-model="form.messageSync.bitableTicketNoField"
-                      placeholder="默认 ticketNo"
+                      :placeholder="$t('ticketSyncPanels.commentSync.ticketNoFieldPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="追加格式">
+                  <el-form-item :label="$t('ticketSyncPanels.commentSync.appendFormat')">
                     <el-input
                       v-model="form.messageSync.appendStepReasonFormat"
-                      placeholder="{date} {user}：{content}"
+                      :placeholder="$t('ticketSyncPanels.commentSync.appendFormatPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
             <template #footer>
-              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
-              <el-button type="primary" @click="messageSyncDialogVisible = false">完成</el-button>
+              <span class="config-dialog__tip">{{ $t('ticketSyncPanels.common.saveWithBottomBar') }}</span>
+              <el-button type="primary" @click="messageSyncDialogVisible = false">{{ $t('ticketSyncPanels.common.done') }}</el-button>
             </template>
           </el-dialog>
 </template>

@@ -1,31 +1,31 @@
 <template>
     <el-dialog
         v-model="visible"
-        :title="`系统凭证映射 - ${task?.taskName || ''}`"
+        :title="t('hrmViews.credentialMapping.title', { name: task?.taskName || '' })"
         width="720px"
         append-to-body
         destroy-on-close
     >
         <el-alert
-            title="阶段/阶段模板通过「系统标识」声明目标系统；凭证绑定是环境配置，发布版本后仍可修改。"
+            :title="$t('hrmViews.credentialMapping.tip')"
             type="info"
             :closable="false"
             class="mb8"
         />
-        <el-table :data="rows" border size="small" empty-text="暂无映射，点击下方按钮添加">
-            <el-table-column label="系统标识" min-width="140">
+        <el-table :data="rows" border size="small" :empty-text="$t('hrmViews.credentialMapping.emptyText')">
+            <el-table-column :label="$t('hrmViews.credentialMapping.systemKey')" min-width="140">
                 <template #default="{ row }">
-                    <el-input v-model="row.systemKey" maxlength="64" placeholder="如 erp / oms" />
+                    <el-input v-model="row.systemKey" maxlength="64" :placeholder="$t('hrmViews.credentialMapping.systemKeyPlaceholder')" />
                 </template>
             </el-table-column>
-            <el-table-column label="凭证绑定" min-width="220">
+            <el-table-column :label="$t('hrmViews.credentialMapping.binding')" min-width="220">
                 <template #default="{ row }">
                     <el-select
                         v-model="row.credentialBindingId"
                         clearable
                         filterable
                         :loading="bindingsLoading"
-                        placeholder="选择统一凭证绑定"
+                        :placeholder="$t('hrmViews.credentialMapping.bindingPlaceholder')"
                         style="width: 100%"
                     >
                         <el-option
@@ -37,21 +37,21 @@
                     </el-select>
                 </template>
             </el-table-column>
-            <el-table-column label="说明" min-width="160">
+            <el-table-column :label="$t('hrmViews.credentialMapping.remark')" min-width="160">
                 <template #default="{ row }">
-                    <el-input v-model="row.remark" maxlength="255" placeholder="目标系统名称/地址" />
+                    <el-input v-model="row.remark" maxlength="255" :placeholder="$t('hrmViews.credentialMapping.remarkPlaceholder')" />
                 </template>
             </el-table-column>
-            <el-table-column label="操作" width="70" fixed="right">
+            <el-table-column :label="$t('hrmViews.common.operate')" width="70" fixed="right">
                 <template #default="{ $index }">
                     <el-button link type="danger" icon="Delete" @click="rows.splice($index, 1)" />
                 </template>
             </el-table-column>
         </el-table>
-        <el-button class="mt8" icon="Plus" @click="addRow">添加映射</el-button>
+        <el-button class="mt8" icon="Plus" @click="addRow">{{ $t('hrmViews.credentialMapping.addMapping') }}</el-button>
         <template #footer>
-            <el-button @click="visible = false">取消</el-button>
-            <el-button type="primary" :loading="saving" @click="save">保存</el-button>
+            <el-button @click="visible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+            <el-button type="primary" :loading="saving" @click="save">{{ $t('hrmViews.common.save') }}</el-button>
         </template>
     </el-dialog>
 </template>
@@ -59,8 +59,11 @@
 <script setup name="ConfigCredentialMappingDialog">
 import { ref, computed, watch } from "vue";
 import { ElMessage } from "element-plus";
+import { useI18n } from "vue-i18n";
 import { getCredentialMappings, saveCredentialMappings } from "@/api/hrm/configuration_task";
 import { listWebCredentialOptions } from "../composables/recordingOptions.js";
+
+const { t } = useI18n();
 
 const props = defineProps({ modelValue: Boolean, task: Object });
 const emit = defineEmits(["update:modelValue", "saved"]);
@@ -95,7 +98,7 @@ watch(
                 remark: item.remark || ""
             }));
         } catch (e) {
-            ElMessage.error(e.message || "凭证映射查询失败");
+            ElMessage.error(e.message || t('hrmViews.credentialMapping.loadFailed'));
         }
     },
     { immediate: true }
@@ -111,11 +114,11 @@ async function save() {
     for (const row of rows.value) {
         const key = (row.systemKey || "").trim();
         if (!key) {
-            ElMessage.warning("系统标识不能为空");
+            ElMessage.warning(t('hrmViews.credentialMapping.keyRequired'));
             return;
         }
         if (seen.has(key)) {
-            ElMessage.warning(`系统标识重复：${key}`);
+            ElMessage.warning(t('hrmViews.credentialMapping.keyDuplicated', { key }));
             return;
         }
         seen.add(key);
@@ -130,11 +133,11 @@ async function save() {
                 remark: (row.remark || "").trim()
             }))
         );
-        ElMessage.success("凭证映射已保存");
+        ElMessage.success(t('hrmViews.credentialMapping.saveSuccess'));
         emit("saved");
         visible.value = false;
     } catch (e) {
-        ElMessage.error(e.message || "保存失败");
+        ElMessage.error(e.message || t('hrmViews.common.saveFailed'));
     } finally {
         saving.value = false;
     }

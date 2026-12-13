@@ -7,8 +7,8 @@
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>工单汇总统计通知</span>
-                <el-tag type="success" effect="plain">推送配置</el-tag>
+                <span>{{ $t('ticketSyncPanels.notify.summaryCard') }}</span>
+                <el-tag type="success" effect="plain">{{ $t('ticketSyncPanels.notify.pushConfigTag') }}</el-tag>
                 <el-button
                   type="primary"
                   plain
@@ -16,41 +16,40 @@
                   class="card-setting-btn"
                   @click="summaryReportDialogVisible = true"
                 >
-                  设置
+                  {{ $t('ticketSyncPanels.common.settings') }}
                 </el-button>
               </div>
             </template>
             <div class="card-summary-grid">
               <div class="card-summary-item">
-                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.common.enabledStatus') }}</div>
                 <div class="card-summary-item__value">
                   <el-switch
                     v-model="form.summaryReport.enabled"
                     inline-prompt
-                    active-text="开"
-                    inactive-text="关"
-                  />；发送模式：{{ form.summaryReport.sendMode || '未配置' }}；数据源：
-                  {{ form.summaryReport.dataSource || '未配置' }}
+                    :active-text="$t('ticketSyncPanels.common.on')"
+                    :inactive-text="$t('ticketSyncPanels.common.off')"
+                  />{{ $t('ticketSyncPanels.notify.sendModeSummary') }}{{ form.summaryReport.sendMode || $t('ticketSyncPanels.notify.notConfigured') }}{{ $t('ticketSyncPanels.notify.dataSourceSummary') }}
+                  {{ form.summaryReport.dataSource || $t('ticketSyncPanels.notify.notConfigured') }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">统计窗口</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.notify.statWindow') }}</div>
                 <div class="card-summary-item__value">
-                  窗口 {{ form.summaryReport.windowMinutes || '-' }} 分钟；结束延迟
-                  {{ form.summaryReport.endDelayMinutes || 0 }} 分钟；包含已关闭：
-                  {{ form.summaryReport.includeClosed ? '是' : '否' }}
+                  {{ $t('ticketSyncPanels.notify.windowMinutesSummary', { window: form.summaryReport.windowMinutes || '-' }) }}{{ $t('ticketSyncPanels.notify.endDelaySummary', { delay: form.summaryReport.endDelayMinutes || 0 }) }}{{ $t('ticketSyncPanels.notify.includeClosed') }}：
+                  {{ form.summaryReport.includeClosed ? $t('ticketSyncPanels.common.yes') : $t('ticketSyncPanels.common.no') }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">AI 解读</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.notify.aiInterpret') }}</div>
                 <div class="card-summary-item__value">
                   <el-switch
                     v-model="form.summaryReport.aiEnabled"
                     inline-prompt
-                    active-text="开"
-                    inactive-text="关"
+                    :active-text="$t('ticketSyncPanels.common.on')"
+                    :inactive-text="$t('ticketSyncPanels.common.off')"
                     size="small"
-                  />；{{ form.summaryReport.aiProviderCode || '未配置 Provider' }}
+                  />；{{ form.summaryReport.aiProviderCode || $t('ticketSyncPanels.notify.noProvider') }}
                 </div>
               </div>
             </div>
@@ -59,7 +58,7 @@
           <!-- 汇总统计通知设置弹窗：数据源/窗口/连接覆盖/AI解读/模板收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
           <el-dialog
             v-model="summaryReportDialogVisible"
-            title="工单汇总统计通知设置"
+            :title="$t('ticketSyncPanels.notify.summaryDialogTitle')"
             class="config-dialog"
             append-to-body
             destroy-on-close
@@ -68,17 +67,17 @@
             <el-form :model="form.summaryReport" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="启用汇总通知">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.enableSummaryNotify')">
                     <el-switch
                       v-model="form.summaryReport.enabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="发送模式">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.sendMode')">
                     <el-select v-model="form.summaryReport.sendMode" style="width: 100%">
                       <el-option
                         v-for="item in notifySendModes"
@@ -90,7 +89,7 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="统计数据源">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.statDataSource')">
                     <el-select v-model="form.summaryReport.dataSource" style="width: 100%">
                       <el-option
                         v-for="item in summaryDataSourceOptions"
@@ -102,14 +101,14 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="推送渠道">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.pushChannel')">
                     <el-select
                       v-model="form.summaryReport.pushIds"
                       multiple
                       filterable
                       collapse-tags
                       :loading="pushOptionsLoading"
-                      placeholder="push_config/hybrid 模式使用"
+                      :placeholder="$t('ticketSyncPanels.notify.pushChannelPlaceholder')"
                       style="width: 100%"
                     >
                       <el-option
@@ -122,20 +121,20 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="应用群 chat_id">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.appChatIds')">
                     <el-select
                       v-model="form.summaryReport.appChatIds"
                       multiple
                       filterable
                       allow-create
                       default-first-option
-                      placeholder="feishu_app/hybrid 模式使用"
+                      :placeholder="$t('ticketSyncPanels.notify.appChatIdsPlaceholder')"
                       style="width: 100%"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-if="form.summaryReport.dataSource === 'local'" :xs="24" :md="12">
-                  <el-form-item label="本地时间字段">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.localTimeField')">
                     <el-select v-model="form.summaryReport.timeField" style="width: 100%">
                       <el-option
                         v-for="item in summaryTimeFieldOptions"
@@ -151,11 +150,10 @@
                     <el-collapse-item name="connection">
                       <template #title>
                         <span class="override-collapse__title"
-                          >多维表格连接与字段覆盖（数据源=多维表格时）</span
+                          >{{ $t('ticketSyncPanels.notify.bitableOverrideTitle') }}</span
                         >
                         <span class="override-collapse__hint"
-                          >连接留空时依次继承：本模块 → 多维表格公共配置 →
-                          统一凭证；实际生效值见「来源与拉取」页签的连接解析预览</span
+                          >{{ $t('ticketSyncPanels.notify.bitableOverrideHint') }}</span
                         >
                       </template>
                       <el-row :gutter="16">
@@ -164,10 +162,10 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="多维表格 appToken">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.bitableAppToken')">
                             <el-input
                               v-model="form.summaryReport.appToken"
-                              placeholder="飞书多维表格应用 Token"
+                              :placeholder="$t('ticketSyncPanels.notify.bitableAppTokenPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -176,10 +174,10 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="多维表格 tableId">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.bitableTableId')">
                             <el-input
                               v-model="form.summaryReport.tableId"
-                              placeholder="飞书多维表格表ID"
+                              :placeholder="$t('ticketSyncPanels.notify.bitableTableIdPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -188,10 +186,10 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="视图 viewId">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.viewId')">
                             <el-input
                               v-model="form.summaryReport.viewId"
-                              placeholder="可选，不填默认表视图"
+                              :placeholder="$t('ticketSyncPanels.notify.viewIdPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -200,34 +198,34 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="多维时间字段">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.bitableTimeField')">
                             <el-input
                               v-model="form.summaryReport.bitableTimeField"
-                              placeholder="可选，不填回退记录创建时间"
+                              :placeholder="$t('ticketSyncPanels.notify.bitableTimeFieldPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col v-if="form.summaryReport.dataSource === 'bitable'" :xs="24" :md="8">
-                          <el-form-item label="状态字段">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.statusField')">
                             <el-input
                               v-model="form.summaryReport.statusField"
-                              placeholder="默认：状态"
+                              :placeholder="$t('ticketSyncPanels.notify.statusFieldPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col v-if="form.summaryReport.dataSource === 'bitable'" :xs="24" :md="8">
-                          <el-form-item label="分类字段">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.categoryField')">
                             <el-input
                               v-model="form.summaryReport.categoryField"
-                              placeholder="默认：分类"
+                              :placeholder="$t('ticketSyncPanels.notify.categoryFieldPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col v-if="form.summaryReport.dataSource === 'bitable'" :xs="24" :md="8">
-                          <el-form-item label="优先级字段">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.priorityField')">
                             <el-input
                               v-model="form.summaryReport.priorityField"
-                              placeholder="默认：优先级"
+                              :placeholder="$t('ticketSyncPanels.notify.priorityFieldPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -236,7 +234,7 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="分页大小">
+                          <el-form-item :label="$t('ticketSyncPanels.common.pageSize')">
                             <el-input-number
                               v-model="form.summaryReport.pageSize"
                               :min="1"
@@ -246,29 +244,29 @@
                           </el-form-item>
                         </el-col>
                         <el-col v-if="form.summaryReport.dataSource === 'bitable'" :span="24">
-                          <el-form-item label="过滤条件JSON">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.filterJson')">
                             <el-input
                               v-model="form.summaryReport.filterFormula"
                               type="textarea"
                               :rows="3"
-                              placeholder="可选，飞书 records/search filter JSON"
+                              :placeholder="$t('ticketSyncPanels.notify.filterJsonPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appId">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.feishuAppId')">
                             <el-input
                               v-model="form.summaryReport.appId"
-                              placeholder="覆盖统一凭证（可选）"
+                              :placeholder="$t('ticketSyncPanels.notify.credentialOverridePlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appSecret">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.feishuAppSecret')">
                             <el-input
                               v-model="form.summaryReport.appSecret"
                               show-password
-                              placeholder="覆盖统一凭证（可选）"
+                              :placeholder="$t('ticketSyncPanels.notify.credentialOverridePlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -277,7 +275,7 @@
                   </el-collapse>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="窗口分钟数">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.windowMinutes')">
                     <el-input-number
                       v-model="form.summaryReport.windowMinutes"
                       :min="1"
@@ -287,7 +285,7 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="结束延迟(分钟)">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.endDelayMinutes')">
                     <el-input-number
                       v-model="form.summaryReport.endDelayMinutes"
                       :min="0"
@@ -297,30 +295,30 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="包含已关闭">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.includeClosed')">
                     <el-switch
                       v-model="form.summaryReport.includeClosed"
                       inline-prompt
-                      active-text="是"
-                      inactive-text="否"
+                      :active-text="$t('ticketSyncPanels.common.yes')"
+                      :inactive-text="$t('ticketSyncPanels.common.no')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="启用AI解读">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.enableAiInterpret')">
                     <el-switch
                       v-model="form.summaryReport.aiEnabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="AI Provider编码">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.aiProviderCode')">
                     <el-select
                       v-model="form.summaryReport.aiProviderCode"
-                      placeholder="请选择汇总解读 Provider"
+                      :placeholder="$t('ticketSyncPanels.notify.aiProviderPlaceholder')"
                       filterable
                       clearable
                       style="width: 100%"
@@ -336,10 +334,10 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="AI模型">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.aiModel')">
                     <el-select
                       v-model="form.summaryReport.aiModelName"
-                      placeholder="留空使用Provider默认模型"
+                      :placeholder="$t('ticketSyncPanels.notify.aiModelPlaceholder')"
                       filterable
                       clearable
                       style="width: 100%"
@@ -356,52 +354,52 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="AI提示词编码">
+                  <el-form-item :label="$t('ticketSyncPanels.common.aiPromptCode')">
                     <el-input
                       v-model="form.summaryReport.aiPromptCode"
-                      placeholder="示例：ticket_summary_report_default"
+                      :placeholder="$t('ticketSyncPanels.notify.aiPromptPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="固定开始时间">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.fixedStartTime')">
                     <el-input
                       v-model="form.summaryReport.startTime"
-                      placeholder="可选，格式如 2026-06-10 09:00:00"
+                      :placeholder="$t('ticketSyncPanels.operations.timePlaceholderStart')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="固定结束时间">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.fixedEndTime')">
                     <el-input
                       v-model="form.summaryReport.endTime"
-                      placeholder="可选，格式如 2026-06-10 18:00:00"
+                      :placeholder="$t('ticketSyncPanels.operations.timePlaceholderEnd')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="汇总模板">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.summaryTemplate')">
                     <el-input
                       v-model="form.summaryReport.messageTemplate"
                       type="textarea"
                       :rows="6"
-                      placeholder="可用变量：${data_source} ${start_time} ${end_time} ${time_field} ${total_count} ${status_summary} ${category_summary} ${priority_summary} ${ai_summary} ${now_time}"
+                      :placeholder="$t('ticketSyncPanels.notify.summaryTemplatePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
             <template #footer>
-              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
-              <el-button type="primary" @click="summaryReportDialogVisible = false">完成</el-button>
+              <span class="config-dialog__tip">{{ $t('ticketSyncPanels.common.saveWithBottomBar') }}</span>
+              <el-button type="primary" @click="summaryReportDialogVisible = false">{{ $t('ticketSyncPanels.common.done') }}</el-button>
             </template>
           </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>按人催办通知</span>
-                <el-tag type="warning" effect="plain">按人和时间阈值聚合后通知</el-tag>
+                <span>{{ $t('ticketSyncPanels.notify.personUrgeCard') }}</span>
+                <el-tag type="warning" effect="plain">{{ $t('ticketSyncPanels.notify.personUrgeTag') }}</el-tag>
                 <el-button
                   type="primary"
                   plain
@@ -409,33 +407,33 @@
                   class="card-setting-btn"
                   @click="personReminderDialogVisible = true"
                 >
-                  设置
+                  {{ $t('ticketSyncPanels.common.settings') }}
                 </el-button>
               </div>
             </template>
             <div class="card-summary-grid">
               <div class="card-summary-item">
-                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.common.enabledStatus') }}</div>
                 <div class="card-summary-item__value">
                   <el-switch
                     v-model="form.personReminder.enabled"
                     inline-prompt
-                    active-text="开"
-                    inactive-text="关"
-                  />；发送模式：{{ form.personReminder.sendMode || '未配置' }}；数据源：
-                  {{ form.personReminder.dataSource || '未配置' }}
+                    :active-text="$t('ticketSyncPanels.common.on')"
+                    :inactive-text="$t('ticketSyncPanels.common.off')"
+                  />{{ $t('ticketSyncPanels.notify.sendModeSummary') }}{{ form.personReminder.sendMode || $t('ticketSyncPanels.notify.notConfigured') }}{{ $t('ticketSyncPanels.notify.dataSourceSummary') }}
+                  {{ form.personReminder.dataSource || $t('ticketSyncPanels.notify.notConfigured') }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">催办口径</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.notify.urgeCriteria') }}</div>
                 <div class="card-summary-item__value">
-                  阈值 {{ form.personReminder.thresholdMinutes || '-' }} 分钟；收件人圈定：{{ form.personReminder.circleMode === 'rule' ? '按条件圈人规则' : '按数据人员字段' }}；明细上限 {{ form.personReminder.maxRowsPerPerson || '-' }} 条/人
+                  {{ $t('ticketSyncPanels.notify.thresholdSummary', { threshold: form.personReminder.thresholdMinutes || '-' }) }}{{ $t('ticketSyncPanels.notify.circleModeSummary') }}{{ form.personReminder.circleMode === 'rule' ? $t('ticketSyncPanels.notify.circleByRule') : $t('ticketSyncPanels.notify.circleByPersonField') }}{{ $t('ticketSyncPanels.notify.maxRowsSummary', { maxRows: form.personReminder.maxRowsPerPerson || '-' }) }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">圈人规则</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.notify.circleRules') }}</div>
                 <div class="card-summary-item__value">
-                  {{ (form.personReminder.receiverRules || []).length }} 条催办圈人规则；固定收件人 {{ (form.personReminder.receivers || []).length }} 个
+                  {{ $t('ticketSyncPanels.notify.urgeRuleCount', { count: (form.personReminder.receiverRules || []).length }) }}{{ $t('ticketSyncPanels.notify.fixedReceiverCount', { count: (form.personReminder.receivers || []).length }) }}
                 </div>
               </div>
             </div>
@@ -444,7 +442,7 @@
           <!-- 按人催办设置弹窗：数据源/阈值/圈人规则/模板收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
           <el-dialog
             v-model="personReminderDialogVisible"
-            title="按人催办通知设置"
+            :title="$t('ticketSyncPanels.notify.personUrgeDialogTitle')"
             class="config-dialog"
             append-to-body
             destroy-on-close
@@ -453,17 +451,17 @@
             <el-form :model="form.personReminder" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="启用按人催办">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.enablePersonUrge')">
                     <el-switch
                       v-model="form.personReminder.enabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="发送模式">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.sendMode')">
                     <el-select v-model="form.personReminder.sendMode" style="width: 100%">
                       <el-option
                         v-for="item in notifySendModes"
@@ -475,7 +473,7 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="统计数据源">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.statDataSource')">
                     <el-select v-model="form.personReminder.dataSource" style="width: 100%">
                       <el-option
                         v-for="item in personDataSourceOptions"
@@ -487,14 +485,14 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="催办推送渠道">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.urgePushChannel')">
                     <el-select
                       v-model="form.personReminder.pushIds"
                       multiple
                       filterable
                       collapse-tags
                       :loading="pushOptionsLoading"
-                      placeholder="请选择推送配置"
+                      :placeholder="$t('ticketSyncPanels.notify.pushConfigPlaceholder')"
                       style="width: 100%"
                     >
                       <el-option
@@ -510,27 +508,26 @@
                   <el-collapse class="override-collapse">
                     <el-collapse-item name="connection">
                       <template #title>
-                        <span class="override-collapse__title">连接与凭证覆盖（可选）</span>
+                        <span class="override-collapse__title">{{ $t('ticketSyncPanels.notify.credentialOverrideTitleLong') }}</span>
                         <span class="override-collapse__hint"
-                          >连接留空时依次继承：本模块 → 多维表格公共配置 →
-                          统一凭证；实际生效值见「来源与拉取」页签的连接解析预览</span
+                          >{{ $t('ticketSyncPanels.notify.bitableOverrideHint') }}</span
                         >
                       </template>
                       <el-row :gutter="16">
                         <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appId">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.feishuAppId')">
                             <el-input
                               v-model="form.personReminder.appId"
-                              placeholder="覆盖统一凭证（可选）"
+                              :placeholder="$t('ticketSyncPanels.notify.credentialOverridePlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appSecret">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.feishuAppSecret')">
                             <el-input
                               v-model="form.personReminder.appSecret"
                               show-password
-                              placeholder="覆盖统一凭证（可选）"
+                              :placeholder="$t('ticketSyncPanels.notify.credentialOverridePlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -539,10 +536,10 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="多维表格 appToken">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.bitableAppToken')">
                             <el-input
                               v-model="form.personReminder.appToken"
-                              placeholder="飞书多维表格应用 Token"
+                              :placeholder="$t('ticketSyncPanels.notify.bitableAppTokenPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -551,10 +548,10 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="多维表格 tableId">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.bitableTableId')">
                             <el-input
                               v-model="form.personReminder.tableId"
-                              placeholder="飞书多维表格表ID"
+                              :placeholder="$t('ticketSyncPanels.notify.bitableTableIdPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -563,10 +560,10 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="视图 viewId">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.viewId')">
                             <el-input
                               v-model="form.personReminder.viewId"
-                              placeholder="可选，不填默认表视图"
+                              :placeholder="$t('ticketSyncPanels.notify.viewIdPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -575,7 +572,7 @@
                           :xs="24"
                           :md="12"
                         >
-                          <el-form-item label="分页大小">
+                          <el-form-item :label="$t('ticketSyncPanels.common.pageSize')">
                             <el-input-number
                               v-model="form.personReminder.pageSize"
                               :min="1"
@@ -585,12 +582,12 @@
                           </el-form-item>
                         </el-col>
                         <el-col v-if="form.personReminder.dataSource === 'bitable'" :span="24">
-                          <el-form-item label="过滤条件JSON">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.filterJson')">
                             <el-input
                               v-model="form.personReminder.filterFormula"
                               type="textarea"
                               :rows="3"
-                              placeholder="可选，飞书 records/search filter JSON"
+                              :placeholder="$t('ticketSyncPanels.notify.filterJsonPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -599,7 +596,7 @@
                   </el-collapse>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="阈值(分钟)">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.thresholdMinutes')">
                     <el-input-number
                       v-model="form.personReminder.thresholdMinutes"
                       :min="1"
@@ -609,56 +606,55 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="收件人圈定">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.receiverCircle')">
                     <el-radio-group v-model="form.personReminder.circleMode">
-                      <el-radio value="person">按数据人员字段</el-radio>
-                      <el-radio value="rule">按条件圈人规则</el-radio>
+                      <el-radio value="person">{{ $t('ticketSyncPanels.notify.circleByPersonField') }}</el-radio>
+                      <el-radio value="rule">{{ $t('ticketSyncPanels.notify.circleByRule') }}</el-radio>
                     </el-radio-group>
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="固定收件人">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.fixedReceivers')">
                     <el-input
                       v-model="personReceiversText"
-                      placeholder="邮箱或姓名，多个用英文逗号分隔；非空时催办清单整单直发这些人（优先级高于圈人规则）"
+                      :placeholder="$t('ticketSyncPanels.notify.fixedReceiversPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-if="form.personReminder.circleMode === 'rule'" :span="24">
-                  <el-form-item label="催办圈人规则">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.urgeCircleRules')">
                     <div class="mention-rule-block">
                       <div class="mention-rule-block__desc">
-                        逐条超时工单按从上到下取第一条命中的规则，发给规则解析出的收件人（按邮箱私聊/推送 @）；
-                        规则未命中或解析不出人的工单不发送。第一期仅支持本地数据源（本地时间字段 + 阈值圈定范围）。
+                        {{ $t('ticketSyncPanels.notify.urgeRuleDesc') }}
                       </div>
                       <MentionRuleEditor
                         v-model="form.personReminder.receiverRules"
-                        targets-title="收件人（可空，空则用兜底）"
-                        fallbacks-title="兜底收件人（收件人解析为空时启用）"
-                        empty-text="未配置催办规则：保持默认行为，按数据中的人员字段聚合后发给该人。"
+                        :targets-title="$t('ticketSyncPanels.notify.urgeTargetsTitle')"
+                        :fallbacks-title="$t('ticketSyncPanels.notify.urgeFallbacksTitle')"
+                        :empty-text="$t('ticketSyncPanels.notify.urgeEmptyText')"
                         :field-options="mentionFieldOptions"
                       />
                     </div>
                   </el-form-item>
                 </el-col>
                 <el-col v-if="form.personReminder.dataSource === 'bitable'" :xs="24" :md="12">
-                  <el-form-item label="人员字段名">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.personFieldName')">
                     <el-input
                       v-model="form.personReminder.personField"
-                      placeholder="多维表格中的人员字段名"
+                      :placeholder="$t('ticketSyncPanels.notify.personFieldNamePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-if="form.personReminder.dataSource === 'bitable'" :xs="24" :md="12">
-                  <el-form-item label="时间字段名">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.timeFieldName')">
                     <el-input
                       v-model="form.personReminder.timeField"
-                      placeholder="多维表格中的时间字段名"
+                      :placeholder="$t('ticketSyncPanels.notify.timeFieldNamePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col v-else :xs="24" :md="12">
-                  <el-form-item label="本地时间字段">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.localTimeField')">
                     <el-select v-model="form.personReminder.timeField" style="width: 100%">
                       <el-option
                         v-for="item in personLocalTimeFieldOptions"
@@ -670,7 +666,7 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="明细条数上限">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.maxRowsPerPerson')">
                     <el-input-number
                       v-model="form.personReminder.maxRowsPerPerson"
                       :min="1"
@@ -680,38 +676,38 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="明细行模板">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.rowsTemplate')">
                     <el-input
                       v-model="form.personReminder.rowsMarkdownTemplate"
                       type="textarea"
                       :rows="5"
-                      placeholder="可用变量：${index} ${created_at} ${ticket_no} ${detail_url} ${detail_link} ${platformDetailUrl} ${platformDetailLink}（platformDetail* 需服务端配置 WEB_BASE_URL，local 数据源生效）"
+                      :placeholder="$t('ticketSyncPanels.notify.rowsTemplatePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="催办消息模板">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.urgeMessageTemplate')">
                     <el-input
                       v-model="form.personReminder.messageTemplate"
                       type="textarea"
                       :rows="6"
-                      placeholder="可用变量：${person_name} ${overdue_count} ${threshold_minutes} ${rows_markdown} ${now_time} ${email}"
+                      :placeholder="$t('ticketSyncPanels.notify.urgeMessageTemplatePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
             <template #footer>
-              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
-              <el-button type="primary" @click="personReminderDialogVisible = false">完成</el-button>
+              <span class="config-dialog__tip">{{ $t('ticketSyncPanels.common.saveWithBottomBar') }}</span>
+              <el-button type="primary" @click="personReminderDialogVisible = false">{{ $t('ticketSyncPanels.common.done') }}</el-button>
             </template>
           </el-dialog>
 
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>工单版本登记对账</span>
-                <el-tag type="warning" effect="plain">未登记提醒</el-tag>
+                <span>{{ $t('ticketSyncPanels.notify.versionCheckCard') }}</span>
+                <el-tag type="warning" effect="plain">{{ $t('ticketSyncPanels.notify.unregisteredRemindTag') }}</el-tag>
                 <el-button
                   type="primary"
                   plain
@@ -719,35 +715,35 @@
                   class="card-setting-btn"
                   @click="versionCheckDialogVisible = true"
                 >
-                  设置
+                  {{ $t('ticketSyncPanels.common.settings') }}
                 </el-button>
               </div>
             </template>
             <div class="card-summary-grid">
               <div class="card-summary-item">
-                <div class="card-summary-item__label">启用状态</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.common.enabledStatus') }}</div>
                 <div class="card-summary-item__value">
                   <el-switch
                     v-model="form.versionRegistrationCheck.enabled"
                     inline-prompt
-                    active-text="开"
-                    inactive-text="关"
-                  />；发送模式：{{ form.versionRegistrationCheck.sendMode || '未配置' }}
+                    :active-text="$t('ticketSyncPanels.common.on')"
+                    :inactive-text="$t('ticketSyncPanels.common.off')"
+                  />{{ $t('ticketSyncPanels.notify.sendModeSummary') }}{{ form.versionRegistrationCheck.sendMode || $t('ticketSyncPanels.notify.notConfigured') }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">表格配置</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.notify.sheetConfig') }}</div>
                 <div class="card-summary-item__value">
-                  {{ form.versionRegistrationCheck.spaceUrl ? '表格链接已配置' : '未配置表格链接' }}；tableId
-                  {{ form.versionRegistrationCheck.tableId ? '已配置' : '未配置' }}；登记工单号字段
-                  {{ form.versionRegistrationCheck.crField || '未配置' }}
+                  {{ form.versionRegistrationCheck.spaceUrl ? $t('ticketSyncPanels.notify.sheetLinkConfigured') : $t('ticketSyncPanels.notify.sheetLinkNotConfigured') }}；tableId
+                  {{ form.versionRegistrationCheck.tableId ? $t('ticketSyncPanels.common.configured') : $t('ticketSyncPanels.notify.notConfigured') }}{{ $t('ticketSyncPanels.notify.crFieldSummary') }}
+                  {{ form.versionRegistrationCheck.crField || $t('ticketSyncPanels.notify.notConfigured') }}
                 </div>
               </div>
               <div class="card-summary-item">
-                <div class="card-summary-item__label">版本口径</div>
+                <div class="card-summary-item__label">{{ $t('ticketSyncPanels.notify.versionCriteria') }}</div>
                 <div class="card-summary-item__value">
-                  {{ form.versionRegistrationCheck.versionField ? `发布版本字段 ${form.versionRegistrationCheck.versionField}` : '只做登记对比，不做版本一致性检查' }}；对比范围
-                  {{ form.versionRegistrationCheck.minVersion || '不限' }} ~ {{ form.versionRegistrationCheck.maxVersion || '不限' }}
+                  {{ form.versionRegistrationCheck.versionField ? $t('ticketSyncPanels.notify.versionFieldSummary', { field: form.versionRegistrationCheck.versionField }) : $t('ticketSyncPanels.notify.onlyRegistrationCompare') }}{{ $t('ticketSyncPanels.notify.compareRange') }}
+                  {{ form.versionRegistrationCheck.minVersion || $t('ticketSyncPanels.notify.unlimited') }} ~ {{ form.versionRegistrationCheck.maxVersion || $t('ticketSyncPanels.notify.unlimited') }}
                 </div>
               </div>
             </div>
@@ -756,7 +752,7 @@
           <!-- 版本登记对账设置弹窗：表格/字段/版本范围/模板/连接覆盖收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
           <el-dialog
             v-model="versionCheckDialogVisible"
-            title="工单版本登记对账设置"
+            :title="$t('ticketSyncPanels.notify.versionCheckDialogTitle')"
             class="config-dialog"
             append-to-body
             destroy-on-close
@@ -765,17 +761,17 @@
             <el-form :model="form.versionRegistrationCheck" label-width="150px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="启用版本登记对账">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.enableVersionCheck')">
                     <el-switch
                       v-model="form.versionRegistrationCheck.enabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="发送模式">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.sendMode')">
                     <el-select v-model="form.versionRegistrationCheck.sendMode" style="width: 100%">
                       <el-option
                         v-for="item in notifySendModes"
@@ -787,14 +783,14 @@
                   </el-form-item>
                 </el-col>
                 <el-col v-if="['push_config', 'hybrid'].includes(form.versionRegistrationCheck.sendMode)" :xs="24" :md="12">
-                  <el-form-item label="推送渠道">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.pushChannel')">
                     <el-select
                       v-model="form.versionRegistrationCheck.pushIds"
                       multiple
                       filterable
                       collapse-tags
                       :loading="pushOptionsLoading"
-                      placeholder="push_config/hybrid 模式使用"
+                      :placeholder="$t('ticketSyncPanels.notify.pushChannelPlaceholder')"
                       style="width: 100%"
                     >
                       <el-option
@@ -807,67 +803,67 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="固定收件人">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.fixedReceivers')">
                     <el-input
                       v-model="versionCheckReceiversText"
-                      placeholder="邮箱或姓名，多个用英文逗号分隔；姓名经系统用户表解析邮箱后飞书私聊"
+                      :placeholder="$t('ticketSyncPanels.notify.versionCheckReceiversPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="表格链接">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.sheetLink')">
                     <el-input
                       v-model="form.versionRegistrationCheck.spaceUrl"
-                      placeholder="支持多维表格 wiki 分享链接（自动解析节点 token）或 base 直链"
+                      :placeholder="$t('ticketSyncPanels.notify.sheetLinkPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="数据表 tableId">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.sheetTableId')">
                     <el-input
                       v-model="form.versionRegistrationCheck.tableId"
-                      placeholder="链接中 table= 参数，如 tblQnG5BlbSaS5Nw"
+                      :placeholder="$t('ticketSyncPanels.notify.sheetTableIdPlaceholder')"
                     />
                     <HelpTip :width="460">
-                      <p>对账始终按全表数据对比，忽略视图筛选：视图自带过滤会把部分登记记录滤掉，导致「表里有却报未登记」的误报。</p>
-                      <p>全表数据只在后台分页拉取，消息中仅展示缺失/不一致清单。</p>
+                      <p>{{ $t('ticketSyncPanels.notify.sheetTableIdTip1') }}</p>
+                      <p>{{ $t('ticketSyncPanels.notify.sheetTableIdTip2') }}</p>
                     </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="登记工单号字段名">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.crFieldName')">
                     <el-input
                       v-model="form.versionRegistrationCheck.crField"
-                      placeholder="如 CR# or IN# or Jira No.，需与表格列名完全一致"
+                      :placeholder="$t('ticketSyncPanels.notify.crFieldNamePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="发布版本字段名">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.versionFieldName')">
                     <el-input
                       v-model="form.versionRegistrationCheck.versionField"
-                      placeholder="可选，如 发布版本；留空只做登记对比，不做版本一致性检查"
+                      :placeholder="$t('ticketSyncPanels.notify.versionFieldNamePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="最小版本号">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.minVersion')">
                     <el-input
                       v-model="form.versionRegistrationCheck.minVersion"
-                      placeholder="可选，如 1.1.1.1；只检查该版本及之后的版本（含）"
+                      :placeholder="$t('ticketSyncPanels.notify.minVersionPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="最大版本号">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.maxVersion')">
                     <el-input
                       v-model="form.versionRegistrationCheck.maxVersion"
-                      placeholder="可选，如 2.0；只检查该版本及之前的版本（含）"
+                      :placeholder="$t('ticketSyncPanels.notify.maxVersionPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="分页大小">
+                  <el-form-item :label="$t('ticketSyncPanels.common.pageSize')">
                     <el-input-number
                       v-model="form.versionRegistrationCheck.pageSize"
                       :min="1"
@@ -877,15 +873,15 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="对比版本列表">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.compareVersionList')">
                     <el-input
                       v-model="versionCheckVersionKeysText"
-                      placeholder="留空对比全部启用版本；多个版本键用英文逗号分隔"
+                      :placeholder="$t('ticketSyncPanels.notify.compareVersionListPlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="排除工单状态">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.excludedStatuses')">
                     <el-select
                       v-model="form.versionRegistrationCheck.excludedStatuses"
                       multiple
@@ -893,7 +889,7 @@
                       allow-create
                       default-first-option
                       clearable
-                      placeholder="默认不过滤任何状态（含已关闭都检查）；选择后这些状态不参与对账"
+                      :placeholder="$t('ticketSyncPanels.notify.excludedStatusesPlaceholder')"
                       style="width: 100%"
                     >
                       <el-option
@@ -906,7 +902,7 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item label="消息行数上限">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.maxRowsInMessage')">
                     <el-input-number
                       v-model="form.versionRegistrationCheck.maxRowsInMessage"
                       :min="1"
@@ -919,27 +915,27 @@
                   <el-collapse class="override-collapse">
                     <el-collapse-item name="version-check-override">
                       <template #title>
-                        <span class="override-collapse__title">连接凭证覆盖（可选）</span>
+                        <span class="override-collapse__title">{{ $t('ticketSyncPanels.notify.credentialOverrideTitle') }}</span>
                         <span class="override-collapse__hint"
-                          >留空时依次继承：多维表格公共配置 → 统一凭证</span
+                          >{{ $t('ticketSyncPanels.notify.inheritPublicConfigHint') }}</span
                         >
                       </template>
                       <el-row :gutter="16">
                         <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appId">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.feishuAppId')">
                             <el-input
                               v-model="form.versionRegistrationCheck.appId"
-                              placeholder="留空继承公共配置"
+                              :placeholder="$t('ticketSyncPanels.notify.inheritPublicPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
                         <el-col :xs="24" :md="12">
-                          <el-form-item label="飞书 appSecret">
+                          <el-form-item :label="$t('ticketSyncPanels.notify.feishuAppSecret')">
                             <el-input
                               v-model="form.versionRegistrationCheck.appSecret"
                               type="password"
                               show-password
-                              placeholder="留空继承公共配置"
+                              :placeholder="$t('ticketSyncPanels.notify.inheritPublicPlaceholder')"
                             />
                           </el-form-item>
                         </el-col>
@@ -948,89 +944,89 @@
                   </el-collapse>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="明细行模板">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.rowTemplate')">
                     <el-input
                       v-model="form.versionRegistrationCheck.rowTemplate"
                       type="textarea"
                       :rows="3"
-                      placeholder="可选。可用变量：${index} ${ticket_no} ${title} ${version_key} ${version_name} ${registered_version} ${status} ${assignee} ${ticket_url}"
+                      :placeholder="$t('ticketSyncPanels.notify.rowTemplatePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="不一致行模板">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.mismatchRowTemplate')">
                     <el-input
                       v-model="form.versionRegistrationCheck.mismatchRowTemplate"
                       type="textarea"
                       :rows="3"
-                      placeholder="可选，版本不一致清单每行模板；可用变量同上，${registered_version} 为表格发布版本"
+                      :placeholder="$t('ticketSyncPanels.notify.mismatchRowTemplatePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="消息模板">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.messageTemplate')">
                     <el-input
                       v-model="form.versionRegistrationCheck.messageTemplate"
                       type="textarea"
                       :rows="6"
-                      placeholder="可用变量：${now_time} ${version_keys} ${missing_count} ${rows_text} ${mismatch_count} ${mismatch_rows_text}"
+                      :placeholder="$t('ticketSyncPanels.notify.messageTemplatePlaceholder')"
                     />
                   </el-form-item>
                 </el-col>
               </el-row>
             </el-form>
             <template #footer>
-              <span class="config-dialog__tip">此处修改跟随页面底部「保存配置」一起生效</span>
-              <el-button type="primary" @click="versionCheckDialogVisible = false">完成</el-button>
+              <span class="config-dialog__tip">{{ $t('ticketSyncPanels.common.saveWithBottomBar') }}</span>
+              <el-button type="primary" @click="versionCheckDialogVisible = false">{{ $t('ticketSyncPanels.common.done') }}</el-button>
             </template>
           </el-dialog>
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
-                <span>群成员同步（@ 人联系人缓存）</span>
-                <el-tag effect="plain">定时任务 sync_feishu_group_members</el-tag>
+                <span>{{ $t('ticketSyncPanels.notify.groupMemberSyncCard') }}</span>
+                <el-tag effect="plain">{{ $t('ticketSyncPanels.notify.groupMemberSyncTag') }}</el-tag>
               </div>
             </template>
             <el-form label-width="110px">
               <el-row :gutter="16">
                 <el-col :xs="24" :md="8">
-                  <el-form-item label="启用定时同步">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.enableScheduledSync')">
                     <el-switch
                       v-model="form.groupMemberSync.enabled"
                       inline-prompt
-                      active-text="开"
-                      inactive-text="关"
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
                     />
                     <HelpTip :width="440">
-                      <p>按群列表定时拉取飞书群成员（姓名+open_id）并补齐邮箱，落到本地缓存表，</p>
-                      <p>供「操作」页手动发消息的 @ 人下拉查询（支持姓名/拼音全拼/拼音首字母/邮箱模糊搜索）。</p>
-                      <p>群成员变化（新人进群/退群）后需等下一次定时同步或点击「立即刷新」。</p>
+                      <p>{{ $t('ticketSyncPanels.notify.groupSyncTip1') }}</p>
+                      <p>{{ $t('ticketSyncPanels.notify.groupSyncTip2') }}</p>
+                      <p>{{ $t('ticketSyncPanels.notify.groupSyncTip3') }}</p>
                     </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="16">
-                  <el-form-item label="同步群列表">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.syncChatList')">
                     <el-select
                       v-model="form.groupMemberSync.chatIds"
                       multiple
                       filterable
                       allow-create
                       default-first-option
-                      placeholder="输入飞书群 chat_id 后回车，可添加多个"
+                      :placeholder="$t('ticketSyncPanels.notify.syncChatListPlaceholder')"
                       style="width: 100%"
                     />
                     <HelpTip :width="440">
-                      <p>留空时自动回退「群推送 → 优先级路由」中配置的所有群。</p>
-                      <p>被回调用的飞书应用需在目标群的可见范围内。</p>
+                      <p>{{ $t('ticketSyncPanels.notify.syncChatListTip1') }}</p>
+                      <p>{{ $t('ticketSyncPanels.notify.syncChatListTip2') }}</p>
                     </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="独立凭证">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.standaloneCredential')">
                     <el-col :span="11">
                       <el-input
                         v-model="form.groupMemberSync.appId"
-                        placeholder="App ID（留空用统一凭证）"
+                        :placeholder="$t('ticketSyncPanels.notify.appIdPlaceholder')"
                       />
                     </el-col>
                     <el-col :span="12" :offset="1">
@@ -1039,17 +1035,17 @@
                         type="password"
                         show-password
                         autocomplete="new-password"
-                        placeholder="App Secret（留空用统一凭证）"
+                        :placeholder="$t('ticketSyncPanels.notify.appSecretPlaceholder')"
                       />
                     </el-col>
                     <HelpTip :width="440">
-                      <p>默认使用「飞书应用凭证」统一凭证；仅在群成员同步需要用另一个应用时才填写。</p>
-                      <p>独立凭证与统一凭证都留空时最终回退群推送配置的凭证。</p>
+                      <p>{{ $t('ticketSyncPanels.notify.standaloneCredentialTip1') }}</p>
+                      <p>{{ $t('ticketSyncPanels.notify.standaloneCredentialTip2') }}</p>
                     </HelpTip>
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item label="缓存状态">
+                  <el-form-item :label="$t('ticketSyncPanels.notify.cacheStatus')">
                     <div class="member-sync-status">
                       <template v-if="memberSyncStatus.chats.length">
                         <el-tag
@@ -1059,12 +1055,12 @@
                           type="info"
                           effect="plain"
                         >
-                          {{ chat.chatId }}：{{ chat.memberCount }}人 / {{ chat.lastSyncTime || '未同步' }}
+                          {{ chat.chatId }}：{{ $t('ticketSyncPanels.notify.memberCount', { count: chat.memberCount }) }} / {{ chat.lastSyncTime || $t('ticketSyncPanels.notify.notSynced') }}
                         </el-tag>
                       </template>
-                      <span v-else class="mapping-desc">暂无缓存，请先配置群并刷新</span>
+                      <span v-else class="mapping-desc">{{ $t('ticketSyncPanels.notify.noCacheYet') }}</span>
                       <span v-if="memberSyncStatus.totalMembers" class="mapping-desc">
-                        共 {{ memberSyncStatus.totalMembers }} 人
+                        {{ $t('ticketSyncPanels.notify.totalMembers', { count: memberSyncStatus.totalMembers }) }}
                       </span>
                     </div>
                   </el-form-item>
@@ -1072,7 +1068,7 @@
                 <el-col :span="24">
                   <el-form-item label-width="110px">
                     <el-button :loading="memberSyncRefreshing" @click="handleRefreshGroupMembers">
-                      立即刷新（按已保存配置的群列表）
+                      {{ $t('ticketSyncPanels.notify.refreshNow') }}
                     </el-button>
                   </el-form-item>
                 </el-col>

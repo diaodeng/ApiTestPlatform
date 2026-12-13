@@ -1,7 +1,7 @@
 <template>
     <div class="app-container config-task-page">
         <el-tabs v-model="activeTab" class="config-task-tabs">
-            <el-tab-pane label="任务管理" name="tasks">
+            <el-tab-pane :label="$t('hrmViews.task.taskManage')" name="tasks">
                 <TaskTab
                     ref="taskTabRef"
                     @open-versions="openVersionDialog"
@@ -11,10 +11,10 @@
                     @open-recording="recordingDialogVisible = true"
                 />
             </el-tab-pane>
-            <el-tab-pane label="运行记录" name="runs">
+            <el-tab-pane :label="$t('hrmViews.runRecord.title')" name="runs">
                 <RunRecordTab ref="runTabRef" @open-detail="openRunDetailDialog" />
             </el-tab-pane>
-            <el-tab-pane label="录制记录" name="recordings">
+            <el-tab-pane :label="$t('hrmViews.recording.recordsTitle')" name="recordings">
                 <!-- 公共录制记录组件：默认只看配置任务录制，可切换查看用例录制；
                      动作只保留通用项（查看/删除/停止/回放），用例专属动作不出现 -->
                 <WebRecordingTable
@@ -36,7 +36,7 @@
                             :disabled="![3, 4, 5].includes(Number(row.status))"
                             @click="openRecordingReplay(row)"
                             v-hasPermi="['hrm:webCase:run']"
-                            >回放</el-button
+                            >{{ $t('hrmViews.recording.replay') }}</el-button
                         >
                     </template>
                 </WebRecordingTable>

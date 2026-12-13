@@ -1,28 +1,28 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="报告名称" prop="reportName">
+      <el-form-item :label="$t('hrmViews.report.name')" prop="reportName">
         <el-input
           v-model="queryParams.reportName"
-          placeholder="请输入报告名称"
+          :placeholder="$t('hrmViews.report.namePlaceholder')"
           clearable
           style="width: 200px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="报告ID" prop="reportName">
+      <el-form-item :label="$t('hrmViews.report.reportId')" prop="reportName">
         <el-input
           v-model="queryParams.reportId"
-          placeholder="请输入报告ID"
+          :placeholder="$t('hrmViews.report.reportIdPlaceholder')"
           clearable
           style="width: 200px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="状态" prop="status">
+      <el-form-item :label="$t('hrmViews.common.status')" prop="status">
         <el-select
           v-model="queryParams.status"
-          placeholder="报告状态"
+          :placeholder="$t('hrmViews.report.statusPlaceholder')"
           clearable
           style="width: 100px"
         >
@@ -35,17 +35,17 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-checkbox v-model="onlySelf" @change="getList">仅自己的数据</el-checkbox>
+        <el-checkbox v-model="onlySelf" @change="getList">{{ $t('hrmViews.report.onlySelf') }}</el-checkbox>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button type="default" icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('hrmViews.common.search') }}</el-button>
+        <el-button type="default" icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
         <el-button
           type="danger"
           icon="Delete"
           @click="handleDelete"
           v-hasPermi="['hrm:report:delete']"
-          >删除</el-button
+          >{{ $t('hrmViews.common.delete') }}</el-button
         >
       </el-form-item>
     </el-form>
@@ -59,7 +59,7 @@
     >
       <el-table-column type="selection" width="55" align="center" />
       <el-table-column label="ID" align="center" prop="reportId" width="150" />
-      <el-table-column label="报告名" align="left" prop="reportName" min-width="200" />
+      <el-table-column :label="$t('hrmViews.report.reportName')" align="left" prop="reportName" min-width="200" />
       <el-table-column label="success" align="center" prop="success" width="80" />
       <el-table-column label="total" align="center" prop="total" width="70" />
       <el-table-column label="status" align="center" prop="status" width="80">
@@ -67,9 +67,9 @@
           <dict-tag :options="hrm_run_status" :value="scope.row.status" />
         </template>
       </el-table-column>
-      <el-table-column label="创建人" align="center" prop="createBy" width="70" />
+      <el-table-column :label="$t('hrmViews.common.creator')" align="center" prop="createBy" width="70" />
       <el-table-column
-        label="执行开始时间"
+        :label="$t('hrmViews.report.startTime')"
         align="center"
         prop="createTime"
         class-name="small-padding fixed-width"
@@ -80,7 +80,7 @@
         </template>
       </el-table-column>
       <el-table-column
-        label="执行时长"
+        :label="$t('hrmViews.report.duration')"
         align="center"
         prop="createTime"
         class-name="small-padding fixed-width"
@@ -91,7 +91,7 @@
         </template>
       </el-table-column>
       <el-table-column
-        label="操作"
+        :label="$t('hrmViews.common.operate')"
         width="150"
         align="center"
         class-name="small-padding fixed-width"
@@ -105,7 +105,7 @@
             icon="SwitchButton"
             @click="handleStopRun(scope.row)"
             v-hasPermi="['hrm:case:run']"
-            title="停止执行"
+            :title="$t('hrmViews.report.stopRun')"
           >
           </el-button>
           <el-button
@@ -114,7 +114,7 @@
             icon="Histogram"
             @click="openErrorSummaryDialog(scope.row)"
             v-hasPermi="['hrm:report:detail']"
-            title="异常统计"
+            :title="$t('hrmViews.report.errorSummary')"
           >
           </el-button>
           <el-button
@@ -123,7 +123,7 @@
             icon="View"
             @click="handleView(scope.row)"
             v-hasPermi="['hrm:report:detail']"
-            title="查看"
+            :title="$t('hrmViews.common.view')"
           >
           </el-button>
           <el-button
@@ -132,7 +132,7 @@
             icon="Delete"
             @click="handleDelete(scope.row)"
             v-hasPermi="['hrm:report:delete']"
-            title="删除"
+            :title="$t('hrmViews.common.delete')"
           >
           </el-button>
         </template>
@@ -148,7 +148,7 @@
     <el-dialog
       fullscreen
       v-model="showReportDetail"
-      :title="'报告详情【' + currentReport.reportId + '>>' + currentReport.reportName + '】'"
+      :title="t('hrmViews.report.detailTitle', { id: currentReport.reportId, name: currentReport.reportName })"
       append-to-body
       destroy-on-close
     >
@@ -176,6 +176,9 @@
   import DictTag from '@/components/DictTag/index.vue';
   import RunDetail from '@/components/hrm/common/run/run-detail.vue';
   import ErrorSummaryDialog from '@/components/hrm/common/run/run-error-report.vue';
+  import { useI18n } from 'vue-i18n';
+
+  const { t } = useI18n();
 
   const { proxy } = getCurrentInstance();
   const { hrm_run_status } = proxy.useDict('hrm_run_status');
@@ -275,13 +278,13 @@
       detailIds = ids.value;
     }
     proxy.$modal
-      .confirm('是否确认删除ID为"' + detailIds + '"的数据项？')
+      .confirm(t('hrmViews.report.deleteConfirm', { ids: detailIds }))
       .then(function () {
         return ReportApi.del({ reportIds: detailIds });
       })
       .then(() => {
         getList();
-        proxy.$modal.msgSuccess('删除成功');
+        proxy.$modal.msgSuccess(t('hrmViews.common.deleteSuccess'));
       })
       .catch(() => {});
   }
@@ -289,13 +292,13 @@
   /** 停止执行按钮操作（仅执行中报告显示）：发送停止指令，当前用例执行完成后中断 */
   function handleStopRun(row) {
     proxy.$modal
-      .confirm('是否确认停止报告"' + (row.reportName || row.reportId) + '"的执行？未开始的用例将不再执行。')
+      .confirm(t('hrmViews.report.stopConfirm', { name: row.reportName || row.reportId }))
       .then(function () {
         // reportId 为雪花 BIGINT，统一按字符串传递避免精度丢失
         return ReportApi.stopRun(String(row.reportId));
       })
       .then((response) => {
-        proxy.$modal.msgSuccess(response.msg || '停止指令已发送');
+        proxy.$modal.msgSuccess(response.msg || t('hrmViews.report.stopSent'));
         getList();
       })
       .catch(() => {});

@@ -2,6 +2,8 @@ import { ref, reactive, computed } from 'vue';
 import { getLogPullExternalConfig, saveLogPullExternalConfig } from '@/api/ticket/logPull';
 import { getTicketLogPullVendorStoreOptions } from '@/api/ticket/ticket';
 import { listCredentialBindingOptions } from '@/api/system/credential';
+// i18n：本文件为纯 js composable，统一走 i18n.global.t 取当前语言文案
+import i18n from '@/language/i18n';
 
 /**
  * 日志拉取外部接口（环境分组+子环境+商家映射）配置管理 composable。
@@ -70,12 +72,13 @@ export function useLogPullExternalConfig(proxy) {
           bindingId: item.bindingId,
           bindingName: item.bindingName || '',
           credentialName: item.credentialName || '',
-          label: `${item.bindingName || '未命名'} / ${item.credentialName || '未知凭证'}`,
+          // label 为下拉展示文案：兜底占位词走 i18n，value 保留原逻辑值
+          label: `${item.bindingName || i18n.global.t('ticketSyncPanels.logPull.unnamed')} / ${item.credentialName || i18n.global.t('ticketSyncPanels.logPull.unknownCredential')}`,
         }));
       }),
     ]).catch(err => {
       console.error('加载日志拉取外部接口配置失败:', err);
-      proxy?.$modal?.msgError?.('加载配置失败: ' + (err?.msg || err?.message || '未知错误'));
+      proxy?.$modal?.msgError?.(i18n.global.t('ticketSyncPanels.common.loadFailed') + ': ' + (err?.msg || err?.message || i18n.global.t('ticketSyncPanels.common.unknownError')));
     }).finally(() => {
       loading.value = false;
     });
@@ -131,7 +134,7 @@ export function useLogPullExternalConfig(proxy) {
    */
   function removeGroup(groupKey) {
     proxy?.$modal
-      ?.confirm?.(`确认删除环境分组「${groups[groupKey]?.label || groupKey}」？删除后不可恢复。`)
+      ?.confirm?.(i18n.global.t('ticketSyncPanels.logPull.removeGroupConfirm', { label: groups[groupKey]?.label || groupKey }))
       .then(() => {
         delete groups[groupKey];
       })
@@ -161,7 +164,7 @@ export function useLogPullExternalConfig(proxy) {
     if (!groups[groupKey]) return;
     const itemLabel = groups[groupKey].items[itemKey]?.label || itemKey;
     proxy?.$modal
-      ?.confirm?.(`确认删除子环境「${itemLabel}」？`)
+      ?.confirm?.(i18n.global.t('ticketSyncPanels.logPull.removeEnvItemConfirm', { label: itemLabel }))
       .then(() => {
         delete groups[groupKey].items[itemKey];
         // 如果被删除的是默认子环境，清除 defaultItem
@@ -224,10 +227,10 @@ export function useLogPullExternalConfig(proxy) {
     const payload = buildSavePayload();
     return saveLogPullExternalConfig(payload)
       .then(() => {
-        proxy?.$modal?.msgSuccess?.('日志拉取外部接口配置已保存');
+        proxy?.$modal?.msgSuccess?.(i18n.global.t('ticketSyncPanels.logPull.externalConfigSaved'));
       })
       .catch(err => {
-        proxy?.$modal?.msgError?.('保存失败: ' + (err?.msg || err?.message || '未知错误'));
+        proxy?.$modal?.msgError?.(i18n.global.t('ticketSyncPanels.common.saveFailedShort') + ': ' + (err?.msg || err?.message || i18n.global.t('ticketSyncPanels.common.unknownError')));
         return Promise.reject(err);
       })
       .finally(() => {

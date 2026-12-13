@@ -2,22 +2,22 @@
   <div class="rule-editor">
     <el-form :model="ruleForm" label-width="120px">
       <!-- 基础信息 -->
-      <el-card header="基础配置">
+      <el-card :header="$t('hrmViews.mockEdit.basicConfig')">
         <el-row :gutter="20">
           <el-col :span="8">
-            <el-form-item label="规则名称" required>
+            <el-form-item :label="$t('hrmViews.mockEdit.ruleName')" required>
               <el-input v-model="ruleForm.name" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="所属项目">
+            <el-form-item :label="$t('hrmViews.module.belongProject')">
               <el-select v-model="ruleForm.project_id">
                 <el-option v-for="p in projects" :key="p.id" :label="p.name" :value="p.id" />
               </el-select>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="优先级">
+            <el-form-item :label="$t('hrmViews.mockEdit.priority')">
               <el-input-number v-model="ruleForm.priority" :min="1" :max="100" />
             </el-form-item>
           </el-col>
@@ -25,12 +25,12 @@
 
         <el-row :gutter="20">
           <el-col :span="12">
-            <el-form-item label="请求路径" required>
+            <el-form-item :label="$t('hrmViews.mockEdit.requestPath')" required>
               <el-input v-model="ruleForm.path" placeholder="/api/users" />
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="HTTP方法">
+            <el-form-item :label="$t('hrmViews.mockEdit.httpMethod')">
               <el-select v-model="ruleForm.method">
                 <el-option value="GET" />
                 <el-option value="POST" />
@@ -40,7 +40,7 @@
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="启用规则">
+            <el-form-item :label="$t('hrmViews.mockEdit.enableRule')">
               <el-switch v-model="ruleForm.is_active" />
             </el-form-item>
           </el-col>
@@ -48,31 +48,31 @@
       </el-card>
 
       <!-- 匹配条件 -->
-      <el-card header="匹配条件">
+      <el-card :header="$t('hrmViews.mockEdit.matchConditions')">
         <div v-for="(cond, idx) in ruleForm.conditions" :key="idx" class="condition-item">
           <el-row :gutter="10">
             <el-col :span="5">
-              <el-select v-model="cond.source" placeholder="参数来源">
-                <el-option label="Query参数" value="query" />
-                <el-option label="请求头" value="header" />
-                <el-option label="请求体" value="body" />
-                <el-option label="路径参数" value="path" />
+              <el-select v-model="cond.source" :placeholder="$t('hrmViews.mockEdit.paramSource')">
+                <el-option :label="$t('hrmViews.mockEdit.sourceQuery')" value="query" />
+                <el-option :label="$t('hrmViews.mockEdit.sourceHeader')" value="header" />
+                <el-option :label="$t('hrmViews.mockEdit.sourceBody')" value="body" />
+                <el-option :label="$t('hrmViews.mockEdit.sourcePath')" value="path" />
               </el-select>
             </el-col>
 
             <el-col :span="5">
-              <el-input v-model="cond.key" placeholder="参数名" />
+              <el-input v-model="cond.key" :placeholder="$t('hrmViews.mockEdit.paramName')" />
             </el-col>
 
             <el-col :span="4">
-              <el-select v-model="cond.operator" placeholder="操作符">
-                <el-option label="等于 =" value="=" />
-                <el-option label="不等于 !=" value="!=" />
-                <el-option label="大于 >" value=">" />
-                <el-option label="小于 <" value="<" />
-                <el-option label="包含 contains" value="contains" />
-                <el-option label="正则 regex" value="regex" />
-                <el-option label="存在 exists" value="exists" />
+              <el-select v-model="cond.operator" :placeholder="$t('hrmViews.mockEdit.operator')">
+                <el-option :label="$t('hrmViews.mockEdit.opEquals')" value="=" />
+                <el-option :label="$t('hrmViews.mockEdit.opNotEquals')" value="!=" />
+                <el-option :label="$t('hrmViews.mockEdit.opGreaterThan')" value=">" />
+                <el-option :label="$t('hrmViews.mockEdit.opLessThan')" value="<" />
+                <el-option :label="$t('hrmViews.mockEdit.opContains')" value="contains" />
+                <el-option :label="$t('hrmViews.mockEdit.opRegex')" value="regex" />
+                <el-option :label="$t('hrmViews.mockEdit.opExists')" value="exists" />
               </el-select>
             </el-col>
 
@@ -80,15 +80,15 @@
               <el-input
                 v-model="cond.value"
                 :disabled="cond.operator === 'exists'"
-                placeholder="匹配值"
+                :placeholder="$t('hrmViews.mockEdit.matchValue')"
               />
             </el-col>
 
             <el-col :span="3">
-              <el-select v-model="cond.data_type" placeholder="类型">
-                <el-option label="字符串" value="str" />
-                <el-option label="数字" value="number" />
-                <el-option label="布尔值" value="bool" />
+              <el-select v-model="cond.data_type" :placeholder="$t('hrmViews.mockEdit.dataType')">
+                <el-option :label="$t('hrmViews.mockEdit.typeString')" value="str" />
+                <el-option :label="$t('hrmViews.mockEdit.typeNumber')" value="number" />
+                <el-option :label="$t('hrmViews.mockEdit.typeBool')" value="bool" />
               </el-select>
             </el-col>
 
@@ -98,51 +98,51 @@
           </el-row>
         </div>
 
-        <el-button @click="addCondition" type="primary" icon="Plus">添加条件</el-button>
+        <el-button @click="addCondition" type="primary" icon="Plus">{{ $t('hrmViews.mockEdit.addCondition') }}</el-button>
       </el-card>
 
       <!-- 响应配置 -->
-      <el-card header="响应配置">
+      <el-card :header="$t('hrmViews.mockEdit.responseConfig')">
         <el-row :gutter="20">
           <el-col :span="6">
-            <el-form-item label="状态码">
+            <el-form-item :label="$t('hrmViews.mockEdit.statusCode')">
               <el-input-number v-model="ruleForm.response.status_code" :min="100" :max="599" />
             </el-form-item>
           </el-col>
           <el-col :span="6">
-            <el-form-item label="延迟(ms)">
+            <el-form-item :label="$t('hrmViews.mockEdit.delayMs')">
               <el-input-number v-model="ruleForm.response.delay" :min="0" :max="10000" />
             </el-form-item>
           </el-col>
         </el-row>
 
-        <el-form-item label="响应头">
+        <el-form-item :label="$t('hrmViews.mockEdit.responseHeaders')">
           <div v-for="(header, idx) in ruleForm.response.headers" :key="idx" class="header-item">
-            <el-input v-model="header.key" placeholder="Header名" style="width: 200px;" />
+            <el-input v-model="header.key" :placeholder="$t('hrmViews.mockEdit.headerName')" style="width: 200px;" />
             <span style="margin: 0 10px;">:</span>
-            <el-input v-model="header.value" placeholder="Header值" style="width: 300px;" />
+            <el-input v-model="header.value" :placeholder="$t('hrmViews.mockEdit.headerValue')" style="width: 300px;" />
             <el-button @click="removeHeader(idx)" type="danger" icon="Delete" />
           </div>
-          <el-button @click="addHeader" type="primary" icon="Plus">添加响应头</el-button>
+          <el-button @click="addHeader" type="primary" icon="Plus">{{ $t('hrmViews.mockEdit.addResponseHeader') }}</el-button>
         </el-form-item>
 
-        <el-form-item label="响应体模板">
+        <el-form-item :label="$t('hrmViews.mockEdit.bodyTemplate')">
           <el-alert type="info" show-icon style="margin-bottom: 10px;">
 <!--            支持模板语法：{{ "{{ request.args.id }}" }} | {{ "{{ random.int(1,100) }}" }} | {{ "{{ time.iso }}" }}-->
-            支持模板语法：
+            {{ $t('hrmViews.mockEdit.templateSyntax') }}
           </el-alert>
           <el-input
             v-model="ruleForm.response.body_template"
             type="textarea"
             :rows="10"
-            placeholder="响应内容（支持JSON/XML/Text）"
+            :placeholder="$t('hrmViews.mockEdit.bodyPlaceholder')"
           />
         </el-form-item>
       </el-card>
 
       <div class="form-actions">
-        <el-button type="primary" @click="saveRule">保存规则</el-button>
-        <el-button @click="resetForm">重置</el-button>
+        <el-button type="primary" @click="saveRule">{{ $t('hrmViews.mockEdit.saveRule') }}</el-button>
+        <el-button @click="resetForm">{{ $t('hrmViews.common.reset') }}</el-button>
       </div>
     </el-form>
   </div>
@@ -150,6 +150,9 @@
 
 <script setup>
 import { reactive } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+const { t } = useI18n()
 
 // 初始表单结构
 const initialForm = () => ({

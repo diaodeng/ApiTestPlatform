@@ -4,32 +4,32 @@
       type="info"
       :closable="false"
       show-icon
-      title="全局系统配置保存后立即生效（跨域配置最长 30 秒内收敛）；各配置项在数据库未配置时回退服务端环境变量（.env），在此保存后会以数据库配置为准。"
+      :title="$t('sysAdmin.globalConfig.pageAlert')"
       style="margin-bottom: 16px"
     />
 
     <el-row :gutter="16">
       <!-- 登录与账号 -->
       <el-col :span="12">
-        <el-card shadow="never" header="登录与账号">
+        <el-card shadow="never" :header="$t('sysAdmin.globalConfig.loginAccountSection')">
           <el-form label-width="150px">
-            <el-form-item label="登录验证码">
+            <el-form-item :label="$t('sysAdmin.globalConfig.captcha')">
               <el-switch v-model="form.captchaEnabled" />
-              <div class="config-tip">开启后登录页展示图片验证码并校验（与 App 端登录共用）</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.captchaTip') }}</div>
             </el-form-item>
-            <el-form-item label="允许用户注册">
+            <el-form-item :label="$t('sysAdmin.globalConfig.registerUser')">
               <el-switch v-model="form.registerUser" />
-              <div class="config-tip">开启后开放注册入口；注册默认部门/角色/岗位在「参数设置」维护</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.registerUserTip') }}</div>
             </el-form-item>
-            <el-form-item label="允许账号同时登录">
+            <el-form-item :label="$t('sysAdmin.globalConfig.sameTimeLogin')">
               <el-switch v-model="form.sameTimeLogin" />
               <div class="config-tip">
-                开启：同一账号多端同时在线；关闭：同账号后登录挤掉先登录（切换后已登录的端可能需重新登录）
+                {{ $t('sysAdmin.globalConfig.sameTimeLoginTip') }}
               </div>
             </el-form-item>
-            <el-form-item label="操作日志IP归属地">
+            <el-form-item :label="$t('sysAdmin.globalConfig.ipLocation')">
               <el-switch v-model="form.ipLocationQuery" />
-              <div class="config-tip">开启后操作/登录日志查询并记录 IP 归属地（关闭可加快操作落库）</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.ipLocationTip') }}</div>
             </el-form-item>
           </el-form>
         </el-card>
@@ -37,23 +37,23 @@
 
       <!-- 跨域配置 -->
       <el-col :span="12">
-        <el-card shadow="never" header="跨域配置（CORS）">
+        <el-card shadow="never" :header="$t('sysAdmin.globalConfig.corsSection')">
           <el-form label-width="150px">
-            <el-form-item label="来源白名单">
+            <el-form-item :label="$t('sysAdmin.globalConfig.corsOrigins')">
               <el-input
                 v-model="corsOriginsText"
                 type="textarea"
                 :rows="6"
-                placeholder="每行一个来源，如：&#10;http://localhost:5173&#10;https://qtr.example.com"
+                :placeholder="$t('sysAdmin.globalConfig.corsOriginsPlaceholder')"
               />
-              <div class="config-tip">允许跨域访问后端的前端来源（协议+域名+端口，精确匹配；每行一个，留空则仅环境变量口径生效）</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.corsOriginsTip') }}</div>
             </el-form-item>
-            <el-form-item label="来源正则（可选）">
+            <el-form-item :label="$t('sysAdmin.globalConfig.corsRegex')">
               <el-input
                 v-model="form.corsOriginRegex"
-                placeholder="如：^https?://(localhost|127\.0\.0\.1)(:\d+)?$"
+                :placeholder="$t('sysAdmin.globalConfig.corsRegexPlaceholder')"
               />
-              <div class="config-tip">正则匹配的来源同样放行（需可编译，保存时校验；适合端口不固定的本机开发调试场景）</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.corsRegexTip') }}</div>
             </el-form-item>
           </el-form>
         </el-card>
@@ -63,32 +63,32 @@
     <el-row :gutter="16" style="margin-top: 16px">
       <!-- 注册与账号初始化 -->
       <el-col :span="12">
-        <el-card shadow="never" header="注册与账号初始化">
+        <el-card shadow="never" :header="$t('sysAdmin.globalConfig.registerInitSection')">
           <el-form label-width="150px">
-            <el-form-item label="注册默认部门ID">
-              <el-input v-model="form.registerDefaultDeptId" placeholder="留空则不设置，示例：103" clearable />
-              <div class="config-tip">新用户自助注册时自动归入的部门 ID（平台「部门管理」中的 ID 数值）</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.registerDeptId')">
+              <el-input v-model="form.registerDefaultDeptId" :placeholder="$t('sysAdmin.globalConfig.registerDeptIdPlaceholder')" clearable />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.registerDeptIdTip') }}</div>
             </el-form-item>
-            <el-form-item label="注册默认角色ID列表">
-              <el-input v-model="form.registerDefaultRoleIds" placeholder="留空则不设置，示例：2,3" clearable />
-              <div class="config-tip">注册用户自动绑定的角色 ID，多个用英文逗号分隔</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.registerRoleIds')">
+              <el-input v-model="form.registerDefaultRoleIds" :placeholder="$t('sysAdmin.globalConfig.registerRoleIdsPlaceholder')" clearable />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.registerRoleIdsTip') }}</div>
             </el-form-item>
-            <el-form-item label="注册默认岗位ID列表">
-              <el-input v-model="form.registerDefaultPostIds" placeholder="留空则不设置，示例：1,4" clearable />
-              <div class="config-tip">注册用户自动绑定的岗位 ID，多个用英文逗号分隔</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.registerPostIds')">
+              <el-input v-model="form.registerDefaultPostIds" :placeholder="$t('sysAdmin.globalConfig.registerPostIdsPlaceholder')" clearable />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.registerPostIdsTip') }}</div>
             </el-form-item>
-            <el-form-item label="登录IP黑名单">
+            <el-form-item :label="$t('sysAdmin.globalConfig.loginBlackIp')">
               <el-input
                 v-model="form.loginBlackIpList"
                 type="textarea"
                 :rows="3"
-                placeholder="多个 IP 用英文逗号分隔，留空表示不限制"
+                :placeholder="$t('sysAdmin.globalConfig.loginBlackIpPlaceholder')"
               />
-              <div class="config-tip">命中黑名单的 IP 禁止登录（按 X-Forwarded-For 精确匹配，英文逗号分隔）</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.loginBlackIpTip') }}</div>
             </el-form-item>
-            <el-form-item label="账号初始密码">
-              <el-input v-model="form.userInitPassword" placeholder="新建用户的初始密码" clearable show-password />
-              <div class="config-tip">管理员新建用户时的默认密码（当前用户管理新增页未自动带出，需手动填写的场景请留意）</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.userInitPassword')">
+              <el-input v-model="form.userInitPassword" :placeholder="$t('sysAdmin.globalConfig.userInitPasswordPlaceholder')" clearable show-password />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.userInitPasswordTip') }}</div>
             </el-form-item>
           </el-form>
         </el-card>
@@ -96,22 +96,22 @@
 
       <!-- 站点展示（备案信息） -->
       <el-col :span="12">
-        <el-card shadow="never" header="站点展示（备案信息）">
+        <el-card shadow="never" :header="$t('sysAdmin.globalConfig.siteSection')">
           <el-form label-width="150px">
-            <el-form-item label="版权文案">
-              <el-input v-model="form.copyrightText" placeholder="留空不展示，示例：Copyright © 2026 T-Runner" clearable />
-              <div class="config-tip">登录页底部展示的版权文案；登录后内页页脚是否展示由下方开关控制</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.copyrightText')">
+              <el-input v-model="form.copyrightText" :placeholder="$t('sysAdmin.globalConfig.copyrightTextPlaceholder')" clearable />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.copyrightTextTip') }}</div>
             </el-form-item>
-            <el-form-item label="ICP备案号">
-              <el-input v-model="form.icpNumber" placeholder="留空不展示，示例：京ICP备2025xxxxxx号-1" clearable />
+            <el-form-item :label="$t('sysAdmin.globalConfig.icpNumber')">
+              <el-input v-model="form.icpNumber" :placeholder="$t('sysAdmin.globalConfig.icpNumberPlaceholder')" clearable />
               <div class="config-tip">
-                申请到备案号后填入即可展示，热生效无需重启；登录页展示时自动链接至工信部备案网站 beian.miit.gov.cn
+                {{ $t('sysAdmin.globalConfig.icpNumberTip') }}
               </div>
             </el-form-item>
-            <el-form-item label="登录后内页页脚展示">
+            <el-form-item :label="$t('sysAdmin.globalConfig.layoutIcpVisible')">
               <el-switch v-model="form.layoutIcpVisible" />
               <div class="config-tip">
-                开启：登录后系统内页底部常驻展示版权文案与备案号；关闭：仅登录页展示
+                {{ $t('sysAdmin.globalConfig.layoutIcpVisibleTip') }}
               </div>
             </el-form-item>
           </el-form>
@@ -121,73 +121,73 @@
 
     <!-- 站点品牌展示：logo/背景图/文案/标签页/favicon/加载文案，未配置时前端回退内置默认资源 -->
     <!-- flex-shrink:0 必须保留：app-container 是全局 flex 纵向容器，el-card 默认 overflow:hidden 会被 flex 压缩裁剪内容 -->
-    <el-card shadow="never" header="站点品牌展示" style="margin-top: 16px; flex-shrink: 0">
+    <el-card shadow="never" :header="$t('sysAdmin.globalConfig.brandSection')" style="margin-top: 16px; flex-shrink: 0">
       <el-form label-width="150px">
         <el-row :gutter="16">
           <el-col :span="8">
-            <el-form-item label="登录页logo">
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandLoginLogo')">
               <image-upload v-model="form.brandLoginLogo" :limit="1" />
-              <div class="config-tip">登录页/注册页顶部 logo 图片；留空使用内置默认图，上传后热生效</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandLoginLogoTip') }}</div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="登录页背景图">
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandLoginBackground')">
               <image-upload v-model="form.brandLoginBackground" :limit="1" />
-              <div class="config-tip">登录页/注册页全屏背景图；留空使用内置默认图</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandLoginBackgroundTip') }}</div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="标签页favicon">
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandFavicon')">
               <image-upload v-model="form.brandFavicon" :limit="1" :file-type="['ico', 'png']" />
-              <div class="config-tip">浏览器标签页图标（ico/png）；留空使用内置默认 favicon</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandFaviconTip') }}</div>
             </el-form-item>
           </el-col>
         </el-row>
         <el-row :gutter="16">
           <el-col :span="8">
-            <el-form-item label="侧边栏logo展开图">
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandSidebarLogo')">
               <image-upload v-model="form.brandSidebarLogo" :limit="1" />
-              <div class="config-tip">登录后侧边栏展开状态顶部 logo；留空使用内置默认图</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandSidebarLogoTip') }}</div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="侧边栏logo折叠图">
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandSidebarLogoCollapsed')">
               <image-upload v-model="form.brandSidebarLogoCollapsed" :limit="1" />
-              <div class="config-tip">登录后侧边栏折叠状态顶部 logo（建议方图/图标）；留空使用内置默认图</div>
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandSidebarLogoCollapsedTip') }}</div>
             </el-form-item>
           </el-col>
         </el-row>
         <el-row :gutter="16">
           <el-col :span="8">
-            <el-form-item label="登录页标题">
-              <el-input v-model="form.brandLoginTitle" placeholder="留空使用默认：T-Runner 自动化测试平台" clearable />
-              <div class="config-tip">登录页/注册页 logo 下方的标题文案</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandLoginTitle')">
+              <el-input v-model="form.brandLoginTitle" :placeholder="$t('sysAdmin.globalConfig.brandLoginTitlePlaceholder')" clearable />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandLoginTitleTip') }}</div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="标签页标题">
-              <el-input v-model="form.brandPageTitle" placeholder="留空使用构建默认标题" clearable />
-              <div class="config-tip">浏览器标签页标题；保存后重新打开/刷新页面生效</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandPageTitle')">
+              <el-input v-model="form.brandPageTitle" :placeholder="$t('sysAdmin.globalConfig.brandPageTitlePlaceholder')" clearable />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandPageTitleTip') }}</div>
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="加载页文案">
-              <el-input v-model="form.brandLoadingText" placeholder="留空使用默认：正在加载系统资源，请耐心等待" clearable />
-              <div class="config-tip">应用加载页提示文案；本地有缓存后下次访问生效</div>
+            <el-form-item :label="$t('sysAdmin.globalConfig.brandLoadingText')">
+              <el-input v-model="form.brandLoadingText" :placeholder="$t('sysAdmin.globalConfig.brandLoadingTextPlaceholder')" clearable />
+              <div class="config-tip">{{ $t('sysAdmin.globalConfig.brandLoadingTextTip') }}</div>
             </el-form-item>
           </el-col>
         </el-row>
         <div class="config-tip" style="margin-left: 150px">
-          所有品牌项留空即恢复内置默认外观；图片上传后保存即可全站热生效，标签页标题/favicon/加载页文案在浏览器本地有缓存后下次访问提前生效
+          {{ $t('sysAdmin.globalConfig.brandOverallTip') }}
         </div>
       </el-form>
     </el-card>
 
     <div style="margin-top: 16px">
       <el-button type="primary" :loading="saving" v-hasPermi="['system:globalConfig:edit']" @click="handleSave">
-        保存配置
+        {{ $t('sysAdmin.oauth.saveConfig') }}
       </el-button>
-      <el-button @click="getConfig">重置</el-button>
+      <el-button @click="getConfig">{{ $t('sysAdmin.common.reset') }}</el-button>
     </div>
   </div>
 </template>
@@ -203,8 +203,10 @@
  */
 import { onMounted, ref } from 'vue'
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import { getGlobalConfig, saveGlobalConfig } from '@/api/system/globalConfig'
 
+const { t } = useI18n()
 const loading = ref(false)
 const saving = ref(false)
 
@@ -304,7 +306,7 @@ async function handleSave() {
       brandFavicon: (form.value.brandFavicon ?? '').trim(),
       brandLoadingText: (form.value.brandLoadingText ?? '').trim()
     })
-    ElMessage.success('保存成功')
+    ElMessage.success(t('sysAdmin.common.saveSuccess'))
     await getConfig()
   } finally {
     saving.value = false

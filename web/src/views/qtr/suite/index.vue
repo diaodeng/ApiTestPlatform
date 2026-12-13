@@ -9,24 +9,24 @@
               icon="Plus"
               @click="handleAdd"
               v-hasPermi="['qtr:suite:add']"
-          >新增
+          >{{ $t('qtr.suite.add') }}
           </el-button>
           <el-button type="warning" icon="CaretRight" @click="runTest"
-                     v-hasPermi="['hrm:case:run']" title="运行">执行
+                     v-hasPermi="['hrm:case:run']" :title="$t('qtr.suite.runTitle')">{{ $t('qtr.suite.run') }}
           </el-button>
         </el-col>
       </template>
       <template #tableOperate="{scope}">
         <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['qtr:suite:edit']">
-          修改
+          {{ $t('qtr.suite.edit') }}
         </el-button>
         <el-button link type="primary" icon="Tools" @click="handleConfigSuite(scope.row)"
                    v-hasPermi="['qtr:suite:edit']">
-          配置
+          {{ $t('qtr.suite.config') }}
         </el-button>
         <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)"
                    v-hasPermi="['qtr:suite:remove']">
-          删除
+          {{ $t('qtr.suite.delete') }}
         </el-button>
       </template>
     </SuiteTableQuery>
@@ -36,22 +36,22 @@
       <el-form ref="suiteRef" :model="form" :rules="rules" label-width="80px">
         <el-row>
           <el-col :span="12">
-            <el-form-item label="套件名称" prop="suiteName">
-              <el-input v-model="form.suiteName" placeholder="请输入套件名称"/>
+            <el-form-item :label="$t('qtr.suite.suiteName')" prop="suiteName">
+              <el-input v-model="form.suiteName" :placeholder="$t('qtr.suite.suiteNamePlaceholder')"/>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="显示排序" prop="orderNum">
+            <el-form-item :label="$t('qtr.suite.orderNum')" prop="orderNum">
               <el-input-number v-model="form.orderNum" controls-position="right" :min="0"/>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="套件描述" prop="simpleDesc">
-              <el-input v-model="form.simpleDesc" placeholder="请输入描述" maxlength="400"/>
+            <el-form-item :label="$t('qtr.suite.simpleDesc')" prop="simpleDesc">
+              <el-input v-model="form.simpleDesc" :placeholder="$t('qtr.suite.descPlaceholder')" maxlength="400"/>
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="套件状态">
+            <el-form-item :label="$t('qtr.suite.suiteStatus')">
               <el-radio-group v-model="form.status">
                 <el-radio
                     v-for="dict in qtr_data_status"
@@ -66,8 +66,8 @@
       </el-form>
       <template #footer>
         <div class="dialog-footer">
-          <el-button type="primary" @click="submitForm">确 定</el-button>
-          <el-button @click="cancel">取 消</el-button>
+          <el-button type="primary" @click="submitForm">{{ $t('qtr.suite.confirm') }}</el-button>
+          <el-button @click="cancel">{{ $t('qtr.suite.cancel') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -87,6 +87,7 @@
 </template>
 
 <script setup>
+import {useI18n} from "vue-i18n";
 import {addSuite, delSuite, getSuite, updateSuite} from "@/api/qtr/suite";
 import {ElMessageBox} from "element-plus";
 import {RunTypeEnum, StatusNewEnum} from "@/components/hrm/enum.js";
@@ -96,6 +97,7 @@ import SuiteTableQuery from "@/components/qtr/util-data-table/suite-table-query.
 
 
 const {proxy} = getCurrentInstance();
+const {t} = useI18n();
 const {qtr_data_status} = proxy.useDict("qtr_data_status");
 
 const suiteQueryViewRef = ref(null);
@@ -118,8 +120,8 @@ const data = reactive({
     status: undefined
   },
   rules: {
-    suiteName: [{required: true, message: "套件名称不能为空", trigger: "blur"}],
-    orderNum: [{required: true, message: "显示排序不能为空", trigger: "blur"}]
+    suiteName: [{required: true, message: t("qtr.suite.ruleSuiteName"), trigger: "blur"}],
+    orderNum: [{required: true, message: t("qtr.suite.ruleOrderNum"), trigger: "blur"}]
   },
 });
 
@@ -156,7 +158,7 @@ function reset() {
 function handleAdd(row) {
   reset();
   open.value = true;
-  title.value = "添加套件";
+  title.value = t("qtr.suite.addTitle");
 }
 
 /** 配置按钮操作 */
@@ -164,15 +166,16 @@ function handleConfigSuite(row) {
   const suiteId = row.suiteId;
   getSuite(suiteId).then(response => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      alert("未查到对应数据！");
+      alert(t("qtr.suite.noDataAlert"));
       return;
     }
     form.value = response.data;
     openSuiteDetail.value = true;
     configSuiteId.value = row.suiteId;
-    title.value = "配置套件" + "【" + response.data['suiteName'] + "】";
+    title.value = t("qtr.suite.configTitle", { name: response.data['suiteName'] });
   });
 }
+
 
 /** 运行套件 */
 function handleRun(row) {
@@ -186,12 +189,12 @@ function handleUpdate(row) {
   reset();
   getSuite(row.suiteId).then(response => {
     if (!response.data || Object.keys(response.data).length === 0) {
-      alert("未查到对应数据！");
+      alert(t("qtr.suite.noDataAlert"));
       return;
     }
     form.value = response.data;
     open.value = true;
-    title.value = "修改套件";
+    title.value = t("qtr.suite.updateTitle");
   });
 }
 
@@ -201,13 +204,13 @@ function submitForm() {
     if (valid) {
       if (form.value.suiteId !== undefined) {
         updateSuite(form.value).then(response => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t("qtr.suite.updateSuccess"));
           open.value = false;
           suiteQueryViewRef.value.handleQuery();
         });
       } else {
         addSuite(form.value).then(response => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t("qtr.suite.addSuccess"));
           open.value = false;
           suiteQueryViewRef.value.handleQuery();
         });
@@ -218,11 +221,11 @@ function submitForm() {
 
 /** 删除按钮操作 */
 function handleDelete(row) {
-  proxy.$modal.confirm('是否确认删除名称为"' + row.suiteName + '"的数据项?').then(function () {
+  proxy.$modal.confirm(t('qtr.suite.deleteConfirm', { name: row.suiteName })).then(function () {
     return delSuite(row.suiteId);
   }).then(() => {
     suiteQueryViewRef.value.handleQuery();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t("qtr.suite.deleteSuccess"));
   }).catch(() => {
   });
 }
@@ -232,7 +235,7 @@ function runTest(row) {
     runIds.value = [row.suiteId];
   }
   if (!runIds.value || runIds.value.length === 0) {
-    ElMessageBox.alert('请选择要运行的套件', "提示！", {type: 'warning'});
+    ElMessageBox.alert(t('qtr.suite.needSelectSuite'), t("qtr.suite.alertTitle"), {type: 'warning'});
     return;
   }
   runDialogShow.value = true;

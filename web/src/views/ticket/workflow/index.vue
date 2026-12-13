@@ -1,7 +1,7 @@
 <template>
   <div class="app-container">
     <el-alert
-      title="工作流变更会影响后续工单状态流转；删除状态时，已被工单、历史或流转规则引用的状态会被后端拒绝。"
+      :title="$t('ticketPages.workflow.alert')"
       type="warning"
       show-icon
       class="mb16"
@@ -12,34 +12,34 @@
         <el-card shadow="never">
           <template #header>
             <div class="card-header">
-              <span>状态节点</span>
+              <span>{{ $t('ticketPages.workflow.statusNodes') }}</span>
               <div>
                 <el-button type="primary" link icon="Plus" @click="openStatusDialog()" v-hasPermi="['ticket:workflow:edit']">
-                  新增
+                  {{ $t('common.button.add') }}
                 </el-button>
-                <el-button type="primary" link icon="Refresh" @click="getWorkflow">刷新</el-button>
+                <el-button type="primary" link icon="Refresh" @click="getWorkflow">{{ $t('common.button.refresh') }}</el-button>
               </div>
             </div>
           </template>
           <el-table v-loading="loading" :data="workflow.statuses || []" row-key="id">
-            <el-table-column label="编码" prop="code" min-width="150" show-overflow-tooltip />
-            <el-table-column label="名称" prop="name" width="120" />
-            <el-table-column label="开始" prop="isStart" width="70" align="center">
+            <el-table-column :label="$t('ticketPages.workflow.table.code')" prop="code" min-width="150" show-overflow-tooltip />
+            <el-table-column :label="$t('ticketPages.workflow.table.name')" prop="name" width="120" />
+            <el-table-column :label="$t('ticketPages.workflow.table.isStart')" prop="isStart" width="70" align="center">
               <template #default="scope">
-                <el-tag v-if="scope.row.isStart" type="success">是</el-tag>
+                <el-tag v-if="scope.row.isStart" type="success">{{ $t('ticketPages.workflow.yes') }}</el-tag>
                 <span v-else>-</span>
               </template>
             </el-table-column>
-            <el-table-column label="结束" prop="isEnd" width="70" align="center">
+            <el-table-column :label="$t('ticketPages.workflow.table.isEnd')" prop="isEnd" width="70" align="center">
               <template #default="scope">
-                <el-tag v-if="scope.row.isEnd" type="info">是</el-tag>
+                <el-tag v-if="scope.row.isEnd" type="info">{{ $t('ticketPages.workflow.yes') }}</el-tag>
                 <span v-else>-</span>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="135" fixed="right">
+            <el-table-column :label="$t('ticketPages.common.actions')" width="135" fixed="right">
               <template #default="scope">
                 <el-button link type="primary" icon="Edit" @click="openStatusDialog(scope.row)" v-hasPermi="['ticket:workflow:edit']">
-                  编辑
+                  {{ $t('common.button.edit') }}
                 </el-button>
                 <el-button
                   link
@@ -48,7 +48,7 @@
                   @click="handleDeleteStatus(scope.row)"
                   v-hasPermi="['ticket:workflow:remove']"
                 >
-                  删除
+                  {{ $t('common.button.delete') }}
                 </el-button>
               </template>
             </el-table-column>
@@ -60,47 +60,47 @@
         <el-card shadow="never">
           <template #header>
             <div class="card-header">
-              <span>流转规则</span>
+              <span>{{ $t('ticketPages.workflow.transitions') }}</span>
               <el-button type="primary" link icon="Plus" @click="openTransitionDialog()" v-hasPermi="['ticket:workflow:edit']">
-                新增
+                {{ $t('common.button.add') }}
               </el-button>
             </div>
           </template>
           <el-table v-loading="loading" :data="workflow.transitions || []" row-key="id">
-            <el-table-column label="原状态" prop="fromStatus" min-width="150">
+            <el-table-column :label="$t('ticketPages.workflow.table.fromStatus')" prop="fromStatus" min-width="150">
               <template #default="scope">{{ statusName(scope.row.fromStatus) }}</template>
             </el-table-column>
-            <el-table-column label="目标状态" prop="toStatus" min-width="150">
+            <el-table-column :label="$t('ticketPages.workflow.table.toStatus')" prop="toStatus" min-width="150">
               <template #default="scope">{{ statusName(scope.row.toStatus) }}</template>
             </el-table-column>
-            <el-table-column label="需要说明" prop="needComment" width="95" align="center">
+            <el-table-column :label="$t('ticketPages.workflow.table.needComment')" prop="needComment" width="95" align="center">
               <template #default="scope">
                 <el-tag :type="scope.row.needComment ? 'warning' : 'info'">
-                  {{ scope.row.needComment ? '是' : '否' }}
+                  {{ scope.row.needComment ? $t('ticketPages.workflow.yes') : $t('ticketPages.workflow.no') }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="需要方案" prop="needResolution" width="95" align="center">
+            <el-table-column :label="$t('ticketPages.workflow.table.needResolution')" prop="needResolution" width="95" align="center">
               <template #default="scope">
                 <el-tag :type="scope.row.needResolution ? 'warning' : 'info'">
-                  {{ scope.row.needResolution ? '是' : '否' }}
+                  {{ scope.row.needResolution ? $t('ticketPages.workflow.yes') : $t('ticketPages.workflow.no') }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="默认处理人" min-width="160" show-overflow-tooltip>
+            <el-table-column :label="$t('ticketPages.workflow.table.defaultAssignee')" min-width="160" show-overflow-tooltip>
               <template #default="scope">{{ scope.row.targetAssigneeName || '-' }}</template>
             </el-table-column>
-            <el-table-column label="通知预留" width="100" align="center">
+            <el-table-column :label="$t('ticketPages.workflow.table.notifyReserved')" width="100" align="center">
               <template #default="scope">
                 <el-tag :type="scope.row.notifyEnabled ? 'success' : 'info'">
-                  {{ scope.row.notifyEnabled ? '开启' : '关闭' }}
+                  {{ scope.row.notifyEnabled ? $t('ticketPages.workflow.on') : $t('ticketPages.workflow.off') }}
                 </el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="操作" width="135" fixed="right">
+            <el-table-column :label="$t('ticketPages.common.actions')" width="135" fixed="right">
               <template #default="scope">
                 <el-button link type="primary" icon="Edit" @click="openTransitionDialog(scope.row)" v-hasPermi="['ticket:workflow:edit']">
-                  编辑
+                  {{ $t('common.button.edit') }}
                 </el-button>
                 <el-button
                   link
@@ -109,7 +109,7 @@
                   @click="handleDeleteTransition(scope.row)"
                   v-hasPermi="['ticket:workflow:remove']"
                 >
-                  删除
+                  {{ $t('common.button.delete') }}
                 </el-button>
               </template>
             </el-table-column>
@@ -119,77 +119,78 @@
     </el-row>
 
     <el-dialog :title="statusTitle" v-model="statusOpen" width="560px" append-to-body>
-      <el-form ref="statusRef" :model="statusForm" :rules="statusRules" label-width="100px">
-        <el-form-item label="状态编码" prop="code">
-          <el-input v-model="statusForm.code" placeholder="如 pending/custom_review" />
+      <el-form ref="statusRef" :model="statusForm" :rules="statusRules" :label-width="labelWidth">
+        <el-form-item :label="$t('ticketPages.workflow.form.statusCode')" prop="code">
+          <el-input v-model="statusForm.code" placeholder="pending/custom_review" />
         </el-form-item>
-        <el-form-item label="状态名称" prop="name">
-          <el-input v-model="statusForm.name" placeholder="请输入状态名称" />
+        <el-form-item :label="$t('ticketPages.workflow.form.statusName')" prop="name">
+          <el-input v-model="statusForm.name" :placeholder="$t('ticketPages.workflow.form.statusNamePlaceholder')" />
         </el-form-item>
-        <el-form-item label="排序">
+        <el-form-item :label="$t('diagConfig.entryForm.sort')">
           <el-input-number v-model="statusForm.orderNum" :min="0" controls-position="right" />
         </el-form-item>
-        <el-form-item label="状态标记">
-          <el-checkbox v-model="statusForm.isStart">开始状态</el-checkbox>
-          <el-checkbox v-model="statusForm.isEnd">结束状态</el-checkbox>
+        <el-form-item :label="$t('ticketPages.workflow.form.statusFlags')">
+          <el-checkbox v-model="statusForm.isStart">{{ $t('ticketPages.workflow.form.startFlag') }}</el-checkbox>
+          <el-checkbox v-model="statusForm.isEnd">{{ $t('ticketPages.workflow.form.endFlag') }}</el-checkbox>
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button type="primary" @click="submitStatus">确 定</el-button>
-        <el-button @click="statusOpen = false">取 消</el-button>
+        <el-button type="primary" @click="submitStatus">{{ $t('common.button.confirm') }}</el-button>
+        <el-button @click="statusOpen = false">{{ $t('common.button.cancel') }}</el-button>
       </template>
     </el-dialog>
 
     <el-dialog :title="transitionTitle" v-model="transitionOpen" width="640px" append-to-body>
-      <el-form ref="transitionRef" :model="transitionForm" :rules="transitionRules" label-width="110px">
-        <el-form-item label="原状态" prop="fromStatus">
-          <el-select v-model="transitionForm.fromStatus" placeholder="请选择原状态" filterable>
+      <el-form ref="transitionRef" :model="transitionForm" :rules="transitionRules" :label-width="transitionLabelWidth">
+        <el-form-item :label="$t('ticketPages.workflow.table.fromStatus')" prop="fromStatus">
+          <el-select v-model="transitionForm.fromStatus" :placeholder="$t('ticketPages.workflow.form.fromStatusPlaceholder')" filterable>
             <el-option v-for="item in workflow.statuses" :key="item.code" :label="statusName(item.code)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="目标状态" prop="toStatus">
-          <el-select v-model="transitionForm.toStatus" placeholder="请选择目标状态" filterable>
+        <el-form-item :label="$t('ticketPages.workflow.table.toStatus')" prop="toStatus">
+          <el-select v-model="transitionForm.toStatus" :placeholder="$t('ticketPages.workflow.form.toStatusPlaceholder')" filterable>
             <el-option v-for="item in workflow.statuses" :key="item.code" :label="statusName(item.code)" :value="item.code" />
           </el-select>
         </el-form-item>
-        <el-form-item label="允许角色">
-          <el-input v-model="allowedRolesText" placeholder="逗号分隔角色编码，留空表示不限制" />
+        <el-form-item :label="$t('ticketPages.workflow.form.allowedRoles')">
+          <el-input v-model="allowedRolesText" :placeholder="$t('ticketPages.workflow.form.allowedRolesPlaceholder')" />
         </el-form-item>
-        <el-form-item label="默认处理人">
+        <el-form-item :label="$t('ticketPages.workflow.table.defaultAssignee')">
           <UserSelect
             v-model="transitionForm.targetAssigneeId"
             :initial-option="transitionAssigneeOption"
             @change="handleTransitionAssigneeChange"
           />
         </el-form-item>
-        <el-form-item label="处理人名称">
-          <el-input v-model="transitionForm.targetAssigneeName" placeholder="选择后自动填充，也可手动调整" />
+        <el-form-item :label="$t('ticketPages.workflow.form.assigneeName')">
+          <el-input v-model="transitionForm.targetAssigneeName" :placeholder="$t('ticketPages.workflow.form.assigneeNamePlaceholder')" />
         </el-form-item>
-        <el-form-item label="流转要求">
-          <el-checkbox v-model="transitionForm.needComment">需要说明</el-checkbox>
-          <el-checkbox v-model="transitionForm.needResolution">需要解决方案</el-checkbox>
+        <el-form-item :label="$t('ticketPages.workflow.form.transitionRequirements')">
+          <el-checkbox v-model="transitionForm.needComment">{{ $t('ticketPages.workflow.table.needComment') }}</el-checkbox>
+          <el-checkbox v-model="transitionForm.needResolution">{{ $t('ticketPages.workflow.form.needResolutionFlag') }}</el-checkbox>
         </el-form-item>
-        <el-form-item label="通知预留">
+        <el-form-item :label="$t('ticketPages.workflow.table.notifyReserved')">
           <el-switch v-model="transitionForm.notifyEnabled" />
         </el-form-item>
-        <el-form-item label="通知备注">
+        <el-form-item :label="$t('ticketPages.workflow.form.notifyRemark')">
           <el-input
             v-model="transitionForm.notifyRemark"
             type="textarea"
             :rows="2"
-            placeholder="暂不发送真实通知，这里预留后续通知渠道或模板说明"
+            :placeholder="$t('ticketPages.workflow.form.notifyRemarkPlaceholder')"
           />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button type="primary" @click="submitTransition">确 定</el-button>
-        <el-button @click="transitionOpen = false">取 消</el-button>
+        <el-button type="primary" @click="submitTransition">{{ $t('common.button.confirm') }}</el-button>
+        <el-button @click="transitionOpen = false">{{ $t('common.button.cancel') }}</el-button>
       </template>
     </el-dialog>
   </div>
 </template>
 
 <script setup name="TicketWorkflow">
+import { useI18n } from 'vue-i18n'
 import {
   delWorkflowStatus,
   delWorkflowTransition,
@@ -200,6 +201,10 @@ import {
 import UserSelect from '../components/UserSelect.vue'
 
 const { proxy } = getCurrentInstance()
+const { t } = useI18n()
+// 表单 label 宽度：英文文案比中文长，按当前语言动态调整
+const labelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '150px' : '100px'))
+const transitionLabelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '190px' : '110px'))
 
 const loading = ref(false)
 const statusOpen = ref(false)
@@ -218,12 +223,12 @@ const data = reactive({
   statusForm: {},
   transitionForm: {},
   statusRules: {
-    code: [{ required: true, message: '状态编码不能为空', trigger: 'blur' }],
-    name: [{ required: true, message: '状态名称不能为空', trigger: 'blur' }]
+    code: [{ required: true, message: () => t('ticketPages.workflow.rule.codeRequired'), trigger: 'blur' }],
+    name: [{ required: true, message: () => t('ticketPages.workflow.rule.nameRequired'), trigger: 'blur' }]
   },
   transitionRules: {
-    fromStatus: [{ required: true, message: '原状态不能为空', trigger: 'change' }],
-    toStatus: [{ required: true, message: '目标状态不能为空', trigger: 'change' }]
+    fromStatus: [{ required: true, message: () => t('ticketPages.workflow.rule.fromStatusRequired'), trigger: 'change' }],
+    toStatus: [{ required: true, message: () => t('ticketPages.workflow.rule.toStatusRequired'), trigger: 'change' }]
   }
 })
 
@@ -252,7 +257,7 @@ function openStatusDialog(row) {
     isEnd: false,
     orderNum: 0
   }
-  statusTitle.value = row ? '编辑状态节点' : '新增状态节点'
+  statusTitle.value = row ? t('ticketPages.workflow.dialog.editStatus') : t('ticketPages.workflow.dialog.addStatus')
   statusOpen.value = true
 }
 
@@ -260,7 +265,7 @@ function submitStatus() {
   proxy.$refs.statusRef.validate(valid => {
     if (!valid) return
     saveWorkflowStatus(statusForm.value).then(() => {
-      proxy.$modal.msgSuccess(statusForm.value.id ? '更新成功' : '新增成功')
+      proxy.$modal.msgSuccess(statusForm.value.id ? t('ticketPages.common.updateSuccess') : t('ticketPages.common.createSuccess'))
       statusOpen.value = false
       getWorkflow()
     })
@@ -268,8 +273,8 @@ function submitStatus() {
 }
 
 function handleDeleteStatus(row) {
-  proxy.$modal.confirm(`是否确认删除状态 "${row.name}"？`).then(() => delWorkflowStatus(row.id)).then(() => {
-    proxy.$modal.msgSuccess('删除成功')
+  proxy.$modal.confirm(t('ticketPages.workflow.deleteStatusConfirm', { name: row.name })).then(() => delWorkflowStatus(row.id)).then(() => {
+    proxy.$modal.msgSuccess(t('ticketPages.common.deleteSuccess'))
     getWorkflow()
   }).catch(() => {})
 }
@@ -298,7 +303,7 @@ function openTransitionDialog(row) {
   allowedRolesText.value = Array.isArray(transitionForm.value.allowedRoles)
     ? transitionForm.value.allowedRoles.join(',')
     : ''
-  transitionTitle.value = row ? '编辑流转规则' : '新增流转规则'
+  transitionTitle.value = row ? t('ticketPages.workflow.dialog.editTransition') : t('ticketPages.workflow.dialog.addTransition')
   transitionOpen.value = true
 }
 
@@ -315,7 +320,7 @@ function submitTransition() {
       allowedRoles: allowedRolesText.value ? allowedRolesText.value.split(',').map(item => item.trim()).filter(Boolean) : []
     }
     saveWorkflowTransition(payload).then(() => {
-      proxy.$modal.msgSuccess(payload.id ? '更新成功' : '新增成功')
+      proxy.$modal.msgSuccess(payload.id ? t('ticketPages.common.updateSuccess') : t('ticketPages.common.createSuccess'))
       transitionOpen.value = false
       getWorkflow()
     })
@@ -323,10 +328,10 @@ function submitTransition() {
 }
 
 function handleDeleteTransition(row) {
-  proxy.$modal.confirm(`是否确认删除流转 "${statusName(row.fromStatus)} -> ${statusName(row.toStatus)}"？`).then(() => {
+  proxy.$modal.confirm(t('ticketPages.workflow.deleteTransitionConfirm', { from: statusName(row.fromStatus), to: statusName(row.toStatus) })).then(() => {
     return delWorkflowTransition(row.id)
   }).then(() => {
-    proxy.$modal.msgSuccess('删除成功')
+    proxy.$modal.msgSuccess(t('ticketPages.common.deleteSuccess'))
     getWorkflow()
   }).catch(() => {})
 }

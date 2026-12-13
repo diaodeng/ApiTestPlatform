@@ -1,10 +1,10 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch" label-width="80px">
-      <el-form-item label="任务名称" prop="taskName">
+      <el-form-item :label="$t('monitor.jobLog.taskName')" prop="taskName">
         <el-input
           v-model="queryParams.taskName"
-          placeholder="请输入任务名称"
+          :placeholder="$t('monitor.jobLog.taskNamePlaceholder')"
           clearable
           style="width: 220px"
           @keyup.enter="handleQuery"
@@ -13,41 +13,41 @@
       <el-form-item label="TID" prop="traceId">
         <el-input
           v-model="queryParams.traceId"
-          placeholder="请输入TID"
+          :placeholder="$t('monitor.jobLog.tidPlaceholder')"
           clearable
           style="width: 220px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="执行状态" prop="status">
-        <el-select v-model="queryParams.status" clearable placeholder="请选择" style="width: 160px">
-          <el-option label="成功" value="success" />
-          <el-option label="失败" value="failed" />
-          <el-option label="运行中" value="running" />
-          <el-option label="跳过" value="skipped" />
-          <el-option label="已终止" value="revoked" />
+      <el-form-item :label="$t('monitor.jobLog.execStatus')" prop="status">
+        <el-select v-model="queryParams.status" clearable :placeholder="$t('monitor.common.pleaseSelect')" style="width: 160px">
+          <el-option :label="$t('monitor.jobLog.statusSuccess')" value="success" />
+          <el-option :label="$t('monitor.jobLog.statusFailed')" value="failed" />
+          <el-option :label="$t('monitor.jobLog.statusRunning')" value="running" />
+          <el-option :label="$t('monitor.jobLog.statusSkipped')" value="skipped" />
+          <el-option :label="$t('monitor.jobLog.statusRevoked')" value="revoked" />
         </el-select>
       </el-form-item>
-      <el-form-item label="触发方式" prop="triggerType">
-        <el-select v-model="queryParams.triggerType" clearable placeholder="请选择" style="width: 160px">
-          <el-option label="调度触发" value="scheduler" />
-          <el-option label="手动触发" value="manual" />
-          <el-option label="单次触发" value="once" />
+      <el-form-item :label="$t('monitor.jobLog.triggerType')" prop="triggerType">
+        <el-select v-model="queryParams.triggerType" clearable :placeholder="$t('monitor.common.pleaseSelect')" style="width: 160px">
+          <el-option :label="$t('monitor.jobLog.triggerScheduler')" value="scheduler" />
+          <el-option :label="$t('monitor.jobLog.triggerManual')" value="manual" />
+          <el-option :label="$t('monitor.jobLog.triggerOnce')" value="once" />
         </el-select>
       </el-form-item>
-      <el-form-item label="执行时间" style="width: 320px">
+      <el-form-item :label="$t('monitor.jobLog.execTime')" style="width: 320px">
         <el-date-picker
           v-model="dateRange"
           value-format="YYYY-MM-DD"
           type="daterange"
           range-separator="-"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
+          :start-placeholder="$t('monitor.common.startDate')"
+          :end-placeholder="$t('monitor.common.endDate')"
         />
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('monitor.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('monitor.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -61,50 +61,50 @@
           @click="handleDelete"
           v-hasPermi="['monitor:job:remove']"
         >
-          删除
+          {{ $t('monitor.common.delete') }}
         </el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="danger" plain icon="Delete" @click="handleClean" v-hasPermi="['monitor:job:remove']">清空</el-button>
+        <el-button type="danger" plain icon="Delete" @click="handleClean" v-hasPermi="['monitor:job:remove']">{{ $t('monitor.logger.clear') }}</el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="warning" plain icon="Download" @click="handleExport" v-hasPermi="['monitor:job:export']">导出</el-button>
+        <el-button type="warning" plain icon="Download" @click="handleExport" v-hasPermi="['monitor:job:export']">{{ $t('monitor.common.export') }}</el-button>
       </el-col>
       <el-col :span="1.5">
-        <el-button type="warning" plain icon="Close" @click="handleClose">关闭</el-button>
+        <el-button type="warning" plain icon="Close" @click="handleClose">{{ $t('monitor.common.close') }}</el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
     </el-row>
 
     <el-table v-loading="loading" :data="jobLogList" @selection-change="handleSelectionChange">
       <el-table-column type="selection" width="55" align="center" />
-      <el-table-column label="日志ID" width="90" align="center" prop="logId" />
-      <el-table-column label="任务ID" width="90" align="center" prop="taskId" />
+      <el-table-column :label="$t('monitor.jobLog.logId')" width="90" align="center" prop="logId" />
+      <el-table-column :label="$t('monitor.jobLog.taskId')" width="90" align="center" prop="taskId" />
       <el-table-column label="TID" align="center" prop="traceId" width="220" :show-overflow-tooltip="true" />
-      <el-table-column label="任务名称" align="center" prop="taskName" :show-overflow-tooltip="true" />
-      <el-table-column label="任务注册键" align="center" prop="taskKey" :show-overflow-tooltip="true" />
-      <el-table-column label="触发方式" align="center" width="110">
+      <el-table-column :label="$t('monitor.jobLog.taskName')" align="center" prop="taskName" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('monitor.jobLog.taskKey')" align="center" prop="taskKey" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('monitor.jobLog.triggerType')" align="center" width="110">
         <template #default="scope">
           {{ TRIGGER_LABELS[scope.row.triggerType] || scope.row.triggerType }}
         </template>
       </el-table-column>
-      <el-table-column label="执行状态" align="center" width="100">
+      <el-table-column :label="$t('monitor.jobLog.execStatus')" align="center" width="100">
         <template #default="scope">
           <el-tag :type="statusTagType(scope.row.status)">
             {{ STATUS_LABELS[scope.row.status] || scope.row.status }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="日志信息" align="center" prop="message" :show-overflow-tooltip="true" />
-      <el-table-column label="执行时间" align="center" prop="createTime" width="180">
+      <el-table-column :label="$t('monitor.jobLog.logMessage')" align="center" prop="message" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('monitor.jobLog.execTime')" align="center" prop="createTime" width="180">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" class-name="small-padding fixed-width">
+      <el-table-column :label="$t('monitor.common.operation')" align="center" class-name="small-padding fixed-width">
         <template #default="scope">
           <el-button link type="primary" icon="View" @click="handleView(scope.row)" v-hasPermi="['monitor:job:query']">
-            详细
+            {{ $t('monitor.common.detail') }}
           </el-button>
         </template>
       </el-table-column>
@@ -118,34 +118,34 @@
       @pagination="getList"
     />
 
-    <el-dialog title="执行日志详情" v-model="open" width="760px" append-to-body>
+    <el-dialog :title="$t('monitor.jobLog.detailTitle')" v-model="open" width="760px" append-to-body>
       <div class="job-log-detail-body">
         <el-descriptions :column="2" border>
-          <el-descriptions-item label="日志ID">{{ form.logId }}</el-descriptions-item>
-          <el-descriptions-item label="任务ID">{{ form.taskId }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.logId')">{{ form.logId }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.taskId')">{{ form.taskId }}</el-descriptions-item>
           <el-descriptions-item label="TID" :span="2">{{ form.traceId || "-" }}</el-descriptions-item>
-          <el-descriptions-item label="任务名称">{{ form.taskName }}</el-descriptions-item>
-          <el-descriptions-item label="任务注册键">{{ form.taskKey }}</el-descriptions-item>
-          <el-descriptions-item label="触发方式">{{ TRIGGER_LABELS[form.triggerType] || form.triggerType }}</el-descriptions-item>
-          <el-descriptions-item label="执行状态">
+          <el-descriptions-item :label="$t('monitor.jobLog.taskName')">{{ form.taskName }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.taskKey')">{{ form.taskKey }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.triggerType')">{{ TRIGGER_LABELS[form.triggerType] || form.triggerType }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.execStatus')">
             <el-tag :type="statusTagType(form.status)" style="margin-right: 8px">
               {{ STATUS_LABELS[form.status] || form.status }}
             </el-tag>
           </el-descriptions-item>
-          <el-descriptions-item label="调度快照" :span="2">{{ form.scheduleDesc }}</el-descriptions-item>
-          <el-descriptions-item label="开始时间">{{ parseTime(form.startedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="结束时间">{{ parseTime(form.finishedAt) }}</el-descriptions-item>
-          <el-descriptions-item label="耗时(ms)">{{ form.durationMs }}</el-descriptions-item>
-          <el-descriptions-item label="日志时间">{{ parseTime(form.createTime) }}</el-descriptions-item>
-          <el-descriptions-item label="位置参数" :span="2">{{ form.taskArgs }}</el-descriptions-item>
-          <el-descriptions-item label="关键字参数" :span="2">{{ form.taskKwargs }}</el-descriptions-item>
-          <el-descriptions-item label="日志信息" :span="2">{{ form.message }}</el-descriptions-item>
-          <el-descriptions-item label="异常信息" :span="2">{{ form.exceptionInfo }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.scheduleSnapshot')" :span="2">{{ form.scheduleDesc }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.startTime')">{{ parseTime(form.startedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.endTime')">{{ parseTime(form.finishedAt) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.durationMs')">{{ form.durationMs }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.logTime')">{{ parseTime(form.createTime) }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.taskArgs')" :span="2">{{ form.taskArgs }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.taskKwargs')" :span="2">{{ form.taskKwargs }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.logMessage')" :span="2">{{ form.message }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('monitor.jobLog.exceptionInfo')" :span="2">{{ form.exceptionInfo }}</el-descriptions-item>
         </el-descriptions>
       </div>
       <template #footer>
         <div class="dialog-footer">
-          <el-button @click="open = false">关 闭</el-button>
+          <el-button @click="open = false">{{ $t('monitor.common.close') }}</el-button>
         </div>
       </template>
     </el-dialog>
@@ -155,7 +155,9 @@
 <script setup name="JobLog">
 import { getJob } from "@/api/monitor/job";
 import { cleanJobLog, delJobLog, listJobLog } from "@/api/monitor/jobLog";
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const { proxy } = getCurrentInstance();
 const route = useRoute();
 
@@ -182,21 +184,21 @@ const data = reactive({
 
 const { queryParams, form } = toRefs(data);
 
-// 执行状态中文标签（与筛选下拉、el-tag 颜色口径一致；后端可能取值见 celery_tasks/celery_job_service）
-const STATUS_LABELS = {
-  success: "成功",
-  failed: "失败",
-  running: "运行中",
-  skipped: "跳过",
-  revoked: "已终止",
-};
+// 执行状态标签（展示用，通过 i18n 取值；后端枚举 value 保持原样）
+const STATUS_LABELS = computed(() => ({
+  success: t("monitor.jobLog.statusSuccess"),
+  failed: t("monitor.jobLog.statusFailed"),
+  running: t("monitor.jobLog.statusRunning"),
+  skipped: t("monitor.jobLog.statusSkipped"),
+  revoked: t("monitor.jobLog.statusRevoked"),
+}));
 
-// 触发方式中文标签（scheduler=定时调度 / manual=页面手动执行 / once=单次触发）
-const TRIGGER_LABELS = {
-  scheduler: "调度触发",
-  manual: "手动触发",
-  once: "单次触发",
-};
+// 触发方式标签（展示用：scheduler=定时调度 / manual=页面手动执行 / once=单次触发）
+const TRIGGER_LABELS = computed(() => ({
+  scheduler: t("monitor.jobLog.triggerScheduler"),
+  manual: t("monitor.jobLog.triggerManual"),
+  once: t("monitor.jobLog.triggerOnce"),
+}));
 
 function statusTagType(status) {
   if (status === "success") return "success";
@@ -246,22 +248,22 @@ function handleView(row) {
 
 function handleDelete() {
   proxy.$modal
-    .confirm(`是否确认删除调度日志编号为"${ids.value.join(",")}"的数据项?`)
+    .confirm(t("monitor.jobLog.deleteConfirm", { id: ids.value.join(",") }))
     .then(() => delJobLog(ids.value.join(",")))
     .then(() => {
       getList();
-      proxy.$modal.msgSuccess("删除成功");
+      proxy.$modal.msgSuccess(t("monitor.common.deleteSuccess"));
     })
     .catch(() => {});
 }
 
 function handleClean() {
   proxy.$modal
-    .confirm("是否确认清空所有调度日志数据项?")
+    .confirm(t("monitor.jobLog.cleanConfirm"))
     .then(() => cleanJobLog())
     .then(() => {
       getList();
-      proxy.$modal.msgSuccess("清空成功");
+      proxy.$modal.msgSuccess(t("monitor.logininfor.cleanSuccess"));
     })
     .catch(() => {});
 }

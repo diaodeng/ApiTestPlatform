@@ -1,83 +1,83 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch" label-width="90px">
-      <el-form-item label="关键字" prop="keyword">
+      <el-form-item :label="$t('sysAdmin.aiTask.keyword')" prop="keyword">
         <el-input
           v-model="queryParams.keyword"
-          placeholder="任务名/来源/错误信息"
+          :placeholder="$t('sysAdmin.aiTask.keywordPlaceholder')"
           clearable
           style="width: 260px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="任务类型" prop="taskType">
-        <el-select v-model="queryParams.taskType" placeholder="全部类型" clearable style="width: 180px">
+      <el-form-item :label="$t('sysAdmin.aiTask.taskType')" prop="taskType">
+        <el-select v-model="queryParams.taskType" :placeholder="$t('sysAdmin.aiTask.allTypes')" clearable style="width: 180px">
           <el-option v-for="item in taskTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
-      <el-form-item label="来源类型" prop="sourceType">
-        <el-select v-model="queryParams.sourceType" placeholder="全部来源" clearable style="width: 180px">
+      <el-form-item :label="$t('sysAdmin.aiTask.sourceType')" prop="sourceType">
+        <el-select v-model="queryParams.sourceType" :placeholder="$t('sysAdmin.aiTask.allSources')" clearable style="width: 180px">
           <el-option v-for="item in sourceTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
       <el-form-item label="Provider" prop="providerCode">
-        <el-input v-model="queryParams.providerCode" placeholder="Provider编码" clearable style="width: 180px" />
+        <el-input v-model="queryParams.providerCode" :placeholder="$t('sysAdmin.aiProvider.providerCode')" clearable style="width: 180px" />
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" placeholder="全部状态" clearable style="width: 160px">
+      <el-form-item :label="$t('sysAdmin.common.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="$t('sysAdmin.aiPrompt.allStatus')" clearable style="width: 160px">
           <el-option v-for="item in statusOptions" :key="item.value" :label="item.label" :value="item.value" />
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('sysAdmin.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('sysAdmin.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
         <!-- 调用统计入口：点击弹出双维度（MCP 工具 / 模型）聚合统计弹窗，PC 宽 95%、移动端宽 100% -->
-        <el-button type="info" plain icon="DataLine" @click="openToolStatsDialog">调用统计</el-button>
+        <el-button type="info" plain icon="DataLine" @click="openToolStatsDialog">{{ $t('sysAdmin.aiTask.callStats') }}</el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
     </el-row>
 
     <el-table v-loading="loading" :data="executionList">
       <el-table-column label="ID" align="center" prop="executionId" width="100" />
-      <el-table-column label="任务类型" align="center" prop="taskType" width="150">
+      <el-table-column :label="$t('sysAdmin.aiTask.taskType')" align="center" prop="taskType" width="150">
         <template #default="scope">{{ formatTaskType(scope.row.taskType) }}</template>
       </el-table-column>
-      <el-table-column label="任务名称" align="left" prop="taskName" min-width="180" :show-overflow-tooltip="true" />
-      <el-table-column label="来源类型" align="center" prop="sourceType" width="120">
+      <el-table-column :label="$t('sysAdmin.aiTask.taskName')" align="left" prop="taskName" min-width="180" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiTask.sourceType')" align="center" prop="sourceType" width="120">
         <template #default="scope">{{ formatSourceType(scope.row.sourceType) }}</template>
       </el-table-column>
-      <el-table-column label="来源引用" align="left" prop="sourceRef" min-width="180" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiTask.sourceRef')" align="left" prop="sourceRef" min-width="180" :show-overflow-tooltip="true" />
       <el-table-column label="Provider" align="center" prop="providerCode" min-width="140" :show-overflow-tooltip="true" />
       <el-table-column label="Prompt" align="center" prop="promptCode" min-width="150" :show-overflow-tooltip="true" />
-      <el-table-column label="模型" align="center" prop="modelName" min-width="140" :show-overflow-tooltip="true" />
-      <el-table-column label="状态" align="center" width="110">
+      <el-table-column :label="$t('sysAdmin.aiProvider.model')" align="center" prop="modelName" min-width="140" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.common.status')" align="center" width="110">
         <template #default="scope">
           <el-tag :type="statusTagType(scope.row.status)">
             {{ formatStatus(scope.row.status) }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="总 Token" align="center" min-width="120">
+      <el-table-column :label="$t('sysAdmin.aiTask.totalToken')" align="center" min-width="120">
         <template #default="scope">{{ formatTokenCount(scope.row.totalTokenCount) }}</template>
       </el-table-column>
-      <el-table-column label="执行时长" align="center" min-width="110">
+      <el-table-column :label="$t('sysAdmin.aiTask.duration')" align="center" min-width="110">
         <template #default="scope">{{ formatDuration(scope.row.durationMillis) }}</template>
       </el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" min-width="180">
+      <el-table-column :label="$t('sysAdmin.common.createTime')" align="center" prop="createTime" min-width="180">
         <template #default="scope">{{ parseTime(scope.row.createTime) }}</template>
       </el-table-column>
-      <el-table-column label="错误信息" align="left" prop="errorMessage" min-width="240" :show-overflow-tooltip="true" />
+      <el-table-column :label="$t('sysAdmin.aiTask.errorMessage')" align="left" prop="errorMessage" min-width="240" :show-overflow-tooltip="true" />
       <!-- 操作列：固定在表格右侧不随横向滚动；PC 平铺不换行，移动端收纳为「更多」三点下拉 -->
-      <el-table-column label="操作" align="center" fixed="right" :width="isMobile ? 70 : 160" class-name="small-padding fixed-width op-column">
+      <el-table-column :label="$t('sysAdmin.common.operation')" align="center" fixed="right" :width="isMobile ? 70 : 160" class-name="small-padding fixed-width op-column">
         <template #default="scope">
           <template v-if="!isMobile">
             <el-button link type="primary" icon="View" @click="handleViewDetail(scope.row)" v-hasPermi="['system:aitaskexecution:query']">
-              详情
+              {{ $t('sysAdmin.aiProvider.detail') }}
             </el-button>
             <!-- 调用链入口：仅工单深度 AI 分析链路会写调用明细（MCP 工具调用 / LLM 逐轮），
                  其他任务类型（向量化/轻量AI/分类等）无明细不显示，避免无效按钮 -->
@@ -89,7 +89,7 @@
               @click="openCallChainDialog(scope.row.executionId)"
               v-hasPermi="['system:aitaskexecution:query']"
             >
-              调用链
+              {{ $t('sysAdmin.aiTask.callChain') }}
             </el-button>
           </template>
           <el-dropdown
@@ -97,14 +97,14 @@
             trigger="click"
             @command="(command) => handleRowCommand(command, scope.row)"
           >
-            <el-button link type="primary" icon="MoreFilled" title="更多操作" aria-label="更多操作" v-hasPermi="['system:aitaskexecution:query']" />
+            <el-button link type="primary" icon="MoreFilled" :title="$t('sysAdmin.aiTask.moreActions')" :aria-label="$t('sysAdmin.aiTask.moreActions')" v-hasPermi="['system:aitaskexecution:query']" />
             <template #dropdown>
               <el-dropdown-menu>
                 <el-dropdown-item command="detail">
-                  <el-icon><View /></el-icon>详情
+                  <el-icon><View /></el-icon>{{ $t('sysAdmin.aiProvider.detail') }}
                 </el-dropdown-item>
                 <el-dropdown-item v-if="scope.row.taskType === 'ticket_ai_analysis'" command="callchain">
-                  <el-icon><DataLine /></el-icon>调用链
+                  <el-icon><DataLine /></el-icon>{{ $t('sysAdmin.aiTask.callChain') }}
                 </el-dropdown-item>
               </el-dropdown-menu>
             </template>
@@ -121,49 +121,49 @@
       @pagination="getList"
     />
 
-    <el-drawer v-model="detailOpen" title="AI 执行审计详情" size="720px" direction="rtl" append-to-body destroy-on-close>
+    <el-drawer v-model="detailOpen" :title="$t('sysAdmin.aiTask.detailTitle')" size="720px" direction="rtl" append-to-body destroy-on-close>
       <el-descriptions :column="1" border>
         <el-descriptions-item label="ID">{{ detailData.executionId || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="任务类型">{{ formatTaskType(detailData.taskType) }}</el-descriptions-item>
-        <el-descriptions-item label="任务名称">{{ detailData.taskName || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="来源类型">{{ formatSourceType(detailData.sourceType) }}</el-descriptions-item>
-        <el-descriptions-item label="来源ID">{{ detailData.sourceId ?? '-' }}</el-descriptions-item>
-        <el-descriptions-item label="来源引用">{{ detailData.sourceRef || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.taskType')">{{ formatTaskType(detailData.taskType) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.taskName')">{{ detailData.taskName || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.sourceType')">{{ formatSourceType(detailData.sourceType) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.sourceId')">{{ detailData.sourceId ?? '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.sourceRef')">{{ detailData.sourceRef || '-' }}</el-descriptions-item>
         <el-descriptions-item label="Provider">{{ detailData.providerCode || '-' }}</el-descriptions-item>
         <el-descriptions-item label="Prompt">{{ detailData.promptCode || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="模型">{{ detailData.modelName || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiProvider.model')">{{ detailData.modelName || '-' }}</el-descriptions-item>
         <el-descriptions-item label="Base URL">{{ detailData.baseUrl || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="状态">
+        <el-descriptions-item :label="$t('sysAdmin.common.status')">
           <el-tag :type="statusTagType(detailData.status)">{{ formatStatus(detailData.status) }}</el-tag>
         </el-descriptions-item>
-        <el-descriptions-item label="总 Token">{{ formatTokenCount(detailData.totalTokenCount) }}</el-descriptions-item>
-        <el-descriptions-item label="执行时长">{{ formatDuration(detailData.durationMillis) }}</el-descriptions-item>
-        <el-descriptions-item label="创建时间">{{ detailData.createTime ? parseTime(detailData.createTime) : '-' }}</el-descriptions-item>
-        <el-descriptions-item label="更新时间">{{ detailData.updateTime ? parseTime(detailData.updateTime) : '-' }}</el-descriptions-item>
-        <el-descriptions-item label="错误信息">{{ detailData.errorMessage || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.totalToken')">{{ formatTokenCount(detailData.totalTokenCount) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.duration')">{{ formatDuration(detailData.durationMillis) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.createTime')">{{ detailData.createTime ? parseTime(detailData.createTime) : '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.common.updateTime')">{{ detailData.updateTime ? parseTime(detailData.updateTime) : '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('sysAdmin.aiTask.errorMessage')">{{ detailData.errorMessage || '-' }}</el-descriptions-item>
       </el-descriptions>
 
       <div class="audit-section">
-        <div class="audit-title">请求载荷</div>
+        <div class="audit-title">{{ $t('sysAdmin.aiTask.requestPayload') }}</div>
         <pre class="audit-pre">{{ formatJson(detailData.requestPayload) }}</pre>
       </div>
       <div class="audit-section">
-        <div class="audit-title">响应载荷</div>
+        <div class="audit-title">{{ $t('sysAdmin.aiTask.responsePayload') }}</div>
         <pre class="audit-pre">{{ formatJson(detailData.responsePayload) }}</pre>
       </div>
       <div class="audit-section">
-        <div class="audit-title">原始响应文本</div>
+        <div class="audit-title">{{ $t('sysAdmin.aiTask.responseText') }}</div>
         <pre class="audit-pre">{{ detailData.responseText || '-' }}</pre>
       </div>
       <div class="audit-section">
-        <div class="audit-title">Token 用量</div>
+        <div class="audit-title">{{ $t('sysAdmin.aiTask.tokenUsage') }}</div>
         <pre class="audit-pre">{{ formatJson(detailData.tokenUsage) }}</pre>
       </div>
 
       <!-- 调用链入口：统一使用公用 AiCallChainDialog 弹窗，避免抽屉内嵌区块与弹窗双份实现漂移 -->
       <div class="audit-section">
         <div class="audit-title call-chain-title">
-          <span>调用链明细</span>
+          <span>{{ $t('sysAdmin.aiTask.callChainDetail') }}</span>
           <el-button
             link
             type="primary"
@@ -171,7 +171,7 @@
             icon="DataLine"
             @click="openCallChainDialog(detailData.executionId)"
           >
-            查看调用链
+            {{ $t('sysAdmin.aiTask.viewCallChain') }}
           </el-button>
         </div>
       </div>
@@ -180,7 +180,7 @@
     <!-- 调用统计弹窗：按 MCP 工具 / 按模型 双维度聚合（懒加载，首次打开时请求）；PC 宽 95%、移动端宽 100% -->
     <el-dialog
       v-model="toolStatsOpen"
-      title="调用统计"
+      :title="$t('sysAdmin.aiTask.callStats')"
       :width="statsDialogWidth"
       append-to-body
       destroy-on-close
@@ -188,42 +188,42 @@
     >
       <template #header>
         <div class="tool-stats-dialog__header">
-          <span>调用统计</span>
+          <span>{{ $t('sysAdmin.aiTask.callStats') }}</span>
           <el-tag v-if="toolStats.length" size="small" type="info" effect="plain" round>
-            工具 {{ toolStatsTotal }} 次
+            {{ $t('sysAdmin.aiTask.toolCallCount', { n: toolStatsTotal }) }}
           </el-tag>
           <el-tag v-if="modelStats.length" size="small" type="info" effect="plain" round>
-            LLM {{ modelStatsTotal }} 轮
+            {{ $t('sysAdmin.aiTask.llmTurnCount', { n: modelStatsTotal }) }}
           </el-tag>
         </div>
       </template>
       <div v-if="toolStatsLoading" class="call-chain-loading" v-loading="true" />
       <template v-else>
         <el-tabs v-model="statsTab" class="tool-stats-tabs">
-          <el-tab-pane label="按 MCP 工具" name="tool">
+          <el-tab-pane :label="$t('sysAdmin.aiTask.tabByTool')" name="tool">
             <el-table v-if="toolStats.length" :data="toolStats" size="small">
-              <el-table-column label="工具" align="left" min-width="160">
+              <el-table-column :label="$t('sysAdmin.aiTask.tool')" align="left" min-width="160">
                 <template #default="scope">
                   <span class="tool-stats__tool">{{ formatToolName(scope.row.toolName) }}</span>
                   <span class="tool-stats__tool-en">{{ scope.row.toolName }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="调用次数" align="center" prop="total" width="100" />
-              <el-table-column label="成功" align="center" prop="success" width="90" />
-              <el-table-column label="失败" align="center" width="90">
+              <el-table-column :label="$t('sysAdmin.aiTask.callCount')" align="center" prop="total" width="100" />
+              <el-table-column :label="$t('sysAdmin.aiTask.success')" align="center" prop="success" width="90" />
+              <el-table-column :label="$t('sysAdmin.aiTask.failed')" align="center" width="90">
                 <template #default="scope">
                   <span :class="{ 'tool-stats__danger': scope.row.failed > 0 }">{{ scope.row.failed }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="被拒" align="center" width="90">
+              <el-table-column :label="$t('sysAdmin.aiTask.rejected')" align="center" width="90">
                 <template #default="scope">
                   <span :class="{ 'tool-stats__warn': scope.row.rejected > 0 }">{{ scope.row.rejected }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="平均耗时" align="center" width="110">
+              <el-table-column :label="$t('sysAdmin.aiTask.avgDuration')" align="center" width="110">
                 <template #default="scope">{{ formatDuration(scope.row.avgDurationMs) }}</template>
               </el-table-column>
-              <el-table-column label="成功率" align="left" min-width="160">
+              <el-table-column :label="$t('sysAdmin.aiTask.successRate')" align="left" min-width="160">
                 <template #default="scope">
                   <el-progress
                     :percentage="toolSuccessRate(scope.row)"
@@ -233,23 +233,23 @@
                 </template>
               </el-table-column>
             </el-table>
-            <el-empty v-else description="暂无 MCP 工具调用记录" :image-size="60" />
+            <el-empty v-else :description="$t('sysAdmin.aiTask.noToolStats')" :image-size="60" />
           </el-tab-pane>
-          <el-tab-pane label="按模型（LLM 请求）" name="model">
+          <el-tab-pane :label="$t('sysAdmin.aiTask.tabByModel')" name="model">
             <el-table v-if="modelStats.length" :data="modelStats" size="small">
-              <el-table-column label="模型" align="left" min-width="220">
+              <el-table-column :label="$t('sysAdmin.aiProvider.model')" align="left" min-width="220">
                 <template #default="scope">
                   <span class="tool-stats__tool">{{ scope.row.modelName }}</span>
                 </template>
               </el-table-column>
-              <el-table-column label="请求轮次" align="center" prop="turns" width="110" />
-              <el-table-column label="输入 Token" align="center" min-width="130">
+              <el-table-column :label="$t('sysAdmin.aiTask.requestTurns')" align="center" prop="turns" width="110" />
+              <el-table-column :label="$t('sysAdmin.aiTask.inputToken')" align="center" min-width="130">
                 <template #default="scope">{{ formatTokenCount(scope.row.inputTokens) }}</template>
               </el-table-column>
-              <el-table-column label="输出 Token" align="center" min-width="130">
+              <el-table-column :label="$t('sysAdmin.aiTask.outputToken')" align="center" min-width="130">
                 <template #default="scope">{{ formatTokenCount(scope.row.outputTokens) }}</template>
               </el-table-column>
-              <el-table-column label="Token 占比" align="left" min-width="160">
+              <el-table-column :label="$t('sysAdmin.aiTask.tokenShare')" align="left" min-width="160">
                 <template #default="scope">
                   <el-progress
                     :percentage="modelTokenShare(scope.row)"
@@ -260,7 +260,7 @@
                 </template>
               </el-table-column>
             </el-table>
-            <el-empty v-else description="暂无 LLM 逐轮请求记录（需 Agent 升级后新任务产生）" :image-size="60" />
+            <el-empty v-else :description="$t('sysAdmin.aiTask.noModelStats')" :image-size="60" />
           </el-tab-pane>
         </el-tabs>
       </template>
@@ -281,7 +281,9 @@ import {
   getAiToolCallStats,
   listAiTaskExecution,
 } from '@/api/system/aitaskexecution'
+import { useI18n } from 'vue-i18n'
 
+const { t } = useI18n()
 const { proxy } = getCurrentInstance()
 
 // 设备判定：操作列在移动端收纳为「更多」下拉，统计弹窗宽度按设备切换
@@ -292,61 +294,62 @@ const statsDialogWidth = computed(() => (isMobile.value ? '100%' : '95%'))
 
 // 任务类型枚举：与后端审计写入点保持一致（ticket_light_ai_service / ticket_ai_analysis_service /
 // ticket_embedding_service / ticket_topic_stats_service / 自动分类链路），未知类型由 formatTaskType 兜底显示原值。
-const taskTypeOptions = [
-  { label: '同步统一提取', value: 'ticket_sync_extract' },
-  { label: '翻译', value: 'ticket_translate' },
-  { label: '分类统计', value: 'ticket_stat_classify' },
-  { label: '自动分类', value: 'ticket_category_classify' },
-  { label: '知识提炼', value: 'ticket_knowledge_extract' },
-  { label: '标题总结', value: 'ticket_title_summary' },
-  { label: '专题分类批次', value: 'ticket_topic_classify' },
-  { label: '工单AI分析', value: 'ticket_ai_analysis' },
-  { label: '向量化Embedding', value: 'ticket_embedding' },
-]
+// label 为展示文案走 i18n，value 保持原样。
+const taskTypeOptions = computed(() => [
+  { label: t('sysAdmin.aiTask.typeSyncExtract'), value: 'ticket_sync_extract' },
+  { label: t('sysAdmin.aiPrompt.catTranslate'), value: 'ticket_translate' },
+  { label: t('sysAdmin.aiTask.typeStatClassify'), value: 'ticket_stat_classify' },
+  { label: t('sysAdmin.aiTask.typeAutoClassify'), value: 'ticket_category_classify' },
+  { label: t('sysAdmin.aiTask.typeKnowledgeExtract'), value: 'ticket_knowledge_extract' },
+  { label: t('sysAdmin.aiTask.typeTitleSummary'), value: 'ticket_title_summary' },
+  { label: t('sysAdmin.aiTask.typeTopicClassify'), value: 'ticket_topic_classify' },
+  { label: t('sysAdmin.aiTask.typeAiAnalysis'), value: 'ticket_ai_analysis' },
+  { label: t('sysAdmin.aiTask.typeEmbedding'), value: 'ticket_embedding' },
+])
 
 // 来源类型静态枚举：来源类型多由“同步场景 + 动作”拼接生成（如 external_sync_sync_extract），
 // 动态部分由 SOURCE_SCENE_LABELS / SOURCE_ACTION_LABELS 规则解析。
-const sourceTypeOptions = [
-  { label: '工单', value: 'ticket' },
-  { label: 'AI测试', value: 'ai_test' },
-  { label: 'AI分析', value: 'ai_analysis' },
-  { label: '飞书专题', value: 'feishu_topic' },
-  { label: '批量重分类', value: 'ticket_batch_reclassify' },
-  { label: '手动翻译', value: 'ticket_manual_translate' },
-  { label: '外部同步-统一提取', value: 'external_sync_sync_extract' },
-  { label: '外部同步-自动分类', value: 'external_sync_auto_category' },
-  { label: '外部同步-状态变更自动分类', value: 'external_sync_status_change_auto_category' },
-  { label: '多维表格同步-统一提取', value: 'bitable_pull_sync_extract' },
-  { label: '多维表格同步-自动分类', value: 'bitable_pull_auto_category' },
-  { label: '多维表格同步-状态变更自动分类', value: 'bitable_pull_status_change_auto_category' },
-  { label: '远程同步-统一提取', value: 'remote_pull_sync_extract' },
-  { label: '远程同步-自动分类', value: 'remote_pull_auto_category' },
-  { label: '远程同步-状态变更自动分类', value: 'remote_pull_status_change_auto_category' },
-]
+const sourceTypeOptions = computed(() => [
+  { label: t('sysAdmin.aiTask.srcTicket'), value: 'ticket' },
+  { label: t('sysAdmin.aiTask.srcAiTest'), value: 'ai_test' },
+  { label: t('sysAdmin.aiTask.srcAiAnalysis'), value: 'ai_analysis' },
+  { label: t('sysAdmin.aiTask.srcFeishuTopic'), value: 'feishu_topic' },
+  { label: t('sysAdmin.aiTask.srcBatchReclassify'), value: 'ticket_batch_reclassify' },
+  { label: t('sysAdmin.aiTask.srcManualTranslate'), value: 'ticket_manual_translate' },
+  { label: t('sysAdmin.aiTask.srcExternalSyncExtract'), value: 'external_sync_sync_extract' },
+  { label: t('sysAdmin.aiTask.srcExternalAutoCategory'), value: 'external_sync_auto_category' },
+  { label: t('sysAdmin.aiTask.srcExternalStatusChange'), value: 'external_sync_status_change_auto_category' },
+  { label: t('sysAdmin.aiTask.srcBitableSyncExtract'), value: 'bitable_pull_sync_extract' },
+  { label: t('sysAdmin.aiTask.srcBitableAutoCategory'), value: 'bitable_pull_auto_category' },
+  { label: t('sysAdmin.aiTask.srcBitableStatusChange'), value: 'bitable_pull_status_change_auto_category' },
+  { label: t('sysAdmin.aiTask.srcRemoteSyncExtract'), value: 'remote_pull_sync_extract' },
+  { label: t('sysAdmin.aiTask.srcRemoteAutoCategory'), value: 'remote_pull_auto_category' },
+  { label: t('sysAdmin.aiTask.srcRemoteStatusChange'), value: 'remote_pull_status_change_auto_category' },
+])
 
-// 来源类型中同步场景前缀的中文标签。
-const SOURCE_SCENE_LABELS = {
-  external_sync: '外部同步',
-  bitable_pull: '多维表格同步',
-  remote_pull: '远程同步',
-}
+// 来源类型中同步场景前缀的展示标签。
+const SOURCE_SCENE_LABELS = computed(() => ({
+  external_sync: t('sysAdmin.aiTask.sceneExternalSync'),
+  bitable_pull: t('sysAdmin.aiTask.sceneBitablePull'),
+  remote_pull: t('sysAdmin.aiTask.sceneRemotePull'),
+}))
 
-// 来源类型中动作后缀的中文标签，长后缀必须放在前面优先匹配。
-const SOURCE_ACTION_LABELS = [
-  { suffix: 'status_change_auto_category', label: '状态变更自动分类' },
-  { suffix: 'auto_category', label: '自动分类' },
-  { suffix: 'sync_extract', label: '统一提取' },
-]
+// 来源类型中动作后缀的展示标签，长后缀必须放在前面优先匹配。
+const SOURCE_ACTION_LABELS = computed(() => [
+  { suffix: 'status_change_auto_category', label: t('sysAdmin.aiTask.actionStatusChangeCategory') },
+  { suffix: 'auto_category', label: t('sysAdmin.aiTask.actionAutoCategory') },
+  { suffix: 'sync_extract', label: t('sysAdmin.aiTask.actionSyncExtract') },
+])
 
-const statusOptions = [
-  { label: '待执行', value: 'pending' },
-  { label: '执行中', value: 'running' },
-  { label: '成功', value: 'success' },
-  { label: '失败', value: 'failed' },
-  { label: '跳过', value: 'skipped' },
-  { label: '已取消（重复请求）', value: 'canceled' },
-  { label: '复用历史结果', value: 'reused' },
-]
+const statusOptions = computed(() => [
+  { label: t('sysAdmin.aiTask.statusPending'), value: 'pending' },
+  { label: t('sysAdmin.aiTask.statusRunning'), value: 'running' },
+  { label: t('sysAdmin.aiTask.statusSuccess'), value: 'success' },
+  { label: t('sysAdmin.aiTask.statusFailed'), value: 'failed' },
+  { label: t('sysAdmin.aiTask.statusSkipped'), value: 'skipped' },
+  { label: t('sysAdmin.aiTask.statusCanceled'), value: 'canceled' },
+  { label: t('sysAdmin.aiTask.statusReused'), value: 'reused' },
+])
 
 const executionList = ref([])
 const loading = ref(false)
@@ -381,18 +384,18 @@ const data = reactive({
 const { queryParams } = toRefs(data)
 
 function formatTaskType(taskType) {
-  const item = taskTypeOptions.find(row => row.value === taskType)
+  const item = taskTypeOptions.value.find(row => row.value === taskType)
   return item ? item.label : taskType || '-'
 }
 
 function formatSourceType(sourceType) {
   if (!sourceType) return '-'
-  const item = sourceTypeOptions.find(row => row.value === sourceType)
+  const item = sourceTypeOptions.value.find(row => row.value === sourceType)
   if (item) return item.label
-  // 规则兜底：{场景}_{动作} 拼接的来源类型解析为“场景-动作”中文，避免新增场景后再显示英文原值
-  for (const [scene, sceneLabel] of Object.entries(SOURCE_SCENE_LABELS)) {
+  // 规则兜底：{场景}_{动作} 拼接的来源类型解析为“场景-动作”展示文案，避免新增场景后再显示英文原值
+  for (const [scene, sceneLabel] of Object.entries(SOURCE_SCENE_LABELS.value)) {
     if (!sourceType.startsWith(`${scene}_`)) continue
-    for (const action of SOURCE_ACTION_LABELS) {
+    for (const action of SOURCE_ACTION_LABELS.value) {
       if (sourceType === `${scene}_${action.suffix}`) {
         return `${sceneLabel}-${action.label}`
       }
@@ -402,7 +405,7 @@ function formatSourceType(sourceType) {
 }
 
 function formatStatus(status) {
-  const item = statusOptions.find(row => row.value === status)
+  const item = statusOptions.value.find(row => row.value === status)
   return item ? item.label : status || '-'
 }
 
@@ -550,21 +553,21 @@ function toolSuccessRateColor(rate) {
   return '#f56c6c'
 }
 
-// MCP工具名中文映射（与 client_new 注册的工具一一对应），未知工具显示原值。
+// MCP工具名展示映射（与 client_new 注册的工具一一对应），未知工具显示原值。
 // 仅统计表格使用；调用链时间线的同款映射已内聚到公用弹窗组件 AiCallChainDialog
-const TOOL_NAME_LABELS = {
-  pull_pos_logs: '拉取POS日志',
-  get_pos_log_result: '获取POS拉取结果',
-  get_module_info: '获取模块上下文',
-  search_knowledge: '检索排查知识',
-  get_database_schema: '查询字段字典',
-  pull_backend_logs: '后端日志探查',
-  list_datastore_sources: '数据源清单',
-  query_datastore: '数据库只读查询',
-}
+const TOOL_NAME_LABELS = computed(() => ({
+  pull_pos_logs: t('sysAdmin.aiTask.toolPullPosLogs'),
+  get_pos_log_result: t('sysAdmin.aiTask.toolGetPosLogResult'),
+  get_module_info: t('sysAdmin.aiTask.toolGetModuleInfo'),
+  search_knowledge: t('sysAdmin.aiTask.toolSearchKnowledge'),
+  get_database_schema: t('sysAdmin.aiTask.toolGetDatabaseSchema'),
+  pull_backend_logs: t('sysAdmin.aiTask.toolPullBackendLogs'),
+  list_datastore_sources: t('sysAdmin.aiTask.toolListDatastoreSources'),
+  query_datastore: t('sysAdmin.aiTask.toolQueryDatastore'),
+}))
 
 function formatToolName(toolName) {
-  return TOOL_NAME_LABELS[toolName] || toolName || '-'
+  return TOOL_NAME_LABELS.value[toolName] || toolName || '-'
 }
 
 getList()

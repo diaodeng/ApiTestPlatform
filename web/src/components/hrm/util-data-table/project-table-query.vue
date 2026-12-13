@@ -1,17 +1,17 @@
 <template>
   <div class="app-container">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="项目名称" prop="projectName">
+      <el-form-item :label="t('hrmWidgets.dataTable.projectNameLabel')" prop="projectName">
         <el-input
             v-model="queryParams.projectName"
-            placeholder="请输入项目名称"
+            :placeholder="t('hrmWidgets.dataTable.projectNamePlaceholder')"
             clearable
             style="width: 200px"
             @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="状态" prop="status">
-        <el-select v-model="queryParams.status" placeholder="项目状态" clearable style="width: 200px">
+      <el-form-item :label="t('hrmWidgets.common.status')" prop="status">
+        <el-select v-model="queryParams.status" :placeholder="t('hrmWidgets.dataTable.projectStatusPlaceholder')" clearable style="width: 200px">
           <el-option
               v-for="dict in qtr_data_status"
               :key="dict.value * 1"
@@ -21,8 +21,8 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ t('hrmWidgets.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ t('hrmWidgets.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
@@ -46,30 +46,30 @@
         max-height="calc(100vh - 280px)"
     >
       <el-table-column type="selection" width="55" align="center"/>
-      <el-table-column prop="projectId" label="ID" width="150"></el-table-column>
-      <el-table-column prop="projectName" align="left" label="项目名称" min-width="200"></el-table-column>
-      <el-table-column prop="responsibleName" align="center" label="负责人" width="100"></el-table-column>
-      <el-table-column prop="testUser" label="测试负责人" align="center" width="100"></el-table-column>
-      <el-table-column prop="devUser" label="开发负责人" align="center" width="100"></el-table-column>
-      <el-table-column prop="orderNum" label="排序" align="center" width="70"></el-table-column>
-      <el-table-column prop="status" label="状态" align="center" width="70">
+      <el-table-column prop="projectId" align="center" label="ID" width="150"></el-table-column>
+      <el-table-column prop="projectName" align="left" :label="t('hrmWidgets.dataTable.projectNameLabel')" min-width="200"></el-table-column>
+      <el-table-column prop="responsibleName" align="center" :label="t('hrmWidgets.dataTable.responsibleLabel')" width="100"></el-table-column>
+      <el-table-column prop="testUser" :label="t('hrmWidgets.dataTable.testOwnerLabel')" align="center" width="100"></el-table-column>
+      <el-table-column prop="devUser" :label="t('hrmWidgets.dataTable.devOwnerLabel')" align="center" width="100"></el-table-column>
+      <el-table-column prop="orderNum" :label="t('hrmWidgets.dataTable.sortLabel')" align="center" width="70"></el-table-column>
+      <el-table-column prop="status" :label="t('hrmWidgets.common.status')" align="center" width="70">
         <template #default="scope">
           <dict-tag :options="qtr_data_status" :value="scope.row.status"/>
         </template>
       </el-table-column>
-      <el-table-column label="创建时间" align="center" prop="createTime" class-name="small-padding fixed-width"
+      <el-table-column :label="t('hrmWidgets.common.createTime')" align="center" prop="createTime" class-name="small-padding fixed-width"
                        width="150">
         <template #default="scope">
           <span>{{ parseTime(scope.row.createTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" align="center" prop="updateTime" class-name="small-padding fixed-width"
+      <el-table-column :label="t('hrmWidgets.common.updateTime')" align="center" prop="updateTime" class-name="small-padding fixed-width"
                        width="150">
         <template #default="scope">
           <span>{{ parseTime(scope.row.updateTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" align="center" class-name="small-padding fixed-width" fixed="right" width="120"
+      <el-table-column :label="t('hrmWidgets.common.operate')" align="center" class-name="small-padding fixed-width" fixed="right" width="120"
                        v-if="$slots.tableOperate">
         <template #default="scope">
           <slot name="tableOperate" :scope="scope"></slot>
@@ -89,8 +89,10 @@
 
 <script setup>
 import {listProject} from "@/api/hrm/project.js";
+import {useI18n} from "vue-i18n";
 
 const {proxy} = getCurrentInstance();
+const {t} = useI18n();
 const {qtr_data_status} = proxy.useDict("qtr_data_status");
 const props = defineProps({
   showPagination: {type: Boolean, default: true},
@@ -121,8 +123,8 @@ const data = reactive({
     pageSize: 10
   },
   rules: {
-    projectName: [{required: true, message: "项目名称不能为空", trigger: "blur"}],
-    orderNum: [{required: true, message: "显示排序不能为空", trigger: "blur"}]
+    projectName: [{required: true, message: t("hrmWidgets.dataTable.rules.projectNameRequired"), trigger: "blur"}],
+    orderNum: [{required: true, message: t("hrmWidgets.dataTable.rules.orderNumRequired"), trigger: "blur"}]
   },
 });
 

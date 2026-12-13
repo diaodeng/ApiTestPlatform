@@ -59,16 +59,19 @@ export const EditTableContextMenuEnum = {
 }
 
 
+import i18n from "@/language/i18n";
+
+// label 一律走 i18n 取当前语言的展示文案（展示侧翻译，value 为逻辑值保持不变）
 export const ForwardRuleMatchTypeEnum = {
-    urlEqual: {label: "URL相等", value:1},
-    urlNotEqual: {label: "URL不相等", value:2},
-    urlContain: {label: "URL包含", value:4},
-    hostEqual: {label: "HOST相等", value:8},
-    hostNotEqual: {label: "HOST不相等", value:16},
-    hostContain: {label: "HOST包含", value:32},
-    pathEqual: {label: "PATH相等", value:64},
-    pathNotEqual: {label: "PATH不相等", value:128},
-    pathContain: {label: "PATH包含", value:256}
+    urlEqual: {label: i18n.global.t('hrmWidgets.enum.forwardUrlEqual'), value:1},
+    urlNotEqual: {label: i18n.global.t('hrmWidgets.enum.forwardUrlNotEqual'), value:2},
+    urlContain: {label: i18n.global.t('hrmWidgets.enum.forwardUrlContain'), value:4},
+    hostEqual: {label: i18n.global.t('hrmWidgets.enum.forwardHostEqual'), value:8},
+    hostNotEqual: {label: i18n.global.t('hrmWidgets.enum.forwardHostNotEqual'), value:16},
+    hostContain: {label: i18n.global.t('hrmWidgets.enum.forwardHostContain'), value:32},
+    pathEqual: {label: i18n.global.t('hrmWidgets.enum.forwardPathEqual'), value:64},
+    pathNotEqual: {label: i18n.global.t('hrmWidgets.enum.forwardPathNotEqual'), value:128},
+    pathContain: {label: i18n.global.t('hrmWidgets.enum.forwardPathContain'), value:256}
 }
 
 export const ForwardReplaceContentEnum = {
@@ -85,13 +88,13 @@ export const DelFlagNewEnum = {
 }
 
 export const StatusNewEnum = {
-    disabled :{label: "禁用", value:1, elTagType: "danger"},
-    normal: {label: "正常", value:2, elTagType: "primary"},
+    disabled :{label: i18n.global.t('hrmWidgets.enum.statusDisabled'), value:1, elTagType: "danger"},
+    normal: {label: i18n.global.t('hrmWidgets.enum.statusNormal'), value:2, elTagType: "primary"},
 }
 
 export const AgentStatusEnum = {
-    disabled :{label: "离线", value:1, elTagType: "danger"},
-    normal: {label: "在线", value:2, elTagType: "success"},
+    disabled :{label: i18n.global.t('hrmWidgets.enum.agentOffline'), value:1, elTagType: "danger"},
+    normal: {label: i18n.global.t('hrmWidgets.enum.agentOnline'), value:2, elTagType: "success"},
 }
 
 
@@ -99,10 +102,10 @@ export const AgentStatusEnum = {
 * 作用范围
 * */
 export const ScopeEnum = {
-    global: {label: "全局", value:1, elTagType: "success"},
-    project :{label: "项目", value:2, elTagType: "danger"},
-    module: {label: "模块", value:4, elTagType: "success"},
-    case: {label: "用例", value:8, elTagType: "success"},
+    global: {label: i18n.global.t('hrmWidgets.enum.scopeGlobal'), value:1, elTagType: "success"},
+    project :{label: i18n.global.t('hrmWidgets.enum.scopeProject'), value:2, elTagType: "danger"},
+    module: {label: i18n.global.t('hrmWidgets.enum.scopeModule'), value:4, elTagType: "success"},
+    case: {label: i18n.global.t('hrmWidgets.enum.scopeCase'), value:8, elTagType: "success"},
 
 }
 
@@ -121,25 +124,25 @@ export const CodeTypeEnum = {
 * 断言实际值取值方式
 * */
 export const AssertOriginalEnum = {
-    expression: {label: "表达式", value:1, elTagType: "primary"},
-    original :{label: "原始值", value:2, elTagType: "primary"},
+    expression: {label: i18n.global.t('hrmWidgets.enum.assertExpression'), value:1, elTagType: "primary"},
+    original :{label: i18n.global.t('hrmWidgets.enum.assertOriginal'), value:2, elTagType: "primary"},
 }
 
 export const CaseRunStatusEnum = {
-    passed: {label: "成功", value:1, elTagType: "primary"},
-    failed :{label: "失败", value:2, elTagType: "primary"},
-    skipped :{label: "跳过", value:3, elTagType: "primary"},
+    passed: {label: i18n.global.t('hrmWidgets.enum.runPassed'), value:1, elTagType: "primary"},
+    failed :{label: i18n.global.t('hrmWidgets.enum.runFailed'), value:2, elTagType: "primary"},
+    skipped :{label: i18n.global.t('hrmWidgets.enum.runSkipped'), value:3, elTagType: "primary"},
     // deselected :{label: "原始值", value:4, elTagType: "primary"},
-    xfailed :{label: "标记失败", value:5, elTagType: "primary"},
-    xpassed :{label: "标记成功", value:6, elTagType: "primary"},
-    warnings :{label: "警告", value:7, elTagType: "primary"},
-    error :{label: "错误", value:8, elTagType: "primary"},
+    xfailed :{label: i18n.global.t('hrmWidgets.enum.runXfailed'), value:5, elTagType: "primary"},
+    xpassed :{label: i18n.global.t('hrmWidgets.enum.runXpassed'), value:6, elTagType: "primary"},
+    warnings :{label: i18n.global.t('hrmWidgets.enum.runWarnings'), value:7, elTagType: "primary"},
+    error :{label: i18n.global.t('hrmWidgets.enum.runError'), value:8, elTagType: "primary"},
 }
 
 export const MockTypeEnum = {
-    only_response: {label: "仅响应", value:1, elTagType: "primary"},
-    only_request: {label: "仅请求", value:2, elTagType: "primary"},
-    request_and_response: {label: "请求和响应", value:3, elTagType: "primary"},
-    not_mock: {label: "原始请求", value:4, elTagType: "primary"},
+    only_response: {label: i18n.global.t('hrmWidgets.enum.mockOnlyResponse'), value:1, elTagType: "primary"},
+    only_request: {label: i18n.global.t('hrmWidgets.enum.mockOnlyRequest'), value:2, elTagType: "primary"},
+    request_and_response: {label: i18n.global.t('hrmWidgets.enum.mockRequestAndResponse'), value:3, elTagType: "primary"},
+    not_mock: {label: i18n.global.t('hrmWidgets.enum.mockOriginalRequest'), value:4, elTagType: "primary"},
 }
 

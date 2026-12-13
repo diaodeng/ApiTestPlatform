@@ -17,7 +17,7 @@
         <el-tag size="small" :type="statusMeta.tagType" effect="light">
           {{ statusMeta.label }}
         </el-tag>
-        <span v-if="confidenceText" class="ov-meta-item">置信度 {{ confidenceText }}</span>
+        <span v-if="confidenceText" class="ov-meta-item">{{ confidenceText }}</span>
         <span v-if="versionKeyText" class="ov-meta-item">{{ versionKeyText }}</span>
         <span v-if="branchNameText" class="ov-meta-item">{{ branchNameText }}</span>
       </div>
@@ -49,14 +49,17 @@
 
     <!-- 无结构化结果（失败/取消/历史消息）：友好提示，原始JSON页签仍可查看 -->
     <div v-else class="ov-empty">
-      该记录没有结构化分析结果，可切换到"原始JSON"页签查看原始数据
+      {{ $t('commonWidgets.aiOverview.emptyResult') }}
     </div>
   </div>
 </template>
 
 <script setup name="AiAnalysisResultOverview">
   import { computed, ref } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import MarkdownView from '@/components/common/MarkdownView.vue';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     // 消息 attachments：{ taskStatus, taskId, errorMessage?, result? }，result 为 AI 分析结果载荷
@@ -72,38 +75,44 @@
     },
   });
 
-  // 结构化字段中文标题（snake_case → 人工阅读友好标题），与桌面任务原文弹窗白名单字段对齐
+  // 结构化字段标题（snake_case → i18n key），展示时通过 t() 翻译；与桌面任务原文弹窗白名单字段对齐
   const FIELD_LABELS = {
-    analysis_summary: '摘要',
-    root_cause: '根因分析',
-    fix_suggestion: '解决方案',
-    symptom: '问题症状',
-    investigation_steps: '排查过程',
-    evidence: '证据',
-    risk_items: '风险说明',
-    next_steps: '后续步骤',
-    prevention_actions: '预防措施',
-    similar_cases: '相似案例',
-    sop_suggestion: 'SOP建议',
-    owner_suggestion: '负责人建议',
-    monitoring_suggestion: '监控建议',
-    related_files: '相关文件',
-    related_functions: '相关函数',
+    analysis_summary: 'commonWidgets.aiOverview.fieldSummary',
+    root_cause: 'commonWidgets.aiOverview.fieldRootCause',
+    fix_suggestion: 'commonWidgets.aiOverview.fieldFixSuggestion',
+    symptom: 'commonWidgets.aiOverview.fieldSymptom',
+    investigation_steps: 'commonWidgets.aiOverview.fieldInvestigationSteps',
+    evidence: 'commonWidgets.aiOverview.fieldEvidence',
+    risk_items: 'commonWidgets.aiOverview.fieldRiskItems',
+    next_steps: 'commonWidgets.aiOverview.fieldNextSteps',
+    prevention_actions: 'commonWidgets.aiOverview.fieldPreventionActions',
+    similar_cases: 'commonWidgets.aiOverview.fieldSimilarCases',
+    sop_suggestion: 'commonWidgets.aiOverview.fieldSopSuggestion',
+    owner_suggestion: 'commonWidgets.aiOverview.fieldOwnerSuggestion',
+    monitoring_suggestion: 'commonWidgets.aiOverview.fieldMonitoringSuggestion',
+    related_files: 'commonWidgets.aiOverview.fieldRelatedFiles',
+    related_functions: 'commonWidgets.aiOverview.fieldRelatedFunctions',
   };
 
   // 核心结论字段：阅读优先级最高，默认平铺展开
   const MAIN_KEYS = ['analysis_summary', 'root_cause', 'fix_suggestion'];
 
-  // 长尾字段分组：折叠收纳，每组一个阅读友好标题，组内可含多个字段
+  // 长尾字段分组：折叠收纳，每组一个 i18n key 标题，组内可含多个字段
   const EXTRA_SECTION_DEFS = [
-    { title: '风险说明', keys: ['risk_items'] },
-    { title: '预防与后续', keys: ['prevention_actions', 'next_steps'] },
-    { title: '症状与排查过程', keys: ['symptom', 'investigation_steps'] },
-    { title: '证据', keys: ['evidence'] },
-    { title: '相似案例', keys: ['similar_cases'] },
-    { title: '补充建议', keys: ['sop_suggestion', 'owner_suggestion', 'monitoring_suggestion'] },
-    { title: '相关文件与函数', keys: ['related_files', 'related_functions'] },
+    { title: 'commonWidgets.aiOverview.sectionRisk', keys: ['risk_items'] },
+    { title: 'commonWidgets.aiOverview.sectionPreventionNext', keys: ['prevention_actions', 'next_steps'] },
+    { title: 'commonWidgets.aiOverview.sectionSymptomInvestigation', keys: ['symptom', 'investigation_steps'] },
+    { title: 'commonWidgets.aiOverview.sectionEvidence', keys: ['evidence'] },
+    { title: 'commonWidgets.aiOverview.sectionSimilarCases', keys: ['similar_cases'] },
+    { title: 'commonWidgets.aiOverview.sectionSupplement', keys: ['sop_suggestion', 'owner_suggestion', 'monitoring_suggestion'] },
+    { title: 'commonWidgets.aiOverview.sectionRelatedFiles', keys: ['related_files', 'related_functions'] },
   ];
+
+  /** 字段标题翻译：FIELD_LABELS 命中时按 i18n key 翻译，否则回退原始 key */
+  function fieldLabel(key) {
+    const labelKey = FIELD_LABELS[key];
+    return labelKey ? t(labelKey) : key;
+  }
 
   /**
    * 把结果字段值归一化为 markdown 文本；数组拼成列表条目（与桌面白名单渲染口径一致）。
@@ -138,15 +147,17 @@
   const hasResult = computed(() => Boolean(result.value));
 
   // === 状态与元信息 ===
-  // 终态展示口径与消息流头部一致：failed=分析失败 / canceled=已取消 / 其余（含历史无标记）=分析完成
+  // 终态展示口径与消息流头部一致：failed=分析失败 / canceled=已取消 / 其余（含历史无标记）=分析完成；
+  // label 存 i18n key，展示时通过 t() 翻译
   const STATUS_META = {
-    success: { label: '分析完成', tagType: 'success' },
-    failed: { label: '分析失败', tagType: 'danger' },
-    canceled: { label: '已取消', tagType: 'info' },
+    success: { label: 'commonWidgets.aiOverview.statusSuccess', tagType: 'success' },
+    failed: { label: 'commonWidgets.aiOverview.statusFailed', tagType: 'danger' },
+    canceled: { label: 'commonWidgets.aiOverview.statusCanceled', tagType: 'info' },
   };
   const statusMeta = computed(() => {
     const status = String(props.attachments?.taskStatus || '').trim();
-    return STATUS_META[status] || { label: '分析完成', tagType: 'success' };
+    const meta = STATUS_META[status] || STATUS_META.success;
+    return { label: t(meta.label), tagType: meta.tagType };
   });
 
   // 失败/取消原因（服务端截断至500字符）
@@ -155,17 +166,17 @@
   const confidenceText = computed(() => {
     const value = result.value?.confidence;
     if (value === null || value === undefined || value === '') return '';
-    return String(value);
+    return t('commonWidgets.aiOverview.confidence', { value: String(value) });
   });
 
   const versionKeyText = computed(() => {
     const value = String(result.value?.version_key || '').trim();
-    return value ? `版本 ${value}` : '';
+    return value ? t('commonWidgets.aiOverview.version', { value }) : '';
   });
 
   const branchNameText = computed(() => {
     const value = String(result.value?.branch_name || '').trim();
-    return value ? `分支 ${value}` : '';
+    return value ? t('commonWidgets.aiOverview.branch', { value }) : '';
   });
 
   // 主字段列表：仅保留有内容的字段，空字段整块隐藏，保持排版紧凑
@@ -173,12 +184,12 @@
     if (!result.value) return [];
     return MAIN_KEYS.map((key) => ({
       key,
-      label: FIELD_LABELS[key] || key,
+      label: fieldLabel(key),
       value: toMarkdownText(result.value[key]),
     })).filter((field) => hasText(field.value));
   });
 
-  // 折叠分组列表：组内字段过滤后仍有内容才成组，空组隐藏
+  // 折叠分组列表：组内字段过滤后仍有内容才成组，空组隐藏；组标题翻译为展示文本
   const extraSections = computed(() => {
     if (!result.value) return [];
     const sections = [];
@@ -186,12 +197,12 @@
       const items = def.keys
         .map((key) => ({
           key,
-          label: FIELD_LABELS[key] || key,
+          label: fieldLabel(key),
           value: toMarkdownText(result.value[key]),
         }))
         .filter((item) => hasText(item.value));
       if (items.length) {
-        sections.push({ title: def.title, items });
+        sections.push({ title: t(def.title), items });
       }
     }
     return sections;

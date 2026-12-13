@@ -10,7 +10,7 @@
         <div class="method-list">
           <button class="method-btn" type="button" @click="loginMethodView = false">
             <svg-icon icon-class="el-icon-user" class="method-icon"/>
-            <span class="method-label">账密登录</span>
+            <span class="method-label">{{ $t('login.accountLogin') }}</span>
             <svg-icon icon-class="el-icon-arrow-right" class="method-arrow"/>
           </button>
           <button
@@ -24,7 +24,7 @@
             <svg-icon v-if="item.provider === 'wecom'" icon-class="wechat" class="method-icon"/>
             <svg-icon v-else-if="item.provider === 'feishu'" icon-class="feishu" class="method-icon"/>
             <span v-else class="method-icon method-icon-text">{{ item.name.slice(0, 1) }}</span>
-            <span class="method-label">{{ item.name }}登录</span>
+            <span class="method-label">{{ item.name }}{{ $t('login.loginSuffix') }}</span>
             <svg-icon icon-class="el-icon-arrow-right" class="method-arrow"/>
           </button>
         </div>
@@ -37,7 +37,7 @@
             type="text"
             size="large"
             auto-complete="off"
-            placeholder="账号"
+            :placeholder="$t('login.username')"
             :style="{background: 'transparent'}"
         >
           <template #prefix>
@@ -51,7 +51,7 @@
             type="password"
             size="large"
             auto-complete="off"
-            placeholder="密码"
+            :placeholder="$t('login.password')"
             @keyup.enter="handleLogin"
         >
           <template #prefix>
@@ -64,7 +64,7 @@
             v-model="loginForm.code"
             size="large"
             auto-complete="off"
-            placeholder="验证码"
+            :placeholder="$t('login.captcha')"
             style="width: 67%"
             @keyup.enter="handleLogin"
         >
@@ -77,10 +77,10 @@
         </div>
       </el-form-item>
       <div style="display: flex;">
-        <el-checkbox v-model="loginForm.rememberMe" style="margin:0px 0px 25px 0px;">记住密码</el-checkbox>
+        <el-checkbox v-model="loginForm.rememberMe" style="margin:0px 0px 25px 0px;">{{ $t('login.rememberMe') }}</el-checkbox>
         <div style="flex-grow: 1"></div>
         <div style="margin:0px 0px 25px 0px;" v-if="register" class="register-link">
-          <router-link class="link-type" :to="'/register'">立即注册</router-link>
+          <router-link class="link-type" :to="'/register'">{{ $t('login.registerNow') }}</router-link>
         </div>
       </div>
       <el-form-item style="width:100%;">
@@ -90,13 +90,13 @@
                    type="primary"
                    @click.prevent="handleLogin"
         >
-          <span v-if="!loading">登 录</span>
-          <span v-else>登 录 中...</span>
+          <span v-if="!loading">{{ $t('login.login') }}</span>
+          <span v-else>{{ $t('login.logining') }}</span>
         </el-button>
       </el-form-item>
       <div class="back-to-methods" @click="loginMethodView = true">
         <svg-icon icon-class="el-icon-arrow-left" class="back-icon"/>
-        <span>其他登录方式</span>
+        <span>{{ $t('login.otherMethods') }}</span>
       </div>
       </template>
     </el-form>
@@ -120,6 +120,9 @@ import Cookies from "js-cookie";
 import {encrypt, decrypt} from "@/utils/jsencrypt";
 import useUserStore from '@/store/modules/user'
 import {applyBrand, defaultBrand, resolveBrand, resolveBrandUrl} from '@/utils/brand'
+import {useI18n} from "vue-i18n";
+
+const {t} = useI18n();
 
 const userStore = useUserStore()
 const route = useRoute();
@@ -138,9 +141,9 @@ const loginForm = ref({
 });
 
 const loginRules = {
-  username: [{required: true, trigger: "blur", message: "请输入您的账号"}],
-  password: [{required: true, trigger: "blur", message: "请输入您的密码"}],
-  code: [{required: true, trigger: "change", message: "请输入验证码"}]
+  username: [{required: true, trigger: "blur", message: () => t("login.usernameRule")}],
+  password: [{required: true, trigger: "blur", message: () => t("login.passwordRule")}],
+  code: [{required: true, trigger: "change", message: () => t("login.captchaRule")}]
 };
 
 const codeUrl = ref("");

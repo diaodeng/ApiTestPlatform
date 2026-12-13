@@ -1,5 +1,6 @@
 import { ref, computed, watch } from 'vue';
 import { actionOptions, safeJsonStringify } from '../utils/shared.js';
+import i18n from '@/language/i18n';
 import {
   stepNeedsTarget,
   normalizeStep,
@@ -15,6 +16,9 @@ import {
   createDefaultLocator,
   normalizeLocatorValue,
 } from '../domain/locatorDomain.js';
+
+// 纯 .js 组合式模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params);
 
 /**
  * 步骤编辑表格的组合式逻辑，供 WebStepEditor 组件使用。
@@ -47,11 +51,13 @@ export function useStepEditorTable(options = {}) {
 
   const currentStep = computed(() => getSteps()[selectedStepIndex.value] || null);
   const stepDetailTitle = computed(() =>
-    selectedStepIndex.value >= 0 ? `步骤详情 - #${selectedStepIndex.value + 1}` : '步骤详情',
+    selectedStepIndex.value >= 0
+      ? gt('hrmCase.step.editDialogTitleWithNo', { no: selectedStepIndex.value + 1 })
+      : gt('hrmCase.step.editDialogTitle'),
   );
 
   function getActionLabel(actionType) {
-    return actionOptions.find((item) => item.value === actionType)?.label || actionType || '未设置';
+    return actionOptions.find((item) => item.value === actionType)?.label || actionType || gt('hrmCase.common.unset');
   }
 
   // ---------- JSON 双向同步 ----------
@@ -67,17 +73,17 @@ export function useStepEditorTable(options = {}) {
     try {
       parsedSteps = JSON.parse(stepsText.value || '[]');
     } catch (error) {
-      return { ok: false, message: `步骤 JSON 解析失败：${error.message}` };
+      return { ok: false, message: gt('hrmCase.webEditor.jsonParseFailed', { error: error.message }) };
     }
     if (!Array.isArray(parsedSteps)) {
-      return { ok: false, message: '步骤 JSON 必须是数组' };
+      return { ok: false, message: gt('hrmCase.webEditor.jsonMustBeArray') };
     }
     const steps = getSteps();
     const normalized = parsedSteps.map((step, index) => normalizeStep(step, index));
     steps.splice(0, steps.length, ...normalized);
     selectedStepIndex.value = steps.length ? 0 : -1;
     if (showSuccess) {
-      return { ok: true, message: 'JSON 已同步到可视化编辑器', success: true };
+      return { ok: true, message: gt('hrmCase.webEditor.jsonSynced'), success: true };
     }
     return { ok: true };
   }

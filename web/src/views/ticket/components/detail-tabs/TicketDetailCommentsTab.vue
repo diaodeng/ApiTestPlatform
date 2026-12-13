@@ -1,9 +1,12 @@
 <script setup name="TicketDetailCommentsTab">
   import { nextTick, ref, watch } from 'vue';
   import { getCurrentInstance } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import { Document } from '@element-plus/icons-vue';
   import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
   import CommentRichEditor from './CommentRichEditor.vue';
+
+  const { t } = useI18n();
 
   const props = defineProps({
     ticketId: {
@@ -352,10 +355,14 @@
    */
   function mediaDisplayName(item) {
     const type = String(item?.attachments?.messageType || item?.attachments?.message_type || '');
-    const labels = { file: '下载群消息文件', media: '查看群消息视频', audio: '播放群消息音频' };
+    const labels = {
+      file: t('ticketMain.comments.downloadGroupFile'),
+      media: t('ticketMain.comments.viewGroupVideo'),
+      audio: t('ticketMain.comments.playGroupAudio'),
+    };
     if (labels[type]) return labels[type];
     // post 富文本内嵌文件无独立 message_type，统一给文件文案
-    return '查看群消息媒体';
+    return t('ticketMain.comments.viewGroupMedia');
   }
 
   /**
@@ -438,19 +445,19 @@
     const result = editorRef.value.serialize();
     const fileUploading = (result.commentFiles || []).length !== editorState.value.fileCount;
     if (result.uploadingCount > 0 || fileUploading) {
-      proxy.$modal.msgWarning('图片/文件正在上传，请稍候');
+      proxy.$modal.msgWarning(t('ticketMain.comments.msgUploading'));
       return;
     }
     if (result.isEmpty) {
-      proxy.$modal.msgWarning('请填写评论内容或添加图片/文件');
+      proxy.$modal.msgWarning(t('ticketMain.comments.msgEmptyContent'));
       return;
     }
     if (result.textLength > 4000) {
-      proxy.$modal.msgWarning(`评论内容不能超过 4000 字（当前 ${result.textLength} 字）`);
+      proxy.$modal.msgWarning(t('ticketMain.comments.msgExceedLimit', { n: result.textLength }));
       return;
     }
     if (commentForm.value.isInternal && (result.imageKeys.length || (result.commentFiles || []).length)) {
-      proxy.$modal.msgWarning('内部评论暂不支持图片与文件附件');
+      proxy.$modal.msgWarning(t('ticketMain.comments.msgInternalNoAttachment'));
       return;
     }
     const commentFiles = result.commentFiles || [];
@@ -495,7 +502,7 @@
       }
       commentSubmitting.value = true;
       addTicketComment(props.ticketId, payload).then(() => {
-        proxy.$modal.msgSuccess('评论成功');
+        proxy.$modal.msgSuccess(t('ticketMain.comments.msgCommentSuccess'));
         commentForm.value = { content: '', isInternal: false };
         editorRef.value?.clear();
         return loadComments(true);
@@ -518,7 +525,7 @@
     }
     proxy.$modal
       .confirm(
-        `文件附件无法与文字/图片合并在同一条消息中，发送时将拆分为 ${1 + commentFiles.length} 条消息（正文一条、文件各一条）。是否立即发送？`
+        t('ticketMain.comments.confirmSplitSend', { n: 1 + commentFiles.length })
       )
       .then(doSubmit)
       .catch(() => {});
@@ -530,7 +537,7 @@
     (isInternal) => {
       if (isInternal && (editorState.value.imageCount > 0 || editorState.value.fileCount > 0)) {
         editorRef.value?.removeImages();
-        proxy.$modal.msgWarning('内部评论不支持图片与文件附件，已移除');
+        proxy.$modal.msgWarning(t('ticketMain.comments.msgInternalAttachmentRemoved'));
       }
     }
   );
@@ -579,7 +586,7 @@
           emit('inserted');
         } else {
           // 编辑器未就绪（极少见）：提示人工粘贴，同时清空父级待插入文本防悬挂
-          proxy.$modal.msgWarning('回复编辑器尚未就绪，请手动复制建议回复内容');
+          proxy.$modal.msgWarning(t('ticketMain.comments.msgEditorNotReady'));
           emit('inserted');
         }
       });
@@ -595,10 +602,10 @@
     >
       <div class="composer-heading">
         <div>
-          <div class="composer-title">发表评论</div>
-          <div class="composer-caption">用于工单沟通，不会触发 AI 分析</div>
+          <div class="composer-title">{{ $t('ticketMain.comments.composerTitle') }}</div>
+          <div class="composer-caption">{{ $t('ticketMain.comments.composerCaption') }}</div>
         </div>
-        <el-tag v-if="commentForm.isInternal" size="small" type="warning" effect="plain">内部可见</el-tag>
+        <el-tag v-if="commentForm.isInternal" size="small" type="warning" effect="plain">{{ $t('ticketMain.comments.internalVisible') }}</el-tag>
       </div>
       <!-- M3 行内图文编辑器：图片/@人 为结构化节点，粘贴截图/拖拽图片由编辑器接管 -->
       <comment-rich-editor
@@ -606,13 +613,13 @@
         :internal="commentForm.isInternal"
         :disabled="commentSubmitting"
         :ticket-id="ticketId"
-        placeholder="输入沟通评论；输入 @ 可搜索群成员（姓名/拼音/邮箱）插入真实 @，支持粘贴截图与拖拽图片"
+        :placeholder="$t('ticketMain.comments.editorPlaceholder')"
         @state-change="handleEditorState"
         @submit="submitComment"
       />
       <div class="comment-composer-footer">
         <el-checkbox v-model="commentForm.isInternal" :disabled="commentSubmitting">
-          内部评论
+          {{ $t('ticketMain.comments.internalComment') }}
         </el-checkbox>
         <el-button
           v-hasPermi="['ticket:comment:add']"
@@ -622,7 +629,7 @@
           :disabled="commentSubmitting || editorState.isEmpty || editorState.uploadingCount > 0 || editorState.fileUploadingCount > 0"
           @click="submitComment"
         >
-          提交评论
+          {{ $t('ticketMain.comments.submitComment') }}
         </el-button>
       </div>
     </section>
@@ -630,8 +637,8 @@
     <!-- 多维表格附件字段（按来源字段分组）：图片缩略图点击遮罩预览，文件点击直接下载 -->
     <section v-if="ticketAttachmentGroups.length" v-loading="ticketAttachmentsLoading" class="ticket-attachments-panel">
       <div class="comment-list-heading">
-        <span>工单附件</span>
-        <span class="comment-count">{{ ticketAttachmentGroups.reduce((n, g) => n + g.files.length, 0) }} 个</span>
+        <span>{{ $t('ticketMain.comments.ticketAttachments') }}</span>
+        <span class="comment-count">{{ $t('ticketMain.comments.countUnit', { n: ticketAttachmentGroups.reduce((n, g) => n + g.files.length, 0) }) }}</span>
       </div>
       <div v-for="group in ticketAttachmentGroups" :key="group.fieldLabel" class="attachment-group">
         <div class="attachment-group-label">{{ group.fieldLabel }}</div>
@@ -659,16 +666,16 @@
 
     <section v-loading="commentLoading" class="comment-list-panel">
       <div class="comment-list-heading">
-        <span>评论记录</span>
-        <span class="comment-count">{{ commentList.length }} 条</span>
+        <span>{{ $t('ticketMain.comments.commentRecords') }}</span>
+        <span class="comment-count">{{ $t('ticketMain.comments.countUnit', { n: commentList.length }) }}</span>
       </div>
-      <el-empty v-if="!commentList.length" description="暂无评论" />
+      <el-empty v-if="!commentList.length" :description="$t('ticketMain.comments.noComments')" />
       <div v-else class="comment-list">
         <article v-for="item in commentList" :key="item.id" class="comment-item">
           <div class="comment-meta">
             <strong>{{ item.userName || '-' }}</strong>
-            <el-tag v-if="item.isInternal" size="small" type="warning" effect="plain">内部</el-tag>
-            <el-tag v-if="isL1ResponseComment(item)" size="small" type="success" effect="plain">一线回复</el-tag>
+            <el-tag v-if="item.isInternal" size="small" type="warning" effect="plain">{{ $t('ticketMain.comments.internalTag') }}</el-tag>
+            <el-tag v-if="isL1ResponseComment(item)" size="small" type="success" effect="plain">{{ $t('ticketMain.comments.l1ResponseTag') }}</el-tag>
             <span class="comment-time">{{ parseTime(item.createTime) }}</span>
           </div>
           <!-- 穿插展示：结构化片段/占位符+媒体可解析时按原文顺序行内穿插（@人着色、图片行内预览）；否则 legacy 文上图下 -->
@@ -683,11 +690,11 @@
                 :initial-index="Math.max(allPreviewImages().indexOf(node.src), 0)"
                 preview-teleported
                 fit="cover"
-                alt="评论图片"
+                :alt="$t('ticketMain.comments.commentImageAlt')"
               />
               <a v-else-if="node.type === 'file'" class="comment-media-link" :href="node.src" :download="true" :title="node.fileName || ''">
                 <el-icon><Document /></el-icon>
-                {{ node.fileName || '查看群消息文件' }}
+                {{ node.fileName || $t('ticketMain.comments.viewGroupFile') }}
               </a>
               <span v-else>{{ node.text }}</span>
             </template>
@@ -707,7 +714,7 @@
                 :initial-index="Math.max(allPreviewImages().indexOf(media.src), 0)"
                 preview-teleported
                 fit="cover"
-                alt="群消息图片"
+                :alt="$t('ticketMain.comments.groupImageAlt')"
               />
               <!-- 文件类媒体：点击直接下载（本地评论文件按 comment_files 还原原始文件名） -->
               <a

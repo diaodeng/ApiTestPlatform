@@ -1,6 +1,9 @@
 <script setup>
+import {useI18n} from "vue-i18n";
 import DictSelect from '@/components/select/dict_select.vue'
-const props = defineProps({placeholder: {default: "请输入"}, options: {require: true, type: Array}})
+
+const {t} = useI18n();
+const props = defineProps({placeholder: {default: undefined}, options: {require: true, type: Array}})
 const selectValue = defineModel()
 
 const editing = ref(false);
@@ -45,7 +48,7 @@ watch(()=>editing.value, (newValue)=>{
       <DictSelect :options-dict="options"
                   ref="selectRef"
                   v-model="selectValue"
-                  :placeholder="placeholder"
+                  :placeholder="placeholder || t('hrmWidgets.common.inputPlaceholder')"
                   @blur="()=>{editing = false}"
       ></DictSelect>
     </template>

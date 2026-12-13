@@ -2,12 +2,12 @@
   <div class="steps-editor">
     <div class="steps-toolbar">
       <div>
-        <div class="steps-title">认证流程</div>
+        <div class="steps-title">{{ $t('sysAdmin.credentialSteps.authFlow') }}</div>
         <div class="steps-desc">
-          {{ kindLabel }}流程按顺序执行；每一步可以提取临时变量，开启“写回凭证”后才更新最终凭证。
+          {{ $t('sysAdmin.credentialSteps.authFlowDesc', { kind: kindLabel }) }}
         </div>
       </div>
-      <el-tag size="small">{{ steps.length }}/{{ maxSteps }} 步</el-tag>
+      <el-tag size="small">{{ $t('sysAdmin.credentialSteps.stepCount', { n: steps.length, max: maxSteps }) }}</el-tag>
     </div>
 
     <div v-if="enabled && steps.length" class="flow-track">
@@ -20,8 +20,8 @@
         >
           <span class="flow-node-no">{{ index + 1 }}</span>
           <span class="flow-node-copy">
-            <b>{{ step.name || `步骤 ${index + 1}` }}</b>
-            <small>{{ step.method }} · {{ step.url || '未配置地址' }}</small>
+            <b>{{ step.name || $t('sysAdmin.credentialSteps.stepNameFallback', { n: index + 1 }) }}</b>
+            <small>{{ step.method }} · {{ step.url || $t('sysAdmin.credentialSteps.urlMissing') }}</small>
           </span>
         </button>
         <span v-if="index < steps.length - 1" class="flow-arrow">→</span>
@@ -30,9 +30,9 @@
 
     <div v-if="enabled && !steps.length" class="steps-empty">
       <div class="steps-empty-icon">+</div>
-      <b>还没有认证步骤</b>
-      <p>添加第一步，例如“账号密码登录”。后续步骤可以引用前一步输出的 ticket。</p>
-      <el-button type="primary" plain :icon="Plus" @click="addStep">添加第一步</el-button>
+      <b>{{ $t('sysAdmin.credentialSteps.emptyTitle') }}</b>
+      <p>{{ $t('sysAdmin.credentialSteps.emptyDesc') }}</p>
+      <el-button type="primary" plain :icon="Plus" @click="addStep">{{ $t('sysAdmin.credentialSteps.addFirstStep') }}</el-button>
     </div>
 
     <div
@@ -44,12 +44,12 @@
       <button type="button" class="step-summary" @click="toggleStep(index)">
         <span class="step-summary-no">{{ index + 1 }}</span>
         <span class="step-summary-main">
-          <b>{{ step.name || `步骤 ${index + 1}` }}</b>
+          <b>{{ step.name || $t('sysAdmin.credentialSteps.stepNameFallback', { n: index + 1 }) }}</b>
           <small>{{ stepMethodLabel(step) }}</small>
           <span class="step-badges">
             <el-tag size="small" effect="plain">{{
               step.bodyType === 'none'
-                ? '无请求体'
+                ? $t('sysAdmin.credentialSteps.bodyNone')
                 : step.bodyType === 'multipart'
                   ? 'multipart'
                   : step.bodyType === 'json'
@@ -57,28 +57,28 @@
                     : 'form'
             }}</el-tag>
             <el-tag v-if="assertionCount(step)" size="small" effect="plain"
-              >断言 {{ assertionCount(step) }}</el-tag
+              >{{ $t('sysAdmin.credentialSteps.assertions', { n: assertionCount(step) }) }}</el-tag
             >
             <el-tag v-if="outputCount(step)" size="small" effect="plain" type="success"
-              >输出 {{ outputCount(step) }}</el-tag
+              >{{ $t('sysAdmin.credentialSteps.outputs', { n: outputCount(step) }) }}</el-tag
             >
-            <el-tag v-if="step.persistOutputs" size="small" type="success">写回凭证</el-tag>
-            <el-tag v-if="step.whenEnabled" size="small" type="warning">有条件</el-tag>
+            <el-tag v-if="step.persistOutputs" size="small" type="success">{{ $t('sysAdmin.credentialSteps.persistOutputs') }}</el-tag>
+            <el-tag v-if="step.whenEnabled" size="small" type="warning">{{ $t('sysAdmin.credentialSteps.hasCondition') }}</el-tag>
           </span>
         </span>
         <span class="step-summary-actions">
           <el-button text size="small" :disabled="index === 0" @click.stop="moveStep(index, -1)"
-            >上移</el-button
+            >{{ $t('sysAdmin.credentialSteps.moveUp') }}</el-button
           >
           <el-button
             text
             size="small"
             :disabled="index === steps.length - 1"
             @click.stop="moveStep(index, 1)"
-            >下移</el-button
+            >{{ $t('sysAdmin.credentialSteps.moveDown') }}</el-button
           >
           <el-button text size="small" type="danger" @click.stop="removeStep(index)"
-            >删除</el-button
+            >{{ $t('sysAdmin.common.delete') }}</el-button
           >
           <span class="step-expand">{{ isExpanded(index) ? '⌃' : '⌄' }}</span>
         </span>
@@ -86,29 +86,29 @@
 
       <div v-show="isExpanded(index)" class="step-content">
         <div class="step-basic-grid">
-          <el-form-item label="步骤名称">
-            <el-input v-model="step.name" placeholder="例如：账号密码登录" maxlength="64" />
+          <el-form-item :label="$t('sysAdmin.credentialSteps.stepName')">
+            <el-input v-model="step.name" :placeholder="$t('sysAdmin.credentialSteps.stepNamePlaceholder')" maxlength="64" />
           </el-form-item>
-          <el-form-item label="步骤标识">
-            <el-input v-model="step.id" placeholder="例如 login，供后续步骤引用" maxlength="64" />
+          <el-form-item :label="$t('sysAdmin.credentialSteps.stepId')">
+            <el-input v-model="step.id" :placeholder="$t('sysAdmin.credentialSteps.stepIdPlaceholder')" maxlength="64" />
           </el-form-item>
-          <el-form-item label="请求体类型">
+          <el-form-item :label="$t('sysAdmin.credentialSteps.bodyType')">
             <el-select v-model="step.bodyType" style="width: 100%">
-              <el-option value="none" label="无请求体" />
-              <el-option value="form" label="表单 (urlencoded)" />
+              <el-option value="none" :label="$t('sysAdmin.credentialSteps.bodyNone')" />
+              <el-option value="form" :label="$t('sysAdmin.credentialSteps.bodyForm')" />
               <el-option value="json" label="JSON" />
-              <el-option value="multipart" label="表单 (multipart)" />
+              <el-option value="multipart" :label="$t('sysAdmin.credentialSteps.bodyMultipart')" />
             </el-select>
           </el-form-item>
         </div>
 
         <div class="step-request-line">
-          <el-form-item label="请求方法">
+          <el-form-item :label="$t('sysAdmin.credentialSteps.method')">
             <el-select v-model="step.method" style="width: 100%">
               <el-option v-for="method in requestMethods" :key="method" :value="method" />
             </el-select>
           </el-form-item>
-          <el-form-item label="接口地址" required>
+          <el-form-item :label="$t('sysAdmin.credentialSteps.url')" required>
             <el-input v-model="step.url" placeholder="https://example.com/api/login" />
           </el-form-item>
         </div>
@@ -119,41 +119,41 @@
             :class="{ active: getStepTab(index) === 'request' }"
             @click="setStepTab(index, 'request')"
           >
-            请求
+            {{ $t('sysAdmin.credentialSteps.tabRequest') }}
           </button>
           <button
             type="button"
             :class="{ active: getStepTab(index) === 'assertions' }"
             @click="setStepTab(index, 'assertions')"
           >
-            成功判断 <em>{{ assertionCount(step) }}</em>
+            {{ $t('sysAdmin.credentialSteps.tabAssertions') }} <em>{{ assertionCount(step) }}</em>
           </button>
           <button
             type="button"
             :class="{ active: getStepTab(index) === 'outputs' }"
             @click="setStepTab(index, 'outputs')"
           >
-            输出 <em>{{ outputCount(step) }}</em>
+            {{ $t('sysAdmin.credentialSteps.tabOutputs') }} <em>{{ outputCount(step) }}</em>
           </button>
           <button
             type="button"
             :class="{ active: getStepTab(index) === 'advanced' }"
             @click="setStepTab(index, 'advanced')"
           >
-            高级
+            {{ $t('sysAdmin.credentialSteps.tabAdvanced') }}
           </button>
         </div>
 
         <div v-show="getStepTab(index) === 'request'" class="step-panel">
-          <el-form-item label="请求 Header">
+          <el-form-item :label="$t('sysAdmin.credentialSteps.headers')">
             <el-input
               v-model="step.headersText"
               type="textarea"
               :rows="3"
-              placeholder='JSON，例如 {"Accept":"application/json"}；multipart 的 Content-Type 由系统生成'
+              :placeholder="$t('sysAdmin.credentialSteps.headersPlaceholder')"
             />
           </el-form-item>
-          <el-form-item v-if="step.bodyType !== 'none' && step.method !== 'GET'" label="请求体">
+          <el-form-item v-if="step.bodyType !== 'none' && step.method !== 'GET'" :label="$t('sysAdmin.credentialSteps.body')">
             <el-input
               v-model="step.bodyText"
               type="textarea"
@@ -162,26 +162,26 @@
             />
           </el-form-item>
           <div class="variable-box">
-            <b>变量</b>
+            <b>{{ $t('sysAdmin.credentialSteps.variables') }}</b>
             <span
-              >凭证：<code>${secret.username}</code> <code>${secret.password}</code>
+              >{{ $t('sysAdmin.credentialSteps.varSecret') }}：<code>${secret.username}</code> <code>${secret.password}</code>
               <code>${secret.otp}</code></span
             >
-            <span>前一步：<code>${step.login.ticket}</code></span>
-            <span>运行时 OTP 会在执行时生成/注入，不保存静态验证码。</span>
+            <span>{{ $t('sysAdmin.credentialSteps.varPrevStep') }}：<code>${step.login.ticket}</code></span>
+            <span>{{ $t('sysAdmin.credentialSteps.varOtpTip') }}</span>
           </div>
         </div>
 
         <div v-show="getStepTab(index) === 'assertions'" class="step-panel">
           <div class="panel-tip">
-            本步骤请求成功后，先执行所有断言；断言失败不会继续执行后续步骤。
+            {{ $t('sysAdmin.credentialSteps.assertionsTip') }}
           </div>
           <div
             v-for="(assertion, assertionIndex) in step.assertions"
             :key="assertionIndex"
             class="assertion-row"
           >
-            <el-input v-model="assertion.source" placeholder="来源，如 json:code / status" />
+            <el-input v-model="assertion.source" :placeholder="$t('sysAdmin.credentialSteps.assertionSourcePlaceholder')" />
             <el-select v-model="assertion.operator" style="width: 100%">
               <el-option
                 v-for="item in assertionOperators"
@@ -193,40 +193,39 @@
             <el-input
               v-model="assertion.expectedText"
               :disabled="['exists', 'not_empty'].includes(assertion.operator)"
-              placeholder='期望值，如 "success"'
+              :placeholder="$t('sysAdmin.credentialSteps.expectedPlaceholder')"
             />
-            <el-input v-model="assertion.message" placeholder="失败提示（可选）" />
+            <el-input v-model="assertion.message" :placeholder="$t('sysAdmin.credentialSteps.failMessagePlaceholder')" />
             <el-button text type="danger" @click="step.assertions.splice(assertionIndex, 1)"
-              >删除</el-button
+              >{{ $t('sysAdmin.common.delete') }}</el-button
             >
           </div>
           <el-button plain size="small" @click="step.assertions.push(emptyAssertion())"
-            >添加断言</el-button
+            >{{ $t('sysAdmin.credentialSteps.addAssertion') }}</el-button
           >
         </div>
 
         <div v-show="getStepTab(index) === 'outputs'" class="step-panel">
           <div class="panel-tip">
-            输出变量只在当前认证链运行期间存在。开启“写回凭证”后，输出 key
-            会按现有规则作为凭证字段写入。
+            {{ $t('sysAdmin.credentialSteps.outputsTip') }}
           </div>
           <div v-for="(output, outputIndex) in step.outputs" :key="outputIndex" class="output-row">
-            <el-input v-model="output.key" placeholder="变量名，如 ticket / cookie.SESSION" />
+            <el-input v-model="output.key" :placeholder="$t('sysAdmin.credentialSteps.outputKeyPlaceholder')" />
             <el-input
               v-model="output.source"
-              placeholder="来源，如 json:result|url_query:ticket / cookie:SESSION"
+              :placeholder="$t('sysAdmin.credentialSteps.outputSourcePlaceholder')"
             />
             <el-button text type="danger" @click="step.outputs.splice(outputIndex, 1)"
-              >删除</el-button
+              >{{ $t('sysAdmin.common.delete') }}</el-button
             >
           </div>
           <div class="output-footer">
             <el-button plain size="small" @click="step.outputs.push(emptyOutput())"
-              >添加输出</el-button
+              >{{ $t('sysAdmin.credentialSteps.addOutput') }}</el-button
             >
-            <el-switch v-model="step.persistOutputs" active-text="写回凭证" />
+            <el-switch v-model="step.persistOutputs" :active-text="$t('sysAdmin.credentialSteps.persistOutputs')" />
             <span>{{
-              step.persistOutputs ? '本步骤输出将更新凭证' : '仅供后续步骤引用，不写回凭证'
+              step.persistOutputs ? $t('sysAdmin.credentialSteps.persistOutputsTip') : $t('sysAdmin.credentialSteps.noPersistTip')
             }}</span>
           </div>
         </div>
@@ -235,16 +234,16 @@
           <div class="condition-box">
             <div class="condition-head">
               <div>
-                <b>执行条件</b>
-                <small>可根据前一步输出决定是否执行当前步骤</small>
+                <b>{{ $t('sysAdmin.credentialSteps.conditionTitle') }}</b>
+                <small>{{ $t('sysAdmin.credentialSteps.conditionDesc') }}</small>
               </div>
               <el-switch v-model="step.whenEnabled" />
             </div>
             <div v-if="step.whenEnabled" class="condition-grid">
-              <el-form-item label="条件变量">
+              <el-form-item :label="$t('sysAdmin.credentialSteps.conditionVariable')">
                 <el-input v-model="step.whenVariable" placeholder="step.login.result" />
               </el-form-item>
-              <el-form-item label="操作符">
+              <el-form-item :label="$t('sysAdmin.credentialSteps.conditionOperator')">
                 <el-select v-model="step.whenOperator" style="width: 100%">
                   <el-option
                     v-for="item in conditionOperators"
@@ -254,8 +253,8 @@
                   />
                 </el-select>
               </el-form-item>
-              <el-form-item label="比较值">
-                <el-input v-model="step.whenValue" placeholder="例如 otp?" />
+              <el-form-item :label="$t('sysAdmin.credentialSteps.conditionValue')">
+                <el-input v-model="step.whenValue" :placeholder="$t('sysAdmin.credentialSteps.conditionValuePlaceholder')" />
               </el-form-item>
             </div>
           </div>
@@ -265,46 +264,50 @@
 
     <div v-if="enabled && steps.length" class="add-step-bar">
       <el-button plain :icon="Plus" :disabled="steps.length >= maxSteps" @click="addStep"
-        >添加认证步骤</el-button
+        >{{ $t('sysAdmin.credentialSteps.addStep') }}</el-button
       >
-      <span>最多 {{ maxSteps }} 步；建议至少一个步骤开启“写回凭证”</span>
+      <span>{{ $t('sysAdmin.credentialSteps.maxStepsTip', { max: maxSteps }) }}</span>
     </div>
 
     <div v-if="!enabled" class="steps-disabled">
       <el-switch v-model="enabled" />
-      <span>开启后使用多步 {{ kindLabel }}认证链，替代单接口配置。</span>
+      <span>{{ $t('sysAdmin.credentialSteps.disabledTip', { kind: kindLabel }) }}</span>
     </div>
   </div>
 </template>
 
 <script setup>
   import { Plus } from '@element-plus/icons-vue';
+  import { useI18n } from 'vue-i18n';
+
+  const { t } = useI18n();
 
   const props = defineProps({
-    /* 认证链用途标签：登录 / 刷新，用于提示文案。 */
-    kindLabel: { type: String, default: '登录' },
+    /* 认证链用途标签：登录 / 刷新，用于提示文案（由父组件传入的 i18n 文案）。 */
+    kindLabel: { type: String, default: '' },
   });
 
   const enabled = defineModel('enabled', { type: Boolean, default: false });
 
   const requestMethods = ['GET', 'POST', 'PUT', 'PATCH'];
   const maxSteps = 5;
-  const assertionOperators = [
-    { value: 'equals', label: '等于' },
-    { value: 'not_equals', label: '不等于' },
-    { value: 'exists', label: '存在' },
-    { value: 'not_empty', label: '非空' },
-    { value: 'contains', label: '包含' },
-    { value: 'in', label: '属于' },
-  ];
-  const conditionOperators = [
-    { value: 'equals', label: '等于' },
-    { value: 'not_equals', label: '不等于' },
-    { value: 'contains', label: '包含' },
-    { value: 'not_contains', label: '不包含' },
-    { value: 'exists', label: '存在' },
-    { value: 'not_empty', label: '非空' },
-  ];
+  // 断言操作符选项（label 为展示文案走 i18n，value 保持原样）
+  const assertionOperators = computed(() => [
+    { value: 'equals', label: t('sysAdmin.credentialSteps.opEquals') },
+    { value: 'not_equals', label: t('sysAdmin.credentialSteps.opNotEquals') },
+    { value: 'exists', label: t('sysAdmin.credentialSteps.opExists') },
+    { value: 'not_empty', label: t('sysAdmin.credentialSteps.opNotEmpty') },
+    { value: 'contains', label: t('sysAdmin.credentialSteps.opContains') },
+    { value: 'in', label: t('sysAdmin.credentialSteps.opIn') },
+  ]);
+  const conditionOperators = computed(() => [
+    { value: 'equals', label: t('sysAdmin.credentialSteps.opEquals') },
+    { value: 'not_equals', label: t('sysAdmin.credentialSteps.opNotEquals') },
+    { value: 'contains', label: t('sysAdmin.credentialSteps.opContains') },
+    { value: 'not_contains', label: t('sysAdmin.credentialSteps.opNotContains') },
+    { value: 'exists', label: t('sysAdmin.credentialSteps.opExists') },
+    { value: 'not_empty', label: t('sysAdmin.credentialSteps.opNotEmpty') },
+  ]);
 
   const steps = ref([]);
   const expandedSteps = ref(new Set([0]));
@@ -335,7 +338,7 @@
   }
 
   function stepMethodLabel(step) {
-    return `${step.method || 'POST'} ${step.url || '未填写接口地址'}`;
+    return `${step.method || 'POST'} ${step.url || t('sysAdmin.credentialSteps.urlNotFilled')}`;
   }
 
   function outputCount(step) {
@@ -419,10 +422,10 @@
     } catch (error) {
       // 浏览器 JSON.parse 的原始报错（如 Bad control character）对用户不可读，
       // 转成带配置项定位的中文提示；常见原因是值里粘进了换行/制表符等控制字符。
-      throw new Error(`${label}不是合法 JSON：${describeJsonError(text)}`);
+      throw new Error(t('sysAdmin.credentialSteps.jsonInvalid', { label: label, reason: describeJsonError(text) }));
     }
     if (!value || Array.isArray(value) || typeof value !== 'object')
-      throw new Error(`${label}必须是 JSON 对象`);
+      throw new Error(t('sysAdmin.credentialSteps.jsonObjectRequired', { label: label }));
     return value;
   }
 
@@ -432,19 +435,19 @@
     if (controlMatch) {
       const index = controlMatch.index ?? 0;
       const line = String(text).slice(0, index).split('\n').length;
-      return `第 ${line} 行存在不可见控制字符（如换行/制表符被粘贴进字符串值内部），请把值改写为普通单行文本，或用 \\n 转义表示`;
+      return t('sysAdmin.credentialSteps.jsonControlChar', { line: line });
     }
-    return '请检查引号、逗号和括号是否完整';
+    return t('sysAdmin.credentialSteps.jsonSyntaxHint');
   }
 
-  /** 解析步骤请求体文本；null 表示无请求体，非法 JSON 抛带步骤定位的中文错误。 */
+  /** 解析步骤请求体文本；null 表示无请求体，非法 JSON 抛带步骤定位的错误。 */
   function parseStepBody(text, position) {
     const source = String(text ?? '').trim();
     if (!source) return null;
     try {
       return JSON.parse(source);
     } catch (_error) {
-      throw new Error(`${position}的请求体不是合法 JSON：${describeJsonError(source)}`);
+      throw new Error(t('sysAdmin.credentialSteps.bodyJsonInvalid', { position: position, reason: describeJsonError(source) }));
     }
   }
 
@@ -512,46 +515,46 @@
   function buildSteps() {
     if (!enabled.value) return [];
     return steps.value.map((step, index) => {
-      const position = `${props.kindLabel}链步骤 ${index + 1}`;
-      if (!step.url.trim()) throw new Error(`${position}未填写接口地址`);
+      const position = t('sysAdmin.credentialSteps.chainStepPosition', { kind: props.kindLabel, n: index + 1 });
+      if (!step.url.trim()) throw new Error(t('sysAdmin.credentialSteps.urlRequired', { position: position }));
       if (!step.url.trim().startsWith('http://') && !step.url.trim().startsWith('https://'))
-        throw new Error(`${position}的接口地址必须以 http:// 或 https:// 开头`);
+        throw new Error(t('sysAdmin.credentialSteps.urlProtocolRequired', { position: position }));
       const body =
         step.bodyType === 'none' || step.method === 'GET'
           ? null
           : parseStepBody(step.bodyText, position);
       if (['form', 'multipart'].includes(step.bodyType) && body !== null) {
         if (!body || Array.isArray(body) || typeof body !== 'object')
-          throw new Error(`${position}的请求体必须是 JSON 对象（键值对）`);
+          throw new Error(t('sysAdmin.credentialSteps.bodyObjectRequired', { position: position }));
       }
       const outputs = {};
       for (const item of step.outputs) {
         const key = item.key.trim();
         const source = item.source.trim();
         if (!key && !source) continue;
-        if (!key || !source) throw new Error(`${position}存在未填写完整的输出变量`);
+        if (!key || !source) throw new Error(t('sysAdmin.credentialSteps.outputIncomplete', { position: position }));
         outputs[key] = source;
       }
       const successAssertions = step.assertions
         .filter((item) => item.source.trim() || item.expectedText.trim() || item.message.trim())
         .map((item) => {
           const source = item.source.trim();
-          if (!source) throw new Error(`${position}存在未填写来源的成功断言`);
+          if (!source) throw new Error(t('sysAdmin.credentialSteps.assertionSourceRequired', { position: position }));
           const requiresExpected = !['exists', 'not_empty'].includes(item.operator);
           let expected = null;
           if (requiresExpected) {
-            if (!item.expectedText.trim()) throw new Error(`${position}存在未填写期望值的成功断言`);
+            if (!item.expectedText.trim()) throw new Error(t('sysAdmin.credentialSteps.assertionExpectedRequired', { position: position }));
             try {
               expected = JSON.parse(item.expectedText);
             } catch (_) {
-              throw new Error(`${position}成功断言的期望值必须是合法 JSON`);
+              throw new Error(t('sysAdmin.credentialSteps.assertionExpectedJsonInvalid', { position: position }));
             }
           }
           return { source, operator: item.operator, expected, message: item.message.trim() };
         });
       let when = null;
       if (step.whenEnabled) {
-        if (!step.whenVariable.trim()) throw new Error(`${position}启用了执行条件但未填写条件变量`);
+        if (!step.whenVariable.trim()) throw new Error(t('sysAdmin.credentialSteps.conditionVariableRequired', { position: position }));
         let value = step.whenValue.trim();
         try {
           value = JSON.parse(value);
@@ -570,7 +573,7 @@
         url: step.url.trim(),
         method: step.method,
         bodyType: step.bodyType,
-        headers: parseJsonObject(step.headersText, `${position}请求 Header`),
+        headers: parseJsonObject(step.headersText, t('sysAdmin.credentialSteps.chainHeadersLabel', { position: position })),
         body,
         successAssertions,
         outputs,

@@ -13,7 +13,7 @@
         <!--          <ruo-yi-git id="ruoyi-git" class="right-menu-item hover-effect" />-->
         <!--        </el-tooltip>-->
 
-        <el-tooltip content="文档地址" effect="dark" placement="bottom">
+        <el-tooltip :content="$t('common.navbar.docs')" effect="dark" placement="bottom">
           <div id="qtr-doc" class="right-menu-item hover-effect">
             <svg-icon icon-class="el-icon-question-filled" @click="openNewPage('/about')"/>
           </div>
@@ -21,17 +21,22 @@
           <!--          <QtrDocsBack id="qtr-doc" class="right-menu-item hover-effect"></QtrDocsBack>-->
         </el-tooltip>
 
-        <div style="align-self: center" v-show="false">
-          <el-select style="width: 100px" size="small" v-model="currentLanguage" @change="changeLanguage"
-                     class="right-menu-item hover-effect">
-            <el-option value="zh" key="zh" label="中文"></el-option>
-            <el-option value="en" key="en" label="english"></el-option>
-          </el-select>
-        </div>
+        <!-- 语言切换：图标+下拉，选择后全局即时生效并持久化 -->
+        <el-dropdown trigger="click" class="right-menu-item hover-effect" @command="handleSetLanguage">
+          <div class="language-wrapper">
+            <svg-icon icon-class="language" />
+          </div>
+          <template #dropdown>
+            <el-dropdown-menu>
+              <el-dropdown-item :command="'zh'" :class="{ 'lang-active': appStore.language === 'zh' }">中文</el-dropdown-item>
+              <el-dropdown-item :command="'en'" :class="{ 'lang-active': appStore.language === 'en' }">English</el-dropdown-item>
+            </el-dropdown-menu>
+          </template>
+        </el-dropdown>
 
         <screenfull id="screenfull" class="right-menu-item hover-effect"/>
 
-        <el-tooltip content="布局大小" effect="dark" placement="bottom">
+        <el-tooltip :content="$t('common.navbar.layoutSize')" effect="dark" placement="bottom">
           <size-select id="size-select" class="right-menu-item hover-effect"/>
         </el-tooltip>
       </template>
@@ -46,13 +51,13 @@
           <template #dropdown>
             <el-dropdown-menu>
               <router-link to="/user/profile">
-                <el-dropdown-item>个人中心</el-dropdown-item>
+                <el-dropdown-item>{{ $t('common.navbar.profile') }}</el-dropdown-item>
               </router-link>
               <el-dropdown-item command="setLayout" v-if="settingsStore.showSettings">
-                <span>布局设置</span>
+                <span>{{ $t('common.navbar.layoutSetting') }}</span>
               </el-dropdown-item>
               <el-dropdown-item divided command="logout">
-                <span>退出登录</span>
+                <span>{{ $t('common.navbar.logout') }}</span>
               </el-dropdown-item>
             </el-dropdown-menu>
           </template>
@@ -81,16 +86,18 @@ import {useRouter} from "vue-router";
 
 const router = useRouter();
 
-const {locale} = useI18n();
-const currentLanguage = ref("zh");
+const {t} = useI18n();
 const appStore = useAppStore()
 const userStore = useUserStore()
 const settingsStore = useSettingsStore()
 
 
-function changeLanguage() {
-  locale.value = currentLanguage.value;
-  localStorage.setItem("lang", currentLanguage.value);
+/**
+ * 切换语言
+ * 实现过程：交给 app store 的 setLanguage 统一处理（状态+持久化+i18n locale 联动）。
+ */
+function handleSetLanguage(lang) {
+  appStore.setLanguage(lang)
 }
 
 function toggleSideBar() {
@@ -111,9 +118,9 @@ function handleCommand(command) {
 }
 
 function logout() {
-  ElMessageBox.confirm('确定注销并退出系统吗？', '提示', {
-    confirmButtonText: '确定',
-    cancelButtonText: '取消',
+  ElMessageBox.confirm(t('common.navbar.logoutConfirm'), t('common.navbar.tip'), {
+    confirmButtonText: t('common.navbar.confirm'),
+    cancelButtonText: t('common.navbar.cancel'),
     type: 'warning'
   }).then(() => {
     userStore.logOut().then(() => {
@@ -174,15 +181,33 @@ function setLayout() {
     vertical-align: top;
   }
 
-  .right-menu {
-    float: right;
-    height: 100%;
-    line-height: 50px;
-    display: flex;
+    .right-menu {
+      float: right;
+      height: 100%;
+      line-height: 50px;
+      display: flex;
 
-    &:focus {
-      outline: none;
-    }
+      &:focus {
+        outline: none;
+      }
+
+      // 语言切换图标容器：与 right-menu-item 视觉一致
+      .language-wrapper {
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        padding: 0 8px;
+        height: 100%;
+        font-size: 18px;
+        color: #5a5e66;
+      }
+
+      // 当前选中语言高亮
+      :deep(.lang-active) {
+        color: var(--el-color-primary);
+        font-weight: 600;
+      }
+
 
     .right-menu-item {
       display: inline-block;

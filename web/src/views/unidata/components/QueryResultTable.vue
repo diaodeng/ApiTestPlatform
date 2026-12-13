@@ -2,29 +2,29 @@
   <div class="query-result" :class="{ 'is-fullscreen': isFullscreen }">
     <div class="result-meta">
       <el-tag v-if="result.sqlType" size="small">{{ result.sqlType }}</el-tag>
-      <span class="meta-item">行数：{{ result.rowCount }}</span>
-      <span class="meta-item">耗时：{{ result.elapsedMs }} ms</span>
+      <span class="meta-item">{{ $t('unidata.resultTable.rowCount', { n: result.rowCount }) }}</span>
+      <span class="meta-item">{{ $t('unidata.resultTable.elapsed', { ms: result.elapsedMs }) }}</span>
       <!-- 执行节点（仅执行节点类型数据源返回）：显示本次代执行查询的客户端主机名与编码 -->
-      <el-tooltip v-if="result.executorAgent" content="本次查询由该客户端在本机代为执行（服务端不直连生产网关）" placement="top">
-        <el-tag size="small" type="success" effect="plain">执行节点：{{ result.executorAgent }}</el-tag>
+      <el-tooltip v-if="result.executorAgent" :content="$t('unidata.resultTable.executorTooltip')" placement="top">
+        <el-tag size="small" type="success" effect="plain">{{ $t('unidata.resultTable.executorTag', { name: result.executorAgent }) }}</el-tag>
       </el-tooltip>
-      <el-tag v-if="result.truncated" type="warning" size="small">结果已截断（达到 maxRows 上限）</el-tag>
-      <span v-if="!result.columns.length" class="meta-item">无返回列</span>
+      <el-tag v-if="result.truncated" type="warning" size="small">{{ $t('unidata.resultTable.truncated') }}</el-tag>
+      <span v-if="!result.columns.length" class="meta-item">{{ $t('unidata.resultTable.noColumns') }}</span>
       <!-- 列设置取消勾选后提示被折叠的列数，避免误以为字段缺失 -->
-      <el-tag v-if="hiddenColumnCount > 0" size="small" type="info" class="col-folded-tag">已折叠 {{ hiddenColumnCount }} 列</el-tag>
+      <el-tag v-if="hiddenColumnCount > 0" size="small" type="info" class="col-folded-tag">{{ $t('unidata.resultTable.foldedColumns', { n: hiddenColumnCount }) }}</el-tag>
       <!-- 结果区操作：复制/导出/全屏，与查询编辑类操作分离 -->
       <div v-if="result.columns.length" class="result-actions">
         <!-- 列设置：宽表只展示关心的列，减少横向滚动距离 -->
         <el-popover trigger="click" placement="bottom-end" :width="280" popper-class="col-setting-popper">
           <template #reference>
-            <el-button link size="small" icon="SetUp">列设置</el-button>
+            <el-button link size="small" icon="SetUp">{{ $t('unidata.resultTable.columnSetting') }}</el-button>
           </template>
           <div class="col-setting">
             <div class="col-setting-head">
-              <span class="col-setting-title">显示列 {{ displayColumns.length }}/{{ result.columns.length }}</span>
+              <span class="col-setting-title">{{ $t('unidata.resultTable.visibleColumns', { shown: displayColumns.length, total: result.columns.length }) }}</span>
               <span class="col-setting-ops">
-                <el-button link size="small" type="primary" @click="showAllColumns">全部</el-button>
-                <el-button link size="small" type="primary" @click="showKeyColumns">前 {{ KEY_COLUMN_LIMIT }} 列</el-button>
+                <el-button link size="small" type="primary" @click="showAllColumns">{{ $t('unidata.resultTable.all') }}</el-button>
+                <el-button link size="small" type="primary" @click="showKeyColumns">{{ $t('unidata.resultTable.firstNColumns', { n: KEY_COLUMN_LIMIT }) }}</el-button>
               </span>
             </div>
             <el-scrollbar max-height="240px">
@@ -34,23 +34,23 @@
                 </el-checkbox>
               </el-checkbox-group>
             </el-scrollbar>
-            <div class="col-setting-tip">隐藏列只影响展示，复制与导出仍使用完整列。</div>
+            <div class="col-setting-tip">{{ $t('unidata.resultTable.columnSettingTip') }}</div>
           </div>
         </el-popover>
-        <el-tooltip content="复制全部行（TSV 格式，可直接粘贴到 Excel）" placement="top">
-          <el-button link size="small" icon="CopyDocument" @click="copyAll">复制</el-button>
+        <el-tooltip :content="$t('unidata.resultTable.copyTooltip')" placement="top">
+          <el-button link size="small" icon="CopyDocument" @click="copyAll">{{ $t('unidata.resultTable.copy') }}</el-button>
         </el-tooltip>
         <el-dropdown trigger="click" @command="command => emit('export', command)">
-          <el-button link size="small" icon="Download" :disabled="!canExport">导出</el-button>
+          <el-button link size="small" icon="Download" :disabled="!canExport">{{ $t('unidata.resultTable.export') }}</el-button>
           <template #dropdown>
             <el-dropdown-menu>
               <!-- 只保留与已加载结果相关的导出；大批量导出/任务列表入口在编辑器操作行（不查询也能用） -->
-              <el-dropdown-item command="xlsx">Excel（已加载结果）</el-dropdown-item>
-              <el-dropdown-item command="csv">CSV（已加载结果）</el-dropdown-item>
+              <el-dropdown-item command="xlsx">{{ $t('unidata.resultTable.exportXlsx') }}</el-dropdown-item>
+              <el-dropdown-item command="csv">{{ $t('unidata.resultTable.exportCsv') }}</el-dropdown-item>
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <el-tooltip :content="isFullscreen ? '退出全屏' : '结果区全屏'" placement="top">
+        <el-tooltip :content="isFullscreen ? $t('unidata.resultTable.exitFullscreen') : $t('unidata.resultTable.fullscreen')" placement="top">
           <el-button link size="small" :icon="isFullscreen ? 'Close' : 'FullScreen'" @click="toggleFullscreen" />
         </el-tooltip>
       </div>
@@ -86,22 +86,22 @@
           <template #default="{ row }">{{ formatCell(row[column.name]) }}</template>
         </el-table-column>
         <!-- 行级操作：单行详情（宽表横向滚动时固定在右侧可见） -->
-        <el-table-column label="操作" width="70" fixed="right">
+        <el-table-column :label="$t('unidata.resultTable.colAction')" width="70" fixed="right">
           <template #default="{ row, $index }">
-            <el-button link type="primary" size="small" @click="openRowDetail(row, $index)">详情</el-button>
+            <el-button link type="primary" size="small" @click="openRowDetail(row, $index)">{{ $t('unidata.resultTable.rowDetailAction') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
     </div>
 
     <!-- 单行详情：字段名+类型+完整值逐行展示（完整列，不受列设置影响），支持单字段复制与整行复制 -->
-    <el-dialog v-model="rowDetailVisible" :title="`行详情 · 第 ${rowDetailIndex + 1} 行`" width="min(680px, 92vw)" top="8vh" append-to-body>
+    <el-dialog v-model="rowDetailVisible" :title="$t('unidata.resultTable.rowDetailTitle', { n: rowDetailIndex + 1 })" width="min(680px, 92vw)" top="8vh" append-to-body>
       <div class="row-detail-head">
-        <span>共 {{ rowDetailFields.length }} 列（完整列，不受列设置影响）</span>
-        <el-button link type="primary" size="small" @click="copyRowDetail">复制整行（TSV）</el-button>
+        <span>{{ $t('unidata.resultTable.rowDetailColumnCount', { n: rowDetailFields.length }) }}</span>
+        <el-button link type="primary" size="small" @click="copyRowDetail">{{ $t('unidata.resultTable.copyRowTsv') }}</el-button>
       </div>
       <el-table :data="rowDetailFields" size="small" border max-height="62vh">
-        <el-table-column label="字段" width="220">
+        <el-table-column :label="$t('unidata.resultTable.colField')" width="220">
           <template #default="{ row }">
             <div class="col-header">
               <span class="col-name" :title="row.name">{{ row.name }}</span>
@@ -109,12 +109,12 @@
             </div>
           </template>
         </el-table-column>
-        <el-table-column label="值" min-width="300">
+        <el-table-column :label="$t('unidata.resultTable.colValue')" min-width="300">
           <template #default="{ row }"><div class="row-detail-value">{{ row.value }}</div></template>
         </el-table-column>
-        <el-table-column label="操作" width="70">
+        <el-table-column :label="$t('unidata.resultTable.colAction')" width="70">
           <template #default="{ row }">
-            <el-button link type="primary" size="small" @click="copyField(row)">复制</el-button>
+            <el-button link type="primary" size="small" @click="copyField(row)">{{ $t('unidata.resultTable.copy') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -124,12 +124,14 @@
 
 <script setup name="QueryResultTable">
 import { ElMessage } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 
 const props = defineProps({
   result: { type: Object, default: () => ({ columns: [], rows: [], rowCount: 0, truncated: false, elapsedMs: 0, sqlType: '', executorAgent: '' }) },
   canExport: { type: Boolean, default: false },
 })
 const emit = defineEmits(['export'])
+const { t } = useI18n()
 
 const tableRows = computed(() => props.result?.rows || [])
 
@@ -185,8 +187,8 @@ function onCellDblClick(row, column) {
   const text = formatCell(row[column.property])
   navigator.clipboard
     .writeText(text)
-    .then(() => { ElMessage.success('已复制单元格内容') })
-    .catch(() => { ElMessage.error('复制失败，请手动选择复制') })
+    .then(() => { ElMessage.success(t('unidata.resultTable.copiedCell')) })
+    .catch(() => { ElMessage.error(t('unidata.resultTable.copyFailed')) })
 }
 
 /* 复制全部行：TSV 格式（首行列名），可直接粘贴到 Excel。始终复制完整列，不受列设置影响。 */
@@ -197,8 +199,8 @@ function copyAll() {
   })
   navigator.clipboard
     .writeText(lines.join('\n'))
-    .then(() => { ElMessage.success(`已复制 ${tableRows.value.length} 行（TSV，可粘贴到 Excel）`) })
-    .catch(() => { ElMessage.error('复制失败，请手动选择复制') })
+    .then(() => { ElMessage.success(t('unidata.resultTable.copiedRows', { n: tableRows.value.length })) })
+    .catch(() => { ElMessage.error(t('unidata.resultTable.copyFailed')) })
 }
 
 /* ---------------- 单行详情 ---------------- */
@@ -224,8 +226,8 @@ function openRowDetail(row, index) {
 function copyField(field) {
   navigator.clipboard
     .writeText(field.value)
-    .then(() => { ElMessage.success(`已复制 ${field.name}`) })
-    .catch(() => { ElMessage.error('复制失败，请手动选择复制') })
+    .then(() => { ElMessage.success(t('unidata.resultTable.copiedField', { name: field.name })) })
+    .catch(() => { ElMessage.error(t('unidata.resultTable.copyFailed')) })
 }
 
 /* 复制整行：TSV 表头行+数据行，与「复制」全部行同口径，可直接粘贴 Excel */
@@ -237,8 +239,8 @@ function copyRowDetail() {
   ]
   navigator.clipboard
     .writeText(lines.join('\n'))
-    .then(() => { ElMessage.success('已复制整行（TSV，可粘贴到 Excel）') })
-    .catch(() => { ElMessage.error('复制失败，请手动选择复制') })
+    .then(() => { ElMessage.success(t('unidata.resultTable.copiedRow')) })
+    .catch(() => { ElMessage.error(t('unidata.resultTable.copyFailed')) })
 }
 
 /* ---------------- 列设置（宽表折叠） ---------------- */

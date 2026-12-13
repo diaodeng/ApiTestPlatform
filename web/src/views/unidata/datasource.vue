@@ -4,16 +4,16 @@
       <div class="toolbar">
         <el-input
           v-model="query.keyword"
-          placeholder="搜索编码 / 名称 / 主机"
+          :placeholder="$t('unidata.datasource.searchPlaceholder')"
           clearable
           style="width: 240px"
           @keyup.enter="loadPage(1)"
         />
-        <el-button type="primary" icon="Search" @click="loadPage(1)">查询</el-button>
-        <el-button icon="Refresh" @click="onReset">重置</el-button>
-        <el-button type="primary" icon="Plus" class="add-btn" @click="openCreate">新增数据源</el-button>
+        <el-button type="primary" icon="Search" @click="loadPage(1)">{{ $t('unidata.datasource.search') }}</el-button>
+        <el-button icon="Refresh" @click="onReset">{{ $t('unidata.datasource.reset') }}</el-button>
+        <el-button type="primary" icon="Plus" class="add-btn" @click="openCreate">{{ $t('unidata.datasource.add') }}</el-button>
         <span class="toolbar-hint">
-          支持 Unidata 网关、执行节点与 MySQL / Oracle / OceanBase / Doris 直连；直连密码加密存储、接口不回显
+          {{ $t('unidata.datasource.toolbarHint') }}
         </span>
       </div>
     </el-card>
@@ -21,47 +21,47 @@
     <el-card shadow="never" class="table-card">
       <div class="table-wrap">
         <el-table v-loading="loading" :data="rows" stripe height="100%">
-        <el-table-column label="编码" prop="sourceCode" min-width="110" show-overflow-tooltip />
-        <el-table-column label="名称" prop="sourceName" min-width="130" show-overflow-tooltip />
-        <el-table-column label="类型" width="150">
+        <el-table-column :label="$t('unidata.datasource.colCode')" prop="sourceCode" min-width="110" show-overflow-tooltip />
+        <el-table-column :label="$t('unidata.datasource.colName')" prop="sourceName" min-width="130" show-overflow-tooltip />
+        <el-table-column :label="$t('unidata.datasource.colType')" width="150">
           <template #default="{ row }">
             <el-tag :type="typeTagMap[row.sourceType] || 'info'" effect="plain">{{ typeLabel(row.sourceType) }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="连接信息" min-width="230" show-overflow-tooltip>
+        <el-table-column :label="$t('unidata.datasource.colConnection')" min-width="230" show-overflow-tooltip>
           <template #default="{ row }">
             <span v-if="isGatewayFamily(row.sourceType)">{{ row.baseUrl }} · {{ row.workbenchCode }}</span>
             <span v-else>{{ row.host }}:{{ row.port }}/{{ row.dbName || '-' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="账号 / 凭证" min-width="120" show-overflow-tooltip>
+        <el-table-column :label="$t('unidata.datasource.colCredential')" min-width="120" show-overflow-tooltip>
           <template #default="{ row }">
-            <span v-if="isGatewayFamily(row.sourceType)">凭证绑定 #{{ row.credentialBindingId }}</span>
-            <span v-else>{{ row.username }}{{ row.hasPassword ? '（已设密码）' : '' }}</span>
+            <span v-if="isGatewayFamily(row.sourceType)">{{ $t('unidata.datasource.credentialBinding', { id: row.credentialBindingId }) }}</span>
+            <span v-else>{{ row.username }}{{ row.hasPassword ? $t('unidata.datasource.passwordSet') : '' }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="走代理" width="90" align="center">
+        <el-table-column :label="$t('unidata.datasource.colProxy')" width="90" align="center">
           <template #default="{ row }">
-            <el-tag v-if="row.useAgentProxy" type="success" effect="plain" size="small">代理</el-tag>
+            <el-tag v-if="row.useAgentProxy" type="success" effect="plain" size="small">{{ $t('unidata.datasource.proxyOn') }}</el-tag>
             <span v-else class="text-muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="AI查询" width="90" align="center">
+        <el-table-column :label="$t('unidata.datasource.colAiQuery')" width="90" align="center">
           <template #default="{ row }">
-            <el-tag v-if="row.aiQueryEnabled" type="warning" effect="plain" size="small">已授权</el-tag>
+            <el-tag v-if="row.aiQueryEnabled" type="warning" effect="plain" size="small">{{ $t('unidata.datasource.aiAuthorized') }}</el-tag>
             <span v-else class="text-muted">-</span>
           </template>
         </el-table-column>
-        <el-table-column label="默认引擎" width="100">
+        <el-table-column :label="$t('unidata.datasource.colDefaultEngine')" width="100">
           <template #default="{ row }">{{ row.defaultEngine || '-' }}</template>
         </el-table-column>
-        <el-table-column label="状态" width="90" align="center">
+        <el-table-column :label="$t('unidata.datasource.colStatus')" width="90" align="center">
           <template #default="{ row }">
-            <el-tag :type="row.enabled ? 'success' : 'danger'" effect="light">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+            <el-tag :type="row.enabled ? 'success' : 'danger'" effect="light">{{ row.enabled ? $t('unidata.datasource.enabled') : $t('unidata.datasource.disabled') }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="更新时间" prop="updateTime" width="160" />
-        <el-table-column label="操作" width="210" fixed="right">
+        <el-table-column :label="$t('unidata.datasource.colUpdateTime')" prop="updateTime" width="160" />
+        <el-table-column :label="$t('unidata.datasource.colAction')" width="210" fixed="right">
           <template #default="{ row }">
             <el-button
               v-if="!isGatewayFamily(row.sourceType)"
@@ -70,10 +70,10 @@
               icon="Connection"
               @click="onTestRow(row)"
             >
-              测试
+              {{ $t('unidata.datasource.test') }}
             </el-button>
-            <el-button link type="primary" icon="Edit" @click="openEdit(row)">编辑</el-button>
-            <el-button link type="danger" icon="Delete" @click="onRemove(row)">删除</el-button>
+            <el-button link type="primary" icon="Edit" @click="openEdit(row)">{{ $t('unidata.datasource.edit') }}</el-button>
+            <el-button link type="danger" icon="Delete" @click="onRemove(row)">{{ $t('unidata.datasource.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
@@ -96,10 +96,12 @@
 
 <script setup name="UnidataDatasource">
 import { reactive, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 import { listDatasources, removeDatasource, testDatasourceConnection } from '@/api/unidata'
 import DataSourceFormDialog from './components/DataSourceFormDialog.vue'
 
 const { proxy } = getCurrentInstance()
+const { t } = useI18n()
 
 const loading = ref(false)
 const rows = ref([])
@@ -116,8 +118,8 @@ function isGatewayFamily(sourceType) {
 
 function typeLabel(type) {
   const labels = {
-    unidata: 'Unidata 网关',
-    unidata_grid: '执行节点',
+    unidata: t('unidata.datasource.typeGateway'),
+    unidata_grid: t('unidata.datasource.typeGrid'),
     mysql: 'MySQL',
     oracle: 'Oracle',
     oceanbase: 'OceanBase',
@@ -134,7 +136,7 @@ function loadPage(pageNo) {
       rows.value = response.data?.rows || []
       total.value = response.data?.total || 0
     })
-    .catch(error => proxy.$modal.msgError(error?.message || '加载数据源失败'))
+    .catch(error => proxy.$modal.msgError(error?.message || t('unidata.datasource.loadFailed')))
     .finally(() => {
       loading.value = false
     })
@@ -154,7 +156,7 @@ function openEdit(row) {
 }
 
 function onTestRow(row) {
-  proxy.$modal.confirm(`测试数据源「${row.sourceName}」连通性？`).then(async () => {
+  proxy.$modal.confirm(t('unidata.datasource.testConfirm', { name: row.sourceName })).then(async () => {
     try {
       const response = await testDatasourceConnection({
         datasourceId: row.datasourceId,
@@ -175,22 +177,22 @@ function onTestRow(row) {
       })
       const data = response.data || {}
       if (data.success) {
-        proxy.$modal.msgSuccess(`连接成功（${data.elapsedMs ?? '-'} ms）`)
+        proxy.$modal.msgSuccess(t('unidata.datasource.connectSuccess', { ms: data.elapsedMs ?? '-' }))
       } else {
-        proxy.$modal.msgError(`连接失败：${data.message || '未知原因'}`)
+        proxy.$modal.msgError(t('unidata.datasource.connectFailed', { reason: data.message || t('unidata.datasource.connectFailedUnknown') }))
       }
     } catch (error) {
-      proxy.$modal.msgError(error?.message || '测试连接失败')
+      proxy.$modal.msgError(error?.message || t('unidata.datasource.testFailed'))
     }
   }).catch(() => {})
 }
 
 function onRemove(row) {
   proxy.$modal
-    .confirm(`确认删除数据源「${row.sourceName}（${row.sourceCode}）」？查询页将不再出现该数据源。`)
+    .confirm(t('unidata.datasource.deleteConfirm', { name: row.sourceName, code: row.sourceCode }))
     .then(async () => {
       await removeDatasource(row.datasourceId)
-      proxy.$modal.msgSuccess('删除成功')
+      proxy.$modal.msgSuccess(t('unidata.datasource.deleteSuccess'))
       loadPage()
     })
     .catch(() => {})

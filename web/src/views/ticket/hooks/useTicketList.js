@@ -12,6 +12,10 @@ import { listTicket, searchTicketNaturalLanguage } from '@/api/ticket/ticket'
 import { getCurrentUserConfig, saveCurrentUserConfig } from '@/api/system/userConfig'
 import { resolveTicketDetailUrl } from '../constants'
 import * as ticketColumnsState from './useTicketColumnsState'
+import i18n from '@/language/i18n'
+
+// 纯 .js 模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params)
 
 export function useTicketList(proxy, standaloneDetailMode, router) {
   // === 列表状态 ===
@@ -175,7 +179,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
         pinnedFilters: [...pinnedFilters.value],
         autoExpandMoreFilters: autoExpandMoreFilters.value === true
       },
-      remark: '工单列表默认筛选配置（web/app 共用）'
+      remark: gt('ticketPages.list.filterConfigRemark')
     })
   }
 
@@ -271,7 +275,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   // 链接解析逻辑已下沉到 ../constants.js 的 resolveTicketDetailUrl，供工单列表与问题实例页共用。
   function openTicketLink(ticketRow) {
     const url = resolveTicketDetailUrl(ticketRow)
-    if (!url) { proxy.$modal.msgWarning('当前工单未配置详情链接'); return }
+    if (!url) { proxy.$modal.msgWarning(gt('ticketPages.list.noDetailLink')); return }
     window.open(url, '_blank', 'noopener')
   }
 

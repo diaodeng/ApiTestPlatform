@@ -8,6 +8,8 @@
  * 替换结果仍会经 unidataSqlGuard 的只读校验兜底。
  */
 
+import i18n from '@/language/i18n'
+
 /** ${变量} 占位符正则：变量名允许中文、字母、数字、下划线、连字符与点 */
 const VAR_PATTERN = /\$\{([^{}]+)\}/g
 
@@ -43,7 +45,8 @@ export function validateSqlTemplate(sql) {
   let match
   while ((match = pattern.exec(text)) !== null) {
     if (!String(match[1] || '').trim()) {
-      return '存在空的变量占位符（${}），请补变量名或删除该占位符'
+      // 纯 js 工具：通过全局 i18n 实例取当前语言文案
+      return i18n.global.t('utilsMsg.sqlVariables.emptyPlaceholder')
     }
   }
   return ''

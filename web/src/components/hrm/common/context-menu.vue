@@ -1,11 +1,12 @@
 <script setup>
 
 import vClickOutside from "@/components/hrm/common/click-outside.js";
+import i18n from "@/language/i18n";
 
 const props = defineProps({
   x: {type: Number, default: 0},
   y: {type: Number, default: 0},
-  menus: {type: Array, default: [{"title": "右键菜单"}]},
+  menus: {type: Array, default: () => [{title: i18n.global.t('hrmWidgets.contextMenu.defaultTitle')}]},
   evt: {type: Object, default: null},
 });
 

@@ -6,7 +6,10 @@ import ContextMenu from "@/components/hrm/common/context-menu.vue";
 import {EditTableContextMenuEnum} from "@/components/hrm/enum.js";
 import {findDuplicates, Json, randomString} from "@/utils/tools.js"
 import Sortable from "sortablejs";
+import {useI18n} from "vue-i18n";
 import AceEditorDialog from "@/components/hrm/common/ace-editor-dialog.vue";
+
+const {t} = useI18n();
 
 const ColumnTypeEnum = {
   switch: 1,
@@ -43,48 +46,48 @@ const editorData = computed({
 const props = defineProps({
   tableTitle: {
     type: String,
-    default: "表格"
+    default: undefined
   }
 })
 
 const emit = defineEmits(["submit"])
 
-const cellContextMenuData = [
+const cellContextMenuData = computed(() => [
   {
-    title: '编辑',
+    title: t('hrmWidgets.contextMenu.edit'),
     menuType: EditTableContextMenuEnum.editCell,
     icon: 'Menu',
     divided: true
   }, {
-    title: '删除行',
+    title: t('hrmWidgets.contextMenu.deleteRow'),
     menuType: EditTableContextMenuEnum.DeleteRow,
     icon: 'Menu',
     divided: true
   },
   {
-    title: '向上新增一行',
+    title: t('hrmWidgets.contextMenu.insertRowAbove'),
     menuType: EditTableContextMenuEnum.InsertRowBefore,
     icon: 'Menu'
   },
   {
-    title: '向下新增一行',
+    title: t('hrmWidgets.contextMenu.insertRowBelow'),
     menuType: EditTableContextMenuEnum.InsertRowAfter,
     icon: 'Menu',
     divided: true
   }, {
-    title: '删除列',
+    title: t('hrmWidgets.contextMenu.deleteColumn'),
     menuType: EditTableContextMenuEnum.DeleteColumn,
     icon: 'Menu',
     divided: true
   },
   {
-    title: '向前新增一列',
+    title: t('hrmWidgets.contextMenu.insertColumnLeft'),
     menuType: EditTableContextMenuEnum.InsertColumnBefore,
     icon: 'Menu',
     divided: true
   },
   {
-    title: '向后新增一列',
+    title: t('hrmWidgets.contextMenu.insertColumnRight'),
     menuType: EditTableContextMenuEnum.InsertColumnAfter,
     icon: 'Menu',
     divided: true
@@ -102,33 +105,33 @@ const cellContextMenuData = [
   //   ],
   //   disabled: true
   // }
-]
+])
 
-const headerContextMenuData = [
+const headerContextMenuData = computed(() => [
   {
-    title: '编辑',
+    title: t('hrmWidgets.contextMenu.edit'),
     menuType: EditTableContextMenuEnum.editHeader,
     icon: 'Menu',
     divided: true
   }, {
-    title: '隐藏',
+    title: t('hrmWidgets.contextMenu.hide'),
     menuType: EditTableContextMenuEnum.HideColumn,
     icon: 'Menu',
     divided: true
   }, {
-    title: '删除列',
+    title: t('hrmWidgets.contextMenu.deleteColumn'),
     menuType: EditTableContextMenuEnum.DeleteColumn,
     icon: 'Menu',
     divided: true
   },
   {
-    title: '向前新增一列',
+    title: t('hrmWidgets.contextMenu.insertColumnLeft'),
     menuType: EditTableContextMenuEnum.InsertColumnBefore,
     icon: 'Menu',
     divided: true
   },
   {
-    title: '向后新增一列',
+    title: t('hrmWidgets.contextMenu.insertColumnRight'),
     menuType: EditTableContextMenuEnum.InsertColumnAfter,
     icon: 'Menu',
     divided: true
@@ -146,10 +149,10 @@ const headerContextMenuData = [
   //   ],
   //   disabled: true
   // }
-]
+])
 
 const initTableColumn = {
-  label: "启用",
+  label: computed(() => t('hrmWidgets.common.enabled')),
   prop: "__enable",
   show: true,
   enable: true,
@@ -306,7 +309,7 @@ function addRowAndColumnHandle(columnNum, rowNum, position, index) {
       // let newData = structuredClone(toValue(toRaw(columnsRef.value[2])));
       let newData = JSON.parse(JSON.stringify(initTableColumn));
       let num = columnsRef.value.length;
-      newData.label = "新增列" + num;
+      newData.label = t('hrmWidgets.editTable.newColumn', {num});
       newData.prop = "new" + num;
       newData.show = true;
       newData.type = ColumnTypeEnum.input;
@@ -327,7 +330,7 @@ function addRowAndColumnHandle(columnNum, rowNum, position, index) {
   }
   if (row) {
     if (columnsRef.value.length <= 0) {
-      ElMessage.warning("请先添加列！");
+      ElMessage.warning(t('hrmWidgets.editTable.addColumnWarning'));
       return
     }
     for (let i = 0; i < row; i++) {
@@ -475,7 +478,7 @@ function handleFileUpload(file) {
       jsonData = jsonData.filter(item => item.length > 0);  // 过滤空数据行
 
       if (!jsonData || jsonData.length <= 2) {
-        ElMessage.warning("请检查文件内容，至少有一条数据可上传(注意:文件头是两行)");
+        ElMessage.warning(t('hrmWidgets.editTable.fileContentInvalid'));
         return;
       }
 
@@ -484,13 +487,13 @@ function handleFileUpload(file) {
           return item === undefined || item === ""
         })
         if (hasBlank) {
-          ElMessage.warning("关键字行（第二行）不能有空字段");
+          ElMessage.warning(t('hrmWidgets.editTable.keywordRowBlank'));
           return;
         }
 
         const repeatKey = findDuplicates(jsonData[1]);
         if (repeatKey.length > 0) {
-          ElMessage.warning("关键字行（第二行）不能有重复值，当前重复的值" + repeatKey.join(","));
+          ElMessage.warning(t('hrmWidgets.editTable.keywordRowDuplicate', {keys: repeatKey.join(",")}));
           return;
         }
 
@@ -529,10 +532,10 @@ function handleFileUpload(file) {
     };
     reader.readAsArrayBuffer(file.raw); // 注意这里使用 file.raw 来获取 File 对象
     showUploadDialog.value = false;
-    ElMessage.success("导入成功");
+    ElMessage.success(t('hrmWidgets.editTable.importSuccess'));
   } catch (e) {
     console.log(e);
-    ElMessage.error("导入失败");
+    ElMessage.error(t('hrmWidgets.editTable.importFail'));
   }
 
 }
@@ -596,10 +599,10 @@ function exportToExcel() {
 
     // 生成 Excel 文件并下载
     XLSX.writeFile(workbook, 'exported-data.xlsx');
-    ElMessage.success("导出成功");
+    ElMessage.success(t('hrmWidgets.editTable.exportSuccess'));
   } catch (e) {
     console.log(e);
-    ElMessage.error("导出失败");
+    ElMessage.error(t('hrmWidgets.editTable.exportFail'));
   }
 }
 
@@ -616,29 +619,29 @@ onMounted(() => {
   <el-row style="padding-bottom: 5px; display: flex; flex-direction: row">
     <el-popover placement="right" :width="400" trigger="click">
       <template #reference>
-        <el-button style="margin-right: 16px">新增数据</el-button>
+        <el-button style="margin-right: 16px">{{ t('hrmWidgets.editTable.addData') }}</el-button>
       </template>
       <el-row>
-        <el-text>行数：</el-text>
+        <el-text>{{ t('hrmWidgets.editTable.rowsLabel') }}</el-text>
         <el-input-number v-model="newDataInfo.row" :min="0"></el-input-number>
       </el-row>
       <el-row style="margin-top: 16px">
-        <el-text>列数：</el-text>
+        <el-text>{{ t('hrmWidgets.editTable.columnsLabel') }}</el-text>
         <el-input-number v-model="newDataInfo.column" :min="0"></el-input-number>
       </el-row>
       <el-row>
-        <el-button type="primary" @click="addRowAndColumn">确定</el-button>
+        <el-button type="primary" @click="addRowAndColumn">{{ t('hrmWidgets.editTable.ok') }}</el-button>
       </el-row>
 
     </el-popover>
-    <el-button @click="addRowAndColumnHandle(1);" type="success">新增列</el-button>
-    <el-button @click="addRowAndColumnHandle(undefined, 1);" type="info">新增行</el-button>
-    <el-button @click="copyRows" type="warning">复制选中行</el-button>
-    <el-button @click="delRows" type="danger">删除选中行</el-button>
-    <el-button @click="showUploadDialog = true" type="info">导入</el-button>
-    <el-button @click="exportToExcel">导出</el-button>
+    <el-button @click="addRowAndColumnHandle(1);" type="success">{{ t('hrmWidgets.editTable.addColumn') }}</el-button>
+    <el-button @click="addRowAndColumnHandle(undefined, 1);" type="info">{{ t('hrmWidgets.editTable.addRow') }}</el-button>
+    <el-button @click="copyRows" type="warning">{{ t('hrmWidgets.editTable.copySelectedRows') }}</el-button>
+    <el-button @click="delRows" type="danger">{{ t('hrmWidgets.editTable.deleteSelectedRows') }}</el-button>
+    <el-button @click="showUploadDialog = true" type="info">{{ t('hrmWidgets.editTable.import') }}</el-button>
+    <el-button @click="exportToExcel">{{ t('hrmWidgets.editTable.export') }}</el-button>
     <span style="flex-grow: 1"></span>
-    <el-button type="primary" @click="$emit('submit', columnsRef, tableDatasRef)">保存</el-button>
+    <el-button type="primary" @click="$emit('submit', columnsRef, tableDatasRef)">{{ t('hrmWidgets.editTable.save') }}</el-button>
   </el-row>
   <el-table v-model:data="tableDatasRef"
             ref="tableRef"
@@ -657,7 +660,7 @@ onMounted(() => {
     <el-table-column type="selection" fixed>
     </el-table-column>
     <el-table-column type="index" align="center" fixed>
-      <template #header>序号</template>
+      <template #header>{{ t('hrmWidgets.editTable.index') }}</template>
     </el-table-column>
     <template v-for="col in columnsRef">
       <el-table-column :key="col.prop" :column-key="col.prop" v-if="col.show" :width="col.width" :label="col.label">
@@ -700,26 +703,26 @@ onMounted(() => {
 
   <el-dialog
       v-model="editeHeader"
-      title="修改列信息"
+      :title="t('hrmWidgets.editTable.editColumnInfo')"
       width="500"
   >
     <el-row>
-      <el-text>描述：</el-text>
+      <el-text>{{ t('hrmWidgets.editTable.descLabel') }}</el-text>
       <el-input v-model="editeHeaderData.desc"></el-input>
     </el-row>
     <el-row>
-      <el-text>oldKey：</el-text>
+      <el-text>{{ t('hrmWidgets.editTable.oldKeyLabel') }}</el-text>
       <el-input v-model="editeHeaderData.key"></el-input>
     </el-row>
     <el-row v-show="false">
-      <el-text>newKey：</el-text>
+      <el-text>{{ t('hrmWidgets.editTable.newKeyLabel') }}</el-text>
       <el-input v-model="editeHeaderData.oldKey"></el-input>
     </el-row>
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="editeHeader = false">取消</el-button>
+        <el-button @click="editeHeader = false">{{ t('hrmWidgets.common.cancel') }}</el-button>
         <el-button type="primary" @click="replaceColumnKey">
-          确认
+          {{ t('hrmWidgets.editTable.confirm') }}
         </el-button>
       </div>
     </template>
@@ -727,7 +730,7 @@ onMounted(() => {
 
   <el-dialog
       v-model="showUploadDialog"
-      title="导入参数表格"
+      :title="t('hrmWidgets.editTable.importTitle')"
       width="500"
   >
     <el-upload
@@ -741,16 +744,16 @@ onMounted(() => {
         :on-exceed="handleExceed"
         :before-upload="beforeUpload">
       <template #trigger>
-        <el-button type="primary">选择文件</el-button>
+        <el-button type="primary">{{ t('hrmWidgets.editTable.chooseFile') }}</el-button>
       </template>
     </el-upload>
     <el-radio-group v-model="loadMode">
-      <el-radio :value="1" size="large">增加</el-radio>
-      <el-radio :value="2" size="large">覆盖</el-radio>
+      <el-radio :value="1" size="large">{{ t('hrmWidgets.editTable.modeAppend') }}</el-radio>
+      <el-radio :value="2" size="large">{{ t('hrmWidgets.editTable.modeOverwrite') }}</el-radio>
     </el-radio-group>
     <template #footer>
       <div class="dialog-footer">
-        <el-button @click="showUploadDialog = false">关闭</el-button>
+        <el-button @click="showUploadDialog = false">{{ t('hrmWidgets.editTable.close') }}</el-button>
       </div>
     </template>
   </el-dialog>

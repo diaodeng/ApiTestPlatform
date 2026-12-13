@@ -7,32 +7,32 @@
             v-model="query.agentCode"
             value-type="agentCode"
             clearable
-            placeholder="全部 Agent"
+            :placeholder="$t('hrmViews.resource.allAgents')"
             width="200px"
           />
         </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部状态" style="width: 140px">
+        <el-form-item :label="$t('hrmViews.common.status')">
+          <el-select v-model="query.status" clearable :placeholder="$t('hrmViews.commonPrompt.allStatus')" style="width: 140px">
             <el-option v-for="item in statusOptions" :key="item" :label="item" :value="item" />
           </el-select>
         </el-form-item>
-        <el-form-item label="关键字">
-          <el-input v-model="query.keyword" clearable placeholder="文件名 / 备注" style="width: 200px" @keyup.enter="loadResources" />
+        <el-form-item :label="$t('hrmViews.commonPrompt.keyword')">
+          <el-input v-model="query.keyword" clearable :placeholder="$t('hrmViews.resource.keywordPlaceholder')" style="width: 200px" @keyup.enter="loadResources" />
         </el-form-item>
         <el-form-item>
-          <el-button type="primary" icon="Search" @click="loadResources">查询</el-button>
-          <el-button icon="Refresh" @click="resetQuery">重置</el-button>
-          <el-button v-hasPermi="['configuration_task:resource:add']" type="success" icon="Upload" @click="openUploadDialog">上传资源</el-button>
+          <el-button type="primary" icon="Search" @click="loadResources">{{ $t('hrmViews.common.search') }}</el-button>
+          <el-button icon="Refresh" @click="resetQuery">{{ $t('hrmViews.common.reset') }}</el-button>
+          <el-button v-hasPermi="['configuration_task:resource:add']" type="success" icon="Upload" @click="openUploadDialog">{{ $t('hrmViews.resource.upload') }}</el-button>
         </el-form-item>
       </el-form>
     </el-card>
 
     <el-card shadow="never">
       <el-table v-loading="loading" :data="resources" border stripe>
-        <el-table-column label="资源ID" prop="resourceId" width="200" show-overflow-tooltip />
+        <el-table-column :label="$t('hrmViews.resource.resourceId')" prop="resourceId" width="200" show-overflow-tooltip />
         <el-table-column label="Agent" prop="agentCode" width="150" show-overflow-tooltip />
-        <el-table-column label="文件名" prop="originalFileName" min-width="180" show-overflow-tooltip />
-        <el-table-column label="大小" width="110">
+        <el-table-column :label="$t('hrmViews.resource.fileName')" prop="originalFileName" min-width="180" show-overflow-tooltip />
+        <el-table-column :label="$t('hrmViews.resource.size')" width="110">
           <template #default="{ row }">{{ formatBytes(row.fileSize) }}</template>
         </el-table-column>
         <el-table-column label="SHA-256" width="140">
@@ -42,18 +42,18 @@
             </el-tooltip>
           </template>
         </el-table-column>
-        <el-table-column label="版本" prop="version" width="70" />
-        <el-table-column label="状态" width="110">
+        <el-table-column :label="$t('hrmViews.runRecord.version')" prop="version" width="70" />
+        <el-table-column :label="$t('hrmViews.common.status')" width="110">
           <template #default="{ row }">
             <el-tag :type="statusTagType(row.status)">{{ row.status }}</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="创建时间" prop="createTime" width="170">
+        <el-table-column :label="$t('hrmViews.common.createTime')" prop="createTime" width="170">
           <template #default="{ row }">{{ formatTime(row.createTime) }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="160" fixed="right">
+        <el-table-column :label="$t('hrmViews.common.operate')" width="160" fixed="right">
           <template #default="{ row }">
-            <el-button link type="primary" icon="View" @click="openDetail(row)">详情</el-button>
+            <el-button link type="primary" icon="View" @click="openDetail(row)">{{ $t('hrmViews.common.detail') }}</el-button>
             <el-button
               v-hasPermi="['configuration_task:resource:delete']"
               link
@@ -61,30 +61,30 @@
               icon="Delete"
               :disabled="row.status === 'DELETING' || row.status === 'DELETED'"
               @click="handleDelete(row)"
-            >删除</el-button>
+            >{{ $t('hrmViews.common.delete') }}</el-button>
           </template>
         </el-table-column>
       </el-table>
     </el-card>
 
     <!-- 上传资源对话框：登记元数据后走 begin/chunk/commit 分片推送到 Agent 落盘 -->
-    <el-dialog v-model="uploadVisible" title="上传资源到 Agent" width="520px" :close-on-click-modal="false">
+    <el-dialog v-model="uploadVisible" :title="$t('hrmViews.resource.uploadTitle')" width="520px" :close-on-click-modal="false">
       <el-form label-width="100px">
-        <el-form-item label="目标 Agent" required>
+        <el-form-item :label="$t('hrmViews.resource.targetAgent')" required>
           <AgentSelect
             v-model="uploadForm.agentCode"
             value-type="agentCode"
             only-online
-            placeholder="选择在线 Agent"
+            :placeholder="$t('hrmViews.resource.selectOnlineAgent')"
           />
         </el-form-item>
-        <el-form-item label="本地文件" required>
+        <el-form-item :label="$t('hrmViews.resource.localFile')" required>
           <input ref="fileInputRef" type="file" style="display: none" @change="onFilePicked" />
-          <el-button icon="FolderOpened" @click="triggerFilePick">{{ uploadForm.file ? uploadForm.file.name : '选择文件' }}</el-button>
+          <el-button icon="FolderOpened" @click="triggerFilePick">{{ uploadForm.file ? uploadForm.file.name : $t('hrmViews.resource.chooseFile') }}</el-button>
           <span v-if="uploadForm.file" class="file-size">{{ formatBytes(uploadForm.file.size) }}</span>
         </el-form-item>
-        <el-form-item label="备注">
-          <el-input v-model="uploadForm.remark" type="textarea" :rows="2" maxlength="500" placeholder="可选，便于识别用途" />
+        <el-form-item :label="$t('hrmViews.common.remark')">
+          <el-input v-model="uploadForm.remark" type="textarea" :rows="2" maxlength="500" :placeholder="$t('hrmViews.resource.remarkPlaceholder')" />
         </el-form-item>
         <el-form-item v-if="uploadProgress.total > 0">
           <el-progress
@@ -96,26 +96,26 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="uploadVisible = false">取消</el-button>
-        <el-button type="primary" :loading="uploading" :disabled="!canUpload" @click="handleUpload">开始上传</el-button>
+        <el-button @click="uploadVisible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="uploading" :disabled="!canUpload" @click="handleUpload">{{ $t('hrmViews.resource.startUpload') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- 资源详情对话框 -->
-    <el-dialog v-model="detailVisible" title="资源详情" width="620px">
+    <el-dialog v-model="detailVisible" :title="$t('hrmViews.resource.detailTitle')" width="620px">
       <el-descriptions v-if="detailRow" :column="1" border>
-        <el-descriptions-item label="资源ID">{{ detailRow.resourceId }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('hrmViews.resource.resourceId')">{{ detailRow.resourceId }}</el-descriptions-item>
         <el-descriptions-item label="Agent">{{ detailRow.agentCode }}</el-descriptions-item>
-        <el-descriptions-item label="文件名">{{ detailRow.originalFileName }}</el-descriptions-item>
-        <el-descriptions-item label="大小">{{ formatBytes(detailRow.fileSize) }}（{{ detailRow.fileSize }} 字节）</el-descriptions-item>
+        <el-descriptions-item :label="$t('hrmViews.resource.fileName')">{{ detailRow.originalFileName }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('hrmViews.resource.size')">{{ formatBytes(detailRow.fileSize) }}（{{ detailRow.fileSize }} {{ $t('hrmViews.resource.bytesUnit') }}）</el-descriptions-item>
         <el-descriptions-item label="SHA-256"><span class="mono-text">{{ detailRow.sha256 }}</span></el-descriptions-item>
         <el-descriptions-item label="MIME">{{ detailRow.mimeType }}</el-descriptions-item>
-        <el-descriptions-item label="存储键">{{ detailRow.objectKey }}</el-descriptions-item>
-        <el-descriptions-item label="版本">{{ detailRow.version }}</el-descriptions-item>
-        <el-descriptions-item label="状态"><el-tag :type="statusTagType(detailRow.status)">{{ detailRow.status }}</el-tag></el-descriptions-item>
-        <el-descriptions-item label="创建人 / 时间">{{ detailRow.createBy }} / {{ formatTime(detailRow.createTime) }}</el-descriptions-item>
-        <el-descriptions-item v-if="detailRow.errorMessage" label="最近错误">{{ detailRow.errorMessage }}</el-descriptions-item>
-        <el-descriptions-item v-if="detailRow.remark" label="备注">{{ detailRow.remark }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('hrmViews.resource.objectKey')">{{ detailRow.objectKey }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('hrmViews.runRecord.version')">{{ detailRow.version }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('hrmViews.common.status')"><el-tag :type="statusTagType(detailRow.status)">{{ detailRow.status }}</el-tag></el-descriptions-item>
+        <el-descriptions-item :label="$t('hrmViews.resource.creatorTime')">{{ detailRow.createBy }} / {{ formatTime(detailRow.createTime) }}</el-descriptions-item>
+        <el-descriptions-item v-if="detailRow.errorMessage" :label="$t('hrmViews.resource.lastError')">{{ detailRow.errorMessage }}</el-descriptions-item>
+        <el-descriptions-item v-if="detailRow.remark" :label="$t('hrmViews.common.remark')">{{ detailRow.remark }}</el-descriptions-item>
       </el-descriptions>
     </el-dialog>
   </div>
@@ -124,6 +124,7 @@
 <script setup name="ConfigurationTaskResource">
 import { computed, onMounted, reactive, ref } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useI18n } from 'vue-i18n'
 import {
   addResource,
   beginResourceTransfer,
@@ -135,6 +136,8 @@ import {
 } from '@/api/hrm/configuration_task'
 import AgentSelect from '@/components/common/AgentSelect.vue'
 import { bytesToBase64, formatBytes, guessMimeType, sha256Hex } from '@/utils/fileDigest'
+
+const { t } = useI18n()
 
 // 分片大小必须与服务端/Agent 协议限制一致（单块 512KiB，单文件 100MiB）
 const CHUNK_SIZE = 512 * 1024
@@ -217,7 +220,7 @@ function onFilePicked(event) {
   const file = event.target.files && event.target.files[0]
   if (!file) return
   if (file.size > MAX_FILE_SIZE) {
-    ElMessage.error('文件超过 100MiB 协议上限')
+    ElMessage.error(t('hrmViews.resource.fileTooLarge'))
     return
   }
   uploadForm.file = file
@@ -232,7 +235,7 @@ async function handleUpload() {
   uploadProgress.total = file.size
   uploadProgress.done = 0
   uploadProgress.percentage = 0
-  uploadProgress.hint = '正在计算 SHA-256…'
+  uploadProgress.hint = t('hrmViews.resource.computingSha')
   try {
     // 1. 登记元数据（服务端生成 resourceId）。objectKey 用「摘要前缀 + 摘要命名」：
     //    服务端校验只允许 ASCII 安全字符，中文等非 ASCII 文件名不能拼进 key，
@@ -254,13 +257,13 @@ async function handleUpload() {
       remark: uploadForm.remark
     })
     const resourceId = createResponse.data && createResponse.data.resourceId
-    if (!resourceId) throw new Error('资源登记失败：未返回资源ID')
+    if (!resourceId) throw new Error(t('hrmViews.resource.registerFailed'))
 
     // 2. 开始传输，拿到传输标识
-    uploadProgress.hint = '正在通知 Agent 接收…'
+    uploadProgress.hint = t('hrmViews.resource.notifyingAgent')
     const beginResponse = await beginResourceTransfer(resourceId, {})
     const transferId = beginResponse.data && beginResponse.data.transferId
-    if (!transferId) throw new Error('传输开始失败：未返回传输ID')
+    if (!transferId) throw new Error(t('hrmViews.resource.transferStartFailed'))
 
     // 3. 按 offset 分片推送，逐块校验 SHA-256
     let index = 0
@@ -280,20 +283,20 @@ async function handleUpload() {
       index += 1
       uploadProgress.done = offset + bytes.length
       uploadProgress.percentage = Math.floor((uploadProgress.done / file.size) * 100)
-      uploadProgress.hint = `已传输 ${formatBytes(uploadProgress.done)} / ${formatBytes(file.size)}`
+      uploadProgress.hint = t('hrmViews.resource.transferred', { done: formatBytes(uploadProgress.done), total: formatBytes(file.size) })
     }
 
     // 4. 提交传输，Agent 校验完整大小与摘要后原子落盘为 READY
-    uploadProgress.hint = '正在提交校验…'
+    uploadProgress.hint = t('hrmViews.resource.committing')
     await commitResourceTransfer(resourceId, transferId, {})
     uploadProgress.percentage = 100
-    uploadProgress.hint = '上传完成，资源已就绪'
-    ElMessage.success('资源上传完成')
+    uploadProgress.hint = t('hrmViews.resource.uploadDone')
+    ElMessage.success(t('hrmViews.resource.uploadDone'))
     uploadVisible.value = false
     loadResources()
   } catch (error) {
     uploadProgress.failed = true
-    uploadProgress.hint = error && error.message ? error.message : '上传失败'
+    uploadProgress.hint = error && error.message ? error.message : t('hrmViews.resource.uploadFailed')
     ElMessage.error(uploadProgress.hint)
   } finally {
     uploading.value = false
@@ -314,13 +317,13 @@ function openDetail(row) {
 
 async function handleDelete(row) {
   const confirmed = await ElMessageBox.confirm(
-    `确认删除资源 ${row.originalFileName}（${row.agentCode}）？删除会通知 Agent 清理本地文件。`,
-    '删除确认',
+    t('hrmViews.resource.deleteConfirm', { name: row.originalFileName, agent: row.agentCode }),
+    t('hrmViews.resource.deleteConfirmTitle'),
     { type: 'warning' }
   ).catch(() => false)
   if (!confirmed) return
   await deleteResource(row.resourceId, { force: false, reason: '资源管理页面手动删除' })
-  ElMessage.success('删除请求已提交')
+  ElMessage.success(t('hrmViews.resource.deleteSubmitted'))
   loadResources()
 }
 

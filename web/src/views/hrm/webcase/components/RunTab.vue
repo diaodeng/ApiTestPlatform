@@ -1,14 +1,14 @@
 <template>
     <div class="run-tab-content">
         <el-form :inline="true" :model="queryParams" class="mb8">
-            <el-form-item label="所属用例">
+            <el-form-item :label="$t('hrmViews.runTab.belongCase')">
                 <el-select
                     v-model="queryParams.webCaseId"
                     clearable
                     filterable
                     remote
                     reserve-keyword
-                    placeholder="输入用例名称搜索"
+                    :placeholder="$t('hrmViews.runTab.searchCasePlaceholder')"
                     style="width: 240px"
                     :remote-method="searchCaseOptions"
                     :loading="caseSelectLoading"
@@ -22,11 +22,11 @@
                     />
                 </el-select>
             </el-form-item>
-            <el-form-item label="执行状态">
+            <el-form-item :label="$t('hrmViews.runTab.runStatus')">
                 <el-select
                     v-model="queryParams.status"
                     clearable
-                    placeholder="全部状态"
+                    :placeholder="$t('hrmViews.commonPrompt.allStatus')"
                     style="width: 160px"
                 >
                     <el-option
@@ -37,19 +37,19 @@
                     />
                 </el-select>
             </el-form-item>
-            <el-form-item label="Agent编码">
+            <el-form-item :label="$t('hrmViews.runTab.agentCode')">
                 <el-input
                     v-model="queryParams.agentCode"
-                    placeholder="支持精确筛选"
+                    :placeholder="$t('hrmViews.runTab.agentCodePlaceholder')"
                     clearable
                 />
             </el-form-item>
             <el-form-item>
                 <el-button type="primary" icon="Search" @click="getRunList"
-                    >搜索</el-button
+                    >{{ $t('hrmViews.common.search') }}</el-button
                 >
                 <el-button icon="Refresh" @click="resetRunQuery"
-                    >重置</el-button
+                    >{{ $t('hrmViews.common.reset') }}</el-button
                 >
             </el-form-item>
         </el-form>
@@ -61,7 +61,7 @@
                     plain
                     icon="Refresh"
                     @click="getRunList"
-                    >刷新</el-button
+                    >{{ $t('hrmViews.common.refresh') }}</el-button
                 >
             </el-col>
             <el-col :span="2">
@@ -73,7 +73,7 @@
                     @click="handleDeleteRecords()"
                     v-hasPermi="['hrm:webCase:remove']"
                 >
-                    删除记录
+                    {{ $t('hrmViews.runDialog.deleteRecords') }}
                 </el-button>
             </el-col>
         </el-row>
@@ -94,11 +94,11 @@
                 :reserve-selection="true"
             />
             <el-table-column
-                label="执行记录ID"
+                :label="$t('hrmViews.runDialog.runId')"
                 prop="webCaseRunId"
                 width="170"
             />
-            <el-table-column label="用例名称" min-width="220">
+            <el-table-column :label="$t('hrmViews.webcase.caseName')" min-width="220">
                 <template #default="scope">
                     <!-- 录制回放记录没有关联用例：展示录制会话名（result.recordingSessionName） -->
                     <template
@@ -117,47 +117,47 @@
                 min-width="160"
                 show-overflow-tooltip
             />
-            <el-table-column label="触发方式" width="110">
+            <el-table-column :label="$t('hrmViews.runRecord.triggerType')" width="110">
                 <template #default="scope">
                     <el-tag
                         v-if="isRecordingReplayRow(scope.row)"
                         type="warning"
                         size="small"
-                        >录制回放</el-tag
+                        >{{ $t('hrmViews.runTab.replayTag') }}</el-tag
                     >
                     <span v-else>{{ scope.row.triggerType || "-" }}</span>
                 </template>
             </el-table-column>
-            <el-table-column label="状态" width="100">
+            <el-table-column :label="$t('hrmViews.common.status')" width="100">
                 <template #default="scope">
                     <el-tag :type="getRunStatusMeta(scope.row.status).type">{{
                         getRunStatusMeta(scope.row.status).label
                     }}</el-tag>
                 </template>
             </el-table-column>
-            <el-table-column label="开始时间" min-width="170">
+            <el-table-column :label="$t('hrmViews.runRecord.startTime')" min-width="170">
                 <template #default="scope">{{
                     formatTime(scope.row.startedAt)
                 }}</template>
             </el-table-column>
-            <el-table-column label="耗时" width="120">
+            <el-table-column :label="$t('hrmViews.recordingAction.duration')" width="120">
                 <template #default="scope">{{
                     formatDuration(scope.row.durationMs)
                 }}</template>
             </el-table-column>
-            <el-table-column label="失败原因" min-width="260" show-overflow-tooltip>
+            <el-table-column :label="$t('hrmViews.recordingAction.failureReason')" min-width="260" show-overflow-tooltip>
                 <template #default="scope">{{
                     getRunRowFailureReason(scope.row)
                 }}</template>
             </el-table-column>
-            <el-table-column label="操作" width="180" fixed="right">
+            <el-table-column :label="$t('hrmViews.common.operate')" width="180" fixed="right">
                 <template #default="scope">
                     <el-button
                         link
                         type="primary"
                         icon="View"
                         @click="openRunDetail(scope.row)"
-                        >查看详情</el-button
+                        >{{ $t('hrmViews.runTab.viewDetail') }}</el-button
                     >
                     <el-button
                         v-if="canStopRun(scope.row)"
@@ -167,7 +167,7 @@
                         @click="handleStopRun(scope.row)"
                         v-hasPermi="['hrm:webCase:run']"
                     >
-                        停止
+                        {{ $t('hrmViews.common.stop') }}
                     </el-button>
                     <el-button
                         v-if="canCancelPreparedRun(scope.row)"
@@ -177,7 +177,7 @@
                         @click="handleCancelPreparedRun(scope.row)"
                         v-hasPermi="['hrm:webCase:run']"
                     >
-                        取消准备
+                        {{ $t('hrmViews.runDialog.cancelPrepare') }}
                     </el-button>
                     <el-button
                         link
@@ -185,7 +185,7 @@
                         icon="Delete"
                         @click="handleDeleteRecords(scope.row)"
                         v-hasPermi="['hrm:webCase:remove']"
-                        >删除</el-button
+                        >{{ $t('hrmViews.common.delete') }}</el-button
                     >
                 </template>
             </el-table-column>
@@ -208,6 +208,7 @@
 <script setup>
 import { getCurrentInstance, ref } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
+import { useI18n } from "vue-i18n";
 import {
     cancelWebRun,
     delWebRun,
@@ -221,6 +222,8 @@ import {
     normalizeIdValue,
     runStatusOptions,
 } from "../utils/shared.js";
+
+const { t } = useI18n();
 
 /**
  * RunTab 组件事件定义。
@@ -346,7 +349,7 @@ function getRunRowFailureReason(row) {
         const text = `${item ?? ""}`.trim();
         if (text) return text;
     }
-    return "执行失败（无详细错误）";
+    return t("hrmViews.runTab.noDetailError");
 }
 
 /**
@@ -388,9 +391,9 @@ function getRunResultPayload(row) {
  */
 function getRecordingReplayLabel(row) {
     const sessionName = `${getRunResultPayload(row)?.recordingSessionName ?? ""}`.trim();
-    if (sessionName) return `回放：${sessionName}`;
+    if (sessionName) return t("hrmViews.runTab.replayWithSession", { name: sessionName });
     const recordingId = normalizeIdValue(row?.recordingId);
-    return recordingId ? `回放：录制 ${recordingId}` : "录制回放";
+    return recordingId ? t("hrmViews.runTab.replayWithRecording", { id: recordingId }) : t("hrmViews.runTab.replayTag");
 }
 
 /**
@@ -537,7 +540,7 @@ async function handleStopRun(row) {
     const runId = normalizeIdValue(row?.webCaseRunId);
     if (!runId) return;
     try {
-        await ElMessageBox.confirm(`确认停止执行记录【${runId}】吗？`, "提示", {
+        await ElMessageBox.confirm(t("hrmViews.runTab.stopConfirm", { id: runId }), t('hrmViews.common.notice'), {
             type: "warning",
         });
     } catch {
@@ -548,11 +551,11 @@ async function handleStopRun(row) {
             webCaseRunId: runId,
             agentId: row?.agentId || undefined,
         });
-        ElMessage.success(response.msg || "已停止执行");
+        ElMessage.success(response.msg || t("hrmViews.runTab.stopped"));
         await getRunList();
     } catch (error) {
         const msg =
-            error?.response?.data?.msg || error?.message || "停止执行失败";
+            error?.response?.data?.msg || error?.message || t("hrmViews.runTab.stopFailed");
         ElMessage.error(msg);
     }
 }
@@ -566,7 +569,7 @@ async function handleCancelPreparedRun(row) {
     const runId = normalizeIdValue(row?.webCaseRunId);
     if (!runId) return;
     try {
-        await ElMessageBox.confirm(`确认取消执行准备【${runId}】吗？`, "提示", {
+        await ElMessageBox.confirm(t("hrmViews.runTab.cancelPrepareConfirm", { id: runId }), t('hrmViews.common.notice'), {
             type: "warning",
         });
     } catch {
@@ -578,11 +581,11 @@ async function handleCancelPreparedRun(row) {
             agentId: row?.agentId || undefined,
             reason: "已取消执行准备",
         });
-        ElMessage.success(response.msg || "已取消执行准备");
+        ElMessage.success(response.msg || t("hrmViews.runTab.prepareCancelled"));
         await getRunList();
     } catch (error) {
         const msg =
-            error?.response?.data?.msg || error?.message || "取消执行准备失败";
+            error?.response?.data?.msg || error?.message || t("hrmViews.runTab.cancelPrepareFailed");
         ElMessage.error(msg);
     }
 }
@@ -595,13 +598,13 @@ async function handleCancelPreparedRun(row) {
 async function handleDeleteRecords(row = null) {
     const ids = collectRunRecordIds(row);
     if (!ids.length) {
-        ElMessage.warning("请先选择要删除的执行记录");
+        ElMessage.warning(t("hrmViews.runTab.selectRecordsToDelete"));
         return;
     }
     try {
         await ElMessageBox.confirm(
-            `确认删除 ${ids.length} 条执行记录吗？`,
-            "提示",
+            t("hrmViews.runTab.deleteRecordsConfirm", { count: ids.length }),
+            t('hrmViews.common.notice'),
             { type: "warning" },
         );
     } catch {
@@ -609,13 +612,13 @@ async function handleDeleteRecords(row = null) {
     }
     try {
         const response = await delWebRun(ids.join(","));
-        ElMessage.success(response.msg || "删除成功");
+        ElMessage.success(response.msg || t("hrmViews.common.deleteSuccess"));
         selectedRows.value = [];
         emit("deleted", ids);
         await getRunList();
     } catch (error) {
         const msg =
-            error?.response?.data?.msg || error?.message || "删除执行记录失败";
+            error?.response?.data?.msg || error?.message || t("hrmViews.runTab.deleteRecordsFailed");
         ElMessage.error(msg);
     }
 }

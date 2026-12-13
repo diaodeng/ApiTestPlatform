@@ -35,37 +35,43 @@
     buildResourceContent, unsupportedResourceKeys, changedResourceKeys, previewPlaybookSteps,
   } from './resourceContent.js';
   import { parseEnumValues } from './enumValues.js';
+  import { useI18n } from 'vue-i18n';
 
   const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
   const { projectOptions, loadProjectOptions, loadFormModuleOptions, formModuleOptions } = useOptions();
 
   // 设备判定：操作列在移动端收纳为「更多」三点下拉（与 AI 执行审计页同款交互）
   const appStore = useAppStore();
   const isMobile = computed(() => appStore.device === 'mobile');
 
+  // 表单 label 宽度：英文文案比中文长，按当前语言动态调整
+  const labelWidth = computed(() => (proxy?.$i18n?.locale === 'en' ? '150px' : '100px'));
+
   // ==================== 通用常量 ====================
 
-  // 作用域选项：与后端 VO 常量一致
+  // 作用域选项：与后端 VO 常量一致（label/tip 用 getter 在访问时实时翻译）
   const scopeTypeOptions = [
-    { value: 'global', label: '各项目通用', tip: '所有项目共享' },
-    { value: 'project', label: '独立项目', tip: '仅指定项目生效' },
-    { value: 'module_common', label: '同类模块（跨项目）', tip: '按模块编码跨项目复用' },
-    { value: 'module_project', label: '项目内模块', tip: '最具体，优先级最高' },
+    { value: 'global', get label() { return t('diagConfig.scope.global'); }, get tip() { return t('diagConfig.scope.globalTip'); } },
+    { value: 'project', get label() { return t('diagConfig.scope.project'); }, get tip() { return t('diagConfig.scope.projectTip'); } },
+    { value: 'module_common', get label() { return t('diagConfig.scope.moduleCommon'); }, get tip() { return t('diagConfig.scope.moduleCommonTip'); } },
+    { value: 'module_project', get label() { return t('diagConfig.scope.moduleProject'); }, get tip() { return t('diagConfig.scope.moduleProjectTip'); } },
   ];
 
   // 资源类型选项：resource 条目可选
   const resourceTypeOptions = [
-    { value: 'backend_app', label: '后端应用' },
-    { value: 'database', label: '数据库' },
-    { value: 'sqlite', label: 'POS本地库' },
-    { value: 'pos_log_profile', label: 'POS日志档案' },
-    { value: 'code_repo', label: '代码仓库' },
-    { value: 'identifier', label: '业务标识' },
-    { value: 'playbook', label: '排查手册' },
+    { value: 'backend_app', get label() { return t('diagConfig.resourceType.backend_app'); } },
+    { value: 'database', get label() { return t('diagConfig.resourceType.database'); } },
+    { value: 'sqlite', get label() { return t('diagConfig.resourceType.sqlite'); } },
+    { value: 'pos_log_profile', get label() { return t('diagConfig.resourceType.pos_log_profile'); } },
+    { value: 'code_repo', get label() { return t('diagConfig.resourceType.code_repo'); } },
+    { value: 'identifier', get label() { return t('diagConfig.resourceType.identifier'); } },
+    { value: 'playbook', get label() { return t('diagConfig.resourceType.playbook'); } },
   ];
 
-  const resourceTypeLabelMap = Object.fromEntries(resourceTypeOptions.map(item => [item.value, item.label]));
-  const scopeLabelMap = Object.fromEntries(scopeTypeOptions.map(item => [item.value, item.label]));
+  // label 映射改为 getter 惰性取值，保持切换语言后无需刷新即可生效
+  const resourceTypeLabelMap = new Proxy({}, { get: (target, key) => resourceTypeOptions.find(item => item.value === key)?.label });
+  const scopeLabelMap = new Proxy({}, { get: (target, key) => scopeTypeOptions.find(item => item.value === key)?.label });
 
   // ==================== 条目页签状态 ====================
 
@@ -152,7 +158,7 @@
       entryRows.value = res?.rows || [];
       entryTotal.value = res?.total || 0;
     } catch (e) {
-      proxy.$modal.msgError('加载诊断配置条目失败');
+      proxy.$modal.msgError(t('diagConfig.msg.loadEntriesFailed'));
     } finally {
       entryTabLoading.value = false;
     }
@@ -222,7 +228,7 @@
     if (type === 'resource') {
       entryForm.resourceType = 'backend_app';
     }
-    entryDialogTitle.value = type === 'resource' ? '新增资源映射' : '新增排查知识';
+    entryDialogTitle.value = type === 'resource' ? t('diagConfig.entry.addResourceTitle') : t('diagConfig.entry.addKnowledgeTitle');
     entryDialogVisible.value = true;
   };
 
@@ -234,7 +240,7 @@
       try {
         original = parseResourceContent(row.content);
         if (!resourceTypeOptions.some(item => item.value === row.resourceType)) {
-          throw new Error('未知资源类型，请通过只读详情核对原始 JSON，已阻止表单覆盖');
+          throw new Error(t('diagConfig.msg.unknownResourceType'));
         }
         resourceFields = resourceFieldsFromContent(original);
       } catch (error) {
@@ -272,28 +278,28 @@
     if (entryForm.projectId) {
       loadFormModuleOptions(entryForm.projectId);
     }
-    entryDialogTitle.value = row.entryType === 'resource' ? '编辑资源映射' : '编辑排查知识';
+    entryDialogTitle.value = row.entryType === 'resource' ? t('diagConfig.entry.editResourceTitle') : t('diagConfig.entry.editKnowledgeTitle');
     entryDialogVisible.value = true;
   };
 
   const submitEntry = async () => {
     if (!entryForm.title.trim()) {
-      proxy.$modal.msgWarning('标题不能为空');
+      proxy.$modal.msgWarning(t('diagConfig.msg.titleRequired'));
       return;
     }
     if (entryNeedProject.value && !entryForm.projectId) {
-      proxy.$modal.msgWarning('当前作用域必须选择项目');
+      proxy.$modal.msgWarning(t('diagConfig.msg.projectRequired'));
       return;
     }
     if (entryNeedModule.value && !entryForm.moduleCode.trim()) {
-      proxy.$modal.msgWarning('当前作用域必须填写模块编码');
+      proxy.$modal.msgWarning(t('diagConfig.msg.moduleCodeRequired'));
       return;
     }
     let content = '';
     if (entryForm.entryType === 'knowledge') {
       content = entryForm.contentMarkdown;
       if (!content.trim()) {
-        proxy.$modal.msgWarning('知识正文不能为空');
+        proxy.$modal.msgWarning(t('diagConfig.msg.contentRequired'));
         return;
       }
     } else {
@@ -301,17 +307,17 @@
       if ((type === 'backend_app' && !entryForm.appCode.trim()) ||
           (['database', 'sqlite'].includes(type) && !entryForm.dbKey.trim()) ||
           (type === 'identifier' && !entryForm.name.trim())) {
-        proxy.$modal.msgWarning('请填写当前资源类型的必填标识');
+        proxy.$modal.msgWarning(t('diagConfig.msg.identifierRequired'));
         return;
       }
       if (type === 'playbook') {
         if (!entryForm.steps.length) {
-          proxy.$modal.msgWarning('排查手册至少需要一步，请新增步骤或改为其他资源类型');
+          proxy.$modal.msgWarning(t('diagConfig.msg.playbookNeedStep'));
           return;
         }
         const invalidStep = entryForm.steps.findIndex(step => !String(step.title ?? '').trim());
         if (invalidStep >= 0) {
-          proxy.$modal.msgWarning(`第 ${invalidStep + 1} 步标题不能为空，请填写或删除空步骤`);
+          proxy.$modal.msgWarning(t('diagConfig.msg.stepTitleRequired', { index: invalidStep + 1 }));
           return;
         }
       }
@@ -324,10 +330,10 @@
       }
       const changes = changedResourceKeys(originalResourceContent.value, result);
       if (entryForm.entryId && (changes.length || unsupportedKeys.value.length)) {
-        const changedTip = changes.length ? `本次将修改字段：${changes.join('、')}。` : '表单字段无变更。';
-        const retainedTip = unsupportedKeys.value.length ? `未支持字段 ${unsupportedKeys.value.join('、')} 将原样保留。` : '';
+        const changedTip = changes.length ? t('diagConfig.msg.changedFieldsTip', { fields: changes.join(t('diagConfig.msg.listSeparator')) }) : t('diagConfig.msg.noFieldChanges');
+        const retainedTip = unsupportedKeys.value.length ? t('diagConfig.msg.retainedFieldsTip', { fields: unsupportedKeys.value.join(t('diagConfig.msg.listSeparator')) }) : '';
         try {
-          await proxy.$modal.confirm(`${changedTip}${retainedTip}请确认后保存。`);
+          await proxy.$modal.confirm(`${changedTip}${retainedTip}${t('diagConfig.msg.confirmSave')}`);
         } catch {
           return;
         }
@@ -354,10 +360,10 @@
     try {
       if (entryForm.entryId) {
         await editDiagEntry({ ...payload, entryId: entryForm.entryId });
-        proxy.$modal.msgSuccess('保存成功');
+        proxy.$modal.msgSuccess(t('ticketPages.common.saveSuccess'));
       } else {
         await createDiagEntry(payload);
-        proxy.$modal.msgSuccess('新增成功');
+        proxy.$modal.msgSuccess(t('diagConfig.msg.addSuccess'));
       }
       entryDialogVisible.value = false;
       loadEntries();
@@ -370,10 +376,10 @@
 
   const handleDeleteEntry = row => {
     proxy.$modal
-      .confirm(`确认删除配置条目「${row.title}」？`)
+      .confirm(t('diagConfig.msg.deleteEntryConfirm', { title: row.title }))
       .then(async () => {
         await deleteDiagEntry(row.entryId);
-        proxy.$modal.msgSuccess('删除成功');
+        proxy.$modal.msgSuccess(t('ticketPages.common.deleteSuccess'));
         loadEntries();
       })
       .catch(() => {});
@@ -428,7 +434,7 @@
       dictRows.value = res?.rows || [];
       dictTotal.value = res?.total || 0;
     } catch (e) {
-      proxy.$modal.msgError('加载字段字典失败');
+      proxy.$modal.msgError(t('diagConfig.msg.loadDictsFailed'));
     } finally {
       dictTabLoading.value = false;
     }
@@ -455,7 +461,7 @@
 
   const openCreateDict = () => {
     resetDictForm();
-    dictDialogTitle.value = '新增字段字典';
+    dictDialogTitle.value = t('diagConfig.dict.addTitle');
     dictDialogVisible.value = true;
   };
 
@@ -474,17 +480,17 @@
       relatedModuleCodes: row.relatedModuleCodes || '',
       enabled: row.enabled !== false,
     });
-    dictDialogTitle.value = '编辑字段字典';
+    dictDialogTitle.value = t('diagConfig.dict.editTitle');
     dictDialogVisible.value = true;
   };
 
   const submitDict = async () => {
     if (!dictForm.dbKey.trim() || !dictForm.tableName.trim() || !dictForm.columnName.trim()) {
-      proxy.$modal.msgWarning('库标识/表名/字段名均不能为空');
+      proxy.$modal.msgWarning(t('diagConfig.msg.dictKeyRequired'));
       return;
     }
     if (!dictForm.columnDesc.trim()) {
-      proxy.$modal.msgWarning('字段含义不能为空');
+      proxy.$modal.msgWarning(t('diagConfig.msg.dictDescRequired'));
       return;
     }
     let enumValues;
@@ -508,10 +514,10 @@
     try {
       if (dictForm.dictId) {
         await editDiagDict({ ...payload, dictId: dictForm.dictId });
-        proxy.$modal.msgSuccess('保存成功');
+        proxy.$modal.msgSuccess(t('ticketPages.common.saveSuccess'));
       } else {
         await createDiagDict(payload);
-        proxy.$modal.msgSuccess('新增成功');
+        proxy.$modal.msgSuccess(t('diagConfig.msg.addSuccess'));
       }
       dictDialogVisible.value = false;
       loadDicts();
@@ -524,10 +530,10 @@
 
   const handleDeleteDict = row => {
     proxy.$modal
-      .confirm(`确认删除字段「${row.dbKey}.${row.tableName}.${row.columnName}」？`)
+      .confirm(t('diagConfig.msg.deleteDictConfirm', { key: `${row.dbKey}.${row.tableName}.${row.columnName}` }))
       .then(async () => {
         await deleteDiagDict(row.dictId);
-        proxy.$modal.msgSuccess('删除成功');
+        proxy.$modal.msgSuccess(t('ticketPages.common.deleteSuccess'));
         loadDicts();
       })
       .catch(() => {});
@@ -562,7 +568,7 @@
   // DDL 解析：调后端解析 CREATE TABLE，候选行回填确认表格
   const handleParseDdl = async () => {
     if (!ddlForm.ddlText.trim()) {
-      proxy.$modal.msgWarning('请先粘贴 CREATE TABLE 建表语句');
+      proxy.$modal.msgWarning(t('diagConfig.msg.ddlRequired'));
       return;
     }
     ddlParsing.value = true;
@@ -571,7 +577,7 @@
       const data = res?.data || {};
       const rows = Array.isArray(data.rows) ? data.rows : [];
       if (!rows.length) {
-        proxy.$modal.msgWarning('未解析出字段定义');
+        proxy.$modal.msgWarning(t('diagConfig.msg.ddlNoFields'));
         return;
       }
       ddlRows.value = rows.map(row => ({
@@ -584,7 +590,7 @@
       if (data.tableName && !ddlTableName.value) {
         ddlTableName.value = data.tableName;
       }
-      proxy.$modal.msgSuccess(`解析出 ${rows.length} 个字段，请确认含义后提交`);
+      proxy.$modal.msgSuccess(t('diagConfig.msg.ddlParsed', { count: rows.length }));
     } catch (e) {
       // request 拦截器已提示解析失败原因
     } finally {
@@ -600,11 +606,11 @@
   // 提交批量导入：含义为空的行默认用字段名占位，避免整批被拒
   const submitDdlImport = async () => {
     if (!ddlForm.dbKey.trim() || !ddlTableName.value.trim()) {
-      proxy.$modal.msgWarning('库标识与表名均不能为空');
+      proxy.$modal.msgWarning(t('diagConfig.msg.dbAndTableRequired'));
       return;
     }
     if (!ddlRows.value.length) {
-      proxy.$modal.msgWarning('请先解析 DDL 生成字段行');
+      proxy.$modal.msgWarning(t('diagConfig.msg.parseFirst'));
       return;
     }
     let rows;
@@ -618,7 +624,7 @@
             enumValues: parseEnumValues(row.enumText),
           };
         } catch (error) {
-          throw new Error(`字段 ${row.columnName || index + 1}：${error.message}`);
+          throw new Error(`${t('diagConfig.msg.fieldPrefix', { name: row.columnName || index + 1 })}${error.message}`);
         }
       });
     } catch (error) {
@@ -636,7 +642,7 @@
     try {
       const res = await batchImportDicts(payload);
       const stat = res?.data || {};
-      proxy.$modal.msgSuccess(res?.msg || `导入完成：新增 ${stat.inserted || 0} 条，跳过 ${stat.skipped || 0} 条`);
+      proxy.$modal.msgSuccess(res?.msg || t('diagConfig.msg.importSummary', { inserted: stat.inserted || 0, skipped: stat.skipped || 0 }));
       ddlDialogVisible.value = false;
       // 导入后按库+表刷新列表，方便立即看到结果
       dictQuery.dbKey = payload.dbKey;
@@ -659,7 +665,7 @@
 
   const runPreview = async () => {
     if (!previewForm.projectId) {
-      proxy.$modal.msgWarning('请选择项目');
+      proxy.$modal.msgWarning(t('diagConfig.msg.projectRequired'));
       return;
     }
     previewLoading.value = true;
@@ -697,70 +703,70 @@
   <div class="app-container">
     <el-tabs type="border-card">
       <!-- ==================== 页签1：条目（资源映射/排查知识） ==================== -->
-      <el-tab-pane label="资源配置与排查知识">
+      <el-tab-pane :label="$t('diagConfig.tab.entry')">
         <div class="toolbar-row">
-          <el-select v-model="entryQuery.entryType" placeholder="条目类型" clearable style="width: 130px" @change="searchEntries">
-            <el-option label="资源映射" value="resource" />
-            <el-option label="排查知识" value="knowledge" />
+          <el-select v-model="entryQuery.entryType" :placeholder="$t('diagConfig.filter.entryType')" clearable style="width: 130px" @change="searchEntries">
+            <el-option :label="$t('diagConfig.entryType.resource')" value="resource" />
+            <el-option :label="$t('diagConfig.entryType.knowledge')" value="knowledge" />
           </el-select>
-          <el-select v-model="entryQuery.scopeType" placeholder="作用域" clearable style="width: 160px" @change="searchEntries">
+          <el-select v-model="entryQuery.scopeType" :placeholder="$t('diagConfig.filter.scope')" clearable style="width: 160px" @change="searchEntries">
             <el-option v-for="item in scopeTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
           </el-select>
-          <el-select v-model="entryQuery.moduleCode" placeholder="模块编码" clearable filterable style="width: 160px" @change="searchEntries">
+          <el-select v-model="entryQuery.moduleCode" :placeholder="$t('diagConfig.filter.moduleCode')" clearable filterable style="width: 160px" @change="searchEntries">
             <el-option v-for="code in [...new Set([...formModuleOptions.map(m => m.moduleCode), entryQuery.moduleCode].filter(Boolean))]" :key="code" :label="code" :value="code" />
           </el-select>
-          <el-input v-model="entryQuery.keyword" placeholder="标题/标签/内容关键词" clearable style="width: 200px" @keyup.enter="searchEntries" />
-          <el-button type="primary" icon="Search" @click="searchEntries">搜索</el-button>
+          <el-input v-model="entryQuery.keyword" :placeholder="$t('diagConfig.filter.keyword')" clearable style="width: 200px" @keyup.enter="searchEntries" />
+          <el-button type="primary" icon="Search" @click="searchEntries">{{ $t('common.button.search') }}</el-button>
           <div class="toolbar-spacer" />
-          <el-button type="primary" icon="Plus" @click="openCreateEntry('resource')">新增资源映射</el-button>
-          <el-button type="success" icon="Plus" @click="openCreateEntry('knowledge')">新增排查知识</el-button>
+          <el-button type="primary" icon="Plus" @click="openCreateEntry('resource')">{{ $t('diagConfig.entry.addResource') }}</el-button>
+          <el-button type="success" icon="Plus" @click="openCreateEntry('knowledge')">{{ $t('diagConfig.entry.addKnowledge') }}</el-button>
         </div>
         <el-table v-loading="entryTabLoading" :data="entryRows" border>
-          <el-table-column label="标题" prop="title" min-width="180" show-overflow-tooltip />
-          <el-table-column label="类型" width="90" align="center">
+          <el-table-column :label="$t('diagConfig.table.title')" prop="title" min-width="180" show-overflow-tooltip />
+          <el-table-column :label="$t('diagConfig.table.type')" width="90" align="center">
             <template #default="{ row }">
               <el-tag :type="row.entryType === 'resource' ? 'primary' : 'success'" size="small">
-                {{ row.entryType === 'resource' ? '资源' : '知识' }}
+                {{ row.entryType === 'resource' ? $t('diagConfig.entryType.resourceShort') : $t('diagConfig.entryType.knowledgeShort') }}
               </el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="作用域" width="150" align="center">
+          <el-table-column :label="$t('diagConfig.table.scope')" width="150" align="center">
             <template #default="{ row }">{{ scopeLabelMap[row.scopeType] || row.scopeType }}</template>
           </el-table-column>
-          <el-table-column label="资源类型" width="110" align="center">
+          <el-table-column :label="$t('diagConfig.table.resourceType')" width="110" align="center">
             <template #default="{ row }">{{ row.resourceType ? (resourceTypeLabelMap[row.resourceType] || row.resourceType) : '-' }}</template>
           </el-table-column>
-          <el-table-column label="模块" prop="moduleCode" width="110" show-overflow-tooltip>
+          <el-table-column :label="$t('diagConfig.table.module')" prop="moduleCode" width="110" show-overflow-tooltip>
             <template #default="{ row }">{{ row.moduleCode || '-' }}</template>
           </el-table-column>
-          <el-table-column label="标签" prop="tags" width="140" show-overflow-tooltip>
+          <el-table-column :label="$t('diagConfig.table.tags')" prop="tags" width="140" show-overflow-tooltip>
             <template #default="{ row }">{{ row.tags || '-' }}</template>
           </el-table-column>
-          <el-table-column label="启用" width="70" align="center">
+          <el-table-column :label="$t('diagConfig.table.enabled')" width="70" align="center">
             <template #default="{ row }">
-              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? $t('ticketPages.common.enabled') : $t('ticketPages.common.disabled') }}</el-tag>
             </template>
           </el-table-column>
           <!-- 操作列：PC 平铺不换行；移动端收纳为「更多」三点下拉，点击展开全部操作 -->
-          <el-table-column label="操作" :width="isMobile ? 70 : 240" align="center" fixed="right" class-name="op-column">
+          <el-table-column :label="$t('ticketPages.common.actions')" :width="isMobile ? 70 : 240" align="center" fixed="right" class-name="op-column">
             <template #default="{ row }">
               <template v-if="!isMobile">
-                <el-button v-if="row.entryType === 'resource'" link type="info" icon="View" @click="openResourceDetail(row)">详情</el-button>
-                <el-button link type="primary" icon="Edit" @click="openEditEntry(row)">编辑</el-button>
-                <el-button link type="danger" icon="Delete" @click="handleDeleteEntry(row)">删除</el-button>
+                <el-button v-if="row.entryType === 'resource'" link type="info" icon="View" @click="openResourceDetail(row)">{{ $t('ticketPages.common.detail') }}</el-button>
+                <el-button link type="primary" icon="Edit" @click="openEditEntry(row)">{{ $t('common.button.edit') }}</el-button>
+                <el-button link type="danger" icon="Delete" @click="handleDeleteEntry(row)">{{ $t('common.button.delete') }}</el-button>
               </template>
               <el-dropdown v-else trigger="click" @command="command => handleEntryCommand(command, row)">
-                <el-button link type="primary" icon="MoreFilled" title="更多操作" aria-label="更多操作" />
+                <el-button link type="primary" icon="MoreFilled" :title="$t('ticketPages.logPullRecord.action.moreActions')" :aria-label="$t('ticketPages.logPullRecord.action.moreActions')" />
                 <template #dropdown>
                   <el-dropdown-menu>
                     <el-dropdown-item v-if="row.entryType === 'resource'" command="detail">
-                      <el-icon><View /></el-icon>详情
+                      <el-icon><View /></el-icon>{{ $t('ticketPages.common.detail') }}
                     </el-dropdown-item>
                     <el-dropdown-item command="edit">
-                      <el-icon><Edit /></el-icon>编辑
+                      <el-icon><Edit /></el-icon>{{ $t('common.button.edit') }}
                     </el-dropdown-item>
                     <el-dropdown-item command="delete">
-                      <el-icon><Delete /></el-icon>删除
+                      <el-icon><Delete /></el-icon>{{ $t('common.button.delete') }}
                     </el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
@@ -772,23 +778,23 @@
       </el-tab-pane>
 
       <!-- ==================== 页签2：字段字典 ==================== -->
-      <el-tab-pane label="数据库字段字典">
+      <el-tab-pane :label="$t('diagConfig.tab.dict')">
         <div class="toolbar-row">
-          <el-input v-model="dictQuery.dbKey" placeholder="库标识如 pos_db" clearable style="width: 160px" @keyup.enter="searchDicts" />
-          <el-input v-model="dictQuery.tableName" placeholder="表名" clearable style="width: 160px" @keyup.enter="searchDicts" />
-          <el-input v-model="dictQuery.keyword" placeholder="字段/含义关键词" clearable style="width: 180px" @keyup.enter="searchDicts" />
-          <el-button type="primary" icon="Search" @click="searchDicts">搜索</el-button>
+          <el-input v-model="dictQuery.dbKey" :placeholder="$t('diagConfig.filter.dbKey')" clearable style="width: 160px" @keyup.enter="searchDicts" />
+          <el-input v-model="dictQuery.tableName" :placeholder="$t('diagConfig.filter.tableName')" clearable style="width: 160px" @keyup.enter="searchDicts" />
+          <el-input v-model="dictQuery.keyword" :placeholder="$t('diagConfig.filter.dictKeyword')" clearable style="width: 180px" @keyup.enter="searchDicts" />
+          <el-button type="primary" icon="Search" @click="searchDicts">{{ $t('common.button.search') }}</el-button>
           <div class="toolbar-spacer" />
-          <el-button type="success" icon="Upload" @click="openDdlImport">DDL导入</el-button>
-          <el-button type="primary" icon="Plus" @click="openCreateDict">新增字段</el-button>
+          <el-button type="success" icon="Upload" @click="openDdlImport">{{ $t('diagConfig.dict.ddlImport') }}</el-button>
+          <el-button type="primary" icon="Plus" @click="openCreateDict">{{ $t('diagConfig.dict.addField') }}</el-button>
         </div>
         <el-table v-loading="dictTabLoading" :data="dictRows" border>
-          <el-table-column label="库" prop="dbKey" width="120" />
-          <el-table-column label="表" prop="tableName" width="180" show-overflow-tooltip />
-          <el-table-column label="字段" prop="columnName" width="150" show-overflow-tooltip />
-          <el-table-column label="类型" prop="columnType" width="110" />
-          <el-table-column label="含义" prop="columnDesc" min-width="220" show-overflow-tooltip />
-          <el-table-column label="枚举" min-width="180" show-overflow-tooltip>
+          <el-table-column :label="$t('diagConfig.dict.db')" prop="dbKey" width="120" />
+          <el-table-column :label="$t('diagConfig.dict.table')" prop="tableName" width="180" show-overflow-tooltip />
+          <el-table-column :label="$t('diagConfig.dict.column')" prop="columnName" width="150" show-overflow-tooltip />
+          <el-table-column :label="$t('diagConfig.dict.type')" prop="columnType" width="110" />
+          <el-table-column :label="$t('diagConfig.dict.meaning')" prop="columnDesc" min-width="220" show-overflow-tooltip />
+          <el-table-column :label="$t('diagConfig.dict.enum')" min-width="180" show-overflow-tooltip>
             <template #default="{ row }">
               <template v-if="Array.isArray(row.enumValues) && row.enumValues.length">
                 <el-tag v-for="item in row.enumValues.slice(0, 4)" :key="item.value" size="small" type="info" style="margin-right: 4px">
@@ -799,18 +805,18 @@
               <span v-else>-</span>
             </template>
           </el-table-column>
-          <el-table-column label="关联模块" prop="relatedModuleCodes" width="130" show-overflow-tooltip>
+          <el-table-column :label="$t('diagConfig.dict.relatedModules')" prop="relatedModuleCodes" width="130" show-overflow-tooltip>
             <template #default="{ row }">{{ row.relatedModuleCodes || '-' }}</template>
           </el-table-column>
-          <el-table-column label="启用" width="70" align="center">
+          <el-table-column :label="$t('diagConfig.table.enabled')" width="70" align="center">
             <template #default="{ row }">
-              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? '启用' : '停用' }}</el-tag>
+              <el-tag :type="row.enabled ? 'success' : 'info'" size="small">{{ row.enabled ? $t('ticketPages.common.enabled') : $t('ticketPages.common.disabled') }}</el-tag>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="130" align="center" fixed="right">
+          <el-table-column :label="$t('ticketPages.common.actions')" width="130" align="center" fixed="right">
             <template #default="{ row }">
-              <el-button link type="primary" icon="Edit" @click="openEditDict(row)">编辑</el-button>
-              <el-button link type="danger" icon="Delete" @click="handleDeleteDict(row)">删除</el-button>
+              <el-button link type="primary" icon="Edit" @click="openEditDict(row)">{{ $t('common.button.edit') }}</el-button>
+              <el-button link type="danger" icon="Delete" @click="handleDeleteDict(row)">{{ $t('common.button.delete') }}</el-button>
             </template>
           </el-table-column>
         </el-table>
@@ -818,67 +824,67 @@
       </el-tab-pane>
 
       <!-- ==================== 页签3：解析预览 ==================== -->
-      <el-tab-pane label="解析预览">
-        <el-alert type="info" :closable="false" show-icon title="按项目+模块执行四层作用域合并，预览实际注入 AI 分析的知识内容。资源按高层覆盖低层，知识全量合并。" style="margin-bottom: 12px" />
+      <el-tab-pane :label="$t('diagConfig.tab.preview')">
+        <el-alert type="info" :closable="false" show-icon :title="$t('diagConfig.preview.alert')" style="margin-bottom: 12px" />
         <div class="toolbar-row">
-          <el-select v-model="previewForm.projectId" placeholder="项目" filterable style="width: 220px" @change="handlePreviewProjectChange">
+          <el-select v-model="previewForm.projectId" :placeholder="$t('diagConfig.filter.project')" filterable style="width: 220px" @change="handlePreviewProjectChange">
             <el-option v-for="item in projectOptions" :key="item.projectId" :label="item.projectName" :value="item.projectId" />
           </el-select>
-          <el-select v-model="previewForm.moduleCode" placeholder="模块编码（可空）" clearable filterable style="width: 200px">
+          <el-select v-model="previewForm.moduleCode" :placeholder="$t('diagConfig.filter.moduleCodeOptional')" clearable filterable style="width: 200px">
             <el-option v-for="item in formModuleOptions" :key="item.moduleCode" :label="`${item.moduleName || item.moduleCode} (${item.moduleCode})`" :value="item.moduleCode" />
           </el-select>
-          <el-button type="primary" icon="View" :loading="previewLoading" @click="runPreview">执行解析</el-button>
+          <el-button type="primary" icon="View" :loading="previewLoading" @click="runPreview">{{ $t('diagConfig.preview.run') }}</el-button>
         </div>
         <template v-if="previewResult">
           <el-tabs v-model="previewActiveTab">
-            <el-tab-pane :label="`生效资源（${(previewResult.resolvedEntries || []).length}）`" name="resources">
-              <el-empty v-if="!(previewResult.resolvedEntries || []).length" description="无生效资源" :image-size="60" />
+            <el-tab-pane :label="$t('diagConfig.preview.resourcesTab', { count: (previewResult.resolvedEntries || []).length })" name="resources">
+              <el-empty v-if="!(previewResult.resolvedEntries || []).length" :description="$t('diagConfig.preview.noResources')" :image-size="60" />
               <el-table v-else :data="previewResult.resolvedEntries" border size="small">
-                <el-table-column label="标题" prop="title" min-width="160" show-overflow-tooltip />
-                <el-table-column label="资源类型" width="110" align="center">
+                <el-table-column :label="$t('diagConfig.table.title')" prop="title" min-width="160" show-overflow-tooltip />
+                <el-table-column :label="$t('diagConfig.table.resourceType')" width="110" align="center">
                   <template #default="{ row }">{{ resourceTypeLabelMap[row.resourceType] || row.resourceType }}</template>
                 </el-table-column>
-                <el-table-column label="来源作用域" width="130" align="center">
+                <el-table-column :label="$t('diagConfig.preview.sourceScope')" width="130" align="center">
                   <template #default="{ row }">{{ scopeLabelMap[row.scopeType] || row.scopeType }}</template>
                 </el-table-column>
-                <el-table-column label="被覆盖来源" min-width="130">
+                <el-table-column :label="$t('diagConfig.preview.overriddenSources')" min-width="130">
                   <template #default="{ row }">
-                    <span v-if="row.overriddenSources && row.overriddenSources.length">{{ row.overriddenSources.map(s => scopeLabelMap[s] || s).join('、') }}</span>
+                    <span v-if="row.overriddenSources && row.overriddenSources.length">{{ row.overriddenSources.map(s => scopeLabelMap[s] || s).join(t('diagConfig.msg.listSeparator')) }}</span>
                     <span v-else>-</span>
                   </template>
                 </el-table-column>
-                <el-table-column label="内容" min-width="260">
+                <el-table-column :label="$t('diagConfig.preview.content')" min-width="260">
                   <template #default="{ row }">
                     <template v-if="row.resourceType === 'playbook'">
-                      <span>排查手册：{{ previewPlaybookStepsSafe(row.content).length }} 步</span>
+                      <span>{{ $t('diagConfig.preview.playbookSteps', { count: previewPlaybookStepsSafe(row.content).length }) }}</span>
                       <span v-if="previewPlaybookStepsSafe(row.content).length">（{{ previewPlaybookStepsSafe(row.content).slice(0, 3).map(step => step.title).join(' → ') }}）</span>
-                      <el-tag size="small" type="warning">工具需任务 MCP 开关及授权</el-tag>
+                      <el-tag size="small" type="warning">{{ $t('diagConfig.preview.toolAuthTag') }}</el-tag>
                     </template>
                     <code v-else class="content-code">{{ typeof row.content === 'object' ? JSON.stringify(row.content) : row.content }}</code>
-                    <el-button link type="primary" @click="openResourceDetail(row)">查看详情</el-button>
+                    <el-button link type="primary" @click="openResourceDetail(row)">{{ $t('diagConfig.preview.viewDetail') }}</el-button>
                   </template>
                 </el-table-column>
               </el-table>
             </el-tab-pane>
-            <el-tab-pane :label="`排查知识（${(previewResult.knowledgeEntries || []).length}）`" name="knowledge">
-              <el-empty v-if="!(previewResult.knowledgeEntries || []).length" description="无排查知识" :image-size="60" />
+            <el-tab-pane :label="$t('diagConfig.preview.knowledgeTab', { count: (previewResult.knowledgeEntries || []).length })" name="knowledge">
+              <el-empty v-if="!(previewResult.knowledgeEntries || []).length" :description="$t('diagConfig.preview.noKnowledge')" :image-size="60" />
               <el-collapse v-else>
                 <el-collapse-item v-for="row in previewResult.knowledgeEntries" :key="row.entryId" :title="`${row.title}（${scopeLabelMap[row.scopeType] || row.scopeType}）`">
                   <MarkdownView :content="typeof row.content === 'string' ? row.content : JSON.stringify(row.content)" />
                 </el-collapse-item>
               </el-collapse>
             </el-tab-pane>
-            <el-tab-pane :label="`字段字典（${(previewResult.dbDict || []).length}）`" name="dbDict">
-              <el-empty v-if="!(previewResult.dbDict || []).length" description="无关联字段字典" :image-size="60" />
+            <el-tab-pane :label="$t('diagConfig.preview.dbDictTab', { count: (previewResult.dbDict || []).length })" name="dbDict">
+              <el-empty v-if="!(previewResult.dbDict || []).length" :description="$t('diagConfig.preview.noDbDict')" :image-size="60" />
               <el-table v-else :data="previewResult.dbDict" border size="small">
-                <el-table-column label="库" prop="dbKey" width="110" />
-                <el-table-column label="表" prop="tableName" width="160" />
-                <el-table-column label="字段" prop="columnName" width="130" />
-                <el-table-column label="含义" prop="columnDesc" min-width="220" show-overflow-tooltip />
+                <el-table-column :label="$t('diagConfig.dict.db')" prop="dbKey" width="110" />
+                <el-table-column :label="$t('diagConfig.dict.table')" prop="tableName" width="160" />
+                <el-table-column :label="$t('diagConfig.dict.column')" prop="columnName" width="130" />
+                <el-table-column :label="$t('diagConfig.dict.meaning')" prop="columnDesc" min-width="220" show-overflow-tooltip />
               </el-table>
             </el-tab-pane>
           </el-tabs>
-          <div class="digest-row">配置摘要指纹：{{ previewResult.configDigest || '（无配置）' }}</div>
+          <div class="digest-row">{{ $t('diagConfig.preview.configDigest', { digest: previewResult.configDigest || $t('diagConfig.preview.noConfig') }) }}</div>
         </template>
       </el-tab-pane>
     </el-tabs>
@@ -889,116 +895,116 @@
         :project-options="projectOptions" :module-options="formModuleOptions" :app-code-options="appCodeOptions"
         :unsupported-keys="unsupportedKeys" @scope-change="handleEntryScopeChange" @project-change="handleEntryProjectChange" />
       <template #footer>
-        <el-button @click="entryDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="entrySubmitting" @click="submitEntry">保存</el-button>
+        <el-button @click="entryDialogVisible = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="entrySubmitting" @click="submitEntry">{{ $t('common.button.save') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-dialog v-model="resourceDetailVisible" title="资源详情 / 原始 JSON" width="min(95vw, 800px)" append-to-body>
+    <el-dialog v-model="resourceDetailVisible" :title="$t('diagConfig.dialog.resourceDetail')" width="min(95vw, 800px)" append-to-body>
       <ResourceDetail v-if="resourceDetailRow" :row="resourceDetailRow" />
     </el-dialog>
 
     <!-- ==================== 字段字典编辑弹窗 ==================== -->
     <el-dialog v-model="dictDialogVisible" :title="dictDialogTitle" width="620px" append-to-body destroy-on-close>
-      <el-form label-width="100px">
+      <el-form :label-width="labelWidth">
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="库标识" required>
-              <el-input v-model="dictForm.dbKey" placeholder="如 pos_db" />
+            <el-form-item :label="$t('diagConfig.dict.dbKey')" required>
+              <el-input v-model="dictForm.dbKey" :placeholder="$t('diagConfig.dict.dbKeyPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="表名" required>
-              <el-input v-model="dictForm.tableName" placeholder="如 payment_record；库级描述用 __db__" />
+            <el-form-item :label="$t('diagConfig.dict.tableName')" required>
+              <el-input v-model="dictForm.tableName" :placeholder="$t('diagConfig.dict.tableNamePlaceholder')" />
             </el-form-item>
           </el-col>
         </el-row>
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="字段名" required>
-              <el-input v-model="dictForm.columnName" placeholder="字段名；表级描述用 __table__" />
+            <el-form-item :label="$t('diagConfig.dict.columnName')" required>
+              <el-input v-model="dictForm.columnName" :placeholder="$t('diagConfig.dict.columnNamePlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="数据类型">
-              <el-input v-model="dictForm.columnType" placeholder="如 TEXT / INTEGER" />
+            <el-form-item :label="$t('diagConfig.dict.columnType')">
+              <el-input v-model="dictForm.columnType" :placeholder="$t('diagConfig.dict.columnTypePlaceholder')" />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="含义" required>
-          <el-input v-model="dictForm.columnDesc" type="textarea" :rows="2" placeholder="字段业务含义" />
+        <el-form-item :label="$t('diagConfig.dict.meaning')" required>
+          <el-input v-model="dictForm.columnDesc" type="textarea" :rows="2" :placeholder="$t('diagConfig.dict.meaningPlaceholder')" />
         </el-form-item>
-        <el-form-item label="枚举值">
-          <el-input v-model="dictForm.enumText" type="textarea" :rows="3" placeholder="每行一条：值=含义，如&#10;4=UNKNOWN=请求已发出未确认结果" />
+        <el-form-item :label="$t('diagConfig.dict.enumValues')">
+          <el-input v-model="dictForm.enumText" type="textarea" :rows="3" :placeholder="$t('diagConfig.dict.enumValuesPlaceholder')" />
         </el-form-item>
-        <el-form-item label="关联模块">
-          <el-input v-model="dictForm.relatedModuleCodes" placeholder="模块编码逗号分隔，控制按模块注入" />
+        <el-form-item :label="$t('diagConfig.dict.relatedModules')">
+          <el-input v-model="dictForm.relatedModuleCodes" :placeholder="$t('diagConfig.dict.relatedModulesPlaceholder')" />
         </el-form-item>
-        <el-form-item label="启用">
+        <el-form-item :label="$t('diagConfig.dict.enabled')">
           <el-switch v-model="dictForm.enabled" />
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button @click="dictDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="dictSubmitting" @click="submitDict">保存</el-button>
+        <el-button @click="dictDialogVisible = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="dictSubmitting" @click="submitDict">{{ $t('common.button.save') }}</el-button>
       </template>
     </el-dialog>
 
     <!-- ==================== 字段字典 DDL 批量导入弹窗 ==================== -->
-    <el-dialog v-model="ddlDialogVisible" title="DDL 导入字段字典" width="820px" append-to-body destroy-on-close>
+    <el-dialog v-model="ddlDialogVisible" :title="$t('diagConfig.ddl.title')" width="820px" append-to-body destroy-on-close>
       <el-alert
         type="info"
         :closable="false"
         show-icon
-        title="粘贴 MySQL CREATE TABLE 建表语句，解析出字段清单后确认提交；COMMENT 作为字段含义，缺失的可补填；生成列与索引定义自动跳过。"
+        :title="$t('diagConfig.ddl.alert')"
         style="margin-bottom: 12px"
       />
-      <el-form label-width="100px">
+      <el-form :label-width="labelWidth">
         <el-row :gutter="12">
           <el-col :span="12">
-            <el-form-item label="库标识" required>
-              <el-input v-model="ddlForm.dbKey" placeholder="如 cpos_df，须与数据库资源的数据库标识一致" />
+            <el-form-item :label="$t('diagConfig.dict.dbKey')" required>
+              <el-input v-model="ddlForm.dbKey" :placeholder="$t('diagConfig.ddl.dbKeyPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="表名">
-              <el-input v-model="ddlTableName" placeholder="解析后自动回填，可修改" />
+            <el-form-item :label="$t('diagConfig.dict.tableName')">
+              <el-input v-model="ddlTableName" :placeholder="$t('diagConfig.ddl.tableNamePlaceholder')" />
             </el-form-item>
           </el-col>
         </el-row>
-        <el-form-item label="建表语句">
-          <el-input v-model="ddlForm.ddlText" type="textarea" :rows="6" placeholder="CREATE TABLE `sale` ( ... ) ENGINE=InnoDB COMMENT='销售订单';" />
+        <el-form-item :label="$t('diagConfig.ddl.ddlText')">
+          <el-input v-model="ddlForm.ddlText" type="textarea" :rows="6" :placeholder="$t('diagConfig.ddl.ddlTextPlaceholder')" />
         </el-form-item>
         <el-form-item label="">
-          <el-button type="primary" :loading="ddlParsing" @click="handleParseDdl">解析</el-button>
+          <el-button type="primary" :loading="ddlParsing" @click="handleParseDdl">{{ $t('diagConfig.ddl.parse') }}</el-button>
         </el-form-item>
         <template v-if="ddlRows.length">
-          <el-form-item label="关联模块">
-            <el-input v-model="ddlRelatedModuleCodes" placeholder="模块编码逗号分隔，整批共用，留空对所有模块可见" />
+          <el-form-item :label="$t('diagConfig.dict.relatedModules')">
+            <el-input v-model="ddlRelatedModuleCodes" :placeholder="$t('diagConfig.ddl.relatedModulesPlaceholder')" />
           </el-form-item>
-          <el-form-item label="已存在行">
+          <el-form-item :label="$t('diagConfig.ddl.existingRows')">
             <el-radio-group v-model="ddlSkipExisting">
-              <el-radio :value="true">跳过</el-radio>
-              <el-radio :value="false">报错中断</el-radio>
+              <el-radio :value="true">{{ $t('diagConfig.ddl.skip') }}</el-radio>
+              <el-radio :value="false">{{ $t('diagConfig.ddl.abortOnError') }}</el-radio>
             </el-radio-group>
           </el-form-item>
-          <el-form-item label="字段确认">
+          <el-form-item :label="$t('diagConfig.ddl.fieldConfirm')">
             <el-table :data="ddlRows" border size="small" max-height="360">
-              <el-table-column label="字段名" prop="columnName" width="160" show-overflow-tooltip />
-              <el-table-column label="类型" prop="columnType" width="150" show-overflow-tooltip />
-              <el-table-column label="含义" min-width="200">
+              <el-table-column :label="$t('diagConfig.dict.columnName')" prop="columnName" width="160" show-overflow-tooltip />
+              <el-table-column :label="$t('diagConfig.table.type')" prop="columnType" width="150" show-overflow-tooltip />
+              <el-table-column :label="$t('diagConfig.dict.meaning')" min-width="200">
                 <template #default="{ row }">
-                  <el-input v-model="row.columnDesc" size="small" placeholder="COMMENT 缺失，请补填" />
+                  <el-input v-model="row.columnDesc" size="small" :placeholder="$t('diagConfig.ddl.commentMissing')" />
                 </template>
               </el-table-column>
-              <el-table-column label="枚举值" min-width="180">
+              <el-table-column :label="$t('diagConfig.dict.enumValues')" min-width="180">
                 <template #default="{ row }">
-                  <el-input v-model="row.enumText" size="small" type="textarea" :rows="1" placeholder="每行：值=含义（可空）" />
+                  <el-input v-model="row.enumText" size="small" type="textarea" :rows="1" :placeholder="$t('diagConfig.ddl.enumPlaceholder')" />
                 </template>
               </el-table-column>
-              <el-table-column label="操作" width="60" align="center">
+              <el-table-column :label="$t('ticketPages.common.actions')" width="60" align="center">
                 <template #default="{ $index }">
-                  <el-button link type="danger" size="small" @click="handleRemoveDdlRow($index)">移除</el-button>
+                  <el-button link type="danger" size="small" @click="handleRemoveDdlRow($index)">{{ $t('diagConfig.ddl.remove') }}</el-button>
                 </template>
               </el-table-column>
             </el-table>
@@ -1006,8 +1012,8 @@
         </template>
       </el-form>
       <template #footer>
-        <el-button @click="ddlDialogVisible = false">取消</el-button>
-        <el-button type="primary" :loading="ddlImporting" :disabled="!ddlRows.length" @click="submitDdlImport">导入</el-button>
+        <el-button @click="ddlDialogVisible = false">{{ $t('common.button.cancel') }}</el-button>
+        <el-button type="primary" :loading="ddlImporting" :disabled="!ddlRows.length" @click="submitDdlImport">{{ $t('diagConfig.ddl.import') }}</el-button>
       </template>
     </el-dialog>
   </div>

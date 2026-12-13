@@ -12,7 +12,7 @@
             <el-form :model="recordingForm" label-width="120px" class="mb12">
                 <el-row :gutter="16">
                     <el-col :span="12">
-                        <el-form-item label="关联用例">
+                        <el-form-item :label="$t('hrmViews.liveRecording.linkedCase')">
                             <el-input
                                 :model-value="recordingLinkedCaseLabel"
                                 readonly
@@ -20,25 +20,25 @@
                         </el-form-item>
                     </el-col>
                     <el-col :span="12">
-                        <el-form-item label="录制名称">
+                        <el-form-item :label="$t('hrmViews.liveRecording.recordingName')">
                             <el-input
                                 v-model="recordingForm.sessionName"
-                                placeholder="为空则自动生成录制名称"
+                                :placeholder="$t('hrmViews.liveRecording.recordingNamePlaceholder')"
                             />
                         </el-form-item>
                     </el-col>
                     <el-col :span="12">
-                        <el-form-item label="执行 Agent">
+                        <el-form-item :label="$t('hrmViews.liveRecording.agent')">
                             <AgentSelect
                                 v-model="recordingForm.agentId"
                                 value-type="agentId"
                                 only-online
-                                placeholder="请选择 Agent"
+                                :placeholder="$t('hrmViews.liveRecording.agentPlaceholder')"
                             />
                         </el-form-item>
                     </el-col>
                     <el-col :span="6">
-                        <el-form-item label="浏览器">
+                        <el-form-item :label="$t('hrmViews.webcase.browser')">
                             <el-select
                                 v-model="recordingForm.browserName"
                                 style="width: 100%"
@@ -53,12 +53,12 @@
                         </el-form-item>
                     </el-col>
                     <el-col :span="6">
-                        <el-form-item label="无头模式">
+                        <el-form-item :label="$t('hrmViews.liveRecording.headless')">
                             <el-switch v-model="recordingForm.headless" />
                         </el-form-item>
                     </el-col>
                     <el-col :span="24">
-                        <el-form-item label="起始地址">
+                        <el-form-item :label="$t('hrmViews.webcase.startUrl')">
                             <el-input
                                 v-model="recordingForm.startUrl"
                                 placeholder="https://example.com"
@@ -66,29 +66,29 @@
                         </el-form-item>
                     </el-col>
                     <el-col :span="12">
-                        <el-form-item label="当前录制ID">
+                        <el-form-item :label="$t('hrmViews.liveRecording.currentRecordingId')">
                             <el-input
                                 :model-value="recordingForm.recordingId || '-'"
                                 readonly
                             />
                         </el-form-item>
                     </el-col>
-                    <el-col :span="12"><el-form-item label="停止后保存凭证"><el-switch v-model="recordingForm.saveCredentialAfterRecording" /></el-form-item></el-col>
-                    <el-col v-if="recordingForm.saveCredentialAfterRecording" :span="24"><el-form-item label="新凭证名称"><el-input v-model="recordingForm.credentialName" placeholder="手工登录后的浏览器状态将保存为此凭证" /></el-form-item></el-col>
+                    <el-col :span="12"><el-form-item :label="$t('hrmViews.liveRecording.saveCredentialAfterStop')"><el-switch v-model="recordingForm.saveCredentialAfterRecording" /></el-form-item></el-col>
+                    <el-col v-if="recordingForm.saveCredentialAfterRecording" :span="24"><el-form-item :label="$t('hrmViews.liveRecording.newCredentialName')"><el-input v-model="recordingForm.credentialName" :placeholder="$t('hrmViews.liveRecording.newCredentialPlaceholder')" /></el-form-item></el-col>
 
                     <el-col :span="24">
                         <el-collapse v-model="recordingAdvancedPanels">
-                            <el-collapse-item title="高级设置" name="advanced">
+                            <el-collapse-item :title="$t('hrmViews.liveRecording.advancedSettings')" name="advanced">
                                 <el-row :gutter="16">
                                     <el-col :span="24">
-                                        <el-form-item label="凭证绑定">
-                                            <el-select v-model="recordingForm.credentialBindingId" clearable filterable style="width: 100%" placeholder="可选：选择 Web 浏览器凭证绑定">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.credentialBinding')">
+                                            <el-select v-model="recordingForm.credentialBindingId" clearable filterable style="width: 100%" :placeholder="$t('hrmViews.liveRecording.credentialBindingPlaceholder')">
                                                 <el-option v-for="item in webCredentialBindingOptions" :key="item.bindingId" :label="`${item.bindingName} / ${item.credentialName}`" :value="item.bindingId" />
                                             </el-select>
                                         </el-form-item>
                                     </el-col>
                                     <el-col v-if="recordingForm.credentialBindingId" :span="12" v-hasPermi="['hrm:webCase:persistContext']">
-                                            <el-form-item label="本地浏览器缓存">
+                                            <el-form-item :label="$t('hrmViews.liveRecording.localBrowserCache')">
                                             <el-switch
                                                 v-model="
                                                     recordingForm.persistContextEnabled
@@ -97,7 +97,7 @@
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="窗口最大化">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.windowMaximize')">
                                             <el-switch
                                                 v-model="
                                                     recordingForm.windowMaximize
@@ -106,7 +106,7 @@
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="窗口宽度">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.windowWidth')">
                                             <el-input-number
                                                 v-model="
                                                     recordingForm.windowWidth
@@ -118,12 +118,12 @@
                                                 :disabled="
                                                     recordingForm.windowMaximize
                                                 "
-                                                placeholder="例如 1600"
+                                                :placeholder="$t('hrmViews.liveRecording.windowWidthPlaceholder')"
                                             />
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="窗口高度">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.windowHeight')">
                                             <el-input-number
                                                 v-model="
                                                     recordingForm.windowHeight
@@ -135,14 +135,14 @@
                                                 :disabled="
                                                     recordingForm.windowMaximize
                                                 "
-                                                placeholder="例如 900"
+                                                :placeholder="$t('hrmViews.liveRecording.windowHeightPlaceholder')"
                                             />
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
                                         <el-form-item
                                             class="label-nowrap"
-                                            label="停止时关闭浏览器"
+                                            :label="$t('hrmViews.liveRecording.closeBrowserOnStop')"
                                         >
                                             <el-switch
                                                 v-model="
@@ -152,7 +152,7 @@
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="启用断言录制">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.enableAssertionRecording')">
                                             <el-switch
                                                 v-model="
                                                     recordingForm.captureAssertions
@@ -161,7 +161,7 @@
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="断言归属方式">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.assertionAttachMode')">
                                             <el-switch
                                                 v-model="
                                                     recordingForm.attachAssertionsToPreviousStep
@@ -170,13 +170,13 @@
                                                     !recordingForm.captureAssertions
                                                 "
                                                 inline-prompt
-                                                active-text="步骤内"
-                                                inactive-text="平级"
+                                                :active-text="$t('hrmViews.liveRecording.attachModeInsideStep')"
+                                                :inactive-text="$t('hrmViews.liveRecording.attachModeSameLevel')"
                                             />
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="点击前自动断言">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.autoAssertOnClick')">
                                             <el-switch
                                                 v-model="
                                                     recordingForm.autoAssertTextOnClick
@@ -188,7 +188,7 @@
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="手动登录闸门">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.manualLoginGate')">
                                             <el-switch
                                                 v-model="
                                                     recordingForm.manualLoginEnabled
@@ -197,7 +197,7 @@
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="登录后确认继续">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.confirmAfterLogin')">
                                             <el-switch
                                                 v-model="
                                                     recordingForm.manualLoginRequireConfirm
@@ -206,13 +206,13 @@
                                                     !recordingForm.manualLoginEnabled
                                                 "
                                                 inline-prompt
-                                                active-text="开启"
-                                                inactive-text="关闭"
+                                                :active-text="$t('hrmViews.common.enabled')"
+                                                :inactive-text="$t('hrmViews.common.disabled')"
                                             />
                                         </el-form-item>
                                     </el-col>
                                     <el-col :span="6">
-                                        <el-form-item label="登录等待(秒)">
+                                        <el-form-item :label="$t('hrmViews.liveRecording.loginWaitSeconds')">
                                             <el-input-number
                                                 v-model="
                                                     recordingForm.manualLoginWaitSec
@@ -241,24 +241,24 @@
                     type="primary"
                     :loading="loading.recording"
                     @click="startRecording"
-                    >开始录制</el-button
+                    >{{ $t('hrmViews.liveRecording.start') }}</el-button
                 >
                 <el-button
                     type="warning"
                     :disabled="!recordingForm.recordingId"
                     @click="stopRecording"
-                    >停止录制</el-button
+                    >{{ $t('hrmViews.liveRecording.stop') }}</el-button
                 >
                 <el-button
                     :disabled="!recordingForm.recordingId"
                     @click="refreshRecording"
-                    >刷新详情</el-button
+                    >{{ $t('hrmViews.liveRecording.refreshDetail') }}</el-button
                 >
                 <el-button
                     type="success"
                     :disabled="!recordingForm.recordingId"
                     @click="openRecordingDetail(recordingForm.recordingId)"
-                    >查看录制详情</el-button
+                    >{{ $t('hrmViews.liveRecording.viewDetail') }}</el-button
                 >
                 <el-button
                     type="success"
@@ -270,7 +270,7 @@
                             recordingForm.recordingId,
                         )
                     "
-                    >保存为新用例</el-button
+                    >{{ $t('hrmViews.liveRecording.saveAsCase') }}</el-button
                 >
                 <el-button
                     type="info"
@@ -282,7 +282,7 @@
                             recordingForm.recordingId,
                         )
                     "
-                    >追加到用例</el-button
+                    >{{ $t('hrmViews.liveRecording.appendToCase') }}</el-button
                 >
                 <el-button
                     type="danger"
@@ -294,7 +294,7 @@
                             recordingForm.recordingId,
                         )
                     "
-                    >覆盖到用例</el-button
+                    >{{ $t('hrmViews.liveRecording.replaceCase') }}</el-button
                 >
             </div>
             <el-alert
@@ -314,9 +314,9 @@
             />
 
             <el-tabs v-model="recordingLiveTab">
-                <el-tab-pane label="步骤列表" name="steps">
+                <el-tab-pane :label="$t('hrmViews.liveRecording.stepsTab')" name="steps">
                     <el-alert
-                        title="删除仅会从当前录制视图隐藏该步骤，不会中断录制过程。"
+                        :title="$t('hrmViews.liveRecording.deleteStepHint')"
                         type="info"
                         :closable="false"
                         show-icon
@@ -329,27 +329,27 @@
                         class="mb16"
                     >
                         <el-table-column
-                            label="序号"
+                            :label="$t('hrmViews.liveRecording.stepIndex')"
                             prop="stepIndex"
                             width="80"
                         />
-                        <el-table-column label="动作" width="120">
+                        <el-table-column :label="$t('hrmViews.liveRecording.action')" width="120">
                             <template #default="scope">{{
                                 getActionLabel(scope.row.actionType)
                             }}</template>
                         </el-table-column>
                         <el-table-column
-                            label="步骤名称"
+                            :label="$t('hrmViews.liveRecording.stepName')"
                             prop="stepName"
                             min-width="220"
                         />
-                        <el-table-column label="定位信息" min-width="260">
+                        <el-table-column :label="$t('hrmViews.liveRecording.locatorInfo')" min-width="260">
                             <template #default="scope">{{
                                 describeStepTarget(scope.row)
                             }}</template>
                         </el-table-column>
                         <el-table-column
-                            label="输入/参数"
+                            :label="$t('hrmViews.liveRecording.inputParams')"
                             min-width="220"
                             show-overflow-tooltip
                         >
@@ -357,7 +357,7 @@
                                 summarizeStepParams(scope.row)
                             }}</template>
                         </el-table-column>
-                        <el-table-column label="操作" width="100" fixed="right">
+                        <el-table-column :label="$t('hrmViews.common.operate')" width="100" fixed="right">
                             <template #default="scope">
                                 <el-button
                                     link
@@ -369,13 +369,13 @@
                                         )
                                     "
                                 >
-                                    删除
+                                    {{ $t('hrmViews.common.delete') }}
                                 </el-button>
                             </template>
                         </el-table-column>
                     </el-table>
                 </el-tab-pane>
-                <el-tab-pane label="步骤JSON" name="json">
+                <el-tab-pane :label="$t('hrmViews.liveRecording.stepsJsonTab')" name="json">
                     <AceEditor
                         :content="recordingDetailText"
                         lang="json"
@@ -398,18 +398,18 @@
         >
             <template v-if="recordingDetail">
                 <el-descriptions :column="4" border class="mb16">
-                    <el-descriptions-item label="录制ID">{{
+                    <el-descriptions-item :label="$t('hrmViews.liveRecording.recordingId')">{{
                         recordingDetail.recordingId
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="录制名称">{{
+                    <el-descriptions-item :label="$t('hrmViews.liveRecording.recordingName')">{{
                         recordingDetail.sessionName || "-"
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="所属用例">{{
+                    <el-descriptions-item :label="$t('hrmViews.liveRecording.belongCase')">{{
                         getCaseName(recordingDetail.webCaseId) ||
                         recordingDetail.webCaseId ||
-                        "独立录制"
+                        $t('hrmViews.liveRecording.standalone')
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="状态">
+                    <el-descriptions-item :label="$t('hrmViews.common.status')">
                         <el-tag
                             :type="
                                 getRecordingStatusMeta(recordingDetail.status)
@@ -424,13 +424,13 @@
                     <el-descriptions-item label="Agent">{{
                         recordingDetail.agentCode || "-"
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="浏览器">{{
+                    <el-descriptions-item :label="$t('hrmViews.webcase.browser')">{{
                         recordingDetail.browserName || "-"
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="开始时间">{{
+                    <el-descriptions-item :label="$t('hrmViews.liveRecording.startTime')">{{
                         formatTime(recordingDetail.startedAt)
                     }}</el-descriptions-item>
-                    <el-descriptions-item label="结束时间">{{
+                    <el-descriptions-item :label="$t('hrmViews.liveRecording.endTime')">{{
                         formatTime(recordingDetail.endedAt)
                     }}</el-descriptions-item>
                 </el-descriptions>
@@ -446,7 +446,7 @@
 
                 <div class="recording-toolbar mb16">
                     <el-button @click="refreshRecordingDetail"
-                        >刷新详情</el-button
+                        >{{ $t('hrmViews.liveRecording.refreshDetail') }}</el-button
                     >
                     <el-button
                         v-if="canStopRecording(recordingDetail)"
@@ -455,7 +455,7 @@
                         @click="handleStopRecording(recordingDetail)"
                         v-hasPermi="['hrm:webCase:record']"
                     >
-                        停止录制
+                        {{ $t('hrmViews.liveRecording.stop') }}
                     </el-button>
                     <el-button
                         v-if="canCancelPreparedRecording(recordingDetail)"
@@ -465,7 +465,7 @@
                         @click="handleCancelPreparedRecording(recordingDetail)"
                         v-hasPermi="['hrm:webCase:record']"
                     >
-                        取消准备
+                        {{ $t('hrmViews.liveRecording.cancelPrepare') }}
                     </el-button>
                     <el-button
                         type="danger"
@@ -473,7 +473,7 @@
                         icon="Delete"
                         @click="handleDeleteRecordingRecords(recordingDetail)"
                         v-hasPermi="['hrm:webCase:remove']"
-                        >删除记录</el-button
+                        >{{ $t('hrmViews.liveRecording.deleteRecords') }}</el-button
                     >
                     <el-button
                         type="success"
@@ -483,7 +483,7 @@
                         "
                         @click="openReplayDialog(recordingDetail)"
                         v-hasPermi="['hrm:webCase:run']"
-                        >回放录制</el-button
+                        >{{ $t('hrmViews.liveRecording.replay') }}</el-button
                     >
                     <el-button
                         type="success"
@@ -496,7 +496,7 @@
                             openRecordingActionDialog('create', recordingDetail)
                         "
                         v-hasPermi="['hrm:webCase:add']"
-                        >保存为新用例</el-button
+                        >{{ $t('hrmViews.liveRecording.saveAsCase') }}</el-button
                     >
                     <el-button
                         type="info"
@@ -509,7 +509,7 @@
                             openRecordingActionDialog('append', recordingDetail)
                         "
                         v-hasPermi="['hrm:webCase:edit']"
-                        >追加到用例</el-button
+                        >{{ $t('hrmViews.liveRecording.appendToCase') }}</el-button
                     >
                     <el-button
                         type="danger"
@@ -525,39 +525,39 @@
                             )
                         "
                         v-hasPermi="['hrm:webCase:edit']"
-                        >覆盖到用例</el-button
+                        >{{ $t('hrmViews.liveRecording.replaceCase') }}</el-button
                     >
                 </div>
 
                 <el-tabs v-model="recordingDetailTab">
-                    <el-tab-pane label="步骤预览" name="steps">
+                    <el-tab-pane :label="$t('hrmViews.liveRecording.stepsPreviewTab')" name="steps">
                         <el-table
                             :data="recordingPreviewSteps"
                             border
                             max-height="380px"
                         >
                             <el-table-column
-                                label="序号"
+                                :label="$t('hrmViews.liveRecording.stepIndex')"
                                 prop="stepIndex"
                                 width="80"
                             />
-                            <el-table-column label="动作" width="120">
+                            <el-table-column :label="$t('hrmViews.liveRecording.action')" width="120">
                                 <template #default="scope">{{
                                     getActionLabel(scope.row.actionType)
                                 }}</template>
                             </el-table-column>
                             <el-table-column
-                                label="步骤名称"
+                                :label="$t('hrmViews.liveRecording.stepName')"
                                 prop="stepName"
                                 min-width="220"
                             />
-                            <el-table-column label="定位信息" min-width="280">
+                            <el-table-column :label="$t('hrmViews.liveRecording.locatorInfo')" min-width="280">
                                 <template #default="scope">{{
                                     describeStepTarget(scope.row)
                                 }}</template>
                             </el-table-column>
                             <el-table-column
-                                label="输入/参数"
+                                :label="$t('hrmViews.liveRecording.inputParams')"
                                 min-width="220"
                                 show-overflow-tooltip
                             >
@@ -567,33 +567,33 @@
                             </el-table-column>
                         </el-table>
                     </el-tab-pane>
-                    <el-tab-pane label="原始事件" name="events">
+                    <el-tab-pane :label="$t('hrmViews.liveRecording.rawEventsTab')" name="events">
                         <el-table
                             :data="recordingEventRows"
                             border
                             max-height="380px"
                         >
                             <el-table-column
-                                label="序号"
+                                :label="$t('hrmViews.liveRecording.stepIndex')"
                                 prop="eventIndex"
                                 width="80"
                             />
                             <el-table-column
-                                label="事件类型"
+                                :label="$t('hrmViews.liveRecording.eventType')"
                                 prop="eventType"
                                 width="140"
                             />
-                            <el-table-column label="动作" min-width="160">
+                            <el-table-column :label="$t('hrmViews.liveRecording.action')" min-width="160">
                                 <template #default="scope">{{
                                     scope.row.payload?.actionType || "-"
                                 }}</template>
                             </el-table-column>
-                            <el-table-column label="步骤名称" min-width="220">
+                            <el-table-column :label="$t('hrmViews.liveRecording.stepName')" min-width="220">
                                 <template #default="scope">{{
                                     scope.row.payload?.stepName || "-"
                                 }}</template>
                             </el-table-column>
-                            <el-table-column label="元素文本" min-width="220">
+                            <el-table-column :label="$t('hrmViews.liveRecording.elementText')" min-width="220">
                                 <template #default="scope">{{
                                     scope.row.payload?.targetSnapshot
                                         ?.elementText || "-"
@@ -601,7 +601,7 @@
                             </el-table-column>
                         </el-table>
                     </el-tab-pane>
-                    <el-tab-pane label="原始 JSON" name="json">
+                    <el-tab-pane :label="$t('hrmViews.liveRecording.rawJsonTab')" name="json">
                         <AceEditor
                             :content="recordingDetailJsonText"
                             lang="json"

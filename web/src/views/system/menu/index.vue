@@ -1,17 +1,17 @@
 <template>
    <div class="app-container">
       <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-         <el-form-item label="菜单名称" prop="menuName">
+         <el-form-item :label="$t('sysAdmin.menu.name')" prop="menuName">
             <el-input
                v-model="queryParams.menuName"
-               placeholder="请输入菜单名称"
+               :placeholder="$t('sysAdmin.menu.namePlaceholder')"
                clearable
                style="width: 200px"
                @keyup.enter="handleQuery"
             />
          </el-form-item>
-         <el-form-item label="状态" prop="status">
-            <el-select v-model="queryParams.status" placeholder="菜单状态" clearable style="width: 200px">
+         <el-form-item :label="$t('sysAdmin.common.status')" prop="status">
+            <el-select v-model="queryParams.status" :placeholder="$t('sysAdmin.menu.menuStatus')" clearable style="width: 200px">
                <el-option
                   v-for="dict in sys_normal_disable"
                   :key="dict.value"
@@ -21,8 +21,8 @@
             </el-select>
          </el-form-item>
          <el-form-item>
-            <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-            <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+            <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('sysAdmin.common.search') }}</el-button>
+            <el-button icon="Refresh" @click="resetQuery">{{ $t('sysAdmin.common.reset') }}</el-button>
          </el-form-item>
       </el-form>
 
@@ -34,15 +34,15 @@
                icon="Plus"
                @click="handleAdd"
                v-hasPermi="['system:menu:add']"
-            >新增</el-button>
+            >{{ $t('sysAdmin.common.add') }}</el-button>
          </el-col>
          <el-col :span="1.5">
-            <el-button 
+            <el-button
                type="info"
                plain
                icon="Sort"
                @click="toggleExpandAll"
-            >展开/折叠</el-button>
+            >{{ $t('sysAdmin.menu.expandCollapse') }}</el-button>
          </el-col>
          <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
       </el-row>
@@ -55,30 +55,30 @@
          :default-expand-all="isExpandAll"
          :tree-props="{ children: 'children', hasChildren: 'hasChildren' }"
       >
-         <el-table-column prop="menuName" label="菜单名称" :show-overflow-tooltip="true" width="160"></el-table-column>
-         <el-table-column prop="icon" label="图标" align="center" width="100">
+         <el-table-column prop="menuName" :label="$t('sysAdmin.menu.name')" :show-overflow-tooltip="true" width="160"></el-table-column>
+         <el-table-column prop="icon" :label="$t('sysAdmin.menu.icon')" align="center" width="100">
             <template #default="scope">
                <svg-icon :icon-class="scope.row.icon" />
             </template>
          </el-table-column>
-         <el-table-column prop="orderNum" label="排序" width="60"></el-table-column>
-         <el-table-column prop="perms" label="权限标识" :show-overflow-tooltip="true"></el-table-column>
-         <el-table-column prop="component" label="组件路径" :show-overflow-tooltip="true"></el-table-column>
-         <el-table-column prop="status" label="状态" width="80">
+         <el-table-column prop="orderNum" :label="$t('sysAdmin.menu.order')" width="60"></el-table-column>
+         <el-table-column prop="perms" :label="$t('sysAdmin.menu.perms')" :show-overflow-tooltip="true"></el-table-column>
+         <el-table-column prop="component" :label="$t('sysAdmin.menu.component')" :show-overflow-tooltip="true"></el-table-column>
+         <el-table-column prop="status" :label="$t('sysAdmin.common.status')" width="80">
             <template #default="scope">
                <dict-tag :options="sys_normal_disable" :value="scope.row.status" />
             </template>
          </el-table-column>
-         <el-table-column label="创建时间" align="center" width="160" prop="createTime">
+         <el-table-column :label="$t('sysAdmin.common.createTime')" align="center" width="160" prop="createTime">
             <template #default="scope">
                <span>{{ parseTime(scope.row.createTime) }}</span>
             </template>
          </el-table-column>
-         <el-table-column label="操作" align="center" width="210" class-name="small-padding fixed-width">
+         <el-table-column :label="$t('sysAdmin.common.operation')" align="center" width="210" class-name="small-padding fixed-width">
             <template #default="scope">
-               <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['system:menu:edit']">修改</el-button>
-               <el-button link type="primary" icon="Plus" @click="handleAdd(scope.row)" v-hasPermi="['system:menu:add']">新增</el-button>
-               <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['system:menu:remove']">删除</el-button>
+               <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['system:menu:edit']">{{ $t('sysAdmin.common.edit') }}</el-button>
+               <el-button link type="primary" icon="Plus" @click="handleAdd(scope.row)" v-hasPermi="['system:menu:add']">{{ $t('sysAdmin.common.add') }}</el-button>
+               <el-button link type="primary" icon="Delete" @click="handleDelete(scope.row)" v-hasPermi="['system:menu:remove']">{{ $t('sysAdmin.common.delete') }}</el-button>
             </template>
          </el-table-column>
       </el-table>
@@ -88,35 +88,35 @@
          <el-form ref="menuRef" :model="form" :rules="rules" label-width="100px">
             <el-row>
                <el-col :span="24">
-                  <el-form-item label="上级菜单">
+                  <el-form-item :label="$t('sysAdmin.menu.parent')">
                      <el-tree-select
                         v-model="form.parentId"
                         :data="menuOptions"
                         :props="{ value: 'menuId', label: 'menuName', children: 'children' }"
                         value-key="menuId"
-                        placeholder="选择上级菜单"
+                        :placeholder="$t('sysAdmin.menu.selectParent')"
                         check-strictly
                      />
                   </el-form-item>
                </el-col>
                <el-col :span="24">
-                  <el-form-item label="菜单类型" prop="menuType">
+                  <el-form-item :label="$t('sysAdmin.menu.menuType')" prop="menuType">
                      <el-radio-group v-model="form.menuType">
-                        <el-radio label="M">目录</el-radio>
-                        <el-radio label="C">菜单</el-radio>
-                        <el-radio label="F">按钮</el-radio>
+                        <el-radio label="M">{{ $t('sysAdmin.menu.typeDirectory') }}</el-radio>
+                        <el-radio label="C">{{ $t('sysAdmin.menu.typeMenu') }}</el-radio>
+                        <el-radio label="F">{{ $t('sysAdmin.menu.typeButton') }}</el-radio>
                      </el-radio-group>
                   </el-form-item>
                </el-col>
                <el-col :span="24" v-if="form.menuType != 'F'">
-                  <el-form-item label="菜单图标" prop="icon">
+                  <el-form-item :label="$t('sysAdmin.menu.icon')" prop="icon">
                      <el-popover
                         placement="bottom-start"
                         :width="540"
                         trigger="click"
                      >
                         <template #reference>
-                           <el-input v-model="form.icon" placeholder="点击选择图标" @blur="showSelectIcon" readonly>
+                           <el-input v-model="form.icon" :placeholder="$t('sysAdmin.menu.selectIcon')" @blur="showSelectIcon" readonly>
                               <template #prefix>
                                  <svg-icon
                                     v-if="form.icon"
@@ -133,12 +133,12 @@
                   </el-form-item>
                </el-col>
                <el-col :span="12">
-                  <el-form-item label="菜单名称" prop="menuName">
-                     <el-input v-model="form.menuName" placeholder="请输入菜单名称" />
+                  <el-form-item :label="$t('sysAdmin.menu.name')" prop="menuName">
+                     <el-input v-model="form.menuName" :placeholder="$t('sysAdmin.menu.namePlaceholder')" />
                   </el-form-item>
                </el-col>
                <el-col :span="12">
-                  <el-form-item label="显示排序" prop="orderNum">
+                  <el-form-item :label="$t('sysAdmin.menu.order')" prop="orderNum">
                      <el-input-number v-model="form.orderNum" controls-position="right" :min="0" />
                   </el-form-item>
                </el-col>
@@ -146,14 +146,14 @@
                   <el-form-item>
                      <template #label>
                         <span>
-                           <el-tooltip content="选择是外链则路由地址需要以`http(s)://`开头" placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.isFrameTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
-                           </el-tooltip>是否外链
+                           </el-tooltip>{{ $t('sysAdmin.menu.isFrame') }}
                         </span>
                      </template>
                      <el-radio-group v-model="form.isFrame">
-                        <el-radio :label="0">是</el-radio>
-                        <el-radio :label="1">否</el-radio>
+                        <el-radio :label="0">{{ $t('sysAdmin.common.yes') }}</el-radio>
+                        <el-radio :label="1">{{ $t('sysAdmin.common.no') }}</el-radio>
                      </el-radio-group>
                   </el-form-item>
                </el-col>
@@ -161,50 +161,50 @@
                   <el-form-item prop="path">
                      <template #label>
                         <span>
-                           <el-tooltip content="访问的路由地址，如：`user`，如外网地址需内链访问则以`http(s)://`开头" placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.pathTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
                            </el-tooltip>
-                           路由地址
+                           {{ $t('sysAdmin.menu.path') }}
                         </span>
                      </template>
-                     <el-input v-model="form.path" placeholder="请输入路由地址" />
+                     <el-input v-model="form.path" :placeholder="$t('sysAdmin.menu.pathPlaceholder')" />
                   </el-form-item>
                </el-col>
                <el-col :span="12" v-if="form.menuType == 'C'">
                   <el-form-item prop="component">
                      <template #label>
                         <span>
-                           <el-tooltip content="访问的组件路径，如：`system/user/index`，默认在`views`目录下" placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.componentTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
                            </el-tooltip>
-                           组件路径
+                           {{ $t('sysAdmin.menu.component') }}
                         </span>
                      </template>
-                     <el-input v-model="form.component" placeholder="请输入组件路径" />
+                     <el-input v-model="form.component" :placeholder="$t('sysAdmin.menu.componentPlaceholder')" />
                   </el-form-item>
                </el-col>
                <el-col :span="12" v-if="form.menuType != 'M'">
                   <el-form-item>
-                     <el-input v-model="form.perms" placeholder="请输入权限标识" maxlength="100" />
+                     <el-input v-model="form.perms" :placeholder="$t('sysAdmin.menu.permsPlaceholder')" maxlength="100" />
                      <template #label>
                         <span>
-                           <el-tooltip content="控制器中定义的权限字符，如：@PreAuthorize(`@ss.hasPermi('system:user:list')`)" placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.permsTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
                            </el-tooltip>
-                           权限字符
+                           {{ $t('sysAdmin.menu.perms') }}
                         </span>
                      </template>
                   </el-form-item>
                </el-col>
                <el-col :span="12" v-if="form.menuType == 'C'">
                   <el-form-item>
-                     <el-input v-model="form.query" placeholder="请输入路由参数" maxlength="255" />
+                     <el-input v-model="form.query" :placeholder="$t('sysAdmin.menu.queryPlaceholder')" maxlength="255" />
                      <template #label>
                         <span>
-                           <el-tooltip content='访问路由的默认传递参数，如：`{"id": 1, "name": "ry"}`' placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.queryTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
                            </el-tooltip>
-                           路由参数
+                           {{ $t('sysAdmin.menu.query') }}
                         </span>
                      </template>
                   </el-form-item>
@@ -213,15 +213,15 @@
                   <el-form-item>
                      <template #label>
                         <span>
-                           <el-tooltip content="选择是则会被`keep-alive`缓存，需要匹配组件的`name`和地址保持一致" placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.isCacheTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
                            </el-tooltip>
-                           是否缓存
+                           {{ $t('sysAdmin.menu.isCache') }}
                         </span>
                      </template>
                      <el-radio-group v-model="form.isCache">
-                        <el-radio :label="0">缓存</el-radio>
-                        <el-radio :label="1">不缓存</el-radio>
+                        <el-radio :label="0">{{ $t('sysAdmin.menu.cache') }}</el-radio>
+                        <el-radio :label="1">{{ $t('sysAdmin.menu.noCache') }}</el-radio>
                      </el-radio-group>
                   </el-form-item>
                </el-col>
@@ -229,10 +229,10 @@
                   <el-form-item>
                      <template #label>
                         <span>
-                           <el-tooltip content="选择隐藏则路由将不会出现在侧边栏，但仍然可以访问" placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.visibleTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
                            </el-tooltip>
-                           显示状态
+                           {{ $t('sysAdmin.menu.visible') }}
                         </span>
                      </template>
                      <el-radio-group v-model="form.visible">
@@ -248,10 +248,10 @@
                   <el-form-item>
                      <template #label>
                         <span>
-                           <el-tooltip content="选择停用则路由将不会出现在侧边栏，也不能被访问" placement="top">
+                           <el-tooltip :content="$t('sysAdmin.menu.statusTip')" placement="top">
                               <el-icon><question-filled /></el-icon>
                            </el-tooltip>
-                           菜单状态
+                           {{ $t('sysAdmin.menu.menuStatus') }}
                         </span>
                      </template>
                      <el-radio-group v-model="form.status">
@@ -267,8 +267,8 @@
          </el-form>
          <template #footer>
             <div class="dialog-footer">
-               <el-button type="primary" @click="submitForm">确 定</el-button>
-               <el-button @click="cancel">取 消</el-button>
+               <el-button type="primary" @click="submitForm">{{ $t('sysAdmin.common.confirm') }}</el-button>
+               <el-button @click="cancel">{{ $t('sysAdmin.common.cancel') }}</el-button>
             </div>
          </template>
       </el-dialog>
@@ -279,7 +279,9 @@
 import { addMenu, delMenu, getMenu, listMenu, updateMenu } from "@/api/system/menu";
 import SvgIcon from "@/components/SvgIcon";
 import IconSelect from "@/components/IconSelect";
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const { proxy } = getCurrentInstance();
 const { sys_show_hide, sys_normal_disable } = proxy.useDict("sys_show_hide", "sys_normal_disable");
 
@@ -300,9 +302,9 @@ const data = reactive({
     visible: undefined
   },
   rules: {
-    menuName: [{ required: true, message: "菜单名称不能为空", trigger: "blur" }],
-    orderNum: [{ required: true, message: "菜单顺序不能为空", trigger: "blur" }],
-    path: [{ required: true, message: "路由地址不能为空", trigger: "blur" }]
+    menuName: [{ required: true, message: t('sysAdmin.menu.nameRequired'), trigger: "blur" }],
+    orderNum: [{ required: true, message: t('sysAdmin.menu.orderRequired'), trigger: "blur" }],
+    path: [{ required: true, message: t('sysAdmin.menu.pathRequired'), trigger: "blur" }]
   },
 });
 
@@ -320,7 +322,7 @@ function getList() {
 function getTreeselect() {
   menuOptions.value = [];
   listMenu().then(response => {
-    const menu = { menuId: 0, menuName: "主类目", children: [] };
+    const menu = { menuId: 0, menuName: t('sysAdmin.menu.rootCategory'), children: [] };
     menu.children = proxy.handleTree(response.data, "menuId");
     menuOptions.value.push(menu);
   });
@@ -373,7 +375,7 @@ function handleAdd(row) {
     form.value.parentId = 0;
   }
   open.value = true;
-  title.value = "添加菜单";
+  title.value = t('sysAdmin.menu.addTitle');
 }
 /** 展开/折叠操作 */
 function toggleExpandAll() {
@@ -390,7 +392,7 @@ async function handleUpdate(row) {
   getMenu(row.menuId).then(response => {
     form.value = response.data;
     open.value = true;
-    title.value = "修改菜单";
+    title.value = t('sysAdmin.menu.editTitle');
   });
 }
 /** 提交按钮 */
@@ -399,13 +401,13 @@ function submitForm() {
     if (valid) {
       if (form.value.menuId != undefined) {
         updateMenu(form.value).then(response => {
-          proxy.$modal.msgSuccess("修改成功");
+          proxy.$modal.msgSuccess(t('sysAdmin.common.modifySuccess'));
           open.value = false;
           getList();
         });
       } else {
         addMenu(form.value).then(response => {
-          proxy.$modal.msgSuccess("新增成功");
+          proxy.$modal.msgSuccess(t('sysAdmin.common.addSuccess'));
           open.value = false;
           getList();
         });
@@ -415,11 +417,11 @@ function submitForm() {
 }
 /** 删除按钮操作 */
 function handleDelete(row) {
-  proxy.$modal.confirm('是否确认删除名称为"' + row.menuName + '"的数据项?').then(function() {
+  proxy.$modal.confirm(t('sysAdmin.menu.deleteConfirm', { name: row.menuName })).then(function() {
     return delMenu(row.menuId);
   }).then(() => {
     getList();
-    proxy.$modal.msgSuccess("删除成功");
+    proxy.$modal.msgSuccess(t('sysAdmin.common.deleteSuccess'));
   }).catch(() => {});
 }
 

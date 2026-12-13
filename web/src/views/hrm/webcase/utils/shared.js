@@ -1,4 +1,5 @@
 import { toRaw } from "vue";
+import i18n from "@/language/i18n";
 
 /**
  * 浏览器选项。
@@ -23,32 +24,40 @@ export const runtimeTargetOptions = [
 ];
 
 /**
- * Web 动作选项。
+ * Web 动作选项：label 走 i18n（纯 js 文件用 i18n.global.t），value 为动作标识（逻辑值，保留原样）。
+ * @returns {Array<{label: string, value: string}>} 动作选项
+ */
+export function getActionOptions() {
+    return [
+        { label: i18n.global.t("hrmViews.webActions.goto"), value: "goto" },
+        { label: i18n.global.t("hrmViews.webActions.windowMaximize"), value: "window_maximize" },
+        { label: i18n.global.t("hrmViews.webActions.setWindowSize"), value: "set_window_size" },
+        { label: i18n.global.t("hrmViews.webActions.click"), value: "click" },
+        { label: i18n.global.t("hrmViews.webActions.doubleClick"), value: "double_click" },
+        { label: i18n.global.t("hrmViews.webActions.hover"), value: "hover" },
+        { label: i18n.global.t("hrmViews.webActions.fill"), value: "fill" },
+        { label: i18n.global.t("hrmViews.webActions.clear"), value: "clear" },
+        { label: i18n.global.t("hrmViews.webActions.press"), value: "press" },
+        { label: i18n.global.t("hrmViews.webActions.check"), value: "check" },
+        { label: i18n.global.t("hrmViews.webActions.uncheck"), value: "uncheck" },
+        { label: i18n.global.t("hrmViews.webActions.selectOption"), value: "select_option" },
+        { label: i18n.global.t("hrmViews.webActions.waitVisible"), value: "wait_visible" },
+        { label: i18n.global.t("hrmViews.webActions.waitHidden"), value: "wait_hidden" },
+        { label: i18n.global.t("hrmViews.webActions.sleep"), value: "sleep" },
+        { label: i18n.global.t("hrmViews.webActions.assertPageContains"), value: "assert_page_contains" },
+        { label: i18n.global.t("hrmViews.webActions.assertPageNotContains"), value: "assert_page_not_contains" },
+        { label: i18n.global.t("hrmViews.webActions.assertTextEquals"), value: "assert_text_equals" },
+        { label: i18n.global.t("hrmViews.webActions.assertTextContains"), value: "assert_text_contains" },
+        { label: i18n.global.t("hrmViews.webActions.assertTitleContains"), value: "assert_title_contains" },
+        { label: i18n.global.t("hrmViews.webActions.assertUrlContains"), value: "assert_url_contains" },
+    ];
+}
+
+/**
+ * 动作选项旧常量导出（模块加载时取一次翻译）。
  * @type {Array<{label: string, value: string}>}
  */
-export const actionOptions = [
-    { label: "打开页面", value: "goto" },
-    { label: "窗口最大化", value: "window_maximize" },
-    { label: "设置窗口尺寸", value: "set_window_size" },
-    { label: "点击元素", value: "click" },
-    { label: "双击元素", value: "double_click" },
-    { label: "悬停元素", value: "hover" },
-    { label: "填写内容", value: "fill" },
-    { label: "清空输入", value: "clear" },
-    { label: "键盘按键", value: "press" },
-    { label: "勾选元素", value: "check" },
-    { label: "取消勾选", value: "uncheck" },
-    { label: "选择下拉项", value: "select_option" },
-    { label: "等待元素可见", value: "wait_visible" },
-    { label: "等待元素隐藏", value: "wait_hidden" },
-    { label: "固定等待", value: "sleep" },
-    { label: "断言页面包含文本", value: "assert_page_contains" },
-    { label: "断言页面不包含文本", value: "assert_page_not_contains" },
-    { label: "断言元素文本等于", value: "assert_text_equals" },
-    { label: "断言元素文本包含", value: "assert_text_contains" },
-    { label: "断言页面标题包含", value: "assert_title_contains" },
-    { label: "断言URL包含", value: "assert_url_contains" },
-];
+export const actionOptions = getActionOptions();
 
 /**
  * 定位器类型选项。
@@ -67,18 +76,26 @@ export const locatorTypeOptions = [
 ];
 
 /**
- * 断言类型选项。
+ * 断言类型选项旧常量导出（模块加载时取一次翻译）。
  * @type {Array<{label: string, value: string}>}
  */
-export const assertionTypeOptions = [
-    { label: "文本包含", value: "text_contains" },
-    { label: "文本相等", value: "text_equals" },
-    { label: "元素可见", value: "visible" },
-    { label: "页面包含", value: "page_contains" },
-    { label: "标题包含", value: "title_contains" },
-    { label: "URL包含", value: "url_contains" },
-    { label: "URL相等", value: "url_equals" },
-];
+export const assertionTypeOptions = getAssertionTypeOptions();
+
+/**
+ * 断言类型选项：label 走 i18n，value 为断言类型标识（逻辑值，保留原样）。
+ * @returns {Array<{label: string, value: string}>} 断言类型选项
+ */
+export function getAssertionTypeOptions() {
+    return [
+        { label: i18n.global.t("hrmViews.assertionTypes.textContains"), value: "text_contains" },
+        { label: i18n.global.t("hrmViews.assertionTypes.textEquals"), value: "text_equals" },
+        { label: i18n.global.t("hrmViews.assertionTypes.visible"), value: "visible" },
+        { label: i18n.global.t("hrmViews.assertionTypes.pageContains"), value: "page_contains" },
+        { label: i18n.global.t("hrmViews.assertionTypes.titleContains"), value: "title_contains" },
+        { label: i18n.global.t("hrmViews.assertionTypes.urlContains"), value: "url_contains" },
+        { label: i18n.global.t("hrmViews.assertionTypes.urlEquals"), value: "url_equals" },
+    ];
+}
 
 /**
  * 键盘按键选项。
@@ -127,28 +144,44 @@ export const keyboardKeyOptions = [
 ];
 
 /**
- * 执行状态选项。
- * @type {Array<{label: string, value: number, type: string}>}
+ * 执行状态选项：label 走 i18n，value 为状态枚举值（逻辑值，保留原样）。
+ * @returns {Array<{label: string, value: number, type: string}>} 执行状态选项
  */
-export const runStatusOptions = [
-    { label: "成功", value: 1, type: "success" },
-    { label: "失败", value: 2, type: "danger" },
-    { label: "已跳过", value: 3, type: "info" },
-    { label: "异常", value: 8, type: "danger" },
-    { label: "执行中", value: 9, type: "warning" },
-];
+export function getRunStatusOptions() {
+    return [
+        { label: i18n.global.t("hrmViews.runStatus.success"), value: 1, type: "success" },
+        { label: i18n.global.t("hrmViews.runStatus.failed"), value: 2, type: "danger" },
+        { label: i18n.global.t("hrmViews.runStatus.skipped"), value: 3, type: "info" },
+        { label: i18n.global.t("hrmViews.runStatus.abnormal"), value: 8, type: "danger" },
+        { label: i18n.global.t("hrmViews.runStatus.running"), value: 9, type: "warning" },
+    ];
+}
 
 /**
- * 录制状态选项。
+ * 录制状态选项：label 走 i18n，value 为状态枚举值（逻辑值，保留原样）。
+ * @returns {Array<{label: string, value: number, type: string}>} 录制状态选项
+ */
+export function getRecordingStatusOptions() {
+    return [
+        { label: i18n.global.t("hrmViews.recordingStatus.draft"), value: 1, type: "info" },
+        { label: i18n.global.t("hrmViews.recordingStatus.running"), value: 2, type: "warning" },
+        { label: i18n.global.t("hrmViews.recordingStatus.done"), value: 3, type: "success" },
+        { label: i18n.global.t("hrmViews.recordingStatus.failed"), value: 4, type: "danger" },
+        { label: i18n.global.t("hrmViews.recordingStatus.stopped"), value: 5, type: "info" },
+    ];
+}
+
+/**
+ * 执行状态选项旧常量导出（模块加载时取一次翻译）。
  * @type {Array<{label: string, value: number, type: string}>}
  */
-export const recordingStatusOptions = [
-    { label: "草稿", value: 1, type: "info" },
-    { label: "录制中", value: 2, type: "warning" },
-    { label: "已完成", value: 3, type: "success" },
-    { label: "失败", value: 4, type: "danger" },
-    { label: "已停止", value: 5, type: "info" },
-];
+export const runStatusOptions = getRunStatusOptions();
+
+/**
+ * 录制状态选项旧常量导出（模块加载时取一次翻译）。
+ * @type {Array<{label: string, value: number, type: string}>}
+ */
+export const recordingStatusOptions = getRecordingStatusOptions();
 
 /**
  * 判断值是否为普通对象。
@@ -314,10 +347,10 @@ export function parseOptionalJsonObject(text, label) {
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
-        throw new Error(`${label} 解析失败：${error.message}`);
+        throw new Error(`${label} ${i18n.global.t("hrmViews.jsonParse.parseFailed")}${error.message}`);
     }
     if (!isPlainObject(parsed)) {
-        throw new Error(`${label} 必须是 JSON 对象`);
+        throw new Error(`${label} ${i18n.global.t("hrmViews.jsonParse.mustBeObject")}`);
     }
     return parsed;
 }
@@ -335,10 +368,10 @@ export function parseOptionalJsonArray(text, label) {
     try {
         parsed = JSON.parse(raw);
     } catch (error) {
-        throw new Error(`${label} 解析失败：${error.message}`);
+        throw new Error(`${label} ${i18n.global.t("hrmViews.jsonParse.parseFailed")}${error.message}`);
     }
     if (!Array.isArray(parsed)) {
-        throw new Error(`${label} 必须是 JSON 数组`);
+        throw new Error(`${label} ${i18n.global.t("hrmViews.jsonParse.mustBeArray")}`);
     }
     return parsed;
 }

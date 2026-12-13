@@ -8,33 +8,33 @@
   >
     <template #header>
       <div class="dialog-title">
-        <span>Mock响应列表</span>
-        <el-tag type="info" effect="plain">规则ID: {{ props.ruleId || '-' }}</el-tag>
+        <span>{{ t('hrmWidgets.mock.list.listTitle') }}</span>
+        <el-tag type="info" effect="plain">{{ t('hrmWidgets.mock.list.ruleIdLabel') }}: {{ props.ruleId || '-' }}</el-tag>
         <el-text v-if="props.ruleName">{{ props.ruleName }}</el-text>
       </div>
     </template>
 
     <el-form :model="queryForm" :inline="true" class="query-form">
-      <el-form-item label="响应名称">
+      <el-form-item :label="t('hrmWidgets.mock.list.responseNameLabel')">
         <el-input
           v-model="queryForm.name"
-          placeholder="支持模糊查询"
+          :placeholder="t('hrmWidgets.mock.list.fuzzyPlaceholder')"
           clearable
           style="width: 220px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="条件关键字">
+      <el-form-item :label="t('hrmWidgets.mock.list.conditionKeywordLabel')">
         <el-input
           v-model="queryForm.responseConditionKeyword"
-          placeholder="从response_condition中过滤"
+          :placeholder="t('hrmWidgets.mock.list.conditionKeywordPlaceholder')"
           clearable
           style="width: 260px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="状态">
-        <el-select v-model="queryForm.status" clearable placeholder="全部" style="width: 120px">
+      <el-form-item :label="t('hrmWidgets.common.status')">
+        <el-select v-model="queryForm.status" clearable :placeholder="t('hrmWidgets.common.all')" style="width: 120px">
           <el-option
             v-for="dict in qtr_data_status"
             :key="dict.value * 1"
@@ -44,22 +44,22 @@
         </el-select>
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery" :loading="loading.list">查询</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery" :loading="loading.list">{{ t('hrmWidgets.common.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ t('hrmWidgets.common.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <MockConditionEditor
       v-model="queryForm.responseCondition"
-      title="高级搜索条件"
-      add-button-text="添加筛选条件"
+      :title="t('hrmWidgets.mock.list.advancedConditionTitle')"
+      :add-button-text="t('hrmWidgets.mock.list.addFilterCondition')"
       class="advanced-condition"
-      empty-text="未设置高级筛选条件"
+      :empty-text="t('hrmWidgets.mock.list.noAdvancedCondition')"
     ></MockConditionEditor>
 
     <el-row :gutter="10" class="toolbar">
       <el-col :span="1.5">
-        <el-button type="primary" plain icon="Plus" @click="openCreateDialog">新增响应</el-button>
+        <el-button type="primary" plain icon="Plus" @click="openCreateDialog">{{ t('hrmWidgets.mock.list.addResponse') }}</el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button
@@ -68,11 +68,11 @@
           icon="Delete"
           :disabled="selectedResponseIds.length === 0"
           @click="handleBatchDelete"
-        >批量删除</el-button>
+        >{{ t('hrmWidgets.mock.list.batchDelete') }}</el-button>
       </el-col>
       <el-col :span="1.5">
         <el-button type="success" plain icon="Refresh" @click="fetchResponseList" :loading="loading.list"
-        >刷新列表</el-button>
+        >{{ t('hrmWidgets.mock.list.refreshList') }}</el-button>
       </el-col>
     </el-row>
 
@@ -84,10 +84,10 @@
       @selection-change="handleSelectionChange"
     >
       <el-table-column type="selection" width="55" align="center" />
-      <el-table-column label="响应ID" prop="ruleResponseId" width="180" />
-      <el-table-column label="名称" prop="name" min-width="180" />
-      <el-table-column label="标签" prop="responseTag" min-width="120" />
-      <el-table-column label="优先级" width="100">
+      <el-table-column :label="t('hrmWidgets.mock.list.responseIdLabel')" prop="ruleResponseId" width="180" />
+      <el-table-column :label="t('hrmWidgets.common.name')" prop="name" min-width="180" />
+      <el-table-column :label="t('hrmWidgets.common.tag')" prop="responseTag" min-width="120" />
+      <el-table-column :label="t('hrmWidgets.common.priority')" width="100">
         <template #default="{ row }">
           <el-input
             v-model="row.priority"
@@ -99,33 +99,33 @@
           />
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="100">
+      <el-table-column :label="t('hrmWidgets.common.status')" width="100">
         <template #default="{ row }">
           <DictTag :options="qtr_data_status" :value="row.status" />
         </template>
       </el-table-column>
-      <el-table-column label="默认响应" width="100">
+      <el-table-column :label="t('hrmWidgets.mock.list.defaultResponseLabel')" width="100">
         <template #default="{ row }">
-          <el-tag :type="row.isDefault ? 'success' : 'info'">{{ row.isDefault ? '是' : '否' }}</el-tag>
+          <el-tag :type="row.isDefault ? 'success' : 'info'">{{ row.isDefault ? t('hrmWidgets.common.yes') : t('hrmWidgets.common.no') }}</el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="响应条件" min-width="360" show-overflow-tooltip>
+      <el-table-column :label="t('hrmWidgets.mock.list.responseConditionLabel')" min-width="360" show-overflow-tooltip>
         <template #default="{ row }">
           <div class="condition-text">{{ formatConditionText(row.responseCondition) }}</div>
         </template>
       </el-table-column>
-      <el-table-column label="更新时间" width="170">
+      <el-table-column :label="t('hrmWidgets.common.updateTime')" width="170">
         <template #default="{ row }">
           <span>{{ parseTime(row.updateTime) }}</span>
         </template>
       </el-table-column>
-      <el-table-column label="操作" fixed="right" width="300">
+      <el-table-column :label="t('hrmWidgets.common.operate')" fixed="right" width="300">
         <template #default="{ row }">
-          <el-button link type="primary" icon="Edit" @click="openEditDialog(row)">编辑</el-button>
-          <el-button link type="warning" icon="CopyDocument" @click="handleCopy(row)">复制</el-button>
+          <el-button link type="primary" icon="Edit" @click="openEditDialog(row)">{{ t('hrmWidgets.common.edit') }}</el-button>
+          <el-button link type="warning" icon="CopyDocument" @click="handleCopy(row)">{{ t('hrmWidgets.common.copy') }}</el-button>
           <el-button link type="success" icon="Select" @click="setAsDefault(row)"
-          >设默认</el-button>
-          <el-button link type="danger" icon="Delete" @click="handleDelete(row)">删除</el-button>
+          >{{ t('hrmWidgets.mock.list.setDefaultLabel') }}</el-button>
+          <el-button link type="danger" icon="Delete" @click="handleDelete(row)">{{ t('hrmWidgets.common.delete') }}</el-button>
         </template>
       </el-table-column>
     </el-table>
@@ -133,7 +133,7 @@
 
   <el-dialog
     v-model="editor.visible"
-    :title="editor.isEdit ? '编辑响应' : '新增响应'"
+    :title="editor.isEdit ? t('hrmWidgets.mock.list.editResponseTitle') : t('hrmWidgets.mock.list.addResponseTitle')"
     width="900px"
     append-to-body
     destroy-on-close
@@ -141,17 +141,17 @@
     <el-form :model="editorForm" label-width="100px" v-loading="loading.detail">
       <el-row :gutter="12">
         <el-col :span="12">
-          <el-form-item label="响应名称" required>
-            <el-input v-model="editorForm.name" placeholder="请输入响应名称" />
+          <el-form-item :label="t('hrmWidgets.mock.list.responseNameLabel')" required>
+            <el-input v-model="editorForm.name" :placeholder="t('hrmWidgets.mock.list.responseNamePlaceholder')" />
           </el-form-item>
         </el-col>
         <el-col :span="6">
-          <el-form-item label="优先级">
+          <el-form-item :label="t('hrmWidgets.common.priority')">
             <el-input-number v-model="editorForm.priority" :min="1" :max="999" />
           </el-form-item>
         </el-col>
         <el-col :span="6">
-          <el-form-item label="状态">
+          <el-form-item :label="t('hrmWidgets.common.status')">
             <el-select v-model="editorForm.status" style="width: 100%">
               <el-option
                 v-for="dict in qtr_data_status"
@@ -163,26 +163,27 @@
           </el-form-item>
         </el-col>
       </el-row>
-      <el-form-item label="响应标签">
-        <el-input v-model="editorForm.responseTag" placeholder="例如 v1 / abtest-A" />
+      <el-form-item :label="t('hrmWidgets.mock.list.responseTagLabel')">
+        <el-input v-model="editorForm.responseTag" :placeholder="t('hrmWidgets.mock.list.tagExamplePlaceholder')" />
       </el-form-item>
       <MockResponseEditor
         v-model="editorForm"
         :show-variable-guide="false"
-        condition-title="响应匹配条件"
-        condition-add-button-text="添加条件"
+        :condition-title="t('hrmWidgets.mock.response.matchConditionTitle')"
+        :condition-add-button-text="t('hrmWidgets.mock.condition.addCondition')"
       ></MockResponseEditor>
     </el-form>
 
     <template #footer>
-      <el-button @click="editor.visible = false">取消</el-button>
-      <el-button type="primary" @click="saveResponse" :loading="loading.save">保存</el-button>
+      <el-button @click="editor.visible = false">{{ t('hrmWidgets.common.cancel') }}</el-button>
+      <el-button type="primary" @click="saveResponse" :loading="loading.save">{{ t('hrmWidgets.common.save') }}</el-button>
     </template>
   </el-dialog>
 </template>
 
 <script setup>
   import { getCurrentInstance, reactive, ref, watch } from 'vue';
+  import { useI18n } from 'vue-i18n';
   import { ElMessage, ElMessageBox } from 'element-plus';
   import DictTag from '@/components/DictTag/index.vue';
   import MockConditionEditor from '@/components/hrm/mock/condition_editor.vue';
@@ -200,6 +201,7 @@
   } from '@/api/hrm/mock.js';
 
   const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
   const { qtr_data_status } = proxy.useDict('qtr_data_status');
 
   const props = defineProps({
@@ -276,7 +278,7 @@
   function formatConditionText(conditions) {
     const conditionList = normalizeArray(conditions, []);
     if (!conditionList.length) {
-      return '无条件（默认匹配）';
+      return t('hrmWidgets.mock.response.noConditionDefault');
     }
     return conditionList
       .map((item) => {
@@ -333,7 +335,7 @@
       }
       responseList.value = rows;
     } catch (error) {
-      ElMessage.error(error?.message || '加载响应列表失败');
+      ElMessage.error(error?.message || t('hrmWidgets.mock.list.loadListFail'));
     } finally {
       loading.list = false;
     }
@@ -368,9 +370,9 @@
         ruleResponseId: row.ruleResponseId,
         priority: Number(row.priority),
       });
-      ElMessage.success('优先级更新成功');
+      ElMessage.success(t('hrmWidgets.mock.list.priorityUpdated'));
     } catch (error) {
-      ElMessage.error(error?.message || '优先级更新失败');
+      ElMessage.error(error?.message || t('hrmWidgets.mock.list.priorityUpdateFail'));
     }
   }
 
@@ -393,7 +395,7 @@
       const rowData = response?.data || row;
       Object.assign(editorForm, normalizeResponseData(rowData));
     } catch (error) {
-      ElMessage.warning('加载响应详情失败，已使用列表数据填充编辑内容');
+      ElMessage.warning(t('hrmWidgets.mock.list.loadDetailFail'));
     } finally {
       loading.detail = false;
     }
@@ -401,11 +403,11 @@
 
   async function saveResponse() {
     if (!props.ruleId) {
-      ElMessage.warning('当前规则ID为空，无法保存响应');
+      ElMessage.warning(t('hrmWidgets.mock.list.ruleIdEmpty'));
       return;
     }
     if (!editorForm.name || !editorForm.name.trim()) {
-      ElMessage.warning('响应名称不能为空');
+      ElMessage.warning(t('hrmWidgets.mock.list.responseNameRequired'));
       return;
     }
     const payload = JSON.parse(JSON.stringify(editorForm));
@@ -418,17 +420,17 @@
     try {
       if (editor.isEdit && payload.ruleResponseId) {
         await editResponseDetail(payload);
-        ElMessage.success('响应更新成功');
+        ElMessage.success(t('hrmWidgets.mock.list.responseUpdated'));
       } else {
         payload.ruleResponseId = null;
         payload.id = null;
         await addResponseDetail(payload);
-        ElMessage.success('响应新增成功');
+        ElMessage.success(t('hrmWidgets.mock.list.responseAdded'));
       }
       editor.visible = false;
       await fetchResponseList();
     } catch (error) {
-      ElMessage.error(error?.message || '响应保存失败');
+      ElMessage.error(error?.message || t('hrmWidgets.mock.list.responseSaveFail'));
     } finally {
       loading.save = false;
     }
@@ -439,39 +441,39 @@
       return;
     }
     try {
-      await ElMessageBox.confirm(`确认删除响应【${row.name}】吗？`, '删除确认', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
+      await ElMessageBox.confirm(t('hrmWidgets.mock.list.deleteConfirm', {name: row.name}), t('hrmWidgets.mock.list.deleteConfirmTitle'), {
+        confirmButtonText: t('hrmWidgets.common.confirm'),
+        cancelButtonText: t('hrmWidgets.common.cancel'),
         type: 'warning',
       });
       await delResponseDetail({ ruleResponseIds: [row.ruleResponseId] });
-      ElMessage.success('删除成功');
+      ElMessage.success(t('hrmWidgets.common.deleteSuccess'));
       await fetchResponseList();
     } catch (error) {
       if (error !== 'cancel' && error !== 'close') {
-        ElMessage.error(error?.message || '删除失败');
+        ElMessage.error(error?.message || t('hrmWidgets.common.delete'));
       }
     }
   }
 
   async function handleBatchDelete() {
     if (!selectedResponseIds.value.length) {
-      ElMessage.warning('请先选择要删除的响应');
+      ElMessage.warning(t('hrmWidgets.mock.list.selectDeleteFirst'));
       return;
     }
     try {
-      await ElMessageBox.confirm(`确认删除选中的${selectedResponseIds.value.length}个响应吗？`, '批量删除确认', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
+      await ElMessageBox.confirm(t('hrmWidgets.mock.list.batchDeleteConfirm', {count: selectedResponseIds.value.length}), t('hrmWidgets.mock.list.batchDeleteTitle'), {
+        confirmButtonText: t('hrmWidgets.common.confirm'),
+        cancelButtonText: t('hrmWidgets.common.cancel'),
         type: 'warning',
       });
       await delResponseDetail({ ruleResponseIds: selectedResponseIds.value });
-      ElMessage.success('批量删除成功');
+      ElMessage.success(t('hrmWidgets.mock.list.batchDeleteSuccess'));
       selectedResponseIds.value = [];
       await fetchResponseList();
     } catch (error) {
       if (error !== 'cancel' && error !== 'close') {
-        ElMessage.error(error?.message || '批量删除失败');
+        ElMessage.error(error?.message || t('hrmWidgets.mock.list.batchDelete'));
       }
     }
   }
@@ -481,23 +483,23 @@
       return;
     }
     try {
-      const { value } = await ElMessageBox.prompt('请输入复制后的响应名称', '复制响应', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
+      const { value } = await ElMessageBox.prompt(t('hrmWidgets.mock.list.copyNamePrompt'), t('hrmWidgets.mock.list.copyTitle'), {
+        confirmButtonText: t('hrmWidgets.common.confirm'),
+        cancelButtonText: t('hrmWidgets.common.cancel'),
         inputValue: `${row.name}_copy`,
         inputValidator: (inputValue) => !!inputValue && !!inputValue.trim(),
-        inputErrorMessage: '响应名称不能为空',
+        inputErrorMessage: t('hrmWidgets.mock.list.responseNameRequired'),
       });
       await copyResponseDetail({
         ruleId: props.ruleId,
         ruleResponseId: row.ruleResponseId,
         name: value.trim(),
       });
-      ElMessage.success('复制成功');
+      ElMessage.success(t('hrmWidgets.mock.list.copySuccess'));
       await fetchResponseList();
     } catch (error) {
       if (error !== 'cancel' && error !== 'close') {
-        ElMessage.error(error?.message || '复制失败');
+        ElMessage.error(error?.message || t('hrmWidgets.mock.list.copyFail'));
       }
     }
   }
@@ -507,9 +509,9 @@
       return;
     }
     try {
-      await ElMessageBox.confirm('确认将当前响应设置为默认响应吗？', '设置默认响应', {
-        confirmButtonText: '确定',
-        cancelButtonText: '取消',
+      await ElMessageBox.confirm(t('hrmWidgets.mock.list.setDefaultConfirm'), t('hrmWidgets.mock.list.setDefaultTitle'), {
+        confirmButtonText: t('hrmWidgets.common.confirm'),
+        cancelButtonText: t('hrmWidgets.common.cancel'),
         type: 'warning',
       });
       await setDefaultResponse({
@@ -517,11 +519,11 @@
         ruleResponseId: row.ruleResponseId,
         responseCondition: normalizeArray(row.responseCondition, []),
       });
-      ElMessage.success('设置默认响应成功');
+      ElMessage.success(t('hrmWidgets.mock.list.setDefaultSuccess'));
       await fetchResponseList();
     } catch (error) {
       if (error !== 'cancel' && error !== 'close') {
-        ElMessage.error(error?.message || '设置默认响应失败');
+        ElMessage.error(error?.message || t('hrmWidgets.mock.list.setDefaultFail'));
       }
     }
   }

@@ -21,10 +21,10 @@ const tableCols = [
     type: "select",
     prop: "scope",
     options: [
-      {label: "全局", value: ScopeEnum.global.value, disabled: false},
-      {label: "项目", value: ScopeEnum.project.value, disabled: true},
-      {label: "模块", value: ScopeEnum.module.value, disabled: true},
-      {label: "用例", value: ScopeEnum.case.value, disabled: false},
+      {label: t('hrmWidgets.enum.scopeGlobal'), value: ScopeEnum.global.value, disabled: false},
+      {label: t('hrmWidgets.enum.scopeProject'), value: ScopeEnum.project.value, disabled: true},
+      {label: t('hrmWidgets.enum.scopeModule'), value: ScopeEnum.module.value, disabled: true},
+      {label: t('hrmWidgets.enum.scopeCase'), value: ScopeEnum.case.value, disabled: false},
     ],
     width: 110
   },

@@ -9,6 +9,7 @@
 //   本来就是 nullable，录制转模板只依赖录制步骤重建，与来源用例无关。
 import { ref } from "vue";
 import { ElMessage } from "element-plus";
+import i18n from "@/language/i18n";
 import {
     startWebRecording,
     stopWebRecording,
@@ -17,14 +18,24 @@ import {
     writebackRecordingCredential
 } from "@/api/hrm/web_case.js";
 
-// 录制状态枚举，与 Web 用例录制页保持一致。
+// 录制状态展示 key 映射，与 Web 用例录制页保持一致；value 走 i18n，枚举值原样保留。
 export const RECORDING_STATUS = {
-    1: "草稿",
-    2: "录制中",
-    3: "已完成",
-    4: "失败",
-    5: "已停止"
+    1: "hrmViews.recordingStatus.draft",
+    2: "hrmViews.recordingStatus.running",
+    3: "hrmViews.recordingStatus.done",
+    4: "hrmViews.recordingStatus.failed",
+    5: "hrmViews.recordingStatus.stopped"
 };
+
+/**
+ * 获取录制状态展示文案：枚举值命中映射时走 i18n，否则原样返回。
+ * @param {number|string} status 录制状态枚举值
+ * @returns {string} 展示文案
+ */
+export function recordingStatusText(status) {
+    const key = RECORDING_STATUS[status];
+    return key ? i18n.global.t(key) : `${status ?? ""}`;
+}
 
 export function useStandaloneRecording({ credentialBindingOptions } = {}) {
     // 弹窗与表单状态（弹窗显隐由父组件 v-model 控制，这里只管内容状态）
@@ -109,7 +120,7 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
                 if (status === 2) {
                     const steps = Array.isArray(detail.steps) ? detail.steps : [];
                     recordedSteps.value = steps;
-                    liveStatusText.value = `录制中，已捕获 ${steps.length} 个步骤`;
+                    liveStatusText.value = i18n.global.t("hrmViews.standaloneRecording.liveCapturing", { count: steps.length });
                     liveStatusType.value = "warning";
                 } else {
                     stopPoll();
@@ -117,17 +128,17 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
                     if (status === 3) {
                         const steps = Array.isArray(detail.steps) ? detail.steps : [];
                         recordedSteps.value = steps;
-                        liveStatusText.value = `录制已完成，共 ${steps.length} 个步骤；可关闭弹窗后使用「录制转模板」生成版本草稿`;
+                        liveStatusText.value = i18n.global.t("hrmViews.standaloneRecording.liveFinished", { count: steps.length });
                         liveStatusType.value = "success";
                     } else if (status === 5) {
-                        liveStatusText.value = "录制已停止（未正常完成），仍可尝试转模板";
+                        liveStatusText.value = i18n.global.t("hrmViews.standaloneRecording.liveStopped");
                         liveStatusType.value = "info";
                     } else {
                         // 失败（4）或其他异常终态：给出原因并复位到可重新录制的状态。
                         liveStatusText.value = "";
                         liveStatusType.value = "danger";
                         startFailed.value = true;
-                        startFailedReason.value = detail.errorMessage || `录制异常结束（状态 ${status ?? "未知"}）`;
+                        startFailedReason.value = detail.errorMessage || i18n.global.t("hrmViews.standaloneRecording.abnormalEnd", { status: status ?? i18n.global.t("hrmViews.standaloneRecording.unknownStatus") });
                     }
                 }
             } catch {
@@ -140,15 +151,15 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
     async function startRecording() {
         const form = recordingForm.value;
         if (!form.agentId) {
-            ElMessage.error("请选择执行 Agent");
+            ElMessage.error(i18n.global.t("hrmViews.runManager.selectAgentRequired"));
             return;
         }
         if (!form.startUrl?.trim()) {
-            ElMessage.error("请填写录制起始地址");
+            ElMessage.error(i18n.global.t("hrmViews.recordingManager.startUrlRequired"));
             return;
         }
         if (form.manualLoginEnabled && (!form.manualLoginWaitSec || form.manualLoginWaitSec < 1)) {
-            ElMessage.error("登录等待时间必须大于 0 秒");
+            ElMessage.error(i18n.global.t("hrmViews.standaloneRecording.loginWaitInvalid"));
             return;
         }
         submitting.value = true;
@@ -178,12 +189,12 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
             });
             recordingId.value = response.data?.recordingId;
             recordingForm.value.recordingId = recordingId.value;
-            liveStatusText.value = "浏览器已拉起，请在 Agent 机器上操作目标页面";
+            liveStatusText.value = i18n.global.t("hrmViews.standaloneRecording.browserLaunched");
             liveStatusType.value = "warning";
-            ElMessage.success("录制已启动");
+            ElMessage.success(i18n.global.t("hrmViews.recordingManager.started"));
             startPoll();
         } catch (e) {
-            ElMessage.error(e.message || "启动录制失败");
+            ElMessage.error(e.message || i18n.global.t("hrmViews.recordingManager.startFailed"));
         } finally {
             submitting.value = false;
         }
@@ -208,7 +219,7 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
                 agentId: form.agentId,
                 closeBrowserOnStop: form.closeBrowserOnStop
             });
-            ElMessage.success("停止指令已发送");
+            ElMessage.success(i18n.global.t("hrmViews.recordingManager.stopSent"));
             if (!form.saveCredentialAfterRecording) return;
             const delay = 3000;
             if (selectedBinding) {
@@ -216,18 +227,18 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
                 window.setTimeout(() => {
                     writebackRecordingCredential(recordingId.value, selectedBinding.bindingId)
                         .then((res) =>
-                            ElMessage.success(res?.msg || "浏览器状态已回写到所选凭证")
+                            ElMessage.success(res?.msg || i18n.global.t("hrmViews.standaloneRecording.writebackSuccess"))
                         )
                         .catch((error) =>
                             ElMessage.warning(
                                 error?.message ||
-                                    "回写失败：绑定未开启允许回写、录制未上报最终状态或版本冲突，请稍后重试"
+                                    i18n.global.t("hrmViews.standaloneRecording.writebackFailed")
                             )
                         );
                 }, delay);
             } else {
                 // 保存为新凭证。
-                const credentialName = form.credentialName?.trim() || `录制凭证-${recordingId.value}`;
+                const credentialName = form.credentialName?.trim() || i18n.global.t("hrmViews.recordingManager.credentialFallbackName", { id: recordingId.value });
                 window.setTimeout(() => {
                     createCredentialFromWebRecording(recordingId.value, {
                         credentialName,
@@ -236,18 +247,18 @@ export function useStandaloneRecording({ credentialBindingOptions } = {}) {
                     })
                         .then(() =>
                             ElMessage.success(
-                                `已把本次登录后的浏览器状态保存为新凭证「${credentialName}」，可在版本/运行配置中选用`
+                                i18n.global.t("hrmViews.standaloneRecording.credentialSaved", { name: credentialName })
                             )
                         )
                         .catch((error) =>
                             ElMessage.warning(
-                                error?.message || "保存凭证失败：录制尚未上报最终状态，请稍后在录制记录中重试"
+                                error?.message || i18n.global.t("hrmViews.standaloneRecording.credentialSaveFailed")
                             )
                         );
                 }, delay);
             }
         } catch (e) {
-            ElMessage.error(e.message || "停止录制失败");
+            ElMessage.error(e.message || i18n.global.t("hrmViews.standaloneRecording.stopFailed"));
         } finally {
             submitting.value = false;
         }

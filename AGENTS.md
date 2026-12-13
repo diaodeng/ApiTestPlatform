@@ -33,6 +33,7 @@
 - 对外 HTTP 接口的路径、查询、请求和响应契约必须使用 Pydantic 模型定义和校验；禁止以裸 `dict` 作为接口契约。
 - 业务核心数据在 service/领域层必须使用 ORM 实体或按职责定义的 `dataclass`，不得把 DAO 查询结果提前转换为 `dict` 再参与业务编排；`dict` 仅允许用于 JSON 响应序列化边界或无固定结构的扩展字段。
 - 对外响应中的数据库 `BIGINT` 主键或关联 ID 若可能超过 JavaScript 安全整数范围，必须序列化为字符串；前端不得对这类 ID 使用 `Number()`，后端 Pydantic 请求模型再负责解析并校验整数。
+- Web 前端界面支持中英文双语（vue-i18n）：新增/修改页面时用户可见文案（按钮、表格列、表单标签、提示、弹窗、校验消息）必须用 `$t()`（模板）/ `t()`（script setup）/ `i18n.global.t()`（纯 js）接入，并在 `web/src/language/locales/zh/` 与 `locales/en/` 对应域语言包同步补键（zh=原中文、en=专业英文，术语口径见 `web/src/language/glossary.md`）；新语言包文件须在 `language/i18n.js` 注册；严禁把逻辑值字符串（比较值、枚举 value、配置键）当文案翻译；`defineProps` 的 default 内禁止调用 `t()`（校验规则改 computed）；含 `@`/`{}`/`${}` 的语言包值须用 `{'@'}` 字面量转义；新增菜单须在 `language/routeTitles.js` 与两侧 `menu` 包登记中英文。
 
 ## 文档规则
 - `web/public/docs` 面向最终用户，默认只放用户可见的使用说明、配置说明、注意事项和少量更新记录入口，不把日常开发过程、实现细节和内部讨论直接写进去。

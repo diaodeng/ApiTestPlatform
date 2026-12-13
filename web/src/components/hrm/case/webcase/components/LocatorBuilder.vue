@@ -11,90 +11,88 @@
       <!-- 目标元素上下文：确认正在编辑哪个元素 -->
       <el-alert type="info" :closable="false" class="builder-context">
         <template #title>
-          目标元素：{{ props.targetText || '（录制快照无元素文本）' }}
+          {{ t('hrmCase.locatorBuilder.targetElement', { target: props.targetText || t('hrmCase.locatorBuilder.targetEmpty') }) }}
         </template>
       </el-alert>
 
       <!-- ① 定位方式 -->
       <div class="builder-section">
-        <div class="builder-section-title">定位方式</div>
+        <div class="builder-section-title">{{ t('hrmCase.locatorBuilder.sectionMode') }}</div>
         <el-radio-group v-model="mode">
-          <el-radio-button value="css">CSS 选择器</el-radio-button>
-          <el-radio-button value="role">角色 Role</el-radio-button>
-          <el-radio-button value="text">文本 Text</el-radio-button>
-          <el-radio-button value="attr">属性</el-radio-button>
+          <el-radio-button value="css">{{ t('hrmCase.locatorBuilder.modeCss') }}</el-radio-button>
+          <el-radio-button value="role">{{ t('hrmCase.locatorBuilder.modeRole') }}</el-radio-button>
+          <el-radio-button value="text">{{ t('hrmCase.locatorBuilder.modeText') }}</el-radio-button>
+          <el-radio-button value="attr">{{ t('hrmCase.locatorBuilder.modeAttr') }}</el-radio-button>
         </el-radio-group>
         <div class="builder-mode-hint">{{ MODE_HINTS[mode] }}</div>
       </div>
 
       <!-- ② 分段拼接 / 各模式输入 -->
       <div class="builder-section">
-        <div class="builder-section-title">{{ mode === 'css' ? '选择器构造' : '定位参数' }}</div>
+        <div class="builder-section-title">{{ mode === 'css' ? t('hrmCase.locatorBuilder.sectionBuild') : t('hrmCase.locatorBuilder.sectionParams') }}</div>
 
         <template v-if="mode === 'css'">
           <el-radio-group v-model="cssStyle" size="small">
-            <el-radio-button value="segments">分段拼接</el-radio-button>
-            <el-radio-button value="custom">手写选择器</el-radio-button>
+            <el-radio-button value="segments">{{ t('hrmCase.locatorBuilder.cssSegments') }}</el-radio-button>
+            <el-radio-button value="custom">{{ t('hrmCase.locatorBuilder.cssCustom') }}</el-radio-button>
           </el-radio-group>
           <div v-if="cssStyle === 'custom'" class="builder-mode-hint">
-            直接输入完整 CSS 选择器（Playwright 语法），支持运行时变量
-            ${var}（执行前按任务/版本/运行级变量替换）、多级组合（ul.x &gt; li.y）、
-            :has-text("文字")、[属性="值"] 等；建议填好后点「验证」确认命中数。
+            {{ t('hrmCase.locatorBuilder.cssCustomHint') }}
           </div>
         </template>
 
         <template v-if="mode === 'css' && cssStyle === 'segments'">
           <div class="segment-row">
             <div class="segment-label">
-              锚点容器
-              <el-tooltip content="在哪个容器范围内找，如 div.search-form-item。留空表示全页面。" placement="top">
+              {{ t('hrmCase.locatorBuilder.anchorContainer') }}
+              <el-tooltip :content="t('hrmCase.locatorBuilder.anchorContainerTip')" placement="top">
                 <el-icon class="segment-help"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
             <div class="segment-inputs">
-              <el-select v-model="segment.anchorTag" filterable allow-create default-first-option placeholder="标签" class="segment-tag" clearable>
+              <el-select v-model="segment.anchorTag" filterable allow-create default-first-option :placeholder="t('hrmCase.locatorBuilder.tagPlaceholder')" class="segment-tag" clearable>
                 <el-option v-for="tag in TAG_OPTIONS" :key="tag" :label="tag" :value="tag" />
               </el-select>
-              <el-input v-model="segment.anchorClass" placeholder="class，如 search-form-item" class="segment-class" clearable />
+              <el-input v-model="segment.anchorClass" :placeholder="t('hrmCase.locatorBuilder.classPlaceholder')" class="segment-class" clearable />
             </div>
           </div>
           <div class="segment-row">
             <div class="segment-label">
-              容器文字
-              <el-tooltip content="容器内包含的文字（子串匹配、区分大小写），推荐填字段名如 Store。" placement="top">
+              {{ t('hrmCase.locatorBuilder.containerText') }}
+              <el-tooltip :content="t('hrmCase.locatorBuilder.containerTextTip')" placement="top">
                 <el-icon class="segment-help"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
-            <el-input v-model="segment.anchorText" placeholder="如：Store" clearable />
+            <el-input v-model="segment.anchorText" :placeholder="t('hrmCase.locatorBuilder.containerTextPlaceholder')" clearable />
           </div>
           <div class="segment-row">
             <div class="segment-label">
-              目标元素
-              <el-tooltip content="目标元素长什么样，如 input.ant-select-search__field。" placement="top">
+              {{ t('hrmCase.locatorBuilder.targetElementLabel') }}
+              <el-tooltip :content="t('hrmCase.locatorBuilder.targetElementTip')" placement="top">
                 <el-icon class="segment-help"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
             <div class="segment-inputs">
-              <el-select v-model="segment.targetTag" filterable allow-create default-first-option placeholder="标签" class="segment-tag" clearable>
+              <el-select v-model="segment.targetTag" filterable allow-create default-first-option :placeholder="t('hrmCase.locatorBuilder.tagPlaceholder')" class="segment-tag" clearable>
                 <el-option v-for="tag in TAG_OPTIONS" :key="tag" :label="tag" :value="tag" />
               </el-select>
-              <el-input v-model="segment.targetClass" placeholder="class，如 ant-select-search__field" class="segment-class" clearable />
+              <el-input v-model="segment.targetClass" :placeholder="t('hrmCase.locatorBuilder.targetClassPlaceholder')" class="segment-class" clearable />
             </div>
           </div>
           <div class="segment-row">
             <div class="segment-label">
-              附加条件
-              <el-tooltip content="范围内仍有多个元素时进一步筛选；尽量不用序号，页面结构变化会点错。" placement="top">
+              {{ t('hrmCase.locatorBuilder.extraFilter') }}
+              <el-tooltip :content="t('hrmCase.locatorBuilder.extraFilterTip')" placement="top">
                 <el-icon class="segment-help"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
             <div class="segment-inputs">
               <el-select v-model="segment.filterKind" class="segment-filter-kind" @change="handleFilterKindChange">
-                <el-option label="无" value="none" />
-                <el-option label="文本包含" value="textContains" />
-                <el-option label="取第 N 个" value="nth" />
+                <el-option :label="t('hrmCase.locatorBuilder.filterNone')" value="none" />
+                <el-option :label="t('hrmCase.locatorBuilder.filterTextContains')" value="textContains" />
+                <el-option :label="t('hrmCase.locatorBuilder.filterNth')" value="nth" />
               </el-select>
-              <el-input v-if="segment.filterKind === 'textContains'" v-model="segment.filterText" placeholder="目标自身包含的文字" clearable />
+              <el-input v-if="segment.filterKind === 'textContains'" v-model="segment.filterText" :placeholder="t('hrmCase.locatorBuilder.filterTextPlaceholder')" clearable />
               <el-input-number v-if="segment.filterKind === 'nth'" v-model="segment.filterNth" :min="1" controls-position="right" class="segment-nth" />
             </div>
           </div>
@@ -102,7 +100,7 @@
 
         <template v-if="mode === 'css' && cssStyle === 'custom'">
           <div class="segment-row">
-            <div class="segment-label">完整选择器</div>
+            <div class="segment-label">{{ t('hrmCase.locatorBuilder.fullSelector') }}</div>
             <el-input
               v-model="customSelector"
               type="textarea"
@@ -112,31 +110,31 @@
             />
           </div>
           <div v-if="snapshotCss" class="segment-row">
-            <div class="segment-label">录制快照</div>
+            <div class="segment-label">{{ t('hrmCase.locatorBuilder.snapshotCss') }}</div>
             <el-link type="primary" @click="copySnapshotCss">{{ snapshotCss }}</el-link>
           </div>
         </template>
 
         <template v-else-if="mode === 'role'">
           <div class="segment-row">
-            <div class="segment-label">角色</div>
+            <div class="segment-label">{{ t('hrmCase.locatorBuilder.fieldRole') }}</div>
             <el-select v-model="roleValue.role" filterable allow-create default-first-option class="builder-full">
               <el-option v-for="item in ROLE_OPTIONS" :key="item.value" :label="`${item.label}（${item.value}）`" :value="item.value" />
             </el-select>
           </div>
           <div class="segment-row">
             <div class="segment-label">
-              名称
-              <el-tooltip content="元素的可访问名称（按钮文字/aria-label），推荐填写以收敛匹配。" placement="top">
+              {{ t('hrmCase.locatorBuilder.fieldName') }}
+              <el-tooltip :content="t('hrmCase.locatorBuilder.nameTip')" placement="top">
                 <el-icon class="segment-help"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
-            <el-input v-model="roleValue.name" placeholder="如：Query" clearable />
+            <el-input v-model="roleValue.name" :placeholder="t('hrmCase.locatorBuilder.namePlaceholder')" clearable />
           </div>
           <div class="segment-row">
             <div class="segment-label">
-              精确匹配
-              <el-tooltip content="开启后名称须完全相等；默认子串匹配。" placement="top">
+              {{ t('hrmCase.locatorBuilder.exactMatch') }}
+              <el-tooltip :content="t('hrmCase.locatorBuilder.exactNameTip')" placement="top">
                 <el-icon class="segment-help"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
@@ -146,13 +144,13 @@
 
         <template v-else-if="mode === 'text'">
           <div class="segment-row">
-            <div class="segment-label">定位文本</div>
-            <el-input v-model="textValue.text" placeholder="元素可见文字，如：Query" clearable />
+            <div class="segment-label">{{ t('hrmCase.locatorBuilder.textLabel') }}</div>
+            <el-input v-model="textValue.text" :placeholder="t('hrmCase.locatorBuilder.textPlaceholder')" clearable />
           </div>
           <div class="segment-row">
             <div class="segment-label">
-              精确匹配
-              <el-tooltip content="开启后文本须完全相等；默认子串匹配。" placement="top">
+              {{ t('hrmCase.locatorBuilder.exactMatch') }}
+              <el-tooltip :content="t('hrmCase.locatorBuilder.exactTextTip')" placement="top">
                 <el-icon class="segment-help"><QuestionFilled /></el-icon>
               </el-tooltip>
             </div>
@@ -162,16 +160,16 @@
 
         <template v-else>
           <div class="segment-row">
-            <div class="segment-label">属性类型</div>
+            <div class="segment-label">{{ t('hrmCase.locatorBuilder.attrKind') }}</div>
             <el-select v-model="attrValue.kind" class="builder-full">
-              <el-option label="ID（元素 id）" value="id" />
-              <el-option label="Name（name 属性）" value="name" />
-              <el-option label="Test ID（data-testid）" value="test_id" />
-              <el-option label="Placeholder（占位文本）" value="placeholder" />
+              <el-option :label="t('hrmCase.locatorBuilder.attrKindId')" value="id" />
+              <el-option :label="t('hrmCase.locatorBuilder.attrKindName')" value="name" />
+              <el-option :label="t('hrmCase.locatorBuilder.attrKindTestId')" value="test_id" />
+              <el-option :label="t('hrmCase.locatorBuilder.attrKindPlaceholder')" value="placeholder" />
             </el-select>
           </div>
           <div class="segment-row">
-            <div class="segment-label">属性值</div>
+            <div class="segment-label">{{ t('hrmCase.locatorBuilder.attrValue') }}</div>
             <el-input v-model="attrValue.text" :placeholder="ATTR_PLACEHOLDERS[attrValue.kind]" clearable />
           </div>
         </template>
@@ -179,42 +177,42 @@
 
       <!-- ③ 生成结果与语义解释 -->
       <div class="builder-section">
-        <div class="builder-section-title">生成结果</div>
-        <div class="builder-selector" :class="{ invalid: !isSelectorPresent }">{{ selector || '（请先完成各段输入）' }}</div>
+        <div class="builder-section-title">{{ t('hrmCase.locatorBuilder.sectionResult') }}</div>
+        <div class="builder-selector" :class="{ invalid: !isSelectorPresent }">{{ selector || t('hrmCase.locatorBuilder.resultEmpty') }}</div>
         <div class="builder-explain">{{ explainText }}</div>
       </div>
 
       <!-- ④ 验证 -->
       <div class="builder-section">
-        <div class="builder-section-title">验证</div>
+        <div class="builder-section-title">{{ t('hrmCase.locatorBuilder.sectionVerify') }}</div>
         <div class="builder-probe-row">
           <AgentSelect
             v-model="probeAgent"
             value-type="agentCode"
             only-online
-            placeholder="选择在线 Agent"
+            :placeholder="t('hrmCase.locatorBuilder.agentPlaceholder')"
             class="builder-agent"
           />
-          <el-button type="primary" :loading="probing" :disabled="!isSelectorPresent || !probeAgent" @click="handleProbe">验证</el-button>
+          <el-button type="primary" :loading="probing" :disabled="!isSelectorPresent || !probeAgent" @click="handleProbe">{{ t('hrmCase.locatorBuilder.verifyButton') }}</el-button>
         </div>
         <div v-if="probeResult" class="builder-probe-result" :class="probeLevel">
           <template v-if="probeLevel === 'ok'">
             ✔ {{ probeResultText }}
           </template>
           <template v-else-if="probeLevel === 'warn'">
-            ⚠ {{ probeResultText }}——建议加容器文字/附加条件收敛，回放将取第 1 个。
+            ⚠ {{ probeResultText }}{{ t('hrmCase.locatorBuilder.warnSuffix') }}
           </template>
           <template v-else>
             ✖ {{ probeResultText }}
           </template>
         </div>
-        <div class="builder-probe-hint">Agent 将打开浏览器解析该选择器并返回命中数量与元素文本摘要；未选会话时为临时无头浏览器（无登录态）。</div>
+        <div class="builder-probe-hint">{{ t('hrmCase.locatorBuilder.probeHint') }}</div>
       </div>
 
       <div class="builder-footer">
-        <el-button @click="emit('update:modelValue', false)">取消</el-button>
-        <el-button :disabled="!isSelectorPresent" @click="handleSave(false)">保存</el-button>
-        <el-button type="primary" :disabled="!canSavePrimary" @click="handleSave(true)">保存并设为首选</el-button>
+        <el-button @click="emit('update:modelValue', false)">{{ t('hrmCase.common.cancel') }}</el-button>
+        <el-button :disabled="!isSelectorPresent" @click="handleSave(false)">{{ t('hrmCase.common.save') }}</el-button>
+        <el-button type="primary" :disabled="!canSavePrimary" @click="handleSave(true)">{{ t('hrmCase.locatorBuilder.saveAndSetPrimary') }}</el-button>
       </div>
     </div>
   </el-drawer>
@@ -227,10 +225,13 @@
 // 设计文档：wiki/features/web-locator-health-and-builder.md §4。
 import { computed, reactive, ref, watch } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
+import { useI18n } from 'vue-i18n';
 import { QuestionFilled } from '@element-plus/icons-vue';
 import AgentSelect from '@/components/common/AgentSelect.vue';
 import { ensureAgentOptions } from '@/components/common/useAgentOptions';
 import { probeLocator } from '@/api/hrm/web_case';
+
+const { t } = useI18n();
 
 const props = defineProps({
   // 抽屉显隐（v-model）
@@ -248,32 +249,32 @@ const props = defineProps({
 const emit = defineEmits(['update:modelValue']);
 
 const MODE_HINTS = {
-  css: '功能最全：用「锚点容器+字段名文字」按业务语义收敛范围，推荐用于同结构筛选块/输入框。',
-  role: '最稳定：按元素角色与可访问名称匹配，推荐用于按钮、下拉选项。',
-  text: '按可见文字匹配，适合文字稳定的按钮/链接。',
-  attr: '按元素唯一标识属性匹配（id/name/data-testid/placeholder），存在时优先用。',
+  css: t('hrmCase.locatorBuilder.hintCss'),
+  role: t('hrmCase.locatorBuilder.hintRole'),
+  text: t('hrmCase.locatorBuilder.hintText'),
+  attr: t('hrmCase.locatorBuilder.hintAttr'),
 };
 
 const TAG_OPTIONS = ['div', 'input', 'span', 'label', 'button', 'a', 'select', 'textarea', 'ul', 'li', 'form', 'table'];
 
 const ROLE_OPTIONS = [
-  { label: '按钮', value: 'button' },
-  { label: '链接', value: 'link' },
-  { label: '输入框', value: 'textbox' },
-  { label: '复选框', value: 'checkbox' },
-  { label: '单选', value: 'radio' },
-  { label: '下拉框', value: 'combobox' },
-  { label: '选项', value: 'option' },
-  { label: '列表项', value: 'listitem' },
-  { label: '标题', value: 'heading' },
-  { label: '表格', value: 'table' },
+  { label: t('hrmCase.locatorBuilder.roleButton'), value: 'button' },
+  { label: t('hrmCase.locatorBuilder.roleLink'), value: 'link' },
+  { label: t('hrmCase.locatorBuilder.roleTextbox'), value: 'textbox' },
+  { label: t('hrmCase.locatorBuilder.roleCheckbox'), value: 'checkbox' },
+  { label: t('hrmCase.locatorBuilder.roleRadio'), value: 'radio' },
+  { label: t('hrmCase.locatorBuilder.roleCombobox'), value: 'combobox' },
+  { label: t('hrmCase.locatorBuilder.roleOption'), value: 'option' },
+  { label: t('hrmCase.locatorBuilder.roleListitem'), value: 'listitem' },
+  { label: t('hrmCase.locatorBuilder.roleHeading'), value: 'heading' },
+  { label: t('hrmCase.locatorBuilder.roleTable'), value: 'table' },
 ];
 
 const ATTR_PLACEHOLDERS = {
-  id: '元素 id',
-  name: 'name 属性值',
-  test_id: 'data-testid 值',
-  placeholder: '占位文本',
+  id: t('hrmCase.locatorBuilder.attrPlaceholderId'),
+  name: t('hrmCase.locatorBuilder.attrPlaceholderName'),
+  test_id: t('hrmCase.locatorBuilder.attrPlaceholderTestId'),
+  placeholder: t('hrmCase.locatorBuilder.attrPlaceholderPlaceholder'),
 };
 
 // ---------- 状态 ----------
@@ -304,7 +305,7 @@ const probeAgent = ref('');
 const probing = ref(false);
 const probeResult = ref(null); // { level, count, samples, error, pageUrl }
 
-const drawerTitle = computed(() => (props.initialLocator ? '编辑定位器' : '新增定位器'));
+const drawerTitle = computed(() => (props.initialLocator ? t('hrmCase.locatorBuilder.editTitle') : t('hrmCase.locatorBuilder.addTitle')));
 
 // ---------- 选择器拼接 ----------
 const isSelectorPresent = computed(() => Boolean(selector.value));
@@ -352,7 +353,7 @@ const snapshotCss = computed(() => {
 function copySnapshotCss() {
   if (!snapshotCss.value) return;
   customSelector.value = snapshotCss.value;
-  ElMessage.success('已带入录制快照选择器，可直接修改');
+  ElMessage.success(t('hrmCase.locatorBuilder.snapshotBrought'));
 }
 
 // ---------- 语义解释 ----------
@@ -360,42 +361,51 @@ const explainText = computed(() => {
   if (mode.value === 'css') return explainCss();
   if (mode.value === 'role') {
     const roleLabel = ROLE_OPTIONS.find((item) => item.value === roleValue.role)?.label || roleValue.role;
-    return `找角色为「${roleLabel}」${roleValue.name ? `、名称${roleValue.exact ? '等于' : '包含'}「${roleValue.name}」` : ''}的元素。`;
+    const namePart = roleValue.name
+      ? t('hrmCase.locatorBuilder.explainRoleNameEquals', { name: roleValue.name })
+      : '';
+    return t('hrmCase.locatorBuilder.explainRole', { role: roleLabel, namePart });
   }
   if (mode.value === 'text') {
-    return `找可见文字${textValue.exact ? '等于' : '包含'}「${textValue.text}」的元素。`;
+    return textValue.exact
+      ? t('hrmCase.locatorBuilder.explainTextEquals', { text: textValue.text })
+      : t('hrmCase.locatorBuilder.explainTextContains', { text: textValue.text });
   }
   const kindLabel = { id: 'id', name: 'name', test_id: 'data-testid', placeholder: 'placeholder' }[attrValue.kind] || attrValue.kind;
-  return `找属性 ${kindLabel} 为「${attrValue.text}」的元素。`;
+  return t('hrmCase.locatorBuilder.explainAttr', { kind: kindLabel, value: attrValue.text });
 });
 
 function explainCss() {
   if (cssStyle.value === 'custom') {
-    if (!customSelector.value.trim()) return '输入完整选择器后即可验证与保存；支持 ${var} 运行时变量与 :has-text 文案匹配。';
+    if (!customSelector.value.trim()) return t('hrmCase.locatorBuilder.explainCustomEmpty');
     const hasVar = /\$\{[^}]+\}/.test(customSelector.value);
-    const suffix = hasVar ? '选择器中的 ${var} 在执行前按运行时变量替换。' : '建议点「验证」确认命中数后再保存。';
-    return `手写选择器：${suffix}`;
+    return hasVar ? t('hrmCase.locatorBuilder.explainCustomVar') : t('hrmCase.locatorBuilder.explainCustomVerify');
   }
   const selectorText = cssSelector.value;
-  if (!selectorText) return '完成各段输入后自动生成选择器与解释。';
+  if (!selectorText) return t('hrmCase.locatorBuilder.explainSegmentsEmpty');
   const parts = [];
-  const anchorTag = (segment.anchorTag || '元素').trim();
+  const anchorTag = (segment.anchorTag || t('hrmCase.locatorBuilder.elementFallback')).trim();
   const anchorClass = firstClassToken(segment.anchorClass);
   const anchorText = (segment.anchorText || '').trim();
-  const targetTag = (segment.targetTag || '元素').trim();
+  const targetTag = (segment.targetTag || t('hrmCase.locatorBuilder.elementFallback')).trim();
   const targetClass = firstClassToken(segment.targetClass);
   if (anchorTag || anchorClass) {
-    parts.push(`在 class 为「${anchorClass || anchorTag}」的容器内`);
+    parts.push(t('hrmCase.locatorBuilder.explainInContainer', { cls: anchorClass || anchorTag }));
   }
-  if (anchorText) parts.push(`该容器包含文字「${anchorText}」`);
+  if (anchorText) parts.push(t('hrmCase.locatorBuilder.explainContainerText', { text: anchorText }));
   if (targetTag || targetClass) {
-    parts.push(`找 ${targetClass ? `class 为「${targetClass}」的` : ''}${targetTag === '*' ? '任意' : targetTag} 元素`);
+    parts.push(
+      t('hrmCase.locatorBuilder.explainFindElement', {
+        clsPart: targetClass ? t('hrmCase.locatorBuilder.explainClsOf', { cls: targetClass }) : '',
+        tag: targetTag === '*' ? t('hrmCase.locatorBuilder.explainAnyTag') : targetTag,
+      })
+    );
   }
   if (segment.filterKind === 'textContains' && (segment.filterText || '').trim()) {
-    parts.push(`且其文字包含「${segment.filterText.trim()}」`);
+    parts.push(t('hrmCase.locatorBuilder.explainTextFilter', { text: segment.filterText.trim() }));
   }
   if (segment.filterKind === 'nth' && segment.filterNth > 1) {
-    parts.push(`取第 ${segment.filterNth} 个（注意：页面结构变化时序号会漂移）`);
+    parts.push(t('hrmCase.locatorBuilder.explainNth', { no: segment.filterNth }));
   }
   return parts.join('，') + '。';
 }
@@ -584,25 +594,25 @@ async function handleProbe() {
     const payload = response?.data || response || {};
     const result = payload.results?.[0];
     if (!result) {
-      probeResult.value = { level: 'error', text: 'Agent 未返回验证结果' };
+      probeResult.value = { level: 'error', text: t('hrmCase.locatorBuilder.noProbeResult') };
       return;
     }
     if (result.error) {
-      probeResult.value = { level: 'error', text: `解析失败：${result.error}` };
+      probeResult.value = { level: 'error', text: t('hrmCase.locatorBuilder.parseFailed', { error: result.error }) };
       return;
     }
     const count = result.count ?? 0;
-    const sampleText = result.samples?.[0]?.text ? `，首个元素文本「${result.samples[0].text}」` : '';
-    const visibleText = result.samples?.[0] ? (result.samples[0].visible ? '（可见）' : '（不可见，注意元素可能被隐藏）') : '';
+    const sampleText = result.samples?.[0]?.text ? t('hrmCase.locatorBuilder.firstElementText', { text: result.samples[0].text }) : '';
+    const visibleText = result.samples?.[0] ? (result.samples[0].visible ? t('hrmCase.locatorBuilder.visibleMark') : t('hrmCase.locatorBuilder.invisibleMark')) : '';
     if (count === 1) {
-      probeResult.value = { level: 'ok', count, text: `命中 1 个元素${visibleText}${sampleText}` };
+      probeResult.value = { level: 'ok', count, text: `${t('hrmCase.locatorBuilder.hitOne')}${visibleText}${sampleText}` };
     } else if (count > 1) {
-      probeResult.value = { level: 'warn', count, text: `命中 ${count} 个元素${sampleText}` };
+      probeResult.value = { level: 'warn', count, text: t('hrmCase.locatorBuilder.hitMany', { count }) };
     } else {
-      probeResult.value = { level: 'error', count: 0, text: '命中 0 个元素：请检查各段拼写与大小写（:has-text 区分大小写）' };
+      probeResult.value = { level: 'error', count: 0, text: t('hrmCase.locatorBuilder.hitZero') };
     }
   } catch (e) {
-    probeResult.value = { level: 'error', text: e?.message || '验证请求失败' };
+    probeResult.value = { level: 'error', text: e?.message || t('hrmCase.locatorBuilder.probeFailed') };
   } finally {
     probing.value = false;
   }
@@ -622,9 +632,9 @@ async function handleSave(setPrimary) {
   if (probeResult.value?.count > 1 && setPrimary) {
     try {
       await ElMessageBox.confirm(
-        `验证命中 ${probeResult.value.count} 个元素，回放将取第 1 个，页面结构变化时可能点错。仍要设为首选吗？`,
-        '多元素命中确认',
-        { type: 'warning', confirmButtonText: '仍要保存', cancelButtonText: '取消' },
+        t('hrmCase.locatorBuilder.confirmManyMessage', { count: probeResult.value.count }),
+        t('hrmCase.locatorBuilder.confirmManyTitle'),
+        { type: 'warning', confirmButtonText: t('hrmCase.common.ok'), cancelButtonText: t('hrmCase.common.cancel') },
       );
     } catch {
       return;

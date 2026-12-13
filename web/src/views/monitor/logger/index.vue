@@ -1,20 +1,20 @@
 <template>
    <div class="app-container">
       <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch" label-width="68px">
-         <el-form-item label="Logger名称" prop="loggerName">
+         <el-form-item :label="$t('monitor.logger.loggerName')" prop="loggerName">
             <el-input
                v-model="queryParams.loggerName"
-               placeholder="请输入Logger名称"
+               :placeholder="$t('monitor.logger.loggerNamePlaceholder')"
                clearable
                style="width: 240px;"
                @keyup.enter="handleQuery"
             />
          </el-form-item>
 
-         <el-form-item label="日志级别" prop="level">
+         <el-form-item :label="$t('monitor.logger.logLevel')" prop="level">
             <el-select
                v-model="queryParams.level"
-               placeholder="日志级别"
+               :placeholder="$t('monitor.logger.logLevel')"
                clearable
                style="width: 240px"
             >
@@ -35,7 +35,7 @@
                plain
                icon="Delete"
                @click="resetQuery"
-            >清空</el-button>
+            >{{ $t('monitor.logger.clear') }}</el-button>
          </el-col>
          <el-col :span="1.5" v-if="false">
             <el-button
@@ -44,18 +44,18 @@
                icon="Download"
                @click="handleExport"
                v-hasPermi="['monitor:operlog:export']"
-            >导出</el-button>
+            >{{ $t('monitor.common.export') }}</el-button>
          </el-col>
          <right-toolbar v-model:showSearch="showSearch" @queryTable="getList"></right-toolbar>
       </el-row>
 
       <el-table ref="operlogRef" v-loading="loading" :data="loggerList" @selection-change="handleSelectionChange" >
          <el-table-column type="selection" width="50" align="center" />
-         <el-table-column label="Logger名称" prop="loggerName" />
-        
-         <el-table-column label="日志级别" prop="level">
+         <el-table-column :label="$t('monitor.logger.loggerName')" prop="loggerName" />
+
+         <el-table-column :label="$t('monitor.logger.logLevel')" prop="level">
             <template #default="scope">
-               <el-select v-model="scope.row.level" placeholder="日志级别" clearable style="width: 150px" @change="handleSave(scope.row)">
+               <el-select v-model="scope.row.level" :placeholder="$t('monitor.logger.logLevel')" clearable style="width: 150px" @change="handleSave(scope.row)">
                   <el-option key="DEBUG" label="DEBUG" value="DEBUG" />
                   <el-option key="INFO" label="INFO" value="INFO" />
                   <el-option key="WARNING" label="WARNING" value="WARNING" />
@@ -64,7 +64,7 @@
                </el-select>
             </template>
          </el-table-column>
-         <el-table-column label="日志处理器" prop="handlers"></el-table-column>
+         <el-table-column :label="$t('monitor.logger.handlers')" prop="handlers"></el-table-column>
       </el-table>
 
       <pagination
@@ -79,7 +79,9 @@
 
 <script setup name="Operlog">
 import { getLoggerList, setLoggerLevel } from "@/api/monitor/operlog";
+import { useI18n } from 'vue-i18n';
 
+const { t } = useI18n();
 const { proxy } = getCurrentInstance();
 
 const loggerList = ref([]);
@@ -137,7 +139,7 @@ function handleSelectionChange(selection) {
 /** 保存日志级别 */
 function handleSave(row) {
   if (!row.loggerName) {
-    proxy.$modal.msgError("请选择Logger名称");
+    proxy.$modal.msgError(t('monitor.logger.loggerNameRequired'));
     return;
   }
   let data = {
@@ -145,7 +147,7 @@ function handleSave(row) {
     level: row.level,
   }
   setLoggerLevel(data).then(() => {
-    proxy.$modal.msgSuccess("保存成功");
+    proxy.$modal.msgSuccess(t('monitor.common.saveSuccess'));
     getList();
   }).catch(() => {});
 }

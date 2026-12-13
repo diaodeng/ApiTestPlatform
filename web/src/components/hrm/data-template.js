@@ -1,4 +1,5 @@
 import {randomNumber, randomString} from "@/utils/tools.js";
+import i18n from "@/language/i18n";
 import {
     HrmDataTypeEnum,
     CaseStepTypeEnum,
@@ -60,7 +61,7 @@ export const initStepData =
                 sourceType: ""
             },
         },
-        name: "新增测试步骤",
+        name: i18n.global.t('hrmWidgets.dataTemplate.newStep'),
         request: initRequestData,
         include: {
             config: {
@@ -132,7 +133,7 @@ export const initCaseFormData = {
     caseId: undefined,
     moduleId: undefined,
     projectId: undefined,
-    caseName: "新增测试用例",
+    caseName: i18n.global.t('hrmWidgets.dataTemplate.newCase'),
     notes: undefined,
     sort: 0,
     status: 2,
@@ -148,7 +149,7 @@ export const initCaseFormData = {
 * */
 export const initApiFormData = {
     apiId: randomNumber(10),
-    name: "新增API",
+    name: i18n.global.t('hrmWidgets.dataTemplate.newApi'),
     path: "",
     interface: "",
     type: HrmDataTypeEnum.api,
@@ -164,7 +165,7 @@ export const initApiFormData = {
 * */
 export const initForwardRulesFormData = {
     ruleId: undefined,
-    ruleName: "新增转发规则组",
+    ruleName: i18n.global.t('hrmWidgets.dataTemplate.newForwardRuleGroup'),
     originUrl: undefined,
     targetUrl: undefined,
     orderNum: 0,
@@ -179,7 +180,7 @@ export const initForwardRulesFormData = {
 export const initForwardRulesDetailFormData = {
     ruleId: undefined,
     ruleDetailId: undefined,
-    ruleDetailName: "新增转发规则详情记录",
+    ruleDetailName: i18n.global.t('hrmWidgets.dataTemplate.newForwardRuleDetail'),
     originUrl: undefined,
     targetUrl: undefined,
     orderNum: 0,
@@ -195,7 +196,7 @@ export const initForwardRulesDetailFormData = {
 * */
 export const initAgentFormData = {
     agentId: undefined,
-    agentName: "新增转发规则组",
+    agentName: i18n.global.t('hrmWidgets.dataTemplate.newForwardRuleGroup'),
     agentCode: undefined,
     onlineTime: undefined,
     offlineTime: undefined,

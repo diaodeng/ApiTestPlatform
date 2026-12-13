@@ -1,34 +1,34 @@
 <template>
   <div class="app-container list-page">
     <el-form :model="queryParams" ref="queryRef" :inline="true" v-show="showSearch">
-      <el-form-item label="关键字" prop="keyword">
+      <el-form-item :label="$t('ticketPages.knowledge.filter.keyword')" prop="keyword">
         <el-input
           v-model="queryParams.keyword"
-          placeholder="标题/内容"
+          :placeholder="$t('ticketPages.knowledge.filter.keywordPlaceholder')"
           clearable
           style="width: 220px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
-      <el-form-item label="分类" prop="category">
+      <el-form-item :label="$t('ticketPages.knowledge.filter.category')" prop="category">
         <el-input
           v-model="queryParams.category"
-          placeholder="文章分类"
+          :placeholder="$t('ticketPages.knowledge.filter.categoryPlaceholder')"
           clearable
           style="width: 180px"
           @keyup.enter="handleQuery"
         />
       </el-form-item>
       <el-form-item>
-        <el-button type="primary" icon="Search" @click="handleQuery">搜索</el-button>
-        <el-button icon="Refresh" @click="resetQuery">重置</el-button>
+        <el-button type="primary" icon="Search" @click="handleQuery">{{ $t('common.button.search') }}</el-button>
+        <el-button icon="Refresh" @click="resetQuery">{{ $t('common.button.reset') }}</el-button>
       </el-form-item>
     </el-form>
 
     <el-row :gutter="10" class="mb8">
       <el-col :span="1.5">
         <el-button type="primary" plain icon="Plus" @click="handleAdd" v-hasPermi="['ticket:knowledge:add']">
-          新增
+          {{ $t('common.button.add') }}
         </el-button>
       </el-col>
       <right-toolbar v-model:showSearch="showSearch" @queryTable="getList" />
@@ -36,27 +36,27 @@
 
     <div class="list-page__table">
       <el-table v-loading="loading" :data="articleList" row-key="articleId" height="100%">
-      <el-table-column label="文章ID" prop="articleId" width="190" />
-      <el-table-column label="标题" prop="title" min-width="260" show-overflow-tooltip />
-      <el-table-column label="分类" prop="category" width="140" />
-      <el-table-column label="向量状态" prop="embeddingStatus" width="120" align="center">
+      <el-table-column :label="$t('ticketPages.knowledge.table.articleId')" prop="articleId" width="190" />
+      <el-table-column :label="$t('diagConfig.entryForm.title')" prop="title" min-width="260" show-overflow-tooltip />
+      <el-table-column :label="$t('ticketPages.knowledge.filter.category')" prop="category" width="140" />
+      <el-table-column :label="$t('ticketPages.knowledge.table.embeddingStatus')" prop="embeddingStatus" width="120" align="center">
         <template #default="scope">
           <el-tag :type="scope.row.embeddingStatus === 'done' ? 'success' : 'info'">
             {{ scope.row.embeddingStatus || 'pending' }}
           </el-tag>
         </template>
       </el-table-column>
-      <el-table-column label="创建人" prop="createdByName" width="130" />
-      <el-table-column label="更新时间" prop="updateTime" width="170">
+      <el-table-column :label="$t('ticketPages.knowledge.table.createdBy')" prop="createdByName" width="130" />
+      <el-table-column :label="$t('ticketPages.columns.updateTime')" prop="updateTime" width="170">
         <template #default="scope">{{ parseTime(scope.row.updateTime) }}</template>
       </el-table-column>
-      <el-table-column label="操作" align="center" width="240" fixed="right">
+      <el-table-column :label="$t('ticketPages.common.actions')" align="center" width="240" fixed="right">
         <template #default="scope">
           <el-button link type="primary" icon="View" @click="handleDetail(scope.row)" v-hasPermi="['ticket:knowledge:query']">
-            详情
+            {{ $t('ticketPages.common.detail') }}
           </el-button>
           <el-button link type="primary" icon="Edit" @click="handleUpdate(scope.row)" v-hasPermi="['ticket:knowledge:edit']">
-            编辑
+            {{ $t('common.button.edit') }}
           </el-button>
           <el-button
             link
@@ -65,7 +65,7 @@
             @click="handleDelete(scope.row)"
             v-hasPermi="['ticket:knowledge:remove']"
           >
-            删除
+            {{ $t('common.button.delete') }}
           </el-button>
         </template>
       </el-table-column>
@@ -86,51 +86,51 @@
       <el-form ref="articleRef" :model="form" :rules="rules" label-width="100px">
         <el-row :gutter="16">
           <el-col :span="16">
-            <el-form-item label="标题" prop="title">
-              <el-input v-model="form.title" placeholder="请输入文章标题" />
+            <el-form-item :label="$t('diagConfig.entryForm.title')" prop="title">
+              <el-input v-model="form.title" :placeholder="$t('ticketPages.knowledge.form.titlePlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="8">
-            <el-form-item label="分类" prop="category">
-              <el-input v-model="form.category" placeholder="如支付/权限/性能" />
+            <el-form-item :label="$t('ticketPages.knowledge.filter.category')" prop="category">
+              <el-input v-model="form.category" :placeholder="$t('ticketPages.knowledge.form.categoryPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="标签">
-              <el-input v-model="tagText" placeholder="逗号分隔，如超时,接口异常" />
+            <el-form-item :label="$t('diagConfig.entryForm.tags')">
+              <el-input v-model="tagText" :placeholder="$t('ticketPages.knowledge.form.tagsPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="12">
-            <el-form-item label="关联工单">
-              <el-input v-model="ticketIdsText" placeholder="逗号分隔工单ID" />
+            <el-form-item :label="$t('ticketPages.knowledge.form.relatedTickets')">
+              <el-input v-model="ticketIdsText" :placeholder="$t('ticketPages.knowledge.form.relatedTicketsPlaceholder')" />
             </el-form-item>
           </el-col>
           <el-col :span="24">
-            <el-form-item label="内容" prop="content">
+            <el-form-item :label="$t('ticketPages.knowledge.form.content')" prop="content">
               <el-input
                 v-model="form.content"
                 type="textarea"
                 :rows="14"
-                placeholder="建议包含：现象、影响范围、排查过程、根因、修复方案、验证方式、长期预防"
+                :placeholder="$t('ticketPages.knowledge.form.contentPlaceholder')"
               />
             </el-form-item>
           </el-col>
         </el-row>
       </el-form>
       <template #footer>
-        <el-button type="primary" @click="submitForm">确 定</el-button>
-        <el-button @click="cancel">取 消</el-button>
+        <el-button type="primary" @click="submitForm">{{ $t('common.button.confirm') }}</el-button>
+        <el-button @click="cancel">{{ $t('common.button.cancel') }}</el-button>
       </template>
     </el-dialog>
 
-    <el-drawer v-model="detailOpen" :title="detail.title || '知识库详情'" size="60%" append-to-body>
+    <el-drawer v-model="detailOpen" :title="detail.title || $t('ticketPages.knowledge.detailTitle')" size="60%" append-to-body>
       <el-descriptions :column="2" border>
-        <el-descriptions-item label="文章ID">{{ detail.articleId }}</el-descriptions-item>
-        <el-descriptions-item label="分类">{{ detail.category || '-' }}</el-descriptions-item>
-        <el-descriptions-item label="标签" :span="2">{{ formatArray(detail.tags) }}</el-descriptions-item>
-        <el-descriptions-item label="关联工单" :span="2">{{ formatArray(detail.relatedTicketIds) }}</el-descriptions-item>
-        <el-descriptions-item label="向量状态">{{ detail.embeddingStatus || 'pending' }}</el-descriptions-item>
-        <el-descriptions-item label="更新时间">{{ parseTime(detail.updateTime) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketPages.knowledge.table.articleId')">{{ detail.articleId }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketPages.knowledge.filter.category')">{{ detail.category || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('diagConfig.entryForm.tags')" :span="2">{{ formatArray(detail.tags) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketPages.knowledge.form.relatedTickets')" :span="2">{{ formatArray(detail.relatedTicketIds) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketPages.knowledge.table.embeddingStatus')">{{ detail.embeddingStatus || 'pending' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketPages.columns.updateTime')">{{ parseTime(detail.updateTime) }}</el-descriptions-item>
       </el-descriptions>
       <el-card shadow="never" class="content-card">
         <pre class="article-content">{{ detail.content || '-' }}</pre>
@@ -140,6 +140,7 @@
 </template>
 
 <script setup name="TicketKnowledge">
+import { useI18n } from 'vue-i18n'
 import {
   addKnowledge,
   delKnowledge,
@@ -149,6 +150,8 @@ import {
 } from '@/api/ticket/ticket'
 
 const { proxy } = getCurrentInstance()
+// 组合式 API 取 t 函数：script 内的提示语、确认框文案走翻译
+const { t } = useI18n()
 
 const loading = ref(false)
 const showSearch = ref(true)
@@ -170,8 +173,8 @@ const data = reactive({
   },
   form: {},
   rules: {
-    title: [{ required: true, message: '文章标题不能为空', trigger: 'blur' }],
-    content: [{ required: true, message: '文章内容不能为空', trigger: 'blur' }]
+    title: [{ required: true, message: () => t('ticketPages.knowledge.rule.titleRequired'), trigger: 'blur' }],
+    content: [{ required: true, message: () => t('ticketPages.knowledge.rule.contentRequired'), trigger: 'blur' }]
   }
 })
 
@@ -212,7 +215,7 @@ function resetQuery() {
 
 function handleAdd() {
   reset()
-  title.value = '新增知识库文章'
+  title.value = t('ticketPages.knowledge.addTitle')
   open.value = true
 }
 
@@ -222,7 +225,7 @@ function handleUpdate(row) {
     form.value = response.data || {}
     tagText.value = Array.isArray(form.value.tags) ? form.value.tags.join(',') : ''
     ticketIdsText.value = Array.isArray(form.value.relatedTicketIds) ? form.value.relatedTicketIds.join(',') : ''
-    title.value = '编辑知识库文章'
+    title.value = t('ticketPages.knowledge.editTitle')
     open.value = true
   })
 }
@@ -244,7 +247,7 @@ function submitForm() {
     }
     const request = payload.articleId ? updateKnowledge(payload) : addKnowledge(payload)
     request.then(() => {
-      proxy.$modal.msgSuccess(payload.articleId ? '修改成功' : '新增成功')
+      proxy.$modal.msgSuccess(payload.articleId ? t('ticketPages.common.updateSuccess') : t('ticketPages.common.createSuccess'))
       open.value = false
       getList()
     })
@@ -252,8 +255,8 @@ function submitForm() {
 }
 
 function handleDelete(row) {
-  proxy.$modal.confirm(`是否确认删除知识库文章 "${row.title}"？`).then(() => delKnowledge(row.articleId)).then(() => {
-    proxy.$modal.msgSuccess('删除成功')
+  proxy.$modal.confirm(t('ticketPages.knowledge.deleteConfirm', { title: row.title })).then(() => delKnowledge(row.articleId)).then(() => {
+    proxy.$modal.msgSuccess(t('ticketPages.common.deleteSuccess'))
     getList()
   }).catch(() => {})
 }

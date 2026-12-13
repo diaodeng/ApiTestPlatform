@@ -3,9 +3,13 @@ import { cloneData, isPlainObject, normalizeIdValue, normalizeThinkTimeMs } from
 import { actionOptions } from '../utils/shared.js';
 import { createDefaultTargetSnapshot, normalizeTargetSnapshot } from './snapshotDomain.js';
 import { describeLocator } from './locatorDomain.js';
+import i18n from '@/language/i18n';
+
+// 纯 .js 领域模块无法使用 useI18n 组合式 API，统一走 i18n 全局实例取当前语言文案
+const gt = (key, params) => i18n.global.t(key, params);
 
 export function getActionLabel(actionType) {
-  return actionOptions.find((item) => item.value === actionType)?.label || actionType || '未设置';
+  return actionOptions.find((item) => item.value === actionType)?.label || actionType || gt('hrmCase.common.unset');
 }
 
 /**
@@ -34,7 +38,7 @@ function normalizeMaskSelectors(value) {
 }
 
 function createDefaultScreenshotParams(stepName = '') {
-  const fallbackLabel = `${stepName || '截图 / 采集证据'}`.trim();
+  const fallbackLabel = `${stepName || gt('hrmCase.options.actionCaptureScreenshot')}`.trim();
   return {
     evidenceType: 'checkpoint_screenshot',
     evidenceKey: '',
@@ -78,9 +82,9 @@ export function getScreenshotEvidenceTypes() {
   return SCREENSHOT_EVIDENCE_TYPES.map((value) => ({
     value,
     label: {
-      checkpoint_screenshot: '检查点截图',
-      before_screenshot: '修改前截图',
-      after_screenshot: '修改后截图',
+      checkpoint_screenshot: gt('hrmCase.options.evidenceCheckpoint'),
+      before_screenshot: gt('hrmCase.options.evidenceBefore'),
+      after_screenshot: gt('hrmCase.options.evidenceAfter'),
     }[value],
   }));
 }
@@ -214,17 +218,17 @@ export function summarizeStepParams(step) {
   if (!step) return '-';
   const thinkTimeMs = normalizeThinkTimeMs(step.params?.thinkTimeMs);
   const appendThinkTime = (text) =>
-    thinkTimeMs > 0 ? `${text || '-'} / 思考${thinkTimeMs}ms` : text || '-';
+    thinkTimeMs > 0 ? `${text || '-'} / ${gt('hrmCase.summary.thinkSuffix', { ms: thinkTimeMs })}` : text || '-';
   if (step.actionType === 'goto') {
     return appendThinkTime(step.params?.url || '-');
   }
   if (step.actionType === 'window_maximize') {
-    return appendThinkTime('最大化窗口');
+    return appendThinkTime(gt('hrmCase.summary.maximize'));
   }
   if (step.actionType === 'set_window_size') {
     const width = Number(step.params?.width ?? 0) || 0;
     const height = Number(step.params?.height ?? 0) || 0;
-    return appendThinkTime(width > 0 && height > 0 ? `${width}x${height}` : '自定义窗口尺寸');
+    return appendThinkTime(width > 0 && height > 0 ? `${width}x${height}` : gt('hrmCase.summary.customWindowSize'));
   }
   if (step.actionType === 'fill') {
     return appendThinkTime(step.params?.value || '-');
@@ -238,15 +242,15 @@ export function summarizeStepParams(step) {
     // 展示优先级：资源绑定 > Agent 目录文件 > 录制样本文件名占位
     let sourceText;
     if (resourceCount > 0) {
-      sourceText = `${resourceCount}个资源`;
+      sourceText = gt('hrmCase.summary.resourceCount', { count: resourceCount });
     } else if (agentPath) {
-      sourceText = `Agent目录：${agentPath}`;
+      sourceText = gt('hrmCase.summary.agentDir', { path: agentPath });
     } else {
       const fileNames = Array.isArray(step.params?.fileNames) ? step.params.fileNames : [];
-      sourceText = fileNames.length ? `待绑定（样本：${fileNames.join('、')}）` : '未绑定文件';
+      sourceText = fileNames.length ? gt('hrmCase.summary.pendingBind', { names: fileNames.join('、') }) : gt('hrmCase.summary.notBoundFile');
     }
-    const modeText = step.params?.multiple === true ? '多文件' : '单文件';
-    return appendThinkTime(`${fileKey || '未设置资源键'} / ${modeText} / ${sourceText}`);
+    const modeText = step.params?.multiple === true ? gt('hrmCase.summary.multiFile') : gt('hrmCase.summary.singleFile');
+    return appendThinkTime(`${fileKey || gt('hrmCase.summary.unsetResourceKey')} / ${modeText} / ${sourceText}`);
   }
   if (step.actionType === 'press') {
     return appendThinkTime(step.params?.key || '-');
@@ -265,22 +269,22 @@ export function summarizeStepParams(step) {
     return appendThinkTime(`${Number(step.params?.waitMs ?? 0) || 0}ms`);
   }
   if (step.actionType === 'assert_page_contains') {
-    return appendThinkTime(`页面包含：${step.params?.text || '-'}`);
+    return appendThinkTime(gt('hrmCase.summary.pageContains', { text: step.params?.text || '-' }));
   }
   if (step.actionType === 'assert_page_not_contains') {
-    return appendThinkTime(`页面不含：${step.params?.text || '-'}`);
+    return appendThinkTime(gt('hrmCase.summary.pageNotContains', { text: step.params?.text || '-' }));
   }
   if (step.actionType === 'assert_title_contains') {
-    return appendThinkTime(`标题包含：${step.params?.title || '-'}`);
+    return appendThinkTime(gt('hrmCase.summary.titleContains', { text: step.params?.title || '-' }));
   }
   if (step.actionType === 'assert_url_contains') {
-    return appendThinkTime(`URL包含：${step.params?.urlPart || '-'}`);
+    return appendThinkTime(gt('hrmCase.summary.urlContains', { text: step.params?.urlPart || '-' }));
   }
   if (step.actionType === 'assert_text_equals') {
-    return appendThinkTime(`文本等于：${step.params?.expected || '-'}`);
+    return appendThinkTime(gt('hrmCase.summary.textEquals', { text: step.params?.expected || '-' }));
   }
   if (step.actionType === 'assert_text_contains') {
-    return appendThinkTime(`文本包含：${step.params?.expected || '-'}`);
+    return appendThinkTime(gt('hrmCase.summary.textContains', { text: step.params?.expected || '-' }));
   }
   return appendThinkTime('-');
 }
@@ -313,36 +317,36 @@ export function normalizeStep(step = {}, index = 0) {
 
 export function describeStepTarget(step) {
   if (!stepNeedsTarget(step.actionType)) {
-    if (step.actionType === 'goto') return step.params?.url || '页面跳转';
-    if (step.actionType === 'window_maximize') return '窗口最大化';
+    if (step.actionType === 'goto') return step.params?.url || gt('hrmCase.summary.targetGotoFallback');
+    if (step.actionType === 'window_maximize') return gt('hrmCase.summary.targetMaximize');
     if (step.actionType === 'set_window_size') {
       const width = Number(step.params?.width ?? 0) || 0;
       const height = Number(step.params?.height ?? 0) || 0;
-      return width > 0 && height > 0 ? `窗口尺寸 ${width}x${height}` : '窗口尺寸调整';
+      return width > 0 && height > 0 ? gt('hrmCase.summary.targetWindowSize', { size: `${width}x${height}` }) : gt('hrmCase.summary.targetWindowSizeFallback');
     }
     if (['sleep', 'wait'].includes(step.actionType)) {
-      return `等待 ${Number(step.params?.waitMs ?? 0) || 0}ms`;
+      return gt('hrmCase.summary.targetWait', { ms: Number(step.params?.waitMs ?? 0) || 0 });
     }
     if (step.actionType === 'assert_page_contains') {
-      return `页面包含 ${step.params?.text || '-'}`;
+      return gt('hrmCase.summary.targetPageContains', { text: step.params?.text || '-' });
     }
     if (step.actionType === 'assert_page_not_contains') {
-      return `页面不包含 ${step.params?.text || '-'}`;
+      return gt('hrmCase.summary.targetPageNotContains', { text: step.params?.text || '-' });
     }
     if (step.actionType === 'assert_title_contains') {
-      return `标题包含 ${step.params?.title || '-'}`;
+      return gt('hrmCase.summary.targetTitleContains', { text: step.params?.title || '-' });
     }
     if (step.actionType === 'assert_url_contains') {
-      return `URL包含 ${step.params?.urlPart || '-'}`;
+      return gt('hrmCase.summary.targetUrlContains', { text: step.params?.urlPart || '-' });
     }
-    return '页面级动作';
+    return gt('hrmCase.summary.targetPageAction');
   }
   const firstLocator =
     step.targetSnapshot?.locators?.find((item) => item.enabled !== false) ||
     step.targetSnapshot?.locators?.[0];
-  const locatorText = firstLocator ? describeLocator(firstLocator) : '未设置定位器';
+  const locatorText = firstLocator ? describeLocator(firstLocator) : gt('hrmCase.common.noLocatorSet');
   const elementText = step.targetSnapshot?.elementText
-    ? ` / 文本=${step.targetSnapshot.elementText}`
+    ? gt('hrmCase.summary.targetElementText', { text: step.targetSnapshot.elementText })
     : '';
   return `${locatorText}${elementText}`;
 }

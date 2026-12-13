@@ -3,9 +3,12 @@
 
 import {parseJson} from "@/api/hrm/tools.js";
 import {ElMessage} from "element-plus";
+import { useI18n } from 'vue-i18n';
 import {Json} from "@/utils/tools.js";
 import Editor from "@/components/Editor/index.vue";
 import AceEditor from "@/components/hrm/common/ace-editor.vue";
+
+const { t } = useI18n();
 
 const form = ref({
   content: "",
@@ -45,11 +48,11 @@ function comfirmParse(evt) {
 <template>
   <el-container style="width:100%;height:100%;">
     <el-header>
-      <el-text>JSON格式化工具</el-text>
+      <el-text>{{ $t('hrmViews.tools.jsonFormat') }}</el-text>
       <el-row>
-        <el-button @click="comfirmParse">提交</el-button>
+        <el-button @click="comfirmParse">{{ $t('hrmViews.common.submit') }}</el-button>
 <!--        <el-checkbox v-model="form.advanced">高级</el-checkbox>-->
-        <el-checkbox v-model="form.nestedParse">递归</el-checkbox>
+        <el-checkbox v-model="form.nestedParse">{{ $t('hrmViews.tools.recursive') }}</el-checkbox>
 
       </el-row>
     </el-header>

@@ -1,32 +1,32 @@
 <template>
-    <el-dialog v-model="visible" title="录制转模板" width="720px" append-to-body>
+    <el-dialog v-model="visible" :title="$t('hrmViews.convert.title')" width="720px" append-to-body>
         <el-form label-width="130px">
-            <el-form-item label="目标任务">
+            <el-form-item :label="$t('hrmViews.convert.targetTask')">
                 <span>{{ task?.taskName }}</span>
             </el-form-item>
-            <el-form-item label="录制模式">
+            <el-form-item :label="$t('hrmViews.convert.recordingMode')">
                 <el-radio-group v-model="segmentedMode">
-                    <el-radio-button value="single">单段录制</el-radio-button>
-                    <el-radio-button value="segmented">分段录制</el-radio-button>
+                    <el-radio-button value="single">{{ $t('hrmViews.convert.singleMode') }}</el-radio-button>
+                    <el-radio-button value="segmented">{{ $t('hrmViews.convert.segmentedMode') }}</el-radio-button>
                 </el-radio-group>
                 <PromptButton
-                    title="两种录制模式的区别"
+                    :title="$t('hrmViews.convert.modeHelpTitle')"
                     width="480"
                     placement="top-start"
                     class="mode-help"
                 >
-                    <div><b>单段录制</b>：一次录完所有操作，转换后不自动生成阶段，可在阶段切分弹窗手工划分。</div>
-                    <div><b>分段录制</b>：按阶段一段一段录制（段间可关浏览器休息），转换时按顺序拼接所有段，并<b>每段自动生成一个阶段</b>；某段录错只需重录那一段。</div>
-                    <div>回放时所有段在同一个浏览器中顺序执行，上一段结束的页面状态就是下一段的起点。</div>
+                    <div v-html="$t('hrmViews.convert.singleModeHelp')"></div>
+                    <div v-html="$t('hrmViews.convert.segmentedModeHelp')"></div>
+                    <div>{{ $t('hrmViews.convert.replayOrderHelp') }}</div>
                 </PromptButton>
             </el-form-item>
 
             <!-- 单段形态：与原逻辑一致 -->
             <template v-if="segmentedMode === 'single'">
-                <el-form-item label="录制记录" required>
+                <el-form-item :label="$t('hrmViews.convert.recordingRecord')" required>
                     <el-select
                         v-model="form.recordingId"
-                        :placeholder="includeCaseRecordings ? '输入名称搜索或下拉选择录制记录（含用例录制）' : '输入名称搜索或下拉选择配置录制'"
+                        :placeholder="includeCaseRecordings ? $t('hrmViews.convert.recordingPlaceholderWithCase') : $t('hrmViews.convert.recordingPlaceholder')"
                         filterable
                         remote
                         :remote-method="searchRecordings"
@@ -45,21 +45,21 @@
                     </el-select>
                 </el-form-item>
                 <el-form-item>
-                    <el-checkbox v-model="includeCaseRecordings">包含用例录制</el-checkbox>
+                    <el-checkbox v-model="includeCaseRecordings">{{ $t('hrmViews.convert.includeCaseRecordings') }}</el-checkbox>
                 </el-form-item>
                 <el-form-item>
                     <template #label>
                         <span class="form-label-with-help">
-                            变量标记
+                            {{ $t('hrmViews.convert.variablesMark') }}
                             <PromptButton
-                                title="变量标记怎么填写"
+                                :title="$t('hrmViews.convert.variablesMarkHelpTitle')"
                                 width="460"
                                 placement="top-start"
                                 class="field-help"
                             >
-                                <div>格式为“转换后步骤数组索引 → 变量名”，步骤索引从 0 开始：第 1 步写 <code>0</code>，不是页面显示的步骤序号或录制事件序号。</div>
-                                <div>例如 <code>{"0": "store.id"}</code> 会把第 1 步已有的 <code>fill</code> 或 <code>select_option</code> 输入值替换为 <code>${store.id}</code> 占位符。</div>
-                                <div>转换后请在版本编辑器中确认步骤和占位符，并在任务变量或版本变量中提供对应值；版本变量与任务变量同名时优先使用版本变量。</div>
+                                <div>{{ $t('hrmViews.convert.variablesMarkHelp1') }}</div>
+                                <div>{{ $t('hrmViews.convert.variablesMarkHelp2') }}</div>
+                                <div>{{ $t('hrmViews.convert.variablesMarkHelp3') }}</div>
                             </PromptButton>
                         </span>
                     </template>
@@ -67,22 +67,22 @@
                         v-model="variablesText"
                         type="textarea"
                         :rows="4"
-                        placeholder='步骤索引到变量名，如 {"0": "store.id", "2": "store.name"}；将替换 fill/select 的输入值为 ${变量} 占位符'
+                        :placeholder="$t('hrmViews.convert.variablesPlaceholder')"
                     />
                 </el-form-item>
                 <el-form-item>
                     <template #label>
                         <span class="form-label-with-help">
-                            上传fileKey标记
+                            {{ $t('hrmViews.convert.fileKeysMark') }}
                             <PromptButton
-                                title="上传 fileKey 标记怎么填写"
+                                :title="$t('hrmViews.convert.fileKeysMarkHelpTitle')"
                                 width="460"
                                 placement="top-start"
                                 class="field-help"
                             >
-                                <div>格式为“转换后步骤数组索引 → fileKey”，步骤索引从 0 开始。例如 <code>{"3": "price_tag"}</code> 表示给第 4 步设置逻辑资源键 <code>price_tag</code>。</div>
-                                <div>该标记只对已有的 <code>upload_file</code> 步骤生效，不会把普通输入或点击步骤自动转换成上传步骤。</div>
-                                <div><code>fileKey</code> 不是 Agent 本地文件路径。转换后还要在版本编辑器的“输入绑定”中使用同名键绑定已上传且状态为 READY 的资源 ID。</div>
+                                <div>{{ $t('hrmViews.convert.fileKeysMarkHelp1') }}</div>
+                                <div>{{ $t('hrmViews.convert.fileKeysMarkHelp2') }}</div>
+                                <div>{{ $t('hrmViews.convert.fileKeysMarkHelp3') }}</div>
                             </PromptButton>
                         </span>
                     </template>
@@ -90,7 +90,7 @@
                         v-model="fileKeysText"
                         type="textarea"
                         :rows="3"
-                        placeholder='步骤索引到 fileKey，如 {"3": "price_tag"}；为上传步骤标注资源绑定键'
+                        :placeholder="$t('hrmViews.convert.fileKeysPlaceholder')"
                     />
                 </el-form-item>
             </template>
@@ -100,16 +100,16 @@
                 <el-form-item>
                     <template #label>
                         <span class="form-label-with-help">
-                            录制分段
+                            {{ $t('hrmViews.convert.recordingSegments') }}
                             <PromptButton
-                                title="分段怎么填"
+                                :title="$t('hrmViews.convert.segmentsHelpTitle')"
                                 width="500"
                                 placement="top-start"
                                 class="field-help"
                             >
-                                <div>从上到下就是执行顺序：先执行的段放上面。每段选择一条已完成的录制记录，并填写阶段标识（版本内唯一，如 <code>login</code>）、阶段名称和阶段模式。</div>
-                                <div>变量/fileKey 标记按<b>段内</b>步骤索引填写（每段从 0 开始），只作用于本段。</div>
-                                <div>段间可以关浏览器；回放时所有段在同一个浏览器里顺序执行，上一段结束的页面状态就是下一段的起点。</div>
+                                <div>{{ $t('hrmViews.convert.segmentsHelp1') }}</div>
+                                <div>{{ $t('hrmViews.convert.segmentsHelp2') }}</div>
+                                <div>{{ $t('hrmViews.convert.segmentsHelp3') }}</div>
                             </PromptButton>
                         </span>
                     </template>
@@ -119,7 +119,7 @@
                         <span class="segment-order">{{ index + 1 }}</span>
                         <el-select
                             v-model="segment.recordingId"
-                            placeholder="选择录制记录"
+                            :placeholder="$t('hrmViews.convert.selectRecording')"
                             filterable
                             remote
                             :remote-method="searchRecordings"
@@ -136,13 +136,13 @@
                                 <span class="recording-status">{{ statusLabel(item.status) }}</span>
                             </el-option>
                         </el-select>
-                        <el-input v-model="segment.stageKey" placeholder="阶段标识，如 login" style="width: 150px" />
-                        <el-input v-model="segment.stageName" placeholder="阶段名称（可选）" style="width: 150px" />
+                        <el-input v-model="segment.stageKey" :placeholder="$t('hrmViews.convert.stageKeyPlaceholder')" style="width: 150px" />
+                        <el-input v-model="segment.stageName" :placeholder="$t('hrmViews.convert.stageNamePlaceholder')" style="width: 150px" />
                         <el-select v-model="segment.mode" style="width: 140px">
-                            <el-option label="READ（查询）" value="READ" />
-                            <el-option label="PREPARE_WRITE（写前准备）" value="PREPARE_WRITE" />
-                            <el-option label="WRITE（写入）" value="WRITE" />
-                            <el-option label="VERIFY（校验）" value="VERIFY" />
+                            <el-option label="READ（{{ $t('hrmViews.convert.modeRead') }}）" value="READ" />
+                            <el-option label="PREPARE_WRITE（{{ $t('hrmViews.convert.modePrepareWrite') }}）" value="PREPARE_WRITE" />
+                            <el-option label="WRITE（{{ $t('hrmViews.convert.modeWrite') }}）" value="WRITE" />
+                            <el-option label="VERIFY（{{ $t('hrmViews.convert.modeVerify') }}）" value="VERIFY" />
                         </el-select>
                         <el-button
                             link
@@ -169,32 +169,32 @@
                             v-model="segment.variablesText"
                             type="textarea"
                             :rows="1"
-                            placeholder='段内变量标记，如 {"0": "store.id"}（索引从 0 开始，只作用于本段）'
+                            :placeholder="$t('hrmViews.convert.segmentVariablesPlaceholder')"
                         />
                         <el-input
                             v-model="segment.fileKeysText"
                             type="textarea"
                             :rows="1"
-                            placeholder='段内 fileKey 标记，如 {"3": "price_tag"}（只作用于本段上传步骤）'
+                            :placeholder="$t('hrmViews.convert.segmentFileKeysPlaceholder')"
                         />
                     </div>
                 </div>
                 <el-form-item label-width="130px">
-                    <el-button icon="Plus" @click="addSegment">添加分段</el-button>
+                    <el-button icon="Plus" @click="addSegment">{{ $t('hrmViews.convert.addSegment') }}</el-button>
                 </el-form-item>
             </template>
 
             <el-alert
                 :title="segmentedMode === 'segmented'
-                    ? '转换会把所有分段按顺序拼接成新的版本草稿（不发布），并按段边界自动生成阶段；步骤可在版本编辑器中继续调整。'
-                    : '转换会生成新的版本草稿（不发布），步骤可在版本编辑器中继续调整。'"
+                    ? $t('hrmViews.convert.segmentedConvertTip')
+                    : $t('hrmViews.convert.singleConvertTip')"
                 type="info"
                 :closable="false"
             />
         </el-form>
         <template #footer>
-            <el-button @click="visible = false">取消</el-button>
-            <el-button type="primary" :loading="converting" @click="convert">转换</el-button>
+            <el-button @click="visible = false">{{ $t('hrmViews.common.cancel') }}</el-button>
+            <el-button type="primary" :loading="converting" @click="convert">{{ $t('hrmViews.convert.convert') }}</el-button>
         </template>
     </el-dialog>
 </template>
@@ -202,9 +202,12 @@
 <script setup name="ConfigConvertDialog">
 import { ref, reactive, computed, watch } from "vue";
 import { ElMessage } from "element-plus";
+import { useI18n } from "vue-i18n";
 import { convertRecordingToTemplate } from "@/api/hrm/configuration_task";
 import { listWebRecording } from "@/api/hrm/web_case.js";
 import PromptButton from "@/components/PromptButton/index.vue";
+
+const { t } = useI18n();
 
 const props = defineProps({ modelValue: Boolean, task: Object });
 const emit = defineEmits(["update:modelValue", "converted"]);
@@ -227,23 +230,23 @@ const recordingOptions = ref([]);
 const recordingsLoading = ref(false);
 
 // 录制状态枚举：与 Web 用例录制页保持一致（1 草稿 / 2 录制中 / 3 已完成 / 4 失败 / 5 已停止）。
-const RECORDING_STATUS = {
-    1: "草稿",
-    2: "录制中",
-    3: "已完成",
-    4: "失败",
-    5: "已停止"
-};
-
+// 展示 label 动态取当前语言翻译。
 function statusLabel(status) {
-    return RECORDING_STATUS[status] || `状态${status ?? "-"}`;
+    const labelMap = {
+        1: t("hrmViews.convert.statusDraft"),
+        2: t("hrmViews.convert.statusRecording"),
+        3: t("hrmViews.convert.statusFinished"),
+        4: t("hrmViews.convert.statusFailed"),
+        5: t("hrmViews.convert.statusStopped")
+    };
+    return labelMap[status] || `${t("hrmViews.convert.statusPrefix")}${status ?? "-"}`;
 }
 
 // 下拉展示文案：名称优先，带 ID 和起始地址，方便在多条同名记录间区分。
 function recordingLabel(item) {
-    const name = item.sessionName || `录制记录 ${item.recordingId}`;
+    const name = item.sessionName || t('hrmViews.convert.recordingFallback', { id: item.recordingId });
     // 包含用例录制时在选项文本上标注来源，避免混选时误判
-    const sourceTag = `${item.source || "web_case"}` === "config_task" ? "" : " [用例]";
+    const sourceTag = `${item.source || "web_case"}` === "config_task" ? "" : ` ${t('hrmViews.convert.caseSourceTag')}`;
     return `${name} (#${item.recordingId})${sourceTag}`;
 }
 
@@ -288,7 +291,7 @@ async function searchRecordings(keyword) {
         recordingOptions.value = rows.filter((row) => row.status !== 1 && row.status !== 2);
     } catch (e) {
         recordingOptions.value = [];
-        ElMessage.error(e.message || "录制记录查询失败");
+        ElMessage.error(e.message || t("hrmViews.convert.loadRecordingsFailed"));
     } finally {
         recordingsLoading.value = false;
     }
@@ -311,12 +314,12 @@ function parseMarks(text, label) {
     try {
         const parsed = JSON.parse(text);
         if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-            ElMessage.warning(`${label}必须是 JSON 对象`);
+            ElMessage.warning(t("hrmViews.convert.marksMustBeObject", { label }));
             return null;
         }
         return parsed;
     } catch {
-        ElMessage.warning(`${label}必须是合法 JSON 对象`);
+        ElMessage.warning(t("hrmViews.convert.marksInvalidJson", { label }));
         return null;
     }
 }
@@ -333,12 +336,12 @@ async function convert() {
 // 单段转换：沿用原有契约。
 async function convertSingle() {
     if (!form.recordingId) {
-        ElMessage.warning("请选择录制记录");
+        ElMessage.warning(t("hrmViews.convert.selectRecordingRequired"));
         return;
     }
-    const markVariables = parseMarks(variablesText.value, "变量标记");
+    const markVariables = parseMarks(variablesText.value, t("hrmViews.convert.variablesMark"));
     if (markVariables === null) return;
-    const uploadFileKeys = parseMarks(fileKeysText.value, "fileKey 标记");
+    const uploadFileKeys = parseMarks(fileKeysText.value, t("hrmViews.convert.fileKeysMark"));
     if (uploadFileKeys === null) return;
     converting.value = true;
     try {
@@ -348,10 +351,10 @@ async function convertSingle() {
             markVariables,
             uploadFileKeys
         });
-        ElMessage.success("转换成功，已生成版本草稿");
+        ElMessage.success(t("hrmViews.convert.convertSuccess"));
         emit("converted");
     } catch (e) {
-        ElMessage.error(e.message || "转换失败");
+        ElMessage.error(e.message || t("hrmViews.convert.convertFailed"));
     } finally {
         converting.value = false;
     }
@@ -360,22 +363,22 @@ async function convertSingle() {
 // 分段转换：按顺序上传 recordings，每段携带段内标记。
 async function convertSegmented() {
     if (!segments.value.length) {
-        ElMessage.warning("请至少添加一个分段");
+        ElMessage.warning(t("hrmViews.convert.atLeastOneSegment"));
         return;
     }
     const recordings = [];
     for (const [index, segment] of segments.value.entries()) {
         if (!segment.recordingId) {
-            ElMessage.warning(`第 ${index + 1} 段还未选择录制记录`);
+            ElMessage.warning(t("hrmViews.convert.segmentMissingRecording", { index: index + 1 }));
             return;
         }
         if (!segment.stageKey.trim()) {
-            ElMessage.warning(`第 ${index + 1} 段还未填写阶段标识`);
+            ElMessage.warning(t("hrmViews.convert.segmentMissingStageKey", { index: index + 1 }));
             return;
         }
-        const markVariables = parseMarks(segment.variablesText, `第 ${index + 1} 段变量标记`);
+        const markVariables = parseMarks(segment.variablesText, t("hrmViews.convert.segmentVariablesLabel", { index: index + 1 }));
         if (markVariables === null) return;
-        const uploadFileKeys = parseMarks(segment.fileKeysText, `第 ${index + 1} 段 fileKey 标记`);
+        const uploadFileKeys = parseMarks(segment.fileKeysText, t("hrmViews.convert.segmentFileKeysLabel", { index: index + 1 }));
         if (uploadFileKeys === null) return;
         recordings.push({
             recordingId: segment.recordingId,
@@ -392,10 +395,10 @@ async function convertSegmented() {
             taskId: props.task.taskId,
             recordings
         });
-        ElMessage.success(`转换成功，已生成版本草稿并按 ${recordings.length} 个分段自动生成阶段`);
+        ElMessage.success(t("hrmViews.convert.segmentedConvertSuccess", { count: recordings.length }));
         emit("converted");
     } catch (e) {
-        ElMessage.error(e.message || "转换失败");
+        ElMessage.error(e.message || t("hrmViews.convert.convertFailed"));
     } finally {
         converting.value = false;
     }

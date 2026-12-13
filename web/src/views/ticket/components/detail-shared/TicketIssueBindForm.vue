@@ -1,6 +1,6 @@
 <template>
   <el-form :inline="true" :model="bindForm" label-width="90px">
-    <el-form-item label="工单号">
+    <el-form-item :label="$t('ticketMain.issueDrawer.ticketNoLabel')">
       <el-select
         v-model="bindForm.ticketNos"
         multiple
@@ -10,7 +10,7 @@
         clearable
         collapse-tags
         collapse-tags-tooltip
-        placeholder="输入工单号或标题搜索（可多选）"
+        :placeholder="$t('ticketMain.issueDrawer.searchTicketsPlaceholder')"
         :remote-method="searchBindTickets"
         :loading="ticketOptionLoading"
         style="width: 340px"
@@ -24,26 +24,29 @@
         />
       </el-select>
     </el-form-item>
-    <el-form-item label="归因类型">
+    <el-form-item :label="$t('ticketMain.issueDrawer.relationType')">
       <el-select v-model="bindForm.relationType" style="width: 160px">
         <el-option v-for="item in relationTypeOptions" :key="item.value" :label="item.label" :value="item.value" />
       </el-select>
     </el-form-item>
-    <el-form-item label="已确认">
+    <el-form-item :label="$t('ticketMain.issueDrawer.confirmedLabel')">
       <el-switch v-model="bindForm.confirmed" />
     </el-form-item>
-    <el-form-item label="备注">
-      <el-input v-model="bindForm.remark" placeholder="可选" style="width: 260px" />
+    <el-form-item :label="$t('ticketMain.issueDrawer.remarkLabel')">
+      <el-input v-model="bindForm.remark" :placeholder="$t('ticketMain.issueDrawer.optional')" style="width: 260px" />
     </el-form-item>
     <el-form-item>
-      <el-button type="primary" :loading="binding" @click="handleSubmit">绑定到当前问题</el-button>
+      <el-button type="primary" :loading="binding" @click="handleSubmit">{{ $t('ticketMain.issueDrawer.bindToCurrent') }}</el-button>
     </el-form-item>
   </el-form>
 </template>
 
 <script setup name="TicketIssueBindForm">
 import { getCurrentInstance, reactive, ref } from 'vue';
+import { useI18n } from 'vue-i18n';
 import { batchBindTicketIssues, searchTicketIssueTicketOptions } from '@/api/ticket/ticket';
+
+const { t } = useI18n();
 
 /**
  * 问题实例绑定已有工单表单（公共组件）。
@@ -79,11 +82,11 @@ const ticketOptions = ref([]);
 const bindForm = reactive(createDefaultBindForm());
 
 const relationTypeOptions = [
-  { label: '主归因', value: 'primary' },
-  { label: '相似确认', value: 'similar' },
-  { label: '重复工单', value: 'duplicate' },
-  { label: '相关工单', value: 'related' },
-  { label: '手工归因', value: 'manual' },
+  { label: t('ticketMain.issueDrawer.relPrimary'), value: 'primary' },
+  { label: t('ticketMain.issueDrawer.relSimilar'), value: 'similar' },
+  { label: t('ticketMain.issueDrawer.relDuplicate'), value: 'duplicate' },
+  { label: t('ticketMain.issueDrawer.relRelated'), value: 'related' },
+  { label: t('ticketMain.issueDrawer.relManual'), value: 'manual' },
 ];
 
 function createDefaultBindForm() {
@@ -139,11 +142,11 @@ function handleSubmit() {
     .map((item) => String(item || '').trim())
     .filter(Boolean);
   if (!ticketNos.length) {
-    proxy.$modal.msgWarning('请选择有效工单号');
+    proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgSelectValidTicketNo'));
     return;
   }
   if (!props.issueId) {
-    proxy.$modal.msgWarning('当前问题实例不存在');
+    proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgIssueMissing'));
     return;
   }
   binding.value = true;
@@ -158,9 +161,13 @@ function handleSubmit() {
     const result = response?.data || {};
     const failedItems = result.validationErrors || result.conflicts || result.projectConflicts || [];
     if (Number(result.failedCount) > 0 && failedItems.length) {
-      proxy.$modal.msgWarning(`绑定完成：成功 ${result.successCount ?? 0} 张，失败 ${result.failedCount} 张（${failedItems[0]?.reason || '原因见明细'}）`);
+      proxy.$modal.msgWarning(t('ticketMain.issueDrawer.msgBindPartialFailed', {
+        success: result.successCount ?? 0,
+        failed: result.failedCount,
+        reason: failedItems[0]?.reason || t('ticketMain.issueDrawer.seeDetailForReason'),
+      }));
     } else {
-      proxy.$modal.msgSuccess(ticketNos.length > 1 ? `已绑定 ${ticketNos.length} 张工单` : '工单绑定成功');
+      proxy.$modal.msgSuccess(ticketNos.length > 1 ? t('ticketMain.issueDrawer.msgBoundCount', { n: ticketNos.length }) : t('ticketMain.issueDrawer.msgBound'));
     }
     Object.assign(bindForm, createDefaultBindForm());
     ticketOptions.value = [];
