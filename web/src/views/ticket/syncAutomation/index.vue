@@ -1005,17 +1005,18 @@
     },
   });
 
-  const mentionFieldOptions = [
+  const { proxy } = getCurrentInstance();
+  const { t } = useI18n();
+
+  // 圈人规则"工单字段"下拉候选：computed 求值（响应语言切换；模块级静态数组只求值一次不跟随语言）
+  const mentionFieldOptions = computed(() => [
     { label: t('ticketSyncInbound.fieldOptions.internalOwner'), value: 'internal_owner_name' },
     { label: t('ticketSyncInbound.fieldOptions.currentAssignee'), value: 'current_assignee_name' },
     { label: t('ticketSyncInbound.fieldOptions.firstLine'), value: 'first_line_assignee_name' },
     { label: t('ticketSyncInbound.fieldOptions.reporter'), value: 'reporter_name' },
     { label: t('ticketSyncInbound.fieldOptions.moduleName'), value: 'module_name' },
     { label: t('ticketSyncInbound.fieldOptions.categoryName'), value: 'category_name' },
-  ];
-
-  const { proxy } = getCurrentInstance();
-  const { t } = useI18n();
+  ]);
 
   // 配置管理已提取到 hooks/useSyncConfig.js
   const {

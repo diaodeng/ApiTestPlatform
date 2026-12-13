@@ -8,6 +8,16 @@ updated: 2026-12-13
 
 # 操作日志
 
+## [2026-12-13] FIX | 工单同步配置页空白：mentionFieldOptions 在 useI18n 解构前调用 t()（TDZ）
+
+- 现象：进入工单同步配置页整页空白，控制台 `ReferenceError: Cannot access 'c' before initialization`（压缩后变量名）。
+- 根因：i18n 化时把 `mentionFieldOptions` 的中文 label 替换为 `t()` 调用，但该常量声明在 `const { t } = useI18n()`（原 1018 行）之前——`t` 是 const 声明，setup 执行到 1009 行时还在暂时性死区（TDZ），直接 ReferenceError 中断整个 setup → 页面空白。与评论 tab SyntaxError 是两批不同的接线错误，都是"替换文案为 t() 时未核对声明顺序"。
+- 修复：把 `mentionFieldOptions` 改为 `computed(() => [...])` 并移到 `useI18n` 解构之后——computed 惰性求值天然规避 TDZ，同时响应语言切换（原静态数组只求值一次，切英文后 label 仍是首次进页时的语言，正是 AGENTS.md"选项数组要随语言切换须改 computed"规则的又一个实例）。
+- 排查：全站扫描脚本（useI18n 声明行之前直接调 `t('...')` 的行）覆盖 167 个含 `const { t } = useI18n()` 的 vue 文件，除本例外 0 隐患；脚本一次性用完即删。
+- 教训：①`<script setup>` 内引用 `t()` 的常量/数组，声明必须放在 `useI18n` 解构之后，或直接改 computed（推荐，附带语言响应性）；②构建期编译过不代表运行时无 TDZ，这类错误只在进入页面 setup 时暴露，冒烟要覆盖到页面级而非仅登录页。
+- 验证：`npm run build:prod` 通过；同域 6 个 tab 子组件扫描无同类问题。
+- 部署欠账：Web 重建 dist（与双语系列提交同一动作）。
+
 ## [2026-12-13] FIX | 语言包 118 条值含 intlify 特殊字符致运行时 SyntaxError（评论 tab 空白）
 
 - 现象：进入工单详情页评论 tab 空白，控制台 `SyntaxError: 10`（vue-i18n 运行时消息编译器 tokenizer 错误码）。
