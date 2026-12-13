@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # 操作日志
+
+## [2026-12-14] FIX | SG 回写字段映射删除报 a(...) is not a function（provide/inject 漏键第三次）
+
+- 现象：工单同步配置页 SG 拉取回写字段映射「删除」按钮点击报 `TypeError: a(...) is not a function at onClick (TabSourcePull.vue:2264)`；SN 同位置正常。
+- 根因：SG 回写映射功能落第三处变更单元时只补了 SN 侧——`useSyncConfig.js` 定义/导出与 `TabSourcePull.vue` inject 解构均有 `addSgWritebackMapping`/`removeSgWritebackMapping`，但 `index.vue` 两处（`useSyncConfig(proxy)` 解构列表 + `provide('syncAutomationCtx')` 对象）都只有 SN 两键。inject 解构出 undefined，`@click="removeSgWritebackMapping(scope.$index)"` 抛 TypeError。与 12-10 SN 回写漏 provide（现象为静默无响应）同一根因，现象形态不同：直接调用绑定会抛错，需两种症状都联想到本坑。
+- 修复：index.vue 解构与 provide 两处补 `addSgWritebackMapping`/`removeSgWritebackMapping` 四行。
+- 自检：node 脚本正则比对 6 个页签 inject 键集合 ⊆ provide 键集合，213/186/184 键全过（脚本一次性使用即弃，未入库）。
+- 教训：SN/SG 成对新增的功能极易只补一侧；三处变更单元（useSyncConfig 返回 → index.vue 解构+provide → 子页签 inject）必须作为整体核对。
+- 验证：npm run build:prod 构建通过。
+- 部署欠账：Web 重建 dist。
 
 ## [2026-12-13] FIX×2 + OPS | 回写批量缺字段双代码修复 + 配置重建（openId 键名 / MultiSelect 列 / valueMap 乱码 / SG 段补行）
 
