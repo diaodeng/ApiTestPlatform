@@ -118,6 +118,7 @@ class TicketSyncAutomationService:
         sync_object: TicketExternalSyncUpsertModel,
         config: dict[str, Any],
         apply_external_mappings: bool = True,
+        existing_ticket: Ticket | None = None,
     ) -> dict[str, Any]:
         """
         解析同步入库所需的内部字段。
@@ -125,6 +126,10 @@ class TicketSyncAutomationService:
         :param sync_object: 同步入库模型。
         :param config: 同步配置。
         :param apply_external_mappings: 是否应用外部字段映射。
+        :param existing_ticket: 库内存量工单（更新场景由调用方传入，新建为 None）。
+            用于：① 人员规则条件表达式注入库内字段（internal_current_assignee_id 等，
+            支撑"库内已有人时只改状态"类规则）；② 池槽位粘性守卫（同规则反复命中
+            时保留库内人员现值，不重新池选）。缺省 None 时行为与旧版完全一致。
         :return: 标准化后的内部字段候选值。
         """
         text = cls.collect_text(sync_object).lower()
@@ -540,8 +545,12 @@ class TicketSyncAutomationService:
                         "status": status_code,
                     },
                     snapshot_keys=mapping_payload,
+                    existing_ticket=existing_ticket,
                 ),
                 rules=assignment_config.get("rules") or [],
+                # 库内存量工单：供解析器执行池槽位粘性守卫（同规则命中保留库内人员现值，
+                # 不重新池选；异规则命中才重算）。新建为 None 时守卫天然不生效。
+                existing_ticket=existing_ticket,
             )
         if assignment_result:
             roles = assignment_result.get("roles") or {}
@@ -793,6 +802,7 @@ class TicketSyncAutomationService:
         overrides: dict[str, Any] | None = None,
         *,
         snapshot_keys: dict[str, Any] | None = None,
+        existing_ticket: Ticket | None = None,
     ) -> dict[str, Any]:
         """
         构建条件表达式求值字段字典（人员映射/字段归属规则共用）。
@@ -801,12 +811,16 @@ class TicketSyncAutomationService:
         叠加外部字段映射快照键（external_field_mapping 的 targetField 名，如 ticketVender/
         ticketStore/reporterEmail，仅补充模型没有的键，不覆盖识别结果），再叠加数据来源键
         （sourceSystem=external_sync.system 快照，snow_pull/sg_pull 等拉取链路各自独立取值，
-        供规则条件按来源分流，如"仅 SN 未指派单改一线"），最后叠加本轮识别结果覆盖
-        （模块/项目/商家/状态以识别值为准）。
+        供规则条件按来源分流，如"仅 SN 未指派单改一线"），再叠加库内存量工单键
+        （internal_current_assignee_id/internal_first_line_assignee_id/internal_internal_owner_id，
+        取库内现值，供规则按"库内是否已有人"分流，如 SN reopen 未指派但库内已有人时只改状态），
+        最后叠加本轮识别结果覆盖（模块/项目/商家/状态以识别值为准）。
 
         :param sync_object: 外部同步载荷模型。
         :param overrides: 识别结果覆盖键值。
         :param snapshot_keys: 外部字段映射快照键（targetField 名 → 原始值）。
+        :param existing_ticket: 库内存量工单（更新场景传入，新建为 None）；提供时注入
+            internal_* 三个人员槽位库内 ID 键（无人为 None，None 与数字比较安全返回 False）。
         :return: 条件表达式求值字段字典。
         """
         from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
@@ -823,6 +837,18 @@ class TicketSyncAutomationService:
         source_system = str(source_snapshot.get("system") or "").strip()
         if source_system and "sourceSystem" not in fields:
             fields["sourceSystem"] = source_system
+        # 库内存量工单键：internal_ 前缀避免与本次载荷字段混淆；仅更新场景（有存量工单）注入，
+        # 新建场景（None）不注入，保证"库内有人"条件在首派时判定为 False（键缺失同样返回 False）
+        if existing_ticket is not None:
+            fields["internal_current_assignee_id"] = SyncUtil.safe_int(
+                getattr(existing_ticket, "current_assignee_id", None)
+            ) or None
+            fields["internal_first_line_assignee_id"] = SyncUtil.safe_int(
+                getattr(existing_ticket, "first_line_assignee_id", None)
+            ) or None
+            fields["internal_internal_owner_id"] = SyncUtil.safe_int(
+                getattr(existing_ticket, "internal_owner_id", None)
+            ) or None
         for key, value in (overrides or {}).items():
             if value not in (None, ""):
                 fields[key] = value

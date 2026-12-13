@@ -4,7 +4,7 @@ type: feature
 source_type: design
 status: implemented
 created: 2026-11-26
-updated: 2026-12-03
+updated: 2026-12-13
 ---
 
 # 工单→人员映射（ticketAssignments）设计
@@ -91,6 +91,32 @@ updated: 2026-12-03
 - 整段异常隔离，重放/通知失败不影响分类结果。
 
 存量修复：一次性脚本按同口径回刷（SN 直连 + classification_source='ai' + 处理人 id 空 + 规则命中 userId>0），阿里云 12 条已执行并验证。
+
+## 池槽位粘性守卫与库内条件字段（2026-12-13 用户拍板）
+
+**背景**：池选人是负载分层随机的**不确定结果**——同一条规则在工单后续更新（状态推进/描述修订/reopen 后 Assigned to 清空）时反复命中反复池选，会导致 reopen/无关更新换人；且静态规则的反复复写虽幂等，池形态槽位无任何防重机制（快照跳过是唯一闸门，任一字段变化即重算）。
+
+**同规则粘性口径（拍板语义："命中的是同一条规则就不重算池人员，不同规则才重算"）**：
+- 判定三条件取交集：① 库内留痕 `extra_data.assignment_rule_mark.rule` 与本次命中规则**同名**；② 库内该槽位有系统用户（id>0 且名称非空）；③ 该槽位在规则里配置为**池形态**（`mode=pool`；静态槽位不守卫——解析幂等且改配置需生效；纯状态规则无人员槽位，粘性集合为空 → 人员零改动且不写 mark）；
+- 生效时池选人**不执行**（守卫在 `resolve_ticket_assignment` 内、池统计查询之前判定），槽位值 = 库内现值（`source=pool_sticky_kept`），审计 `stickyKept/stickySlots`；
+- 不粘（重选）的分支：无留痕/留痕异名（规则切换纠错语义，覆盖 AI 补模块场景）、库内槽位无人（人工清空=显式要求重新分配）、新建单（existing_ticket=None）；
+- 规则改名 → 留痕按名匹配失效一次 → 重选一次后按新名粘住（不引入规则 ID 体系）；
+- 状态槽位不受粘性影响：每次命中照常应用（受 SN 状态守卫管辖：SN 状态文本未变时拦截，保护人工状态）；
+- 附带收益：内部人工改派的工单在同规则命中时也保留人工指派（现状下会被池重选打回）。
+
+**库内条件字段（支撑 reopen"只改状态"规则）**：`_build_assignment_condition_fields` 新增 `internal_current_assignee_id` / `internal_first_line_assignee_id` / `internal_internal_owner_id` 三键（库内人员槽位现值，无人=None；新建单不注入）。典型 reopen 规则（R1，置于规则列表最前）：`sourceSystem == 'snow_pull' and current_assignee_name == '' and internal_current_assignee_id > 0` → 仅配 status 槽位（如 handle_one）。纯状态规则 roles 为空 → 主链路 assignment_result 置 None → 人员不动、mark 不写（不打穿池规则留痕）。
+
+**接入点**：
+| 链路 | 改动 |
+|---|---|
+| `resolve_ticket_assignment`（field_mapping_service） | 新增 `existing_ticket` 参数 + `_resolve_pool_sticky_slots`（主链路/replay 共用守卫）；槽位解析跳过"归一化占位空槽位"（userId=0/email=''），纯状态规则不解析人员 |
+| `detect_fields`（automation_service） | 新增 `existing_ticket` 可选参数；条件字段注入 internal_* 三键（`ticket_sync_automation_service.py`） |
+| 主链路 `sync_external_ticket`（sync_service） | 查出的存量工单传入 detect_fields |
+| replay `replay_assignment_after_module_fill` | `existing_ticket=ticket` 传入；条件字段补 internal_* 三键；粘性保留的槽位在复写循环里与现值相同自然跳过写库、仅刷 mark |
+
+**mark 写入语义不变**：主链路仅"人员槽位实际生效"时写 `assignment_rule_mark`（纯状态规则不写）；sticky 保留时 roles 含现值人员 → mark 照常刷新（rule 名不变、appliedAt 更新），语义="人员仍是该规则的产物"。
+
+**验证**：`tests/test_ticket_assignments.py` TestPoolStickyKeep 8 用例（同规则保留/异规则重选/无留痕/库内无人/新建单/纯状态规则/库内条件字段注入+reopen 求值）37 过；回归池 26 + SN 拉取/对账/ack 69 + 同步自动化/群推送/提取/SG 52 + 回写 32 全过；ruff 零新增问题。部署=服务端重启，无 SQL 无 dist。
 
 ## 已确认的口径决策（2026-11-26 用户拍板）
 

@@ -82,6 +82,9 @@ class TicketSyncService:
             sync_object,
             config,
             apply_external_mappings=apply_external_mappings,
+            # 库内存量工单（更新场景）：支撑人员规则条件注入 internal_* 库内字段
+            # 与池槽位粘性守卫（同规则命中保留库内人员现值不重新池选）
+            existing_ticket=ticket,
         )
         scope_decision = TicketAutomationScopeService.evaluate_detected_module(config, detected)
         scope_allowed = scope_decision.eligible

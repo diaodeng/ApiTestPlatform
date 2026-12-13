@@ -260,6 +260,193 @@ class TestResolveAssignmentChangedRoles:
         assert changed == []
 
 
+class TestPoolStickyKeep:
+    """池槽位粘性守卫测试（2026-12-13 同规则粘性口径）。
+
+    口径：库内留痕（assignment_rule_mark.rule）与本次命中规则同名且库内槽位有
+    系统用户(id>0) → 池槽位保留库内现值不重新池选（reopen/无关字段更新不换人）；
+    异规则命中 → 池正常重选（保留规则切换纠错语义）；静态槽位/状态槽位不守卫；
+    新建单（无存量工单）永不粘。
+    """
+
+    def _rules_pool_current(self):
+        """命中规则：currentAssignee 为池形态，firstLine 为静态（对照不守卫）。"""
+        return _config(
+            rules=[
+                {
+                    "name": "SN未指派",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [1, 2], "lowThreshold": 1, "highThreshold": 3},
+                    "firstLine": {"userId": 9, "email": ""},
+                }
+            ]
+        )["rules"]
+
+    def _existing_ticket(self, mark_rule="SN未指派", assignee_id=12, assignee_name="池选甲"):
+        """库内存量工单桩：含留痕与人员现值。"""
+        return SimpleNamespace(
+            ticket_id=1,
+            current_assignee_id=assignee_id,
+            current_assignee_name=assignee_name,
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            extra_data={"assignment_rule_mark": {"rule": mark_rule, "appliedAt": "2026-12-13T00:00:00"}},
+        )
+
+    def test_same_rule_pool_kept_no_reselection(self):
+        """同规则命中：池槽位保留库内现值（source=pool_sticky_kept），池选人不执行。"""
+        existing = self._existing_ticket()
+        picked = {"userId": 99, "name": "不应被选中", "email": "", "source": "pool_least_pending"}
+        static = {"userId": 9, "name": "静态乙", "email": "", "source": "system_user"}
+
+        def _fake_resolve(db, slot):
+            # 池槽位与静态槽位返回不同结果，验证粘性只作用于池槽位、静态槽位照常解析
+            return static if isinstance(slot, dict) and slot.get("userId") == 9 else picked
+
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            side_effect=_fake_resolve,
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_pool_current(),
+                existing_ticket=existing,
+            )
+        assert result is not None
+        assert result["stickyKept"] is True
+        assert result["stickySlots"] == ["currentAssignee"]
+        kept = result["roles"]["currentAssignee"]
+        assert kept["userId"] == 12 and kept["name"] == "池选甲"
+        assert kept["source"] == "pool_sticky_kept"
+        # 静态槽位不守卫：照常解析为规则配置人
+        assert result["roles"]["firstLine"]["userId"] == 9
+
+    def test_different_rule_pool_reselected(self):
+        """异规则命中：粘性不生效，池槽位正常重选（纠错语义）。"""
+        existing = self._existing_ticket(mark_rule="别的规则")
+        picked = {"userId": 33, "name": "新选丙", "email": "", "source": "pool_least_pending"}
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            return_value=picked,
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_pool_current(),
+                existing_ticket=existing,
+            )
+        assert result is not None
+        assert "stickyKept" not in result
+        assert result["roles"]["currentAssignee"] == picked
+        assert result["poolSelections"] == {"currentAssignee": picked}
+
+    def test_no_mark_pool_reselected(self):
+        """无留痕（历史单/首派）：池正常选人。"""
+        existing = self._existing_ticket(mark_rule="")
+        picked = {"userId": 33, "name": "新选丙", "email": "", "source": "pool_least_pending"}
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            return_value=picked,
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_pool_current(),
+                existing_ticket=existing,
+            )
+        assert "stickyKept" not in result
+        assert result["roles"]["currentAssignee"] == picked
+
+    def test_empty_assignee_not_sticky(self):
+        """库内该槽位无人（人工清空）→ 不粘，池重选补位。"""
+        existing = self._existing_ticket(assignee_id=None, assignee_name="")
+        picked = {"userId": 33, "name": "补位丁", "email": "", "source": "pool_least_pending"}
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            return_value=picked,
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_pool_current(),
+                existing_ticket=existing,
+            )
+        assert "stickyKept" not in result
+        assert result["roles"]["currentAssignee"] == picked
+
+    def test_new_ticket_never_sticky(self):
+        """新建单（existing_ticket=None）：永不粘，池正常选人。"""
+        picked = {"userId": 33, "name": "首派戊", "email": "", "source": "pool_least_pending"}
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            return_value=picked,
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_pool_current(),
+                existing_ticket=None,
+            )
+        assert "stickyKept" not in result
+        assert result["roles"]["currentAssignee"] == picked
+
+    def test_status_only_rule_not_blocked_by_sticky(self):
+        """纯状态规则（R1 形态）：无人员槽位时粘性无关紧要，状态槽位照常返回。"""
+        rules = _config(rules=[{"name": "R1只改状态", "condition": "", "status": "handle_one"}])["rules"]
+        existing = self._existing_ticket(mark_rule="R1只改状态")
+        result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            MagicMock(),
+            condition_fields={},
+            rules=rules,
+            existing_ticket=existing,
+        )
+        # 纯状态规则：roles 空 + statusOverride 非空 → 仍命中返回（不被粘性/空槽位逻辑拦截）
+        assert result is not None
+        assert result["statusOverride"] == "handle_one"
+        assert result["roles"] == {}
+
+    def test_reopen_condition_fields_use_internal_ticket(self):
+        """条件字段注入库内人员键（internal_current_assignee_id）→ R1 的'库内有人'条件可求值。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={},
+        )
+        existing = self._existing_ticket(assignee_id=12)
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object, None, existing_ticket=existing
+        )
+        assert fields["internal_current_assignee_id"] == 12
+        assert fields["internal_first_line_assignee_id"] is None
+        # 新建（不传 existing_ticket）不注入 → "库内有人"条件判 False（键缺失）
+        fields_new = TicketSyncAutomationService._build_assignment_condition_fields(sync_object, None)
+        assert "internal_current_assignee_id" not in fields_new
+        # reopen 完整条件求值：未指派 + 库内有人 → 命中
+        rules = _config(
+            rules=[
+                {
+                    "name": "R1",
+                    "condition": "current_assignee_name == '' and internal_current_assignee_id > 0",
+                    "status": "handle_one",
+                }
+            ]
+        )["rules"]
+        result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            MagicMock(),
+            # 本次 SN 载荷未指派（current_assignee_name=''）+ 库内有人（fields 注入 id=12）
+            condition_fields={**fields, "current_assignee_name": ""},
+            rules=rules,
+            existing_ticket=existing,
+        )
+        assert result is not None
+        assert result["statusOverride"] == "handle_one"
+        assert result["roles"] == {}  # R1 无人员槽位 → 人员不动
+
+
 class TestNotifyTicketAssignment:
     """分派通知测试（开关门控/防重/锚点回帖/独立通知群）。"""
 

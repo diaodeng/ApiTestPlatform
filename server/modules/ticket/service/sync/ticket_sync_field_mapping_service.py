@@ -1191,6 +1191,7 @@ class TicketSyncFieldMappingService:
         *,
         condition_fields: dict[str, Any],
         rules: list[dict[str, Any]],
+        existing_ticket: Any | None = None,
     ) -> dict[str, Any] | None:
         """
         工单→人员映射解析：按规则条件求值（首条命中即停），解析命中规则的三类人员槽位。
@@ -1199,11 +1200,21 @@ class TicketSyncFieldMappingService:
         人员槽位支持系统人员库 userId 与纯邮箱两种来源（邮箱先反查人员库，未命中
         按外部人员处理：ID 置空、名称取邮箱前缀、邮箱保留供飞书圈人）。
 
+        池槽位粘性守卫（2026-12-13 拍板口径）：库内留痕（extra_data.assignment_rule_mark.rule）
+        与本次命中规则同名且库内槽位有系统用户(id>0)时，池形态槽位保留库内人员现值、
+        不重新池选——池选人是负载分层随机的不确定结果，同规则反复命中反复选人会在
+        reopen/无关字段更新时换人；不同规则命中不粘（保留规则切换后的纠错重算语义）。
+        守卫在池选人执行前判定（粘住的槽位根本不触发池统计查询）；静态槽位不守卫
+        （解析幂等且管理员改配置需生效）；状态槽位不守卫（每次命中照常应用）。
+
         :param db: 数据库会话。
         :param condition_fields: 条件求值字段字典（由调用方按工单上下文构建）。
         :param rules: ticketAssignments.rules 规则列表。
+        :param existing_ticket: 库内存量工单（更新场景由调用方传入，新建为 None）；
+            None 时粘性守卫天然不生效（首派正常池选）。
         :return: 命中结果 {"matchedRule": {...}, "roles": {角色: {"userId","name","email","source"}},
-            "statusOverride": 状态槽位文本（可空）}；未命中返回 None。
+            "statusOverride": 状态槽位文本（可空）, "poolSelections": {角色: 池选人结果}（可空，审计用），
+            "stickyKept": 是否发生粘性保留（可空）}；未命中返回 None。
         """
         from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 
@@ -1226,21 +1237,105 @@ class TicketSyncFieldMappingService:
             if not matched:
                 continue
             roles: dict[str, dict[str, Any]] = {}
+            pool_selections: dict[str, dict[str, Any]] = {}
+            # 粘性槽位 = 库内留痕同名 + 库内有系统用户 + 规则实际配置了该池槽位。
+            # 纯状态规则（无人员槽位）粘性集合为空 → 人员零改动且不写 mark（保证
+            # "只改状态"的 R1 类规则不污染池规则留痕，同规则粘性判定不被打穿）
+            sticky_slots = cls._resolve_pool_sticky_slots(
+                existing_ticket,
+                str(rule.get("name") or "").strip(),
+                rule=rule,
+            )
             for role_key in ("currentAssignee", "firstLine", "internalOwner"):
-                person = cls.resolve_ticket_assignment_person(db, rule.get(role_key))
+                # 池槽位粘性保留：命中规则与库内留痕同名且库内有系统用户 → 用库内现值
+                # 替代池选人（不触发池统计查询），审计记 stickyKept/stickySlots 便于排查
+                if role_key in sticky_slots:
+                    kept = dict(sticky_slots[role_key])
+                    kept["source"] = "pool_sticky_kept"
+                    roles[role_key] = kept
+                    logger.info(
+                        f"人员池粘性守卫保留库内现值: rule={rule.get('name') or '-'}, "
+                        f"slot={role_key}, keptUser={kept.get('userId')}({kept.get('name')})"
+                    )
+                    continue
+                # 规则未配置该槽位（或归一化补齐的占位空槽位 userId=0/email=''）：完全跳过
+                # （不解析不粘），保证纯状态规则不碰人员
+                raw_slot = rule.get(role_key)
+                if not isinstance(raw_slot, dict) or (
+                    not TicketSyncConfigService._is_assignment_pool_slot(raw_slot)
+                    and not (SyncUtil.safe_int(raw_slot.get("userId")) or str(raw_slot.get("email") or "").strip())
+                ):
+                    continue
+                person = cls.resolve_ticket_assignment_person(db, raw_slot)
                 if person:
                     roles[role_key] = person
+                    # 池槽位真实选人结果单独留档（与粘性保留区分，供审计还原真实派单依据）
+                    if TicketSyncConfigService._is_assignment_pool_slot(rule.get(role_key)):
+                        pool_selections[role_key] = person
             # 状态槽位（可选）：命中规则且配置了 status 时由调用方覆盖状态映射结果；
             # 不做枚举硬校验，允许扩展状态码（与 statusMappings 透传口径一致）
             status_override = str(rule.get("status") or "").strip()
             if not roles and not status_override:
                 return None
-            return {
+            result = {
                 "matchedRule": {"name": str(rule.get("name") or "").strip(), "condition": condition},
                 "roles": roles,
                 "statusOverride": status_override,
             }
+            if pool_selections:
+                result["poolSelections"] = pool_selections
+            if sticky_slots:
+                result["stickyKept"] = True
+                result["stickySlots"] = list(sticky_slots.keys())
+            return result
         return None
+
+    @classmethod
+    def _resolve_pool_sticky_slots(
+        cls,
+        existing_ticket: Any,
+        matched_rule_name: str,
+        *,
+        rule: dict[str, Any] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """
+        解析本次命中规则下的池槽位粘性保留集合（同规则粘性口径，主链路/replay 共用）。
+
+        粘性槽位三条件取交集：① 库内留痕规则名与本次命中同名；② 库内该槽位有系统
+        用户(id>0 且名称非空)；③ 规则实际配置了该槽位且为池形态（纯状态规则/静态
+        槽位规则粘性集合为空，人员零改动且不写 mark）。
+
+        :param existing_ticket: 库内存量工单（None 返回空 → 不粘）。
+        :param matched_rule_name: 本次命中的规则名。
+        :param rule: 本次命中的规则配置（用于限定只有规则配置的池槽位才参与粘性）。
+        :return: {角色键: {"userId","name"}} 需要粘性保留的池槽位集合（空字典=不粘）。
+        """
+        if existing_ticket is None:
+            return {}
+        extra_data = getattr(existing_ticket, "extra_data", None)
+        rule_mark = extra_data.get("assignment_rule_mark") if isinstance(extra_data, dict) else None
+        marked_rule = str((rule_mark or {}).get("rule") or "").strip() if isinstance(rule_mark, dict) else ""
+        # 留痕规则名与本次命中不同（或无留痕）→ 不粘：池正常重选（规则切换的纠错语义）
+        if not marked_rule or marked_rule != matched_rule_name:
+            return {}
+        slot_columns = {
+            "currentAssignee": ("current_assignee_id", "current_assignee_name"),
+            "firstLine": ("first_line_assignee_id", "first_line_assignee_name"),
+            "internalOwner": ("internal_owner_id", "internal_owner_name"),
+        }
+        sticky: dict[str, dict[str, Any]] = {}
+        for role_key, (id_col, name_col) in slot_columns.items():
+            # 条件③：规则必须配置了该槽位且为池形态（静态槽位不守卫；未配置槽位不粘）
+            if not TicketSyncConfigService._is_assignment_pool_slot((rule or {}).get(role_key)):
+                continue
+            # 条件②：库内无人（id=0 或名称空）不粘——池正常选人补位
+            # （人工清空处理人=显式要求重新分配）
+            person_id = SyncUtil.safe_int(getattr(existing_ticket, id_col, None)) or 0
+            person_name = str(getattr(existing_ticket, name_col, "") or "").strip()
+            if person_id <= 0 or not person_name:
+                continue
+            sticky[role_key] = {"userId": person_id, "name": person_name}
+        return sticky
 
     @classmethod
     def resolve_ticket_assignment_person(cls, db: Session, person: Any) -> dict[str, Any] | None:
@@ -1324,7 +1419,8 @@ class TicketSyncFieldMappingService:
     ) -> dict[str, Any] | None:
         """
         AI 补模块后重放工单→人员映射规则（2026-12-03 INC00002356902 竞态修复；
-        2026-12-13 升级为完整重求值：三槽位+状态槽位+规则留痕守卫放宽）。
+        2026-12-13 升级为完整重求值：三槽位+状态槽位+规则留痕守卫放宽；
+        2026-12-13 同步接入池槽位粘性守卫：同规则命中保留库内现值不重选）。
 
         背景：ticketAssignments 规则在同步入库时求值，SN/SG 原始单不带模块 → 条件含
         module_name 的规则不命中 → 落到条件为空的兜底规则；AI 分类稍后补出模块，
@@ -1333,12 +1429,15 @@ class TicketSyncFieldMappingService:
         完整重求值口径（2026-12-13）：
         - 三槽位（currentAssignee/firstLine/internalOwner）全部按规则重求值复写；
         - 状态槽位（status）非空时同步覆盖工单状态（与主链路 statusOverride 语义一致）；
-        - 守卫分两类：
+        - 守卫分三类：
           ① 留痕守卫放宽：extra_data.assignment_rule_mark 存在且其 rule 命中本次重放
             规则时，视为"当前人员是规则兜底写入"（非外部真实指派），允许复写——
             解决"规则兜底写了系统人员 userId>0 → 旧守卫跳过 → 固化"问题；
           ② 无留痕时的保守守卫（历史单兼容）：仅复写 current_assignee_id 为空的
             纯邮箱兜底角色，真实外部人员（id 有值）不动（原口径不变）；
+          ③ 池槽位粘性守卫（与主链路同口径）：留痕规则与本次重放规则同名且库内槽位
+            有系统用户(id>0)时，池槽位直接采用库内现值（source=pool_sticky_kept），
+            复写循环里与现值相同自然跳过写库，仅刷新留痕——同规则重放不重新池选。
         - 首条命中即停；复写后更新留痕（规则名+时间），供下次重放识别；
         - 新值与现值相同（同名同人）时跳过写库但仍刷新留痕。
 
@@ -1382,9 +1481,22 @@ class TicketSyncFieldMappingService:
             "sourceSystem": str(
                 (extra_data.get("external_sync") or {}).get("system") or ""
             ).strip() if isinstance(extra_data.get("external_sync"), dict) else "",
+            # 库内人员槽位现值键：与主链路 existing_ticket 注入同口径，供"库内已有人时
+            # 只改状态"类规则在重放链路同样按库内事实分流
+            "internal_current_assignee_id": SyncUtil.safe_int(getattr(ticket, "current_assignee_id", None)) or None,
+            "internal_first_line_assignee_id": SyncUtil.safe_int(
+                getattr(ticket, "first_line_assignee_id", None)
+            ) or None,
+            "internal_internal_owner_id": SyncUtil.safe_int(getattr(ticket, "internal_owner_id", None)) or None,
         }
+        # 池槽位粘性守卫（与主链路同口径）：existing_ticket=ticket 传入后，同规则命中的
+        # 池槽位由解析器直接采用库内现值（source=pool_sticky_kept），复写循环里与现值
+        # 相同自然跳过写库，仅刷新留痕——同规则重放不重新池选
         assignment_result = cls.resolve_ticket_assignment(
-            db, condition_fields=condition_fields, rules=ta_config.get("rules") or []
+            db,
+            condition_fields=condition_fields,
+            rules=ta_config.get("rules") or [],
+            existing_ticket=ticket,
         )
         if not assignment_result:
             return None
