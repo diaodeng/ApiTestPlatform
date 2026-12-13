@@ -2425,6 +2425,9 @@ class TicketService:
                     else:
                         ai_request = TicketAiAnalysisRequestModel(
                             versionId=version_id,
+                            # 追问链路日志记录透传：用户在协同 tab 显式选择的拉取记录；
+                            # 未选择时后端按"最新成功日志"兜底（与手动发起分析弹窗同口径）
+                            logPullRecordId=message_object.log_pull_record_id,
                             agentCode=message_object.agent_code,
                             aiProviderCode=message_object.ai_provider_code,
                             aiModelName=message_object.ai_model_name,
@@ -2666,6 +2669,9 @@ class TicketService:
                     else:
                         ai_request = TicketAiAnalysisRequestModel(
                             versionId=version_id,
+                            # 追问链路日志记录透传：用户在协同 tab 显式选择的拉取记录；
+                            # 未选择时后端按"最新成功日志"兜底（与手动发起分析弹窗同口径）
+                            logPullRecordId=message_object.log_pull_record_id,
                             agentCode=message_object.agent_code,
                             aiProviderCode=message_object.ai_provider_code,
                             aiModelName=message_object.ai_model_name,

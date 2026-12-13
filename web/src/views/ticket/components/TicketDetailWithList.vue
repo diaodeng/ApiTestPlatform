@@ -47,6 +47,7 @@
   import AiAnalysisResultOverview from '@/components/common/AiAnalysisResultOverview.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
   import HelpTip from './HelpTip.vue';
+  import { Setting } from '@element-plus/icons-vue';
 
   const { t } = useI18n();
 
@@ -212,6 +213,51 @@
     aiResultFollowUp: 'follow',
     // 是否启用 MCP 自助取证：开启后 AI 可通过 MCP 工具自助拉取 POS/后端日志、检索诊断知识、查询授权数据库
     mcpEnabled: false,
+  });
+  // 高级设置折叠状态：默认收起（Agent/Provider 等技术配置已按默认链路填好，收起仅是视觉折叠，提交不受影响）
+  const aiAdvancedOpen = ref([]);
+
+  /**
+   * 构造高级设置收起时展示的默认值摘要。
+   * 实现过程：从偏好/自动化配置/快照三层链路解析出的表单当前值转成可读短语，
+   * 让用户不展开也能发现异常默认值；Provider 未配置等关键默认值缺失时提示展开。
+   */
+  const aiAdvancedSummary = computed(() => {
+    const providerCode = String(aiAnalysisTaskForm.value.aiProviderCode || '').trim();
+    const agentCode = String(aiAnalysisTaskForm.value.agentCode || '').trim();
+    const executor = String(aiAnalysisTaskForm.value.executor || '').trim();
+    const parts = [];
+    parts.push(
+      `${t('ticketMain.aiAnalysis.summaryProvider')}: ${
+        providerCode || t('ticketMain.aiAnalysis.summaryNotSet')
+      }`
+    );
+    parts.push(
+      `${t('ticketMain.aiAnalysis.summaryAgent')}: ${
+        agentCode || t('ticketMain.aiAnalysis.summaryAuto')
+      }`
+    );
+    parts.push(
+      `${t('ticketMain.aiAnalysis.summaryMcp')}: ${
+        aiAnalysisTaskForm.value.mcpEnabled
+          ? t('ticketMain.collab.mcpOn')
+          : t('ticketMain.collab.mcpInherit')
+      }`
+    );
+    if (executor) {
+      parts.push(`${t('ticketMain.aiAnalysis.summaryExecutor')}: ${executor}`);
+    }
+    return parts.join(' · ');
+  });
+
+  /**
+   * 核心默认值是否缺失（Provider 未配置等）：缺失时自动展开高级设置，
+   * 避免用户在默认值不完整的情况下无感知提交。
+   */
+  const aiAdvancedDefaultsMissing = computed(() => {
+    const providerCode = String(aiAnalysisTaskForm.value.aiProviderCode || '').trim();
+    const agentCode = String(aiAnalysisTaskForm.value.agentCode || '').trim();
+    return !providerCode && !agentCode;
   });
 
   /**
@@ -1285,6 +1331,9 @@
       return;
     }
     resetAiAnalysisDialog();
+    // 核心默认值缺失（Provider/Agent 均为空）时自动展开高级设置，
+    // 让用户感知默认值不完整并手动补齐，而不是无感知提交
+    aiAdvancedOpen.value = aiAdvancedDefaultsMissing.value ? ['advanced'] : [];
     aiAnalysisOpen.value = true;
     loadAiAnalysisLogPullOptions();
   }
@@ -1920,6 +1969,57 @@
       :rules="aiAnalysisRules"
       label-width="110px"
     >
+      <!-- 外显区：版本与分析日志是业务语义字段，用户只需要关心这两项 -->
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldVersion')" prop="versionId">
+        <el-select
+          v-model="aiAnalysisTaskForm.versionId"
+          :placeholder="$t('ticketMain.index.placeholderSelectVersion')"
+          filterable
+          clearable
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in detailVersionOptions"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+        <HelpTip :width="440">
+          <p>{{ $t('ticketMain.aiAnalysis.helpVersion') }}</p>
+        </HelpTip>
+      </el-form-item>
+      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldAnalysisLog')">
+        <el-select
+          v-model="aiAnalysisTaskForm.logPullRecordId"
+          :loading="aiAnalysisLogPullLoading"
+          :placeholder="$t('ticketMain.aiAnalysis.placeholderLatestLog')"
+          clearable
+          filterable
+          style="width: 100%"
+        >
+          <el-option
+            v-for="item in aiAnalysisLogPullOptions"
+            :key="item.id"
+            :label="formatAiAnalysisLogPullOption(item)"
+            :value="item.id"
+          />
+        </el-select>
+        <HelpTip :width="440">
+          <p>{{ $t('ticketMain.aiAnalysis.helpAnalysisLog') }}</p>
+        </HelpTip>
+      </el-form-item>
+      <!-- 高级设置折叠区：Agent/Provider/模型等技术配置默认收起，表单值已按默认链路填好，收起仅是视觉折叠 -->
+      <el-collapse v-model="aiAdvancedOpen" class="ai-advanced-collapse">
+        <el-collapse-item name="advanced">
+          <template #title>
+            <span class="ai-advanced-trigger">
+              <el-icon class="ai-advanced-icon"><Setting /></el-icon>
+              {{ $t('ticketMain.aiAnalysis.advancedSettings') }}
+              <!-- 收起时展示当前将生效的核心默认值摘要，避免用户对"黑盒默认值"不安 -->
+              <span v-if="!aiAdvancedOpen.length" class="ai-advanced-summary">{{ aiAdvancedSummary }}</span>
+            </span>
+          </template>
       <el-form-item :label="$t('ticketMain.aiAnalysis.fieldAgent')">
         <AgentSelect
           v-model="aiAnalysisTaskForm.agentCode"
@@ -1982,45 +2082,6 @@
         </el-select>
         <HelpTip :width="440">
           <p>{{ $t('ticketMain.aiAnalysis.helpExecutor') }}</p>
-        </HelpTip>
-      </el-form-item>
-      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldVersion')" prop="versionId">
-        <el-select
-          v-model="aiAnalysisTaskForm.versionId"
-          :placeholder="$t('ticketMain.index.placeholderSelectVersion')"
-          filterable
-          clearable
-          style="width: 100%"
-        >
-          <el-option
-            v-for="item in detailVersionOptions"
-            :key="item.value"
-            :label="item.label"
-            :value="item.value"
-          />
-        </el-select>
-        <HelpTip :width="440">
-          <p>{{ $t('ticketMain.aiAnalysis.helpVersion') }}</p>
-        </HelpTip>
-      </el-form-item>
-      <el-form-item :label="$t('ticketMain.aiAnalysis.fieldAnalysisLog')">
-        <el-select
-          v-model="aiAnalysisTaskForm.logPullRecordId"
-          :loading="aiAnalysisLogPullLoading"
-          :placeholder="$t('ticketMain.aiAnalysis.placeholderLatestLog')"
-          clearable
-          filterable
-          style="width: 100%"
-        >
-          <el-option
-            v-for="item in aiAnalysisLogPullOptions"
-            :key="item.id"
-            :label="formatAiAnalysisLogPullOption(item)"
-            :value="item.id"
-          />
-        </el-select>
-        <HelpTip :width="440">
-          <p>{{ $t('ticketMain.aiAnalysis.helpAnalysisLog') }}</p>
         </HelpTip>
       </el-form-item>
       <el-form-item :label="$t('ticketMain.aiAnalysis.fieldForceRefresh')">
@@ -2181,6 +2242,8 @@
               {{ item.layer?.reason || $t('ticketMain.aiAnalysis.noLayerReason') }}
             </div>
           </div>
+        </el-collapse-item>
+      </el-collapse>
         </el-collapse-item>
       </el-collapse>
     </el-form>
@@ -3171,5 +3234,40 @@
     font-size: 12px;
     line-height: 1.6;
     color: var(--el-text-color-secondary);
+  }
+
+  /* 高级设置折叠区：标题行内摘要与图标布局 */
+  .ai-advanced-collapse {
+    margin-bottom: 18px;
+    border-top: 0;
+  }
+
+  .ai-advanced-collapse :deep(.el-collapse-item__header) {
+    height: 34px;
+  }
+
+  .ai-advanced-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 13px;
+    color: var(--el-text-color-regular);
+  }
+
+  .ai-advanced-icon {
+    font-size: 14px;
+    color: var(--el-text-color-secondary);
+  }
+
+  /* 收起时的默认值摘要：单行灰色小字，过长省略 */
+  .ai-advanced-summary {
+    margin-left: 10px;
+    overflow: hidden;
+    max-width: 360px;
+    font-size: 12px;
+    font-weight: 400;
+    color: var(--el-text-color-secondary);
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 </style>

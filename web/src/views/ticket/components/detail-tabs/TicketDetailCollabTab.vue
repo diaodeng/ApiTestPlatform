@@ -13,6 +13,7 @@
     getTicketSummary,
     listTicketAiAnalysisTasks,
   } from '@/api/ticket/ticket';
+  import { listTicketLogPulls } from '@/api/ticket/logPull';
   import {
     buildTicketAiPreferenceDefaults,
     saveTicketAiPreferencePatch,
@@ -22,6 +23,7 @@
   import AgentSelect from '@/components/common/AgentSelect.vue';
   import AiAnalysisResultOverview from '@/components/common/AiAnalysisResultOverview.vue';
   import MarkdownView from '@/components/common/MarkdownView.vue';
+  import HelpTip from '../HelpTip.vue';
   import { useIsMobile } from '../../hooks/useIsMobile';
 
   const { t } = useI18n();
@@ -92,6 +94,11 @@
     modelOptions: messageModelOptions,
     loadModelOptions: loadMessageModelOptions,
   } = useAiProviderModelOptions();
+  // 追问分析日志选项：当前工单已成功下载的日志拉取记录（与发起分析弹窗同源同口径）
+  const messageLogPullOptions = ref([]);
+  const messageLogPullLoading = ref(false);
+  // AI 配置高级折叠状态：默认收起（Agent/Provider 等技术配置已按默认链路填好，收起仅是视觉折叠）
+  const aiConfigAdvancedOpen = ref([]);
   const hasExternalDetail = computed(() =>
     Boolean(props.detail?.ticketId || props.detail?.ticket_id)
   );
@@ -329,6 +336,8 @@
       // 提交消息默认触发AI追问分析（后端 runAi）。
       runAi: true,
       versionId: undefined,
+      // 追问分析使用的日志拉取记录：默认取最新一次成功拉取（与发起分析弹窗同口径），无拉取记录时为 undefined
+      logPullRecordId: undefined,
       agentCode: '',
       aiProviderCode: '',
       aiModelName: '',
@@ -365,6 +374,8 @@
         : [],
       // MCP 开关重置回"沿用上轮"（undefined）：继承由后端按上轮任务快照解析
       mcpEnabled: undefined,
+      // 日志记录默认取最新一次成功拉取（选项已先于本方法加载），无记录时 undefined
+      logPullRecordId: messageLogPullOptions.value[0]?.id,
     };
     loadMessageModelOptions(messageForm.value.aiProviderCode);
     if (!aiDefaults.hasManualAgentCode) {
@@ -383,17 +394,65 @@
   }
 
   /**
-   * 先加载当前项目的版本选项，再重置协同消息表单。
+   * 加载当前工单已成功下载的日志记录，供追问分析选择。
+   * 实现过程：与发起分析弹窗同口径（仅成功状态、最新优先），加载后把表单默认值
+   * 指向最新一条成功记录；工单从未拉取过日志时保持 undefined（后端兜底最新成功日志）。
+   * @returns {Promise<void>} 日志选项加载完成 Promise。
+   */
+  function loadMessageLogPullOptions() {
+    if (!resolvedTicketId.value) {
+      messageLogPullOptions.value = [];
+      return Promise.resolve();
+    }
+    messageLogPullLoading.value = true;
+    return listTicketLogPulls(resolvedTicketId.value, {
+      pageNum: 1,
+      pageSize: 100,
+      status: 'success',
+    })
+      .then((response) => {
+        const rows = response.rows || [];
+        messageLogPullOptions.value = rows;
+        const selectedRecordId = messageForm.value.logPullRecordId;
+        // 当前选中值不在选项内（工单切换或记录被清理）时回退到最新一条
+        if (!rows.some((item) => item.id === selectedRecordId)) {
+          messageForm.value.logPullRecordId = rows[0]?.id;
+        }
+      })
+      .catch(() => {
+        messageLogPullOptions.value = [];
+      })
+      .finally(() => {
+        messageLogPullLoading.value = false;
+      });
+  }
+
+  /**
+   * 生成协同消息日志选择框的可读标签（与发起分析弹窗同格式）。
+   * @param {object} record 日志拉取记录。
+   * @returns {string} 日志选择标签。
+   */
+  function formatMessageLogPullOption(record) {
+    const timeText = record.modifyTime || record.finishedAt || record.createTime || t('ticketMain.aiAnalysis.noTime');
+    const locationText = [record.storeId, record.posNo ? `POS${record.posNo}` : '']
+      .filter(Boolean)
+      .join(' / ');
+    return `#${record.id} · ${timeText}${locationText ? ` · ${locationText}` : ''}`;
+  }
+
+  /**
+   * 先加载当前项目的版本选项与日志选项，再重置协同消息表单。
    * @returns {Promise<void>} 加载和重置完成 Promise。
    */
   function reloadDetailVersionsAndResetMessageForm() {
-    return loadDetailVersionOptions(detail.value.projectId)
-      .catch(() => {
+    return Promise.all([
+      loadDetailVersionOptions(detail.value.projectId).catch(() => {
         detailVersionOptions.value = [];
-      })
-      .then(() => {
-        resetMessageForm();
-      });
+      }),
+      loadMessageLogPullOptions(),
+    ]).then(() => {
+      resetMessageForm();
+    });
   }
 
   /**
@@ -604,6 +663,7 @@
       ? {}
       : { mcpEnabled: messageForm.value.mcpEnabled };
     addTicketMessage(resolvedTicketId.value, {
+      // logPullRecordId 随表单展开透传：有值=指定日志，undefined=后端兜底最新成功日志
       ...messageForm.value,
       ...mcpEnabledPayload,
       role: 'user',
@@ -829,9 +889,14 @@
         <div class="ai-config-heading">
           <el-icon><Setting /></el-icon>
           <span>{{ $t('ticketMain.collab.aiConfig') }}</span>
-          <span class="ai-config-hint">{{ $t('ticketMain.collab.aiConfigHint') }}</span>
+          <!-- 提示文案改小问号：原整段 hint 平铺挤压左侧表单，改为 HelpTip 弹层承载 -->
+          <HelpTip :width="420" class="ai-config-help">
+            <p>{{ $t('ticketMain.collab.aiConfigHint') }}</p>
+            <p>{{ $t('ticketMain.collab.aiConfigAdvancedHint') }}</p>
+          </HelpTip>
         </div>
         <el-form :model="messageForm" class="ai-config-form" @submit.prevent>
+          <!-- 外显区：版本与分析日志是业务语义字段，其余技术配置收进高级折叠 -->
           <el-form-item :label="$t('ticketMain.collab.version')">
             <el-select
               v-model="messageForm.versionId"
@@ -849,84 +914,112 @@
               />
             </el-select>
           </el-form-item>
-          <el-form-item :label="$t('ticketMain.collab.agent')">
-            <AgentSelect
-              v-model="messageForm.agentCode"
-              value-type="agentCode"
-              :placeholder="$t('ticketMain.collab.optional')"
-              clearable
-              class="ai-config-select"
-              @change="handleMessageAgentChange"
-            />
-          </el-form-item>
-          <el-form-item :label="$t('ticketMain.collab.provider')">
+          <el-form-item :label="$t('ticketMain.collab.analysisLog')">
             <el-select
-              v-model="messageForm.aiProviderCode"
+              v-model="messageForm.logPullRecordId"
               size="small"
-              :placeholder="$t('ticketMain.collab.optional')"
-              filterable
+              :loading="messageLogPullLoading"
+              :placeholder="$t('ticketMain.collab.latestLogPlaceholder')"
               clearable
+              filterable
               class="ai-config-select"
-              @change="handleMessageProviderChange"
             >
               <el-option
-                v-for="item in providerOptions"
-                :key="item.providerCode"
-                :label="`${item.providerName || item.providerCode} [${item.providerCode}] ${item.defaultModel ? `- ${item.defaultModel}` : ''}`"
-                :value="item.providerCode"
+                v-for="item in messageLogPullOptions"
+                :key="item.id"
+                :label="formatMessageLogPullOption(item)"
+                :value="item.id"
               />
-            </el-select>
-          </el-form-item>
-          <el-form-item :label="$t('ticketMain.collab.model')">
-            <el-select
-              v-model="messageForm.aiModelName"
-              size="small"
-              :placeholder="$t('ticketMain.collab.defaultModel')"
-              filterable
-              clearable
-              class="ai-config-select"
-              :disabled="!messageForm.aiProviderCode"
-              @change="handleMessageModelChange"
-            >
-              <el-option
-                v-for="item in (messageModelOptions || [])"
-                :key="item.modelId"
-                :label="item.displayName || item.modelId"
-                :value="item.modelId"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item :label="$t('ticketMain.collab.extraPrompts')">
-            <el-select
-              v-model="messageForm.promptTemplateCodes"
-              size="small"
-              :placeholder="$t('ticketMain.collab.extraPromptsPlaceholder')"
-              multiple
-              filterable
-              clearable
-              class="ai-config-select ai-config-select-wide"
-              @change="handleMessagePromptTemplateChange"
-            >
-              <el-option
-                v-for="item in (analysisPromptOptions || [])"
-                :key="item.templateCode"
-                :label="`${item.templateName || item.templateCode} [${item.templateCode}]`"
-                :value="item.templateCode"
-              />
-            </el-select>
-          </el-form-item>
-          <el-form-item :label="$t('ticketMain.collab.mcpSelfService')">
-            <el-select
-              v-model="messageForm.mcpEnabled"
-              size="small"
-              class="ai-config-select"
-            >
-              <el-option :label="$t('ticketMain.collab.mcpInherit')" :value="undefined" />
-              <el-option :label="$t('ticketMain.collab.mcpOn')" :value="true" />
-              <el-option :label="$t('ticketMain.collab.mcpOff')" :value="false" />
             </el-select>
           </el-form-item>
         </el-form>
+        <!-- 高级配置折叠：Agent/Provider/模型/追加提示词/MCP 默认收起，表单值已按默认链路填好 -->
+        <el-collapse v-model="aiConfigAdvancedOpen" class="ai-config-advanced">
+          <el-collapse-item name="advanced">
+            <template #title>
+              <span class="ai-config-advanced-trigger">{{ $t('ticketMain.collab.advancedSettings') }}</span>
+            </template>
+            <el-form :model="messageForm" class="ai-config-form ai-config-form--advanced" @submit.prevent>
+              <el-form-item :label="$t('ticketMain.collab.agent')">
+                <AgentSelect
+                  v-model="messageForm.agentCode"
+                  value-type="agentCode"
+                  :placeholder="$t('ticketMain.collab.optional')"
+                  clearable
+                  class="ai-config-select"
+                  @change="handleMessageAgentChange"
+                />
+              </el-form-item>
+              <el-form-item :label="$t('ticketMain.collab.provider')">
+                <el-select
+                  v-model="messageForm.aiProviderCode"
+                  size="small"
+                  :placeholder="$t('ticketMain.collab.optional')"
+                  filterable
+                  clearable
+                  class="ai-config-select"
+                  @change="handleMessageProviderChange"
+                >
+                  <el-option
+                    v-for="item in providerOptions"
+                    :key="item.providerCode"
+                    :label="`${item.providerName || item.providerCode} [${item.providerCode}] ${item.defaultModel ? `- ${item.defaultModel}` : ''}`"
+                    :value="item.providerCode"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item :label="$t('ticketMain.collab.model')">
+                <el-select
+                  v-model="messageForm.aiModelName"
+                  size="small"
+                  :placeholder="$t('ticketMain.collab.defaultModel')"
+                  filterable
+                  clearable
+                  class="ai-config-select"
+                  :disabled="!messageForm.aiProviderCode"
+                  @change="handleMessageModelChange"
+                >
+                  <el-option
+                    v-for="item in (messageModelOptions || [])"
+                    :key="item.modelId"
+                    :label="item.displayName || item.modelId"
+                    :value="item.modelId"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item :label="$t('ticketMain.collab.extraPrompts')">
+                <el-select
+                  v-model="messageForm.promptTemplateCodes"
+                  size="small"
+                  :placeholder="$t('ticketMain.collab.extraPromptsPlaceholder')"
+                  multiple
+                  filterable
+                  clearable
+                  class="ai-config-select ai-config-select-wide"
+                  @change="handleMessagePromptTemplateChange"
+                >
+                  <el-option
+                    v-for="item in (analysisPromptOptions || [])"
+                    :key="item.templateCode"
+                    :label="`${item.templateName || item.templateCode} [${item.templateCode}]`"
+                    :value="item.templateCode"
+                  />
+                </el-select>
+              </el-form-item>
+              <el-form-item :label="$t('ticketMain.collab.mcpSelfService')">
+                <el-select
+                  v-model="messageForm.mcpEnabled"
+                  size="small"
+                  class="ai-config-select"
+                >
+                  <el-option :label="$t('ticketMain.collab.mcpInherit')" :value="undefined" />
+                  <el-option :label="$t('ticketMain.collab.mcpOn')" :value="true" />
+                  <el-option :label="$t('ticketMain.collab.mcpOff')" :value="false" />
+                </el-select>
+              </el-form-item>
+            </el-form>
+          </el-collapse-item>
+        </el-collapse>
       </div>
 
       <div class="ai-composer-body">
@@ -1226,10 +1319,10 @@
     font-weight: 600;
   }
 
-  .ai-config-hint {
-    color: #a8abb2;
-    font-size: 12px;
-    font-weight: 400;
+  /* AI 配置标题旁的小问号提示（原整段 hint 平铺改为 HelpTip 弹层） */
+  .ai-config-help {
+    display: inline-flex;
+    align-items: center;
   }
 
   .ai-config-form {
@@ -1237,6 +1330,33 @@
     flex: 1;
     grid-template-columns: repeat(4, minmax(120px, 1fr));
     gap: 8px;
+  }
+
+  /* 高级折叠区内表单：独占整行宽度，避免与外显区共用四列网格导致控件过窄 */
+  .ai-config-form--advanced {
+    grid-template-columns: repeat(4, minmax(150px, 1fr));
+    padding-top: 4px;
+  }
+
+  /* AI 配置高级折叠区标题：灰色小字，与上下文 JSON 折叠区风格一致 */
+  .ai-config-advanced {
+    margin-top: 6px;
+    border-top: 1px solid #f0f2f5;
+    border-bottom: 0;
+  }
+
+  .ai-config-advanced :deep(.el-collapse-item__header) {
+    height: 30px;
+    color: #909399;
+    font-size: 12px;
+  }
+
+  .ai-config-advanced :deep(.el-collapse-item__wrap) {
+    border-bottom: 0;
+  }
+
+  .ai-config-advanced-trigger {
+    font-size: 12px;
   }
 
   .ai-config-form :deep(.el-form-item) {

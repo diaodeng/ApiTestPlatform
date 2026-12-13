@@ -8,7 +8,16 @@ updated: 2026-12-14
 
 # 操作日志
 
-## [2026-12-14] IMPL | 飞书通知 feishuRecordUrl 链接变量三场景注入 + 分派通知圈人去昵称与角色独立占位符
+## [2026-12-14] IMPL | 工单 AI 分析弹窗与协同 tab 配置区简化（版本+分析日志外显，技术配置收高级折叠）
+
+- 需求：发起 AI 分析弹窗 9+ 个技术字段全部平铺让用户觉得复杂；AI 分析 tab「AI 配置」栏整段提示文字挤压左侧表单。方案评估定案：收起≠清空不传，默认值照常填入表单照常提交，收起只是视觉折叠。
+- 弹窗改法（TicketDetailWithList.vue）：①版本/分析日志两项外显置顶；②Agent/Provider/模型/执行器/强制刷新/MCP/结果回帖/日志模式/日志时间/额外说明/追加提示词/提示词层预览全部收进 `ai-advanced-collapse`（el-collapse，默认收起）；③收起时标题旁灰色小字摘要展示 Provider/Agent/MCP/执行器当前生效值（`aiAdvancedSummary` computed）；④Provider 与 Agent 均为空时 `openAiAnalysisDialog` 自动展开高级区（防御冷启动环境无默认值无感知提交）。Setting 图标补 import。
+- 协同 tab 改法（TicketDetailCollabTab.vue）：①ai-config-hint 整段文字改 HelpTip 小问号（原 `.ai-config-hint` 类删除）；②默认外显版本+分析日志（新增 el-select，加载 listTicketLogPulls status=success 前 100 条，默认选中最新一条）；③Agent/Provider/模型/追加提示词/MCP 收进 `ai-config-advanced` 折叠；④表单新增 logPullRecordId 字段，resetMessageForm 时取 `messageLogPullOptions[0]?.id`，submitMessage 经 `...messageForm` 展开透传；⑤reloadDetailVersionsAndResetMessageForm 改 Promise.all 并行加载版本+日志选项。
+- 后端契约补字段（关键坑）：TicketMessageCreateModel **原本没有** log_pull_record_id——评估时说"后端契约已支持"对协同链路不准确，Pydantic 不声明字段会静默丢弃（历史踩坑：分支智能匹配 requestType=13 同款问题）。补 ticket_vo.py 模型字段 + ticket_service.py 同步/异步两处追问 ai_request 透传 logPullRecordId（两处结构相同用 replace_all）。AI 分析请求模型 TicketAiAnalysisRequestModel 早已支持该字段，消费链路零改动。
+- i18n：zh/en ticketMain.js 补 collab 域 4 键（aiConfigAdvancedHint/advancedSettings/analysisLog/latestLogPlaceholder）+ aiAnalysis 域 7 键（advancedSettings/summaryProvider/summaryAgent/summaryExecutor/summaryMcp/summaryNotSet/summaryAuto）+ aiConfigHint 原句扩充默认值口径；check_i18n_compile（18272 条 0 失败）+ check_i18n_keys（0 死键 0 en 缺失）双通过。
+- 验证：npm run build:prod 构建通过；ruff check 两改动文件通过；Python 实测 TicketMessageCreateModel camelCase 别名解析（logPullRecordId→log_pull_record_id）OK。收起态提交与展开态 payload 完全一致（表单值在 resetAiAnalysisDialog 时已填好，折叠纯 v-show 层面）。
+- 已知口径差异（不改）：日志模式前端默认 hybrid、后端系统配置默认 digest——前端照常透传自己的默认值故无影响；协同 tab MCP 三态（undefined=沿用上轮）与弹窗二态（布尔）口径不同，未混淆。
+- 部署欠账：服务端重启（消息模型补字段）+ Web 重建 dist。
 
 - 需求：①通知模板此前只有外部链接（ticket_url）与平台链接（platformTicketUrl），缺"飞书链接"（多维表格记录链接）；②分派通知默认角色行拼"角色名：昵称<at标签>"，飞书渲染 at 自带姓名显示成"张三@张三"重复，且模板占位符只有 {mentions} 全员连拼无法按角色排版。
 - 取值链路（util 层单点）：`TicketWebLinkUtil.extract_feishu_record_url(ticket)` 三处留痕按优先级取值（external_field_mapping.bitableRecordUrl → external_sync.source.recordUrl → snow_bitable_writeback.recordUrl），只认 http/https 完整链接（recordId 拼不成链接不伪造，复用 _normalize_bitable_record_url 口径），取不到 info 日志返回空串不报错。

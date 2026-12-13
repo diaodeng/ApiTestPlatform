@@ -329,6 +329,10 @@ class TicketMessageCreateModel(BaseModel):
     attachments: dict[str, Any] | list[dict[str, Any]] | None = Field(default=None, description="附件或引用信息")
     run_ai: bool = Field(default=False, description="提交后是否立即发起 AI 追问分析")
     version_id: int | None = Field(default=None, description="发起 AI 追问时使用的版本中心ID")
+    log_pull_record_id: int | None = Field(
+        default=None,
+        description="发起 AI 追问时使用的日志拉取记录ID；不传时后端兜底最新一次成功拉取记录",
+    )
     agent_code: str | None = Field(default=None, description="发起 AI 追问时使用的 Agent 编码")
     ai_provider_code: str | None = Field(default=None, description="发起 AI 追问时使用的 Provider 编码")
     ai_model_name: str | None = Field(default=None, description="发起 AI 追问时使用的模型标识")
