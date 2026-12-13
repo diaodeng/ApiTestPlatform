@@ -31,6 +31,11 @@ class TicketAutoClassificationService:
     # 状态变更与手动/批量强制重归类不受该限制约束。
     SYNC_SCENE_FAIL_LIMIT = 3
 
+    # AI 模块回填置信度默认阈值：低于该值时 AI 返回的 moduleName 不回填
+    # （其余统计字段照常回填），防止低置信度误判模块驱动人员规则重放错位派单；
+    # 可通过 aiClassification.moduleConfidenceThreshold 配置覆盖（0~1，None/0=不限制）。
+    DEFAULT_MODULE_CONFIDENCE_THRESHOLD = 0.8
+
     # 执行占坑 Redis 键前缀与 TTL 基础值（秒）：只拦同一工单的并发分类执行。
     RUN_LOCK_KEY_PREFIX = "ticket:classify:run"
     RUN_LOCK_TTL_SECONDS = 300
@@ -335,6 +340,41 @@ class TicketAutoClassificationService:
         # SN 原始模块文本（module_name == 外部快照 ticketModle）不构成"已归类"，
         # AI 兜底应可覆盖它（B/C 类票全部走 AI 兜底的输出约定）。
         ai_module_name = str(result_payload.get("moduleName") or "").strip()
+        # 模块回填置信度闸门（2026-12-13）：AI 整体置信度低于阈值时不回填模块三字段，
+        # 只影响 moduleName/module_id/module_code，统计字段回填不受影响；
+        # 目的=拦截低置信度模块误判驱动人员规则重放（SG CSSVDR 单被判 POS 系错入 POS 池实例）。
+        # 阈值取 aiClassification.moduleConfidenceThreshold（0~1，未配置/0/负数=不限制）。
+        raw_confidence = result_payload.get("confidence")
+        try:
+            ai_confidence = float(raw_confidence) if raw_confidence is not None else None
+        except (TypeError, ValueError):
+            ai_confidence = None
+        # 阈值解析：配置值非法/为 None 时回退默认 0.8；显式配置 0/负数=关闭闸门（不限制）
+        module_threshold_raw = ai_config.get("moduleConfidenceThreshold")
+        try:
+            module_threshold = float(module_threshold_raw) if module_threshold_raw is not None else None
+        except (TypeError, ValueError):
+            module_threshold = None
+        if module_threshold is None:
+            module_threshold = cls.DEFAULT_MODULE_CONFIDENCE_THRESHOLD
+        if module_threshold is None or module_threshold <= 0:
+            module_threshold = None
+        module_below_threshold = bool(
+            module_threshold is not None
+            and ai_module_name
+            and (ai_confidence is None or ai_confidence < module_threshold)
+        )
+        if ai_module_name and module_below_threshold:
+            logger.info(
+                f"AI分类模块回填置信度不足跳过: ticket_id={ticket.ticket_id}, "
+                f"moduleName={ai_module_name!r}, confidence={ai_confidence}, "
+                f"threshold={module_threshold}, 统计字段照常回填"
+            )
+            ai_module_name = ""
+            next_extra_data["ai_classification"]["moduleSkippedByConfidence"] = {
+                "threshold": module_threshold,
+                "confidence": ai_confidence,
+            }
         if ai_module_name:
             current_module_name = str(getattr(ticket, "module_name", "") or "").strip()
             extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}

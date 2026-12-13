@@ -1472,6 +1472,14 @@
                   {{ $t('ticketSyncInbound.inbound.classification.summaryCandidatesValue', { n: (form.aiClassification.moduleOptions || []).length }) }}
                 </div>
               </div>
+              <div class="card-summary-item">
+                <div class="card-summary-item__label">{{ $t('ticketSyncInbound.inbound.classification.summaryModuleConfidenceLabel') }}</div>
+                <div class="card-summary-item__value">
+                  {{ form.aiClassification.moduleConfidenceThreshold > 0
+                    ? $t('ticketSyncInbound.inbound.classification.summaryModuleConfidenceValue', { n: form.aiClassification.moduleConfidenceThreshold })
+                    : $t('ticketSyncInbound.inbound.classification.summaryModuleConfidenceOff') }}
+                </div>
+              </div>
             </div>
           </el-card>
 
@@ -1597,6 +1605,22 @@
                     />
                     <div class="mapping-desc" style="font-size: 12px">
                       {{ $t('ticketSyncInbound.inbound.classification.timeoutDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncInbound.inbound.classification.moduleConfidenceThresholdLabel')">
+                    <el-input-number
+                      v-model="form.aiClassification.moduleConfidenceThreshold"
+                      :min="0"
+                      :max="1"
+                      :step="0.05"
+                      :precision="2"
+                      controls-position="right"
+                      style="width: 100%"
+                    />
+                    <div class="mapping-desc" style="font-size: 12px">
+                      {{ $t('ticketSyncInbound.inbound.classification.moduleConfidenceThresholdDesc') }}
                     </div>
                   </el-form-item>
                 </el-col>

@@ -498,7 +498,12 @@ export default {
         candidatesLabel: '模块候选扩展名单',
         noDataText: '输入模块名称后回车添加',
         candidatesPlaceholder: '输入业务模块名后回车添加，如：店务 - HHT、价签 ESL',
-        candidatesDesc: 'AI分类 moduleName 的候选扩展名单：用于维护"店务/价签/WMS"等不在模块字典里的业务模块名，与模块字典（hrm_module 启用项）自动合并注入 AI 候选；候选外的 AI 输出会被丢弃，字典命中的会同步解析 module_id。留空 = 仅用模块字典名。修改后需点页面底部"保存配置"生效。'
+        candidatesDesc: 'AI分类 moduleName 的候选扩展名单：用于维护"店务/价签/WMS"等不在模块字典里的业务模块名，与模块字典（hrm_module 启用项）自动合并注入 AI 候选；候选外的 AI 输出会被丢弃，字典命中的会同步解析 module_id。留空 = 仅用模块字典名。修改后需点页面底部"保存配置"生效。',
+        moduleConfidenceThresholdLabel: '模块回填置信度阈值',
+        moduleConfidenceThresholdDesc: 'AI 整体置信度低于该值时 moduleName 不回填（问题类型/根因等统计字段照常回填），防止低置信度模块误判触发人员规则错位派单；0~1，步进 0.05，默认 0.8；0 = 不限制。修改后需点页面底部"保存配置"生效。',
+        summaryModuleConfidenceLabel: '模块回填置信度阈值',
+        summaryModuleConfidenceValue: '{n}（低于该值的 AI 模块不回填）',
+        summaryModuleConfidenceOff: '不限制'
       },
       automationPost: {
         cardTitle: '⑦ 同步后自动化',

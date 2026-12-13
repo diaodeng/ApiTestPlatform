@@ -995,27 +995,24 @@ class TicketSyncAutomationService:
             if detected_project_name and detected_project_name != str(ticket.merchant_name or "").strip():
                 update_data["merchant_name"] = detected_project_name
 
-            # 模块字段原子更新：module_id/module_code/module_name 任一变化则三个一起更新
+            # 模块字段原子更新：module_id/module_code/module_name 任一变化则三个一起更新。
+            # 模块优先级守卫（2026-12-13）：字典命中 > AI 分类回填 > 原始透传文本，
+            # identify 步不允许用"映射未命中时的透传文本兜底值"倒退覆盖已归类的现值——
+            # 否则 AI 刚回填的模块会被同轮 identify 步刷回透传文本，模块成果丢失且
+            # 人员规则已按该模块复写（SG CSSVDR 单错入 POS 池实例根因）。
+            # 优先级口径与守卫实现见 _apply_module_update_with_guard。
             detected_module_id = SyncUtil.safe_int(detected.get("moduleId"))
             detected_module_code = str(detected.get("moduleCode") or "").strip()
             detected_module_name = str(detected.get("moduleName") or "").strip()
-
-            current_module_id = ticket.module_id
-            current_module_code = str(getattr(ticket, "module_code", "") or "").strip()
-            current_module_name = str(ticket.module_name or "").strip()
-
-            module_changed = False
-            if detected_module_id is not None and detected_module_id != current_module_id:
-                module_changed = True
-            if detected_module_code and detected_module_code != current_module_code:
-                module_changed = True
-            if detected_module_name and detected_module_name != current_module_name:
-                module_changed = True
-
-            if module_changed:
-                update_data["module_id"] = detected_module_id
-                update_data["module_code"] = detected_module_code
-                update_data["module_name"] = detected_module_name
+            module_update = cls._apply_module_update_with_guard(
+                ticket,
+                detected_module_id=detected_module_id,
+                detected_module_code=detected_module_code,
+                detected_module_name=detected_module_name,
+                module_mapping_result=detected.get("moduleMappingResult"),
+            )
+            if module_update:
+                update_data.update(module_update)
 
             if update_data:
                 update_data.update(
@@ -1433,3 +1430,78 @@ class TicketSyncAutomationService:
             )
             db.commit()
         return summary
+
+    @classmethod
+    def _apply_module_update_with_guard(
+        cls,
+        ticket: Ticket,
+        *,
+        detected_module_id: int | None,
+        detected_module_code: str,
+        detected_module_name: str,
+        module_mapping_result: ModuleMappingResult | None,
+    ) -> dict[str, Any]:
+        """
+        识别步模块三字段更新组装（含优先级守卫，2026-12-13）。
+
+        模块优先级：字典命中 > AI 分类回填 > 原始透传文本。判定口径：
+        ① 本次 detected 为字典精确命中（resolved/mapped 任一解析出记录）→ 优先级最高，
+           允许覆盖 AI 值与透传文本（映射规则变更后的纠错语义）；
+        ② 现值为 AI 归类（classification_source='ai' 且 module_name 非空，含 module_id
+           空的扩展候选名快照）且本次 detected 非字典命中 → 跳过覆盖，保留 AI 成果；
+        ③ 现值为透传文本（无 AI 归类）→ 照常覆盖（维持旧口径）。
+
+        :param ticket: 库内工单对象（读取现值与 classification_source）。
+        :param detected_module_id: detected 的 moduleId（SyncUtil.safe_int 后值）。
+        :param detected_module_code: detected 的 moduleCode（已 strip）。
+        :param detected_module_name: detected 的 moduleName（已 strip）。
+        :param module_mapping_result: detected 的 moduleMappingResult（对象或 None）。
+        :return: 需要写库的模块字段 dict（空 dict = 守卫拦截或无变化）。
+        """
+        current_module_id = ticket.module_id
+        current_module_code = str(getattr(ticket, "module_code", "") or "").strip()
+        current_module_name = str(ticket.module_name or "").strip()
+
+        # 本次 detected 是否字典精确命中：moduleMappingResult 的 resolved/mapped
+        # 任一解析出记录即视为命中（matched_by 含 unresolved/空 的均为未命中）。
+        detected_resolved_id = None
+        if isinstance(module_mapping_result, ModuleMappingResult):
+            detected_resolved_id = (
+                module_mapping_result.resolved_module_id
+                if module_mapping_result.resolved_module_id is not None
+                else (module_mapping_result.mapped_module_id if module_mapping_result.mapping_matched else None)
+            )
+        detected_is_dict_hit = detected_resolved_id is not None or detected_module_id is not None
+
+        module_changed = False
+        if detected_module_id is not None and detected_module_id != current_module_id:
+            module_changed = True
+        if detected_module_code and detected_module_code != current_module_code:
+            module_changed = True
+        if detected_module_name and detected_module_name != current_module_name:
+            module_changed = True
+        if not module_changed:
+            return {}
+
+        # 守卫：现值已是字典命中或 AI 归类，且本次 detected 非字典命中时，
+        # 识别步的兜底文本不得倒退覆盖。
+        if not detected_is_dict_hit:
+            current_is_dict_hit = current_module_id is not None
+            current_is_ai_classified = (
+                str(getattr(ticket, "classification_source", "") or "").strip() == "ai"
+                and bool(current_module_name)
+            )
+            if current_is_dict_hit or current_is_ai_classified:
+                logger.info(
+                    f"识别步模块覆盖守卫生效跳过: ticket_id={getattr(ticket, 'ticket_id', '-')}, "
+                    f"current=({current_module_id!r},{current_module_name!r},"
+                    f"classification={getattr(ticket, 'classification_source', '')!r}), "
+                    f"detected=({detected_module_id!r},{detected_module_name!r}), "
+                    f"reason=现值为字典命中/AI归类，识别兜底文本不倒退覆盖"
+                )
+                return {}
+        return {
+            "module_id": detected_module_id,
+            "module_code": detected_module_code,
+            "module_name": detected_module_name,
+        }

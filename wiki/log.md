@@ -8,6 +8,16 @@ updated: 2026-12-13
 
 # 操作日志
 
+## [2026-12-13] FIX | SG 工单 AI 误判模块错入 POS 池 + 模块回填被同轮识别步刷回（双修复）
+
+- 现象：阿里云 SG 工单 00012145/00012172（队列 CSSVDR Dmall Support，非 POS）被分配给 Mary Joy/CHRIS JAN 并置 handle_one，而工单模块名仍是原始队列文本——模块与人员明显不匹配。同批 8 张单 5 张同模式（AI 判 POS-客户端/促销/管理端/销售回传）。
+- 链路还原（三写方演进叠加，非并行）：①08-07 起识别步 detect_fields 兜底写透传文本+identify 原子覆盖（当时 AI 分类不写模块，无冲突）；②11-30 AI 分类开始回填模块（1a25b1ed），覆盖保护只认"非透传文本"，SG 队列名恒等于透传文本故 AI 必覆盖，但没防 identify 翻回来；③12-03 replay 接入（aa303d53）使 AI 模块直接驱动人员池复写。组合结果：AI 填 POS-管理端（conf 0.78）→ replay 命中 POS 池改人员/状态 → 0.8 秒后 identify 步用透传文本把模块刷回——模块成果丢失、人员错位固化。
+- 修复两件套（优先级模型：字典命中 > AI 回填(conf≥阈值) > 透传文本）：①AI 分类模块回填置信度闸门 `aiClassification.moduleConfidenceThreshold`（默认 0.8，0=不限制），低于阈值 moduleName 不回填、统计字段照常，留痕 `ai_classification.moduleSkippedByConfidence`；②识别步模块更新抽 `_apply_module_update_with_guard`：现值为字典命中（module_id 有值）或 AI 归类（classification_source='ai' 且有名，含扩展名快照）且本次 detected 非字典命中时跳过覆盖，detected 字典命中仍可覆盖 AI 值（映射纠错语义）。
+- 坑：①默认阈值常量定义了却没兜底（config 未配置时 threshold=None 走"不限制"），测试抓住后补 `DEFAULT_MODULE_CONFIDENCE_THRESHOLD` 回退；②测试断言写库走 mock 时 next_extra_data 不回写 ticket 对象，留痕要从 update_data.args[2] 提取；③patch 路径按真实导入位置写（ticket_image_recognition_service 在 service/ai 不在 util）。
+- 实现：AI 置信度闸门在 `_execute_classification` 回填段（347-375 行区）；守卫独立类方法直接单测（不做笨重端到端 mock）。前端 useSyncConfig.js 三处同步（默认结构 480/加载解析 1432/保存组装 2371）——provide/inject 漏键教训的"三处变更单元"再次验证；TabInboundFlow 摘要卡+设置弹窗数值控件（0~1 步进 0.05）。
+- 验证：新测试 12/12（置信度 5 + 守卫 7）；回归 test_ticket_auto_classification_gate/test_ticket_sync_automation_reuse/test_ticket_assignments 51 passed；契约 test_job_doc_contracts+test_ticket_sync_mapping_boundary 89 passed；ruff 本次文件清零；i18n 编译 18218 条 0 失败；build:prod 成功。
+- 部署欠账：服务端重启 + Web 重建 dist；存量 5 张误归单（00012132/145/146/148/172）需改派+模块修正（按用户口径执行，未动）。
+
 ## [2026-12-13] FIX | 工单同步配置页空白：mentionFieldOptions 在 useI18n 解构前调用 t()（TDZ）
 
 - 现象：进入工单同步配置页整页空白，控制台 `ReferenceError: Cannot access 'c' before initialization`（压缩后变量名）。

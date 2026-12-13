@@ -132,6 +132,14 @@ export function useSyncConfig(proxy) {
     defaultPullLimit: [{ required: true, message: i18n.global.t('ticketSyncPanels.config.defaultPullLimitRequired'), trigger: 'change' }],
   }
 
+  // AI 模块回填置信度阈值归一化：0~1 保留两位小数；空/非法/0/负数统一为 0（=不限制），
+  // 与后端口径一致（后端未配置或 <=0 视为不限制）。
+  function normalizeModuleConfidenceThreshold(value) {
+    const num = Number(value)
+    if (!Number.isFinite(num) || num <= 0) return 0
+    return Math.min(Math.round(num * 100) / 100, 1)
+  }
+
   function createRemoteRequiredValidator(message) {
     return (_rule, value, callback) => {
       if (!form.remoteSync.enabled) {
@@ -485,6 +493,8 @@ export function useSyncConfig(proxy) {
         promptCode: 'ticket_stat_classify_default',
         timeoutSec: 90,
         moduleOptions: [],
+        // AI 模块回填置信度阈值默认 0.8（低于该值 AI moduleName 不回填，0=不限制）
+        moduleConfidenceThreshold: 0.8,
       },
       aiSyncExtract: {
         externalPushEnabled: false,
@@ -1418,6 +1428,8 @@ export function useSyncConfig(proxy) {
       moduleOptions: Array.isArray(aiClassification.moduleOptions)
         ? aiClassification.moduleOptions.map((item) => String(item || '').trim()).filter(Boolean)
         : [],
+      // AI 模块回填置信度阈值（0~1）：低于阈值的 AI moduleName 不回填；0/空=不限制
+      moduleConfidenceThreshold: normalizeModuleConfidenceThreshold(aiClassification.moduleConfidenceThreshold),
     }
 
     const aiSyncExtract = payload.aiSyncExtract || {}
@@ -2355,6 +2367,8 @@ export function useSyncConfig(proxy) {
         moduleOptions: Array.isArray(payload.aiClassification?.moduleOptions)
           ? Array.from(new Set(payload.aiClassification.moduleOptions.map((item) => String(item || '').trim()).filter(Boolean)))
           : [],
+        // AI 模块回填置信度阈值：保存口径与加载归一化一致（0~1，0=不限制）
+        moduleConfidenceThreshold: normalizeModuleConfidenceThreshold(payload.aiClassification?.moduleConfidenceThreshold),
       }
       payload.aiSyncExtract = {
         externalPushEnabled: Boolean(payload.aiSyncExtract?.externalPushEnabled),

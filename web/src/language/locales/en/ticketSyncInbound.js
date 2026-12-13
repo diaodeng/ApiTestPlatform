@@ -498,7 +498,12 @@ export default {
         candidatesLabel: 'Module Candidate Extensions',
         noDataText: 'Enter a module name and press Enter to add',
         candidatesPlaceholder: 'Enter a business module name and press Enter, e.g. Store - HHT, ESL price tags',
-        candidatesDesc: 'Candidate extensions for AI-classification moduleName: maintains business module names such as "Store / ESL / WMS" that are not in the module dictionary; auto-merged with the module dictionary (enabled hrm_module entries) into AI candidates; AI outputs outside candidates are dropped, and dictionary hits resolve module_id in sync. Empty = dictionary names only. Click "Save Config" at the bottom of the page to take effect.'
+        candidatesDesc: 'Candidate extensions for AI-classification moduleName: maintains business module names such as "Store / ESL / WMS" that are not in the module dictionary; auto-merged with the module dictionary (enabled hrm_module entries) into AI candidates; AI outputs outside candidates are dropped, and dictionary hits resolve module_id in sync. Empty = dictionary names only. Click "Save Config" at the bottom of the page to take effect.',
+        moduleConfidenceThresholdLabel: 'Module Fill Confidence Threshold',
+        moduleConfidenceThresholdDesc: 'When the overall AI confidence is below this value, moduleName is not backfilled (statistical fields such as issue type/root cause are filled as usual), preventing low-confidence module misjudgments from triggering misrouting by assignment rules; range 0~1, step 0.05, default 0.8; 0 = no limit. Click "Save Config" at the bottom of the page to take effect.',
+        summaryModuleConfidenceLabel: 'Module Fill Confidence Threshold',
+        summaryModuleConfidenceValue: '{n} (AI modules below this value are not backfilled)',
+        summaryModuleConfidenceOff: 'No limit'
       },
       automationPost: {
         cardTitle: '⑦ Post-sync Automation',
