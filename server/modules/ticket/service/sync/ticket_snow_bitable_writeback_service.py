@@ -202,6 +202,10 @@ class TicketSnowBitableWritebackService:
                 summary["skipped"] = False
                 summary["updated"] = True
                 summary["recordId"] = record_id
+                # 补查记录分享链接留痕（失败不影响回写主链路，模板变量 feishuRecordUrl 消费）
+                summary["recordUrl"] = await cls._resolve_record_shared_url_async(
+                    runtime_config=runtime_config, record_id=record_id
+                )
                 logger.info(
                     f"SN回写更新成功: ticket_no={ticket.ticket_no}, record_id={record_id}, "
                     f"字段={list(diff_fields.keys())}"
@@ -231,6 +235,11 @@ class TicketSnowBitableWritebackService:
                 summary["skipped"] = False
                 summary["created"] = True
                 summary["recordId"] = new_record_id
+                # 新增路径同样补查记录分享链接留痕（失败不影响主链路）
+                if new_record_id:
+                    summary["recordUrl"] = await cls._resolve_record_shared_url_async(
+                        runtime_config=runtime_config, record_id=new_record_id
+                    )
                 logger.info(f"SN回写新增成功: ticket_no={ticket.ticket_no}, record_id={new_record_id or '-'}")
             cls._attach_ticket_audit(db, ticket, summary, record_id=str(summary.get("recordId") or ""))
             return summary
@@ -719,6 +728,42 @@ class TicketSnowBitableWritebackService:
         return ""
 
     @classmethod
+    async def _resolve_record_shared_url_async(
+        cls,
+        *,
+        runtime_config: dict[str, Any],
+        record_id: str,
+    ) -> str:
+        """
+        按记录 ID 补查飞书记录分享链接（供回写留痕，模板变量 feishuRecordUrl 消费）。
+
+        实现过程：取飞书凭证 + 租户 token 后复用批量补查接口（单条也走批量，
+        与现有实现复用同一请求链路）；任何异常只告警返回空串，不影响回写主链路。
+
+        :param runtime_config: 回写运行时配置（appToken/tableId/appId/appSecret）。
+        :param record_id: 飞书多维表格记录 ID。
+        :return: 记录分享链接；查询失败或未返回时为空串。
+        """
+        normalized_record_id = str(record_id or "").strip()
+        if not normalized_record_id:
+            return ""
+        try:
+            app_id, app_secret = TicketSyncNotifyService._resolve_feishu_auth(runtime_config)
+            tenant_token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
+            url_map = await TicketSyncNotifyService._batch_get_bitable_record_shared_urls_async(
+                config=runtime_config,
+                tenant_access_token=tenant_token,
+                record_ids=[normalized_record_id],
+            )
+            return str(url_map.get(normalized_record_id) or "").strip()
+        except Exception as exc:
+            logger.warning(
+                f"SN回写补查记录链接失败(不影响主链路): ticket_no={getattr(runtime_config, 'ticket_no', '-')}, "
+                f"record_id={normalized_record_id}, error={exc}"
+            )
+            return ""
+
+    @classmethod
     def _attach_ticket_audit(
         cls,
         db,
@@ -728,14 +773,25 @@ class TicketSnowBitableWritebackService:
         record_id: str,
     ) -> None:
         """
-        回写结果留痕：记录 ID 缓存 + 最近回写摘要写入工单 extra_data 并提交。
+        回写结果留痕：记录 ID/链接缓存 + 最近回写摘要写入工单 extra_data 并提交。
 
         留痕失败只告警不回滚主链路（extra_data 属审计增强，不影响回写结果）。
+        recordUrl（飞书记录链接）留痕供通知模板变量 feishuRecordUrl 取值；
+        本次未取到时保留旧值，避免网络抖动导致已留痕链接丢失。
         """
         try:
             extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+            old_writeback = (
+                extra_data.get(cls.EXTRA_WRITEBACK_KEY)
+                if isinstance(extra_data.get(cls.EXTRA_WRITEBACK_KEY), dict)
+                else {}
+            )
+            record_url = str(summary.get("recordUrl") or "").strip()
+            if not record_url:
+                record_url = str(old_writeback.get("recordUrl") or "").strip()
             extra_data[cls.EXTRA_WRITEBACK_KEY] = {
                 "recordId": record_id,
+                "recordUrl": record_url,
                 "updated": bool(summary.get("updated")),
                 "created": bool(summary.get("created")),
                 "dryRun": bool(summary.get("dryRun")),

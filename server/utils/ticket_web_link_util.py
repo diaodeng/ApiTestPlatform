@@ -1,5 +1,7 @@
 import re
 
+from loguru import logger
+
 from config.env import AppConfig
 
 
@@ -45,3 +47,44 @@ class TicketWebLinkUtil:
         if not re.fullmatch(r'\d+', normalized_id):
             return ''
         return f'{base}{cls._DETAIL_PATH_TEMPLATE.format(ticket_id=normalized_id)}'
+
+    @classmethod
+    def extract_feishu_record_url(cls, ticket) -> str:
+        """
+        从工单留痕数据中提取飞书多维表格记录链接（模板变量 feishuRecordUrl 取值）。
+
+        实现过程：
+        1. 依次读取三处留痕（按写入时间与可靠性排序）：
+           a. extra_data.external_field_mapping.bitableRecordUrl —— bitable 拉取落库时写入；
+           b. extra_data.external_sync.source.recordUrl —— 同步快照来源记录链接；
+           c. extra_data.snow_bitable_writeback.recordUrl —— SN 回写多维表格成功后补查留痕。
+        2. 链接必须以 http:// 或 https:// 开头才视为有效（record_id 拼不成完整链接，
+           与现有"不伪造不可访问链接"口径一致，recordId 本身不作为链接兜底）；
+        3. 全部取不到时打 info 日志提示（不报错、不中断），返回空串；
+           模板侧空串不渲染（调用方按各自模板口径处理）。
+
+        :param ticket: 工单 ORM 实体（需含 extra_data 属性）
+        :return: 飞书记录链接；取不到值时返回空串
+        """
+        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        # 三处留痕按优先级逐个取值，前一处有有效链接即短路返回
+        candidates = []
+        field_mapping = extra_data.get('external_field_mapping')
+        if isinstance(field_mapping, dict):
+            candidates.append(field_mapping.get('bitableRecordUrl'))
+        external_sync = extra_data.get('external_sync')
+        if isinstance(external_sync, dict):
+            source = external_sync.get('source')
+            if isinstance(source, dict):
+                candidates.append(source.get('recordUrl'))
+        writeback = extra_data.get('snow_bitable_writeback')
+        if isinstance(writeback, dict):
+            candidates.append(writeback.get('recordUrl'))
+        for candidate in candidates:
+            text = str(candidate or '').strip()
+            if text.startswith('http://') or text.startswith('https://'):
+                return text
+        # 取不到值只做日志提示，不抛错（模板变量空值是合法状态）
+        ticket_no = str(getattr(ticket, 'ticket_no', '') or '')
+        logger.info(f'模板变量 feishuRecordUrl 无值(工单无飞书记录链接留痕): ticket_no={ticket_no}')
+        return ''

@@ -25,6 +25,7 @@ from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import user_name as _user_name
 from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 from utils.log_util import logger
+from utils.ticket_web_link_util import TicketWebLinkUtil
 
 
 class TicketSyncGroupPushService:
@@ -1794,6 +1795,9 @@ class TicketSyncGroupPushService:
             return result
         at_segments: list[str] = []
         role_lines: list[str] = []
+        # 角色独立 at 标签：供模板占位符 {currentAssigneeMention}/{firstLineMention}/
+        # {internalOwnerMention} 按角色排版（查不到飞书用户时为空串，渲染处补日志）
+        role_mention_map: dict[str, str] = {}
         role_labels = {
             "currentAssignee": "当前处理人",
             "firstLine": "一线人员",
@@ -1822,17 +1826,34 @@ class TicketSyncGroupPushService:
                 except Exception as exc:
                     logger.warning(f"分派通知按邮箱查飞书用户失败: email={email}, error={exc}")
             at_tag = f'<at user_id="{open_id}"></at>' if open_id else ""
+            # 角色独立占位符取值：at 标签或空串（空串由渲染处按角色记录日志提示）
+            role_mention_map[role_key] = at_tag
             if at_tag:
                 at_segments.append(at_tag)
-            role_lines.append(f"{role_labels[role_key]}：{name}{at_tag}")
+                # 默认角色行只保留"角色名：@人"（at 标签渲染自带姓名，不重复拼昵称）；
+                # 查不到飞书用户时退化为昵称兜底保证可读，并补日志提示
+                role_lines.append(f"{role_labels[role_key]}：{at_tag}")
+            else:
+                role_lines.append(f"{role_labels[role_key]}：{name or '-'}")
+                if email:
+                    logger.warning(
+                        f"分派通知邮箱未匹配到飞书用户(角色行退化为昵称): "
+                        f"role={role_key}, name={name or '-'}, email={email}"
+                    )
         rule_name = str((assignment_result.get("matchedRule") or {}).get("name") or "").strip()
         template = str(ta_config.get("template") or "").strip()
         if template:
+            # 飞书多维表格记录链接独立变量（工单留痕取值，取不到为空串）
+            feishu_record_url = TicketWebLinkUtil.extract_feishu_record_url(ticket)
             content = (
                 template.replace("{ticketNo}", str(ticket.ticket_no or ""))
                 .replace("{title}", str(ticket.title or ""))
                 .replace("{ruleName}", rule_name)
                 .replace("{mentions}", "".join(at_segments))
+                .replace("{currentAssigneeMention}", role_mention_map.get("currentAssignee", ""))
+                .replace("{firstLineMention}", role_mention_map.get("firstLine", ""))
+                .replace("{internalOwnerMention}", role_mention_map.get("internalOwner", ""))
+                .replace("{feishuRecordUrl}", feishu_record_url)
             )
             # 模板未带 @ 占位时把 @ 追加到末尾，保证提醒可达
             if at_segments and "<at" not in content:

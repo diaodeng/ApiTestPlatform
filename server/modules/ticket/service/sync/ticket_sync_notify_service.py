@@ -2529,6 +2529,10 @@ class TicketSyncNotifyService:
             # WEB_BASE_URL 未配置时为空串），与外部链接各自独立不做兜底替换。
             platform_detail_url = str(row.get("platformDetailUrl") or "").strip()
             platform_detail_link = f" [{ticket_no}]({platform_detail_url})" if platform_detail_url else ""
+            # 飞书多维表格记录链接独立透出（bitable 行自带/local 行按工单留痕取值，
+            # 取不到为空串），与外部/平台链接各自独立不做兜底替换。
+            feishu_record_url = str(row.get("feishuRecordUrl") or "").strip()
+            feishu_record_link = f" [{ticket_no}]({feishu_record_url})" if feishu_record_url else ""
             variables = {
                 "index": index,
                 "row_index": index,
@@ -2544,6 +2548,10 @@ class TicketSyncNotifyService:
                 "platformDetailUrl": platform_detail_url,
                 "platform_detail_link": platform_detail_link,
                 "platformDetailLink": platform_detail_link,
+                "feishu_record_url": feishu_record_url,
+                "feishuRecordUrl": feishu_record_url,
+                "feishu_record_link": feishu_record_link,
+                "feishuRecordLink": feishu_record_link,
             }
             try:
                 line_data = str(parse_string(row_template, variables, {}, False))
@@ -3215,6 +3223,9 @@ class TicketSyncNotifyService:
             row_payload = {
                 "detailUrl": detail_url,
                 "recordId": record_id,
+                # bitable 数据源行自带记录链接（shared_url/recordUrl），直接透出；
+                # 取不到为空串，行模板空值不渲染
+                "feishuRecordUrl": record_url,
                 "recordUrl": record_url,
                 "ticketNo": ticket_no,
                 "title": str(
@@ -3366,6 +3377,8 @@ class TicketSyncNotifyService:
                     "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
                         getattr(row, "ticket_id", None)
                     ),
+                    # 飞书多维表格记录链接（工单留痕取值，取不到为空串不渲染）
+                    "feishuRecordUrl": TicketWebLinkUtil.extract_feishu_record_url(row),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,
@@ -3491,6 +3504,8 @@ class TicketSyncNotifyService:
                     "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
                         getattr(row, "ticket_id", None)
                     ),
+                    # 飞书多维表格记录链接（工单留痕取值，取不到为空串不渲染）
+                    "feishuRecordUrl": TicketWebLinkUtil.extract_feishu_record_url(row),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,
@@ -3807,6 +3822,8 @@ class TicketSyncNotifyService:
         internal_owner_name = str(getattr(ticket, "internal_owner_name", "") or "").strip()
         current_assignee_name = str(getattr(ticket, "current_assignee_name", "") or "").strip()
         display_assignee_name = current_assignee_name or internal_owner_name
+        # 取一次复用双键，避免工具方法内"无值"日志重复输出两条
+        feishu_record_url = TicketWebLinkUtil.extract_feishu_record_url(ticket)
         return {
             "ticket_id": ticket.ticket_id,
             "ticket_no": ticket.ticket_no or "-",
@@ -3837,6 +3854,9 @@ class TicketSyncNotifyService:
             # platformTicketUrl（WEB_BASE_URL 未配置时为空串），两个变量各自独立引用。
             "ticket_url": ticket_url or "-",
             "ticketUrl": ticket_url or "-",
+            # 飞书多维表格记录链接（bitable 拉取/SN 回写留痕取值，取不到为空串不报错）
+            "feishu_record_url": feishu_record_url,
+            "feishuRecordUrl": feishu_record_url,
             "platform_ticket_url": TicketWebLinkUtil.build_ticket_detail_url(ticket.ticket_id),
             "platformTicketUrl": TicketWebLinkUtil.build_ticket_detail_url(ticket.ticket_id),
             "sync_revision": sync_data.get("revision") or "-",
@@ -5564,6 +5584,9 @@ class TicketSyncNotifyService:
             row_payload = {
                 "detailUrl": detail_url,
                 "recordId": record_id,
+                # bitable 数据源行自带记录链接（shared_url/recordUrl），直接透出；
+                # 取不到为空串，行模板空值不渲染
+                "feishuRecordUrl": record_url,
                 "recordUrl": record_url,
                 "ticketNo": ticket_no,
                 "title": str(
@@ -5702,6 +5725,8 @@ class TicketSyncNotifyService:
                     "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
                         getattr(row, "ticket_id", None)
                     ),
+                    # 飞书多维表格记录链接（工单留痕取值，取不到为空串不渲染）
+                    "feishuRecordUrl": TicketWebLinkUtil.extract_feishu_record_url(row),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,
@@ -5825,6 +5850,8 @@ class TicketSyncNotifyService:
                     "platformDetailUrl": TicketWebLinkUtil.build_ticket_detail_url(
                         getattr(row, "ticket_id", None)
                     ),
+                    # 飞书多维表格记录链接（工单留痕取值，取不到为空串不渲染）
+                    "feishuRecordUrl": TicketWebLinkUtil.extract_feishu_record_url(row),
                     "title": str(getattr(row, "title", "") or "-").strip(),
                     "createdAt": row_time.strftime("%Y-%m-%d %H:%M:%S"),
                     "overdueMinutes": overdue_minutes,

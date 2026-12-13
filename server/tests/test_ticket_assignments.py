@@ -696,7 +696,9 @@ class TestNotifyTicketAssignment:
         assert result["anchorSource"] == "notification_chat_ids"
         content = send_mock.call_args.kwargs["content"]
         assert '<at user_id="ou_abc"></at>' in content
-        assert "someone" in content
+        # 默认角色行只保留"角色名：@人"（at 标签渲染自带姓名），有 at 标签时不再拼昵称
+        assert "当前处理人：<at" in content
+        assert "someone" not in content
         assert "支付模块" in content
         insert_mock.assert_called_once()
         update_mock.assert_called_once()
@@ -817,6 +819,176 @@ class TestNotifyTicketAssignment:
         assert result["notified"] is True
         assert result["anchorSource"] == "thread_reply"
         assert reply_mock.call_args.kwargs["message_id"] == "om_anchor"
+
+    def test_template_role_mention_placeholders(self):
+        """模板三角色独立占位符：@ 标签按角色注入（全部人 {mentions} 语义不变）。"""
+        roles = {
+            "currentAssignee": {"userId": None, "name": "甲", "email": "a@x.com"},
+            "firstLine": {"userId": None, "name": "乙", "email": "b@x.com"},
+            "internalOwner": {"userId": None, "name": "丙", "email": "c@x.com"},
+        }
+        feishu_users = {"a@x.com": {"openId": "ou_a"}, "b@x.com": {"openId": "ou_b"}, "c@x.com": {"openId": "ou_c"}}
+
+        def _fake_query(*, email, **kwargs):
+            return feishu_users.get(email)
+
+        config = {
+            "ticketAssignments": {
+                "enabled": True,
+                "notifyOnAssign": True,
+                "notificationChatIds": ["oc_test"],
+                "template": "{currentAssigneeMention}|{firstLineMention}|{internalOwnerMention}|{mentions}",
+            },
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        details = [{"message_id": "om_1", "chat_id": "oc_test", "root_id": "om_1", "thread_id": "om_1"}]
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.list_anchors_by_ticket_id",
+            return_value=[],
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.query_feishu_user_by_email",
+            side_effect=_fake_query,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService._send_feishu_text_messages_with_details",
+            return_value=details,
+        ) as send_mock, patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.insert_anchors",
+            return_value=1,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.update_ticket_sync"
+        ):
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(),
+                ticket=self._ticket(),
+                meta={},
+                assignment_result={"matchedRule": {"name": "r"}, "roles": roles},
+            )
+        assert result["notified"] is True
+        content = send_mock.call_args.kwargs["content"]
+        # 三角色占位符各自独立取 at 标签；{mentions} 为全部人连拼（语义不变）
+        assert content == '<at user_id="ou_a"></at>|<at user_id="ou_b"></at>|<at user_id="ou_c"></at>|' + "".join(
+            ['<at user_id="ou_a"></at>', '<at user_id="ou_b"></at>', '<at user_id="ou_c"></at>']
+        )
+
+    def test_template_role_mention_missing_user_empty(self):
+        """查不到飞书用户的角色占位符为空串（不报错），消息仍发出。"""
+        config = {
+            "ticketAssignments": {
+                "enabled": True,
+                "notifyOnAssign": True,
+                "notificationChatIds": ["oc_test"],
+                "template": "前缀{firstLineMention}后缀",
+            },
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        details = [{"message_id": "om_1", "chat_id": "oc_test", "root_id": "om_1", "thread_id": "om_1"}]
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.list_anchors_by_ticket_id",
+            return_value=[],
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.query_feishu_user_by_email",
+            return_value=None,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService._send_feishu_text_messages_with_details",
+            return_value=details,
+        ) as send_mock, patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.insert_anchors",
+            return_value=1,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.update_ticket_sync"
+        ):
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=self._ticket(), meta={}, assignment_result=self._assignment_result()
+            )
+        assert result["notified"] is True
+        content = send_mock.call_args.kwargs["content"]
+        # 查不到用户：占位符空串（消息仍发出），未带 at 时自动追加 at 段不触发（无可圈人）
+        assert content == "前缀后缀"
+
+    def test_template_default_role_line_without_nickname(self):
+        """默认（无模板）角色行：查不到飞书用户时退化昵称兜底（有 at 时则只有 at 无昵称）。"""
+        config = {
+            "ticketAssignments": {"enabled": True, "notifyOnAssign": True, "notificationChatIds": ["oc_test"],
+                                  "template": ""},
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        details = [{"message_id": "om_1", "chat_id": "oc_test", "root_id": "om_1", "thread_id": "om_1"}]
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value=config,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.list_anchors_by_ticket_id",
+            return_value=[],
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.query_feishu_user_by_email",
+            return_value=None,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService._send_feishu_text_messages_with_details",
+            return_value=details,
+        ) as send_mock, patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.insert_anchors",
+            return_value=1,
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.update_ticket_sync"
+        ):
+            result = TicketSyncGroupPushService.notify_ticket_assignment(
+                MagicMock(), ticket=self._ticket(), meta={}, assignment_result=self._assignment_result()
+            )
+        assert result["notified"] is True
+        content = send_mock.call_args.kwargs["content"]
+        # 查不到飞书用户：角色行退化昵称兜底保证可读
+        assert "当前处理人：someone" in content
+
+    def test_template_feishu_record_url_replaced(self):
+        """模板 {feishuRecordUrl}：有留痕时替换为记录链接，无留痕为空串。"""
+        config = {
+            "ticketAssignments": {"enabled": True, "notifyOnAssign": True, "notificationChatIds": ["oc_test"],
+                                  "template": "链接={feishuRecordUrl}{mentions}"},
+            "groupPush": {"appId": "cli_x", "appSecret": "sec"},
+            "feishuAuth": {},
+        }
+        details = [{"message_id": "om_1", "chat_id": "oc_test", "root_id": "om_1", "thread_id": "om_1"}]
+
+        def _run(ticket):
+            with patch(
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketSyncConfigService.load_sync_config_sync",
+                return_value=config,
+            ), patch(
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.list_anchors_by_ticket_id",
+                return_value=[],
+            ), patch(
+                "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService.query_feishu_user_by_email",
+                return_value={"openId": "ou_a"},
+            ), patch(
+                "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService._send_feishu_text_messages_with_details",
+                return_value=details,
+            ) as send_mock, patch(
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketGroupPushAnchorDao.insert_anchors",
+                return_value=1,
+            ), patch(
+                "modules.ticket.service.sync.ticket_sync_group_push_service.TicketDao.update_ticket_sync"
+            ):
+                result = TicketSyncGroupPushService.notify_ticket_assignment(
+                    MagicMock(), ticket=ticket, meta={}, assignment_result=self._assignment_result()
+                )
+            assert result["notified"] is True
+            return send_mock.call_args.kwargs["content"]
+
+        # 有留痕：替换为记录链接（模板带 {mentions} 避免"未带 at 自动追加"守卫干扰）
+        ticket = self._ticket()
+        ticket.extra_data = {"external_field_mapping": {"bitableRecordUrl": "https://feishu.example/record/xyz"}}
+        assert _run(ticket) == "链接=https://feishu.example/record/xyz<at user_id=\"ou_a\"></at>"
+        # 无留痕：占位符替换为空串
+        assert _run(self._ticket()) == "链接=<at user_id=\"ou_a\"></at>"
 
 
 class TestReplayAssignmentAfterModuleFill:

@@ -333,7 +333,59 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
-                  <el-form-item :label="$t('ticketSyncInbound.inbound.assignment.templateLabel')">
+                  <el-form-item prop="template">
+                    <template #label>
+                      {{ $t('ticketSyncInbound.inbound.assignment.templateLabel') }}
+                      <PromptButton placement="top" width="700" :button-text="$t('ticketSyncInbound.common.availableVars')">
+                        <div class="condition-help-popover">
+                          <div class="condition-help-title">{{ $t('ticketSyncInbound.inbound.assignment.varsTitle') }}</div>
+                          <table class="condition-help-table">
+                            <thead>
+                              <tr>
+                                <th>{{ $t('ticketSyncInbound.inbound.groupPush.thVar') }}</th>
+                                <th>{{ $t('ticketSyncInbound.inbound.groupPush.thMeaning') }}</th>
+                                <th>{{ $t('ticketSyncInbound.inbound.groupPush.thExampleDesc') }}</th>
+                              </tr>
+                            </thead>
+                            <tbody>
+                              <tr>
+                                <td><code>{ticketNo}</code> / <code>{title}</code> / <code>{ruleName}</code></td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varTicketNoMeaning') }}</td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varTicketNoExample') }}</td>
+                              </tr>
+                              <tr>
+                                <td><code>{mentions}</code></td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varMentionsMeaning') }}</td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varMentionsExample') }}</td>
+                              </tr>
+                              <tr>
+                                <td><code>{currentAssigneeMention}</code></td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varCurrentAssigneeMeaning') }}</td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varRoleMentionExample') }}</td>
+                              </tr>
+                              <tr>
+                                <td><code>{firstLineMention}</code></td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varFirstLineMeaning') }}</td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varRoleMentionExample') }}</td>
+                              </tr>
+                              <tr>
+                                <td><code>{internalOwnerMention}</code></td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varInternalOwnerMeaning') }}</td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varRoleMentionExample') }}</td>
+                              </tr>
+                              <tr>
+                                <td><code>{feishuRecordUrl}</code></td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varFeishuRecordUrlMeaning') }}</td>
+                                <td>{{ $t('ticketSyncInbound.inbound.assignment.varFeishuRecordUrlExample') }}</td>
+                              </tr>
+                            </tbody>
+                          </table>
+                          <div class="condition-help-note">
+                            {{ $t('ticketSyncInbound.inbound.assignment.templateNote') }}
+                          </div>
+                        </div>
+                      </PromptButton>
+                    </template>
                     <el-input
                       v-model="form.ticketAssignments.template"
                       type="textarea"

@@ -8,6 +8,17 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] IMPL | 飞书通知 feishuRecordUrl 链接变量三场景注入 + 分派通知圈人去昵称与角色独立占位符
+
+- 需求：①通知模板此前只有外部链接（ticket_url）与平台链接（platformTicketUrl），缺"飞书链接"（多维表格记录链接）；②分派通知默认角色行拼"角色名：昵称<at标签>"，飞书渲染 at 自带姓名显示成"张三@张三"重复，且模板占位符只有 {mentions} 全员连拼无法按角色排版。
+- 取值链路（util 层单点）：`TicketWebLinkUtil.extract_feishu_record_url(ticket)` 三处留痕按优先级取值（external_field_mapping.bitableRecordUrl → external_sync.source.recordUrl → snow_bitable_writeback.recordUrl），只认 http/https 完整链接（recordId 拼不成链接不伪造，复用 _normalize_bitable_record_url 口径），取不到 info 日志返回空串不报错。
+- SN 回写留痕：主链路成功分支（更新/新增）调 `_resolve_record_shared_url_async`（复用 `_batch_get_bitable_record_shared_urls_async` 单条批量查 shared_url）写入 summary.recordUrl；`_attach_ticket_audit` 落库 recordUrl（本次空值保留旧值防抖动丢链接）；查询失败 warning 不影响回写。存量单无留痕 → 走日志提示（用户拍板口径）。
+- 三场景注入：群推送 `_build_group_ticket_variables` 加 feishu_record_url/feishuRecordUrl 双键（取一次复用防日志重复，空串不填"-"）；催办行 4 个 local 收集器 + 2 个 bitable 收集器行 payload 加 feishuRecordUrl（bitable 行直接透出自带 record_url/shared_url），`_build_rows_markdown_with_template` 加 feishuRecordUrl/feishuRecordLink 四键（空串不渲染，与 platformDetailUrl 同口径）；分派通知 replace 链加 {feishuRecordUrl}。
+- 分派通知去昵称：默认角色行改"角色名：{at_tag}"，open_id 查不到退化昵称兜底 + warning 日志；新增三角色独立占位符 {currentAssigneeMention}/{firstLineMention}/{internalOwnerMention}（role_mention_map 收集，查不到为空串）；{mentions} 语义不变；模板尾部自动补 at 守卫不变。
+- 前端/i18n：assignment.templatePlaceholder 与 groupPush 变量表/placeholder 加 feishuRecordUrl 与三 mention 占位符（zh/en 双侧），ticketSyncPanels 催办行 placeholder 加 feishuRecordUrl/feishuRecordLink；TabInboundFlow.vue 群推送变量表加 feishuRecordUrl 行。
+- 文档：ticket_notification.md 两处变量表、ticket-sync-automation.md ①.5 通知模板行、updates/history.md 一句话摘要。
+- 部署欠账：服务端重启 + Web 重建 dist；无 SQL 无新任务。
+
 ## [2026-12-14] IMPL | 人员池"统一选人"开关（sharedSelection）+ 同步配置页两处平铺文案改 HelpTip
 
 - 需求：池三槽位默认各自独立随机选人，用户要可选"三槽位统一一个人"；同时保持现逻辑可用。

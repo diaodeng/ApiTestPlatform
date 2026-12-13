@@ -586,3 +586,39 @@ class TestDryRunAndUpdate:
             )
         assert summary["updated"] is False
         assert "writeback_failed" in summary["reason"]
+
+
+class TestAttachTicketAuditRecordUrl:
+    """回写留痕 recordUrl（飞书记录链接，供模板变量 feishuRecordUrl 取值）。"""
+
+    def _run_attach(self, ticket, summary):
+        """patch 掉 DAO 持久化后执行留痕，返回写入的 extra_data。"""
+        from unittest.mock import MagicMock
+
+        db = MagicMock()
+        with patch(
+            "modules.ticket.dao.ticket_dao.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            TicketSnowBitableWritebackService._attach_ticket_audit(db, ticket, summary, record_id="rec_1")
+        written = update_mock.call_args.args[2]
+        return written["extra_data"]
+
+    def test_summary_record_url_persisted(self):
+        """summary 带 recordUrl 时写入 extra_data。"""
+        extra = self._run_attach(
+            _ticket(),
+            {"recordUrl": "https://feishu.example/record/xyz", "updated": True},
+        )
+        assert extra["snow_bitable_writeback"]["recordUrl"] == "https://feishu.example/record/xyz"
+        assert extra["snow_bitable_writeback"]["recordId"] == "rec_1"
+
+    def test_empty_record_url_keeps_old_value(self):
+        """本次未取到 recordUrl 时保留旧值（防抖动丢链接）。"""
+        ticket = _ticket(extra_data={"snow_bitable_writeback": {"recordId": "rec_1", "recordUrl": "https://old"}})
+        extra = self._run_attach(ticket, {"updated": True})
+        assert extra["snow_bitable_writeback"]["recordUrl"] == "https://old"
+
+    def test_no_trace_and_empty_summary_leaves_empty(self):
+        """无旧值且 summary 未带：留空串（取不到走日志提示口径）。"""
+        extra = self._run_attach(_ticket(), {"updated": True})
+        assert extra["snow_bitable_writeback"]["recordUrl"] == ""

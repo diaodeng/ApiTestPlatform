@@ -49,6 +49,7 @@
 | `${ticket_no}` | 工单号 |
 | `${ticket_title}` | 工单标题 |
 | `${ticket_url}` | 工单详情链接（外部系统链接） |
+| `${feishuRecordUrl}` | 飞书多维表格记录链接（取工单留痕：多维表格拉取入库 / SN 回写成功后补查留痕；取不到时为空串，日志提示不报错；与 `${ticket_url}` 相互独立、不做自动替换） |
 | `${platformTicketUrl}` | 平台工单详情页链接（history 形式 `/ticket/detail/{id}`，需服务端配置 `WEB_BASE_URL`，未配置时为空串；用 history 形式是因飞书对纯文本裸链接会在 `#` 处截断，hash 形式链接在飞书内打开必丢详情路径，前端加载时会自动改写为 hash 形式命中路由） |
 | `${module_name}` | 模块名称 |
 | `${merchant_name}` | 商家/项目名称 |
@@ -133,7 +134,7 @@ statusName == "处理中" and priorityName in ("高", "紧急")
 | `${now_time}` | 统计时间 |
 | `${rows_markdown}` | 工单行列表（Markdown 格式） |
 
-行模板变量：`${index}`（序号）、`${created_at}`、`${ticket_no}`、`${detail_url}`（外部链接）、`${detail_link}`（`[工单号](外部链接)` Markdown 形式）、`${platformDetailUrl}`（平台详情页链接，需服务端配置 `WEB_BASE_URL` 且数据源为 `local` 时有值，未配置时为空串）、`${platformDetailLink}`（`[工单号](平台链接)` Markdown 形式，条件同前）
+行模板变量：`${index}`（序号）、`${created_at}`、`${ticket_no}`、`${detail_url}`（外部链接）、`${detail_link}`（`[工单号](外部链接)` Markdown 形式）、`${platformDetailUrl}`（平台详情页链接，需服务端配置 `WEB_BASE_URL` 且数据源为 `local` 时有值，未配置时为空串）、`${platformDetailLink}`（`[工单号](平台链接)` Markdown 形式，条件同前）、`${feishuRecordUrl}`（飞书多维表格记录链接：`bitable` 数据源行自带记录链接，`local` 数据源按工单留痕取值；取不到为空串）、`${feishuRecordLink}`（`[工单号](飞书链接)` Markdown 形式，条件同前）
 
 ### 2.4 手动执行
 

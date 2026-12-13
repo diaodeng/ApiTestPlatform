@@ -1,0 +1,52 @@
+"""
+飞书链接工具（TicketWebLinkUtil）测试。
+
+覆盖：平台详情页链接生成（既有）+ 飞书记录链接提取 extract_feishu_record_url
+（三处留痕取值优先级/非 http 链接拒认/无留痕返回空串）。
+"""
+
+from types import SimpleNamespace
+
+from utils.ticket_web_link_util import TicketWebLinkUtil
+
+
+class TestExtractFeishuRecordUrl:
+    """extract_feishu_record_url：模板变量 feishuRecordUrl 取值。"""
+
+    def _ticket(self, extra_data=None):
+        return SimpleNamespace(ticket_no="INC00002500001", extra_data=extra_data or {})
+
+    def test_field_mapping_priority_first(self):
+        """第一优先级：external_field_mapping.bitableRecordUrl（bitable 拉取留痕）。"""
+        ticket = self._ticket({
+            "external_field_mapping": {"bitableRecordUrl": "https://feishu.example/record/a"},
+            "external_sync": {"source": {"recordUrl": "https://feishu.example/record/b"}},
+            "snow_bitable_writeback": {"recordUrl": "https://feishu.example/record/c"},
+        })
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://feishu.example/record/a"
+
+    def test_external_sync_source_fallback(self):
+        """第二优先级：external_sync.source.recordUrl。"""
+        ticket = self._ticket({
+            "external_sync": {"source": {"recordUrl": "https://feishu.example/record/b"}},
+            "snow_bitable_writeback": {"recordUrl": "https://feishu.example/record/c"},
+        })
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://feishu.example/record/b"
+
+    def test_writeback_trace_fallback(self):
+        """第三优先级：snow_bitable_writeback.recordUrl（SN 回写补查留痕）。"""
+        ticket = self._ticket({"snow_bitable_writeback": {"recordUrl": "https://feishu.example/record/c"}})
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://feishu.example/record/c"
+
+    def test_record_id_only_rejected(self):
+        """只有 recordId（非完整 URL）不算链接：不伪造，返回空串。"""
+        ticket = self._ticket({"snow_bitable_writeback": {"recordId": "recXyz123"}})
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == ""
+
+    def test_no_trace_returns_empty(self):
+        """无任何留痕：返回空串（info 日志提示，不报错）。"""
+        assert TicketWebLinkUtil.extract_feishu_record_url(self._ticket()) == ""
+
+    def test_non_dict_extra_data_ignored(self):
+        """extra_data 非字典（脏数据）：按无留痕处理返回空串。"""
+        assert TicketWebLinkUtil.extract_feishu_record_url(self._ticket("bad")) == ""
