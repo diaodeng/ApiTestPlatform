@@ -8,6 +8,20 @@ updated: 2026-12-13
 
 # 操作日志
 
+## [2026-12-13] FIX×2 + OPS | 回写批量缺字段双代码修复 + 配置重建（openId 键名 / MultiSelect 列 / valueMap 乱码 / SG 段补行）
+
+- 现象（用户报告）：回写位表今日数据缺工单号/商家/优先级/上报时间/系统模块/L1负责人/1.5负责人/当前负责人。两轮只读取证（probe/probe2 脚本留存 server/scripts）拆出 4 根因+1 审计断链：库内工单源数据全部完好，缺失全在回写转换/写入环节。
+- 根因①（代码）：`query_feishu_user_by_email_async` 返回驼峰 `{"openId":...}`（notify_service.py 历史契约），回写 `_convert_user_async` 读下划线 `open_id` → 永远空；姓名兜底查群成员缓存表 0 行 → 人员两列全跳过（当日 330 条 WARNING 实锤，且无"飞书用户查询失败"告警=接口正常返回纯读错键）。终验当时成功是验证脚本自带 batch_get_id 解析不走此链路。
+- 根因②（代码+列类型）：(IT)商家 列实为 MultiSelect(type=4)，valueMap 映射成功的值以字符串写入 → 飞书 MultiSelectFieldConvFail **整条 POST 拒绝**（INC00002405394/2396393 连行没建成）；映射不命中的值字段跳过 → 行建成但商家空。
+- 根因③（配置损坏）：SN 段商家/系统模块 valueMap 中文键 mojibake（'WE-æåº·'=UTF-8 被 latin-1 二次解码），工单值查不到映射 → 回退原值 → 不在位表新选项集（位表已升级 /PO、/Promo 后缀口径）→ 跳过。引入环节未定案（幂等脚本/页面保存/SQL 均可能），建议观察复发。
+- 根因④（配置缺行）：SG 段仅 9 行映射，缺工单号/响应等级/上报时间/响应时间 4 行 → SG 新增单（00011995）工单号列空，且下轮反查必落空**重复建行**。
+- 审计断链：成功回写 `_attach_ticket_audit` 撞 pymysql 1020（与 ai-worker-1020 长事务同根因）、失败路径 except 不留痕 → extra_data 留痕全空，位表实际有写入但看起来"什么都没干"。
+- 代码修复（A1+A2）：①`_convert_user_async` open_id 读取改三键兜底（openId/open_id/user_id）；②新增 `_wrap_multiselect_if_needed`：字段元数据 type=4（MultiSelect，宽松兼容数字/字符串形态）时写入值包单元素列表，已是列表（人员结构）不二次包装，无元数据透传兼容存量灰度。修复插入点在 `_build_write_fields_async` 转换后统一包装。
+- 配置重建（tmp_aliyun_writeback_config_fix.py，幂等，备份 /tmp/aliyun_sync_automation_backup_20261213_221312.json）：SN 段 13 行值刷新——商家 valueMap 21 键（覆盖工单侧全部 ≥12 次频值，含恒等映射防选项校验拦截）、系统模块 valueMap 87 键（位表选项集 12-13 实拉对齐：DDR→/PO、库调→/IBT 后缀、商品→Master Data、促销→Promo、礼券-VMS→礼券等）、状态 valueMap 6→16 键（补 dev_done→5.产研处理完毕/wait_release→5.-Pending/wait_dev→3.待产研处理/handle_one→1线处理/processing_two→2.1.5线处理/duplicated→Duplicated record 等，位表选项集实拉核对）；SG 段补 4 行+商家/模块 valueMap 同步（SG 状态保持 6 键——SG 单状态值域小）。
+- 对齐验证：customer_priority 库内 {Level A/B/C/D,P4} vs 位表选项 {Level A-D,...} ✅；internal_priority {P1-P4} vs {Level B,P1-P4} ✅（P4 有 1 条历史脏值暂无映射缺口）。
+- 测试：+7 例（人员三键兼容 3 例+姓名兜底跳过 1 例+MultiSelect 包装 4 层 4 例）39 passed；SN 链路回归 11 passed；ruff 清零。
+- 遗留：①SG 段状态 6 键若 SG 单出现产研状态值仍会跳过（按需补）；②留痕 1020 未修（独立排查线已有方案）；③反查四变体中带前空格变体公式触发飞书 400 被吞退新增（影响小，观察）；④CSSVDR Dmall Support 等 SG 队列名位表无对应选项，按设计跳过留人工（模块回填闭环）；⑤代码未部署（服务端重启生效），配置已落库。
+
 ## [2026-12-13] FIX | SG 工单 AI 误判模块错入 POS 池 + 模块回填被同轮识别步刷回（双修复）
 
 - 现象：阿里云 SG 工单 00012145/00012172（队列 CSSVDR Dmall Support，非 POS）被分配给 Mary Joy/CHRIS JAN 并置 handle_one，而工单模块名仍是原始队列文本——模块与人员明显不匹配。同批 8 张单 5 张同模式（AI 判 POS-客户端/促销/管理端/销售回传）。

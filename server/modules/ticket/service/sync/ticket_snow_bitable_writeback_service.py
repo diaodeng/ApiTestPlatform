@@ -450,8 +450,39 @@ class TicketSnowBitableWritebackService:
                 # 人员解析不到等软失败：跳过该字段并留痕（用户拍板口径）
                 notes.append(f"{bitable_field}: 解析不到写入值跳过")
                 continue
+            # 多选列感知：目标列元数据为 MultiSelect（type=4）时写入值必须包成列表，
+            # 文本直写会被飞书 MultiSelectFieldConvFail 整条拒绝（连累其余字段一起丢）；
+            # 人员字段本身就是 [{"id": ...}] 列表形态，不在包装范围。
+            converted = cls._wrap_multiselect_if_needed(bitable_field, converted, field_meta)
             write_pairs.append((bitable_field, converted))
         return dict(write_pairs), notes
+
+    @classmethod
+    def _wrap_multiselect_if_needed(
+        cls,
+        bitable_field: str,
+        converted: Any,
+        field_meta: dict[str, dict[str, Any]],
+    ) -> Any:
+        """
+        目标列是 MultiSelect 时把写入值包装为列表形态（飞书多选列写入契约）。
+
+        实现过程：查字段元数据 type（飞书 4=MultiSelect）；
+        - 命中且当前值不是列表 → 包成单元素列表（如 "SG FOOD" → ["SG FOOD"]）；
+        - 命中且已是列表（人员字段 [{"id":...}] 等结构） → 原样返回不二次包装；
+        - 无元数据（拉取失败按文本兜底场景） → 原样返回，保持存量灰度兼容。
+        """
+        meta = field_meta.get(bitable_field)
+        if not meta:
+            return converted
+        field_type = meta.get("type")
+        # 元数据 type 可能是数字 4 或字符串 "4"/"MultiSelect"，宽松兼容
+        type_tokens = {str(field_type), str(meta.get("type_name") or "")}
+        if not (type_tokens & {"4", "MultiSelect", "MULTI_SELECT"}):
+            return converted
+        if isinstance(converted, list):
+            return converted
+        return [converted]
 
     @classmethod
     def _convert_single_select(
@@ -520,7 +551,14 @@ class TicketSnowBitableWritebackService:
             user = await TicketSyncNotifyService.query_feishu_user_by_email_async(
                 app_id=app_id, app_secret=app_secret, email=email
             )
-            open_id = str((user or {}).get("open_id") or (user or {}).get("user_id") or "").strip()
+            # 键名兼容：query_feishu_user_by_email_async 返回驼峰 openId（历史契约），
+            # 部分调用方/测试桩可能给 open_id/user_id 下划线形态，逐一兜底取到为止
+            open_id = str(
+                (user or {}).get("openId")
+                or (user or {}).get("open_id")
+                or (user or {}).get("user_id")
+                or ""
+            ).strip()
             if open_id:
                 return [{"id": open_id}]
         # 邮箱路失败：退回姓名匹配群成员缓存（同步 DAO + 纯函数匹配，executor 包装防阻塞事件循环）

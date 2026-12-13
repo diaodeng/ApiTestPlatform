@@ -204,6 +204,98 @@ class TestValueConverters:
         """日期：不可解析文本返回 None（跳过该字段）。"""
         assert TicketSnowBitableWritebackService._convert_date("not-a-date") is None
 
+    @pytest.mark.asyncio
+    async def test_user_open_id_key_camel_and_snake_compat(self):
+        """人员：邮箱解析结果键名兼容（驼峰 openId / 下划线 open_id / user_id）。"""
+        for key in ("openId", "open_id", "user_id"):
+            with patch(
+                "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+                ".query_feishu_user_by_email_async",
+                AsyncMock(return_value={key: "ou_abc123", "name": "张三"}),
+            ):
+                result = await TicketSnowBitableWritebackService._convert_user_async(
+                    db=None,
+                    runtime_config={"appId": "app_x", "appSecret": "s"},
+                    ticket=_ticket(current_assignee_name="张三"),
+                    mapping={"emailField": "current_assignee_email"},
+                    raw_value="张三",
+                )
+            assert result == [{"id": "ou_abc123"}], f"键 {key} 应能取到 open_id"
+
+    @pytest.mark.asyncio
+    async def test_user_email_miss_falls_back_name_then_skip(self):
+        """人员：邮箱路返回无 ID 结构时退姓名匹配，姓名也失败返回 None 跳过。"""
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".query_feishu_user_by_email_async",
+            AsyncMock(return_value={"email": "x@example.com"}),
+        ), patch.object(
+            TicketSnowBitableWritebackService, "_match_open_id_by_name_sync", return_value="",
+        ):
+            result = await TicketSnowBitableWritebackService._convert_user_async(
+                db=None,
+                runtime_config={"appId": "app_x", "appSecret": "s"},
+                ticket=_ticket(current_assignee_name="李四"),
+                mapping={"emailField": "current_assignee_email"},
+                raw_value="李四",
+            )
+        assert result is None
+
+
+class TestMultiSelectWrap:
+    """多选列感知写入（飞书 MultiSelect 列须传列表，文本直写整条拒绝）测试。"""
+
+    def test_wrap_multiselect_text_to_list(self):
+        """元数据 type=4（MultiSelect）时文本值包成单元素列表。"""
+        field_meta = {"(IT)商家": {"type": 4}}
+        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
+            "(IT)商家", "SG FOOD", field_meta
+        )
+        assert result == ["SG FOOD"]
+
+    def test_wrap_multiselect_string_type_number(self):
+        """元数据 type 为字符串形态（"4"）同样命中包装。"""
+        field_meta = {"(IT)商家": {"type": "4"}}
+        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
+            "(IT)商家", "SG FOOD", field_meta
+        )
+        assert result == ["SG FOOD"]
+
+    def test_list_value_not_double_wrapped(self):
+        """已是列表的值（人员 [{"id":...}] 等）不二次包装。"""
+        field_meta = {"处理人": {"type": 4}}
+        value = [{"id": "ou_abc"}]
+        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
+            "处理人", value, field_meta
+        )
+        assert result is value
+
+    def test_non_multiselect_or_no_meta_passthrough(self):
+        """非多选列（type=3 单选）与无元数据场景原样透传。"""
+        assert TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
+            "状态", "处理中", {"状态": {"type": 3}}
+        ) == "处理中"
+        assert TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
+            "状态", "处理中", {}
+        ) == "处理中"
+
+    @pytest.mark.asyncio
+    async def test_build_write_fields_wraps_multiselect_column(self):
+        """端到端：映射文本经 valueMap 后写入 MultiSelect 列自动带列表壳。"""
+        ticket = _ticket(merchant_name="FOOD ERP")
+        field_meta = {"(IT)商家": {"type": 4, "property": {"options": [{"name": "SG FOOD"}]}}}
+        writeback = {
+            "fieldMappings": [
+                {"bitableField": "(IT)商家", "ticketField": "merchant_name",
+                 "valueType": "single_select", "valueMap": {"FOOD ERP": "SG FOOD"}},
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None, runtime_config={}, writeback=writeback, ticket=ticket, field_meta=field_meta,
+        )
+        assert write_fields == {"(IT)商家": ["SG FOOD"]}
+        assert notes == []
+
 
 class TestReadTicketFieldValue:
     """工单字段读取三层回退（ORM 列 → extra_data 顶层 → external_field_mapping 嵌套层）测试。"""
