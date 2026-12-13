@@ -1214,7 +1214,14 @@ class TicketSyncFieldMappingService:
             None 时粘性守卫天然不生效（首派正常池选）。
         :return: 命中结果 {"matchedRule": {...}, "roles": {角色: {"userId","name","email","source"}},
             "statusOverride": 状态槽位文本（可空）, "poolSelections": {角色: 池选人结果}（可空，审计用），
+            "sharedSelection": 是否发生统一选人复用（可空）, "sharedSlots": 复用槽位列表（可空），
             "stickyKept": 是否发生粘性保留（可空）}；未命中返回 None。
+
+        统一选人（2026-12-14 新增，池槽位 sharedSelection 开关）：同一规则内多个池槽位
+        只做一次真实池选——首个触发池选的槽位为"首选槽位"，其选人结果直接复用到其余
+        池槽位（三槽位人员一致，如 POS 单当前处理人/一线/内部负责人都是同一人）；
+        关闭时各池槽位独立随机选人（原口径不变）。粘性保留优先于统一选人：粘住的槽位
+        用库内现值不算首选，其余池槽位仍会触发一次池选并作为共享源。
         """
         from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 
@@ -1246,6 +1253,11 @@ class TicketSyncFieldMappingService:
                 str(rule.get("name") or "").strip(),
                 rule=rule,
             )
+            # 统一选人（池槽位）：sharedSelection 开启时同一规则内多个池槽位只做一次
+            # 真实池选（首个触发池选的槽位结果复用到其余池槽位），保证三槽位人员一致；
+            # 粘性保留优先于统一选人（粘住的槽位不算"首选"，其余槽位仍可触发一次池选）
+            shared_selection_used: dict[str, dict[str, Any]] | None = None
+            pool_primary_slot = ""
             for role_key in ("currentAssignee", "firstLine", "internalOwner"):
                 # 池槽位粘性保留：命中规则与库内留痕同名且库内有系统用户 → 用库内现值
                 # 替代池选人（不触发池统计查询），审计记 stickyKept/stickySlots 便于排查
@@ -1266,12 +1278,32 @@ class TicketSyncFieldMappingService:
                     and not (SyncUtil.safe_int(raw_slot.get("userId")) or str(raw_slot.get("email") or "").strip())
                 ):
                     continue
+                # 统一选人：本槽位是池形态、共享开关开启且已有首选结果 → 直接复用（不再池选）
+                if (
+                    TicketSyncConfigService._is_assignment_pool_slot(raw_slot)
+                    and isinstance(shared_selection_used, dict)
+                ):
+                    roles[role_key] = dict(shared_selection_used[role_key])
+                    logger.info(
+                        f"人员池统一选人复用首槽位结果: rule={rule.get('name') or '-'}, "
+                        f"slot={role_key}, reusedUser={shared_selection_used[role_key].get('userId')}"
+                        f"({shared_selection_used[role_key].get('name')})"
+                    )
+                    continue
                 person = cls.resolve_ticket_assignment_person(db, raw_slot)
                 if person:
                     roles[role_key] = person
                     # 池槽位真实选人结果单独留档（与粘性保留区分，供审计还原真实派单依据）
                     if TicketSyncConfigService._is_assignment_pool_slot(rule.get(role_key)):
                         pool_selections[role_key] = person
+                        # 统一选人：首个真实池选结果登记为共享源（后续池槽位复用，不再独立选人）
+                        if shared_selection_used is None and bool((rule.get(role_key) or {}).get("sharedSelection")):
+                            shared_selection_used = {
+                                other: person
+                                for other in ("currentAssignee", "firstLine", "internalOwner")
+                                if TicketSyncConfigService._is_assignment_pool_slot(rule.get(other) or {})
+                            }
+                            pool_primary_slot = role_key
             # 状态槽位（可选）：命中规则且配置了 status 时由调用方覆盖状态映射结果；
             # 不做枚举硬校验，允许扩展状态码（与 statusMappings 透传口径一致）
             status_override = str(rule.get("status") or "").strip()
@@ -1284,6 +1316,9 @@ class TicketSyncFieldMappingService:
             }
             if pool_selections:
                 result["poolSelections"] = pool_selections
+            if shared_selection_used:
+                result["sharedSelection"] = True
+                result["sharedSlots"] = [key for key in shared_selection_used if key != pool_primary_slot]
             if sticky_slots:
                 result["stickyKept"] = True
                 result["stickySlots"] = list(sticky_slots.keys())

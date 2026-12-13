@@ -1120,6 +1120,7 @@ export function useSyncConfig(proxy) {
           lowThreshold: Number(slot.lowThreshold) || 0,
           highThreshold: Number(slot.highThreshold) || 0,
           cap: Number(slot.cap) || 0,
+          sharedSelection: Boolean(slot.sharedSelection),
           nonTerminalStatuses: Array.isArray(slot.nonTerminalStatuses) ? slot.nonTerminalStatuses.map((item) => String(item || '').trim()).filter(Boolean) : [],
           nonTerminalStatusesText: Array.isArray(slot.nonTerminalStatuses)
             ? slot.nonTerminalStatuses.map((item) => String(item || '').trim()).filter(Boolean).join(',')
@@ -2120,6 +2121,8 @@ export function useSyncConfig(proxy) {
             lowThreshold: Math.max(Number(slot.lowThreshold) || 0, 0),
             highThreshold: Math.max(Number(slot.highThreshold) || 0, 0),
             cap: Math.max(Number(slot.cap) || 0, 0),
+            // 统一选人开关：开启时同一规则内多个池槽位只做一次真实池选，三槽位人员一致
+            sharedSelection: Boolean(slot.sharedSelection),
             // 非终态清单以文本列为准（逗号分隔，支持扩展状态码），去重保序
             nonTerminalStatuses: Array.from(
               new Set(
@@ -2713,6 +2716,7 @@ export function useSyncConfig(proxy) {
       lowThreshold: 3,
       highThreshold: 10,
       cap: 0,
+      sharedSelection: false,
       nonTerminalStatusesText: '',
       fallback: { mode: 'user', userId: undefined, email: '' },
     }
@@ -2748,6 +2752,7 @@ export function useSyncConfig(proxy) {
       if (slot.lowThreshold === undefined) slot.lowThreshold = 3
       if (slot.highThreshold === undefined) slot.highThreshold = 10
       if (slot.cap === undefined) slot.cap = 0
+      if (slot.sharedSelection === undefined) slot.sharedSelection = false
       if (slot.nonTerminalStatusesText === undefined) slot.nonTerminalStatusesText = ''
       if (!slot.fallback || typeof slot.fallback !== 'object') slot.fallback = { mode: 'user', userId: undefined, email: '' }
     }

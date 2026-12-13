@@ -471,6 +471,16 @@
                                   style="width: 90px"
                                 />
                                 <span class="assignment-pool-label">{{ $t('ticketSyncInbound.inbound.assignment.cap') }}</span>
+                                <el-checkbox
+                                  v-model="scope.row[role.key].sharedSelection"
+                                  size="small"
+                                >
+                                  {{ $t('ticketSyncInbound.inbound.assignment.sharedSelection') }}
+                                </el-checkbox>
+                                <HelpTip :width="480">
+                                  <p>{{ $t('ticketSyncInbound.inbound.assignment.poolHint') }}</p>
+                                  <p>{{ $t('ticketSyncInbound.inbound.assignment.sharedSelectionHelp') }}</p>
+                                </HelpTip>
                               </div>
                               <div class="assignment-pool-row">
                                 <el-input
@@ -502,9 +512,6 @@
                                   style="width: 170px"
                                   :placeholder="$t('ticketSyncInbound.inbound.assignment.fallbackEmailPlaceholder')"
                                 />
-                              </div>
-                              <div class="assignment-pool-hint">
-                                {{ $t('ticketSyncInbound.inbound.assignment.poolHint') }}
                               </div>
                             </div>
                           </div>
@@ -1609,7 +1616,13 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
-                  <el-form-item :label="$t('ticketSyncInbound.inbound.classification.moduleConfidenceThresholdLabel')">
+                  <el-form-item>
+                    <template #label>
+                      <span>{{ $t('ticketSyncInbound.inbound.classification.moduleConfidenceThresholdLabel') }}</span>
+                      <HelpTip :width="480">
+                        <p>{{ $t('ticketSyncInbound.inbound.classification.moduleConfidenceThresholdDesc') }}</p>
+                      </HelpTip>
+                    </template>
                     <el-input-number
                       v-model="form.aiClassification.moduleConfidenceThreshold"
                       :min="0"
@@ -1619,9 +1632,6 @@
                       controls-position="right"
                       style="width: 100%"
                     />
-                    <div class="mapping-desc" style="font-size: 12px">
-                      {{ $t('ticketSyncInbound.inbound.classification.moduleConfidenceThresholdDesc') }}
-                    </div>
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24">
@@ -2532,6 +2542,11 @@
                                 <td><code>${ticket_url}</code></td>
                                 <td>{{ $t('ticketSyncInbound.inbound.groupPush.varTicketUrlMeaning') }}</td>
                                 <td>{{ $t('ticketSyncInbound.inbound.groupPush.varTicketUrlExample') }}</td>
+                              </tr>
+                              <tr>
+                                <td><code>${feishuRecordUrl}</code></td>
+                                <td>{{ $t('ticketSyncInbound.inbound.groupPush.varFeishuRecordUrlMeaning') }}</td>
+                                <td>{{ $t('ticketSyncInbound.inbound.groupPush.varFeishuRecordUrlExample') }}</td>
                               </tr>
                               <tr>
                                 <td><code>${platformTicketUrl}</code></td>

@@ -355,7 +355,7 @@ export default {
         notifyGroupsLabel: 'Dedicated Notification Groups',
         notifyGroupsPlaceholder: 'Leave empty to use the existing group-push route; filled values are sent directly to these groups',
         templateLabel: 'Notification Template',
-        templatePlaceholder: "Leave empty for the built-in default; variables: {ticketNo} {title} {ruleName} {mentions} ({'@'} tag); auto-appended at the end when the template has no {'@'}",
+        templatePlaceholder: "Leave empty for the built-in default; variables: {ticketNo} {title} {ruleName} {mentions} ({'@'} tag) {currentAssigneeMention} {firstLineMention} {internalOwnerMention} (per-role {'@'} tag) {feishuRecordUrl} (Feishu link); auto-appended at the end when the template has no {'@'}",
         rulesLabel: 'Mapping Rules',
         colCondition: 'Ticket Condition',
         conditionPlaceholder: "e.g. module_name == 'Payment'; empty matches all tickets",
@@ -382,7 +382,9 @@ export default {
         fallbackLabel: 'Fallback: ',
         fallbackUserPlaceholder: 'Fallback person',
         fallbackEmailPlaceholder: 'Fallback email',
-        poolHint: 'Randomized in tiers by pool members\' current open tickets: prefer below low threshold → then below high threshold → then random; when WIP cap > 0, members at cap are excluded and an all-capped pool falls back (0 = unlimited)'
+        poolHint: 'Randomized in tiers by pool members\' current open tickets: prefer below low threshold → then below high threshold → then random; when WIP cap > 0, members at cap are excluded and an all-capped pool falls back (0 = unlimited)',
+        sharedSelection: 'Shared selection',
+        sharedSelectionHelp: 'When enabled, pool slots in the same rule share one real pool pick (all slots get the same person); when disabled, each pool slot picks independently at random'
       },
       fieldRules: {
         cardTitle: '①.6 Ticket Field Attribution Rules',
@@ -684,6 +686,8 @@ export default {
         varMentionNamesExample: "Joined with \",\" e.g. \"Alice, Bob\"; can write \"Notified: ${'{'}mention_names{'}'}\"",
         varTicketUrlMeaning: 'Ticket detail link',
         varTicketUrlExample: 'Local URL first; falls back to the sync source record link when missing',
+        varFeishuRecordUrlMeaning: 'Feishu bitable record link',
+        varFeishuRecordUrlExample: "Reads ticket traces (bitable pull / SN writeback lookup); empty string when unavailable without errors; independent of ${'{'}ticket_url{'}'}",
         varPlatformUrlMeaning: 'Platform ticket detail link',
         varPlatformUrlExample: "Requires WEB_BASE_URL in the environment; empty string when unset; independent of ${'{'}ticket_url{'}'} with no auto substitution",
         varDescriptionMeaning: 'Ticket description',
@@ -697,7 +701,7 @@ export default {
         varSyncRecordUrlExample: 'Record URL of the external system',
         varUpdateTimeMeaning: 'Message generation time',
         templateNote: "When the template has no {'@'} variables (*_at / mention_at), sending auto-{'@'}s all mentioned persons; with {'@'} variables only the corresponding persons are {'@'}ed. Rules only decide who is mentioned, not whether/how it is sent.",
-        templatePlaceholder: "Available variables: ${'{'}ticket_no{'}'} ${'{'}ticket_title{'}'} ${'{'}project_name{'}'} ${'{'}module_name{'}'} ${'{'}ticket_status{'}'} ${'{'}assignee_name{'}'} ${'{'}ticket_url{'}'} ${'{'}platformTicketUrl{'}'} ${'{'}sync_source_record_url{'}'} ${'{'}description{'}'} ${'{'}report_at{'}'} ${'{'}reporter_at{'}'} ${'{'}assignee_at{'}'} ${'{'}mention_at{'}'} ${'{'}mention_rule_name{'}'} ${'{'}mention_names{'}'}",
+        templatePlaceholder: "Available variables: ${'{'}ticket_no{'}'} ${'{'}ticket_title{'}'} ${'{'}project_name{'}'} ${'{'}module_name{'}'} ${'{'}ticket_status{'}'} ${'{'}assignee_name{'}'} ${'{'}ticket_url{'}'} ${'{'}feishuRecordUrl{'}'} ${'{'}platformTicketUrl{'}'} ${'{'}sync_source_record_url{'}'} ${'{'}description{'}'} ${'{'}report_at{'}'} ${'{'}reporter_at{'}'} ${'{'}assignee_at{'}'} ${'{'}mention_at{'}'} ${'{'}mention_rule_name{'}'} ${'{'}mention_names{'}'}",
         manualTemplateLabel: 'Manual Send Template',
         manualTemplatePlaceholder: 'Reuses the auto push template when empty',
         aiReplySection: 'AI Analysis Result Thread Reply',

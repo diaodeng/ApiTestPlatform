@@ -447,6 +447,164 @@ class TestPoolStickyKeep:
         assert result["roles"] == {}  # R1 无人员槽位 → 人员不动
 
 
+class TestPoolSharedSelection:
+    """池槽位统一选人测试（2026-12-14 sharedSelection 开关口径）。
+
+    口径：同一规则内多个池槽位只做一次真实池选——首个触发池选的槽位为"首选槽位"，
+    其选人结果复用到其余池槽位（三槽位人员一致）；关闭开关时各池槽位独立池选
+    （原口径不变）；粘性保留优先于统一选人（粘住的槽位不算首选）。
+    """
+
+    def _rules_three_pool_slots(self, shared=True):
+        """命中规则：三槽位全池形态，sharedSelection 统一开关。"""
+        return _config(
+            rules=[
+                {
+                    "name": "POS工单",
+                    "condition": "",
+                    "currentAssignee": {
+                        "mode": "pool", "members": [1, 2], "lowThreshold": 1, "highThreshold": 3,
+                        "sharedSelection": shared,
+                    },
+                    "firstLine": {
+                        "mode": "pool", "members": [1, 2], "lowThreshold": 1, "highThreshold": 3,
+                        "sharedSelection": shared,
+                    },
+                    "internalOwner": {
+                        "mode": "pool", "members": [1, 2], "lowThreshold": 1, "highThreshold": 3,
+                        "sharedSelection": shared,
+                    },
+                }
+            ]
+        )["rules"]
+
+    def test_shared_selection_reuses_first_pick(self):
+        """开关开启：resolve_person 只被调一次（首选槽位），其余槽位复用同一结果。"""
+        picked = {"userId": 7, "name": "统一选人甲", "email": "", "source": "pool_least_pending"}
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            return_value=picked,
+        ) as mock_resolve:
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_three_pool_slots(shared=True),
+            )
+        # 只做一次真实池选
+        assert mock_resolve.call_count == 1
+        # 三槽位人员一致（同一对象内容的副本）
+        for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+            assert result["roles"][role_key]["userId"] == 7
+        # 审计：sharedSelection=True，首选槽位 currentAssignee 不在 sharedSlots
+        assert result["sharedSelection"] is True
+        assert sorted(result["sharedSlots"]) == ["firstLine", "internalOwner"]
+        # poolSelections 只留首选槽位的真实选人记录
+        assert list(result["poolSelections"].keys()) == ["currentAssignee"]
+
+    def test_unshared_selection_picks_independently(self):
+        """开关关闭（默认）：三槽位各选各的（原口径），无 sharedSelection 审计。"""
+        picks = iter([
+            {"userId": 7, "name": "选人甲", "email": "", "source": "pool_least_pending"},
+            {"userId": 8, "name": "选人乙", "email": "", "source": "pool_least_pending"},
+            {"userId": 9, "name": "选人丙", "email": "", "source": "pool_least_pending"},
+        ])
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            side_effect=lambda db, slot: next(picks),
+        ) as mock_resolve:
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_three_pool_slots(shared=False),
+            )
+        # 三次独立池选，三槽位人员互不相同
+        assert mock_resolve.call_count == 3
+        assert result["roles"]["currentAssignee"]["userId"] == 7
+        assert result["roles"]["firstLine"]["userId"] == 8
+        assert result["roles"]["internalOwner"]["userId"] == 9
+        assert "sharedSelection" not in result
+
+    def test_sticky_slot_not_primary_shared_slot_reuses_pick(self):
+        """粘性优先：粘住的槽位用库内现值（不算首选），其余池槽位触发一次池选并共享。"""
+        existing = SimpleNamespace(
+            ticket_id=1,
+            current_assignee_id=12,
+            current_assignee_name="粘性现值",
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            extra_data={"assignment_rule_mark": {"rule": "POS工单", "appliedAt": "2026-12-14T00:00:00"}},
+        )
+        picked = {"userId": 7, "name": "统一选人甲", "email": "", "source": "pool_least_pending"}
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            return_value=picked,
+        ) as mock_resolve:
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_three_pool_slots(shared=True),
+                existing_ticket=existing,
+            )
+        # 只池选一次（firstLine 触发，currentAssignee 被粘、internalOwner 复用）
+        assert mock_resolve.call_count == 1
+        assert result["roles"]["currentAssignee"]["userId"] == 12
+        assert result["roles"]["currentAssignee"]["source"] == "pool_sticky_kept"
+        assert result["roles"]["firstLine"]["userId"] == 7
+        assert result["roles"]["internalOwner"]["userId"] == 7
+
+    def test_static_slot_not_shared(self):
+        """静态槽位不参与统一选人：池槽位选人结果不复用到静态槽位（静态照常解析）。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS工单",
+                    "condition": "",
+                    "currentAssignee": {
+                        "mode": "pool", "members": [1, 2], "lowThreshold": 1, "highThreshold": 3,
+                        "sharedSelection": True,
+                    },
+                    "firstLine": {"userId": 9, "email": ""},
+                }
+            ]
+        )["rules"]
+
+        def _fake_resolve(db, slot):
+            # 池槽位返回池选人；静态槽位（userId=9）返回静态人
+            if isinstance(slot, dict) and slot.get("userId") == 9:
+                return {"userId": 9, "name": "静态乙", "email": "", "source": "system_user"}
+            return {"userId": 7, "name": "统一选人甲", "email": "", "source": "pool_least_pending"}
+
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            side_effect=_fake_resolve,
+        ) as mock_resolve:
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=rules,
+            )
+        # 池槽位与静态槽位各解析一次；静态槽位不被池选结果覆盖
+        assert mock_resolve.call_count == 2
+        assert result["roles"]["currentAssignee"]["userId"] == 7
+        assert result["roles"]["firstLine"]["userId"] == 9
+
+    def test_normalize_keeps_shared_selection_flag(self):
+        """归一化保留 sharedSelection 布尔键（缺省 false，非布尔值收敛为 false）。"""
+        normalized = TicketSyncConfigService._normalize_assignment_person_pool(
+            {"mode": "pool", "members": [1], "sharedSelection": True}
+        )
+        assert normalized["sharedSelection"] is True
+        normalized_default = TicketSyncConfigService._normalize_assignment_person_pool({"mode": "pool", "members": [1]})
+        assert normalized_default["sharedSelection"] is False
+        normalized_dirty = TicketSyncConfigService._normalize_assignment_person_pool(
+            {"mode": "pool", "members": [1], "sharedSelection": 1}
+        )
+        # 与 enabled 等布尔键同口径：bool() 强转（truthy → True）
+        assert normalized_dirty["sharedSelection"] is True
+
+
 class TestNotifyTicketAssignment:
     """分派通知测试（开关门控/防重/锚点回帖/独立通知群）。"""
 

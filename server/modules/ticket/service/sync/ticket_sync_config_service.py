@@ -2179,6 +2179,9 @@ class TicketSyncConfigService:
             "cap": max(cap or 0, 0),
             # 非终态清单（计负载口径）：空则用选人时的内置默认（枚举六工作态）
             "nonTerminalStatuses": normalized_statuses,
+            # 统一选人开关：开启时同一规则内多个池槽位只做一次真实池选（首槽位选人结果
+            # 复用到其余池槽位），保证三槽位人员一致；关闭时各池槽位独立随机选人
+            "sharedSelection": bool(source.get("sharedSelection")),
             # 兜底人（cap 剔除光时给谁）：静态槽位结构 {"userId","email"}
             "fallback": cls._normalize_assignment_person_slot(source.get("fallback")),
         }

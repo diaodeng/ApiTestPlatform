@@ -355,7 +355,7 @@ export default {
         notifyGroupsLabel: '独立通知群',
         notifyGroupsPlaceholder: '留空走现有群推送路由选群；填写则直接发到这些群',
         templateLabel: '通知模板',
-        templatePlaceholder: "留空用内置默认；变量：{ticketNo} {title} {ruleName} {mentions}（{'@'}标签），模板未带 {'@'} 时自动追加到末尾",
+        templatePlaceholder: "留空用内置默认；变量：{ticketNo} {title} {ruleName} {mentions}（{'@'}标签）{currentAssigneeMention} {firstLineMention} {internalOwnerMention}（角色独立{'@'}标签）{feishuRecordUrl}（飞书链接），模板未带 {'@'} 时自动追加到末尾",
         rulesLabel: '映射规则',
         colCondition: '工单条件',
         conditionPlaceholder: "如 module_name == '支付'；留空匹配全部工单",
@@ -382,7 +382,9 @@ export default {
         fallbackLabel: '兜底人：',
         fallbackUserPlaceholder: '兜底人',
         fallbackEmailPlaceholder: '兜底人邮箱',
-        poolHint: '按池成员当前待处理工单数分层随机：优先低于低阈值→次选低于高阈值→再随机；手上限>0 时达上限者退出选人、全员达上限走兜底人（0=不限）'
+        poolHint: '按池成员当前待处理工单数分层随机：优先低于低阈值→次选低于高阈值→再随机；手上限>0 时达上限者退出选人、全员达上限走兜底人（0=不限）',
+        sharedSelection: '统一选人',
+        sharedSelectionHelp: '开启后同一规则内多个池槽位只做一次真实池选（三槽位人员一致）；关闭时各池槽位独立随机选人'
       },
       fieldRules: {
         cardTitle: '①.6 工单字段归属规则',
@@ -684,6 +686,8 @@ export default {
         varMentionNamesExample: "顿号拼接，如\"张三、李四\"；可写\"已通知：${'{'}mention_names{'}'}\"",
         varTicketUrlMeaning: '工单详情链接',
         varTicketUrlExample: '优先本地 URL，缺失回退同步来源记录链接',
+        varFeishuRecordUrlMeaning: '飞书多维表格记录链接',
+        varFeishuRecordUrlExample: "取工单留痕（bitable 拉取/SN 回写补查），取不到为空串不报错；与 ${'{'}ticket_url{'}'} 相互独立",
         varPlatformUrlMeaning: '平台工单详情页链接',
         varPlatformUrlExample: "需环境配置 WEB_BASE_URL，未配置时为空串；与 ${'{'}ticket_url{'}'} 相互独立、不做自动替换",
         varDescriptionMeaning: '工单描述',

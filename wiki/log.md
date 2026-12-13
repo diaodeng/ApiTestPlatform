@@ -8,6 +8,15 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] IMPL | 人员池"统一选人"开关（sharedSelection）+ 同步配置页两处平铺文案改 HelpTip
+
+- 需求：池三槽位默认各自独立随机选人，用户要可选"三槽位统一一个人"；同时保持现逻辑可用。
+- 后端：`_normalize_assignment_person_pool` 新增 `sharedSelection` 布尔键（缺省 false，与 enabled 同口径 bool 强转）；`resolve_ticket_assignment` 槽位循环加统一选人——首个真实池选的槽位为"首选槽位"，结果复用到其余池槽位（`roles` 输出结构不变，粘性/replay/通知下游零改动）；粘性优先于统一选人（粘住的槽位不算首选，其余槽位仍池选一次并共享）；审计新增 `sharedSelection/sharedSlots`（首选槽位不在 sharedSlots）。
+- 前端：池槽位阈值行加"统一选人"checkbox（仅池形态渲染），useSyncConfig 回显/保存归一化/模式切换兜底/buildAssignmentSlotDefaults 四处同步补键；HelpTip 弹层含 poolHint+sharedSelectionHelp 双段；zh/en 语言包各补 2 键（18 条语言包编译 0 失败）。
+- 文案违规修复（AGENTS.md:67 既有条款，近期实现违反）：facc9cc5 置信度闸门输入框下平铺说明、8c9b926c 池槽位 poolHint 平铺段，均改 HelpTip（后者挂阈值行尾），删 `.assignment-pool-hint` 样式。
+- 测试：新增 TestPoolSharedSelection 5 例（共享复用/独立选人/粘性优先/静态槽位不参与/归一化保留键）+ 回归 137 过（field_rules 1 例失败为存量：facc9cc5 加 sourceSystem 时旧测试桩 SimpleNamespace 缺 extra_data，stash 对照干净 HEAD 同败）；ruff 零新增（config_service 15 个 E501 全存量）；build:prod 通过。
+- 部署欠账：Web 重建 dist + 服务端重启（field_mapping/config_service 均有改动）；无 SQL 无新任务。
+
 ## [2026-12-14] FIX | SG 回写字段映射删除报 a(...) is not a function（provide/inject 漏键第三次）
 
 - 现象：工单同步配置页 SG 拉取回写字段映射「删除」按钮点击报 `TypeError: a(...) is not a function at onClick (TabSourcePull.vue:2264)`；SN 同位置正常。
