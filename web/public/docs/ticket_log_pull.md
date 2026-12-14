@@ -213,6 +213,8 @@ AI 提取门店时，如果 AI 值与 `sourceStoreCode` 相等或 AI 值包含�
 | postDownloadIndexEnabled | 解压后自动生成日志行索引 | 关 | - |
 | versionExtractPatterns | 日志版本提取正则（JSON 数组） | 见下方说明 | ≤20 条 |
 
+> **搜索工具说明**：关键字搜索优先使用系统 PATH 中的 ripgrep（`rg`）执行，速度远快于 Python 逐行扫描且不受 `maxPythonSearchBytes` 限制；服务器未安装 ripgrep 时自动降级为 Python 搜索（受 `maxPythonSearchBytes`/`maxSearchSeconds`/`maxSearchFileCount` 三重护栏约束）。服务进程无法看到用户目录下的工具时，可通过环境变量 `EXTRA_PATH_DIRS`（冒号分隔多个目录，前置注入进程 PATH）让服务进程发现安装在用户目录的 ripgrep。
+
 #### 版本提取正则（versionExtractPatterns）说明
 
 该配置同时作用于两条日志版本提取链路：**日志拉取成功后从入库正文提取**（自动 AI 前置步骤）和**下载完成后处理时从解压文件提取**（需开启 `postDownloadVersionExtractEnabled`）。

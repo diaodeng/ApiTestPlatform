@@ -222,6 +222,19 @@ class GetConfig:
             load_dotenv(env_file)
         if base_env_file.exists():
             load_dotenv(base_env_file)
+        # 附加 PATH 目录（EXTRA_PATH_DIRS，按 os.pathsep 分隔，可配多个）：
+        # 将目录前置注入进程 PATH，供 shutil.which 发现非系统目录下的外部工具
+        # （如日志搜索依赖的 rg 安装在用户目录、而服务进程以 root 运行看不到该目录的场景）。
+        extra_path_dirs = str(os.environ.get('EXTRA_PATH_DIRS', '') or '').strip()
+        if extra_path_dirs:
+            extra_dirs = [item.strip() for item in extra_path_dirs.split(os.pathsep) if item.strip()]
+            current_paths = [item for item in os.environ.get('PATH', '').split(os.pathsep) if item]
+            merged_dirs: list[str] = []
+            # 附加目录优先、原 PATH 兜底，按出现顺序去重。
+            for item in extra_dirs + current_paths:
+                if item not in merged_dirs:
+                    merged_dirs.append(item)
+            os.environ['PATH'] = os.pathsep.join(merged_dirs)
 
 
 # 实例化获取配置类
