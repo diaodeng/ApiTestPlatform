@@ -1652,6 +1652,10 @@ class TicketService:
                 ticket_id,
                 {"del_flag": "2", "update_by": _user_name(current_user), "update_time": now},
             )
+            # 联动清理向量残留：本地向量记录行随主事务提交；Qdrant 点在事务
+            # 提交后单独删除，删除失败不影响工单删除结果，由兜底重建任务的
+            # 孤儿清扫二次收敛。
+            deleted_embedding_rows = await TicketDao.delete_embedding_records_by_object_id(query_db, ticket_id)
             await TicketDao.add_event(
                 query_db,
                 TicketEvent(
@@ -1660,15 +1664,22 @@ class TicketService:
                     operator_id=_user_id(current_user),
                     operator_name=_user_name(current_user),
                     content="工单删除",
-                    event_data={"del_flag": "2"},
+                    event_data={"del_flag": "2", "embeddingRowsDeleted": deleted_embedding_rows},
                     create_time=now,
                 ),
             )
             await query_db.commit()
-            return CrudResponseModel(is_success=True, message="删除成功")
         except Exception:
             await query_db.rollback()
             raise
+        try:
+            similarity_config = await TicketEmbeddingService.get_similarity_config_async(query_db)
+            if similarity_config.get("enabled", True) and similarity_config.get("provider") == "qdrant":
+                await TicketEmbeddingService.delete_ticket_from_qdrant_async(similarity_config, ticket_id)
+        except Exception as exc:
+            # 向量点删除失败只告警不回滚工单删除：孤儿点由兜底清扫任务兜底。
+            logger.warning(f"工单删除后Qdrant向量点清理失败，等待孤儿清扫兜底: ticket_id={ticket_id}, error={exc}")
+        return CrudResponseModel(is_success=True, message="删除成功")
 
     @classmethod
     async def assign_ticket(

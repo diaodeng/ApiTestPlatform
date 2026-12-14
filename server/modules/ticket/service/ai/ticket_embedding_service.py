@@ -135,6 +135,10 @@ class TicketEmbeddingService:
     DATA_SOURCE_LOCAL_DB = "local_db"
     QDRANT_FALLBACK_BREAKER_THRESHOLD = 3
     QDRANT_FALLBACK_BREAKER_SECONDS = 300
+    # Qdrant 检索超额取倍数：集合中可能存在已删除工单的残留点（迁移替换/软删
+    # 不清向量），只取 limit+1 时死点会挤占前排窗口导致返回骤减；超额取回后
+    # 由装配层按 ticket 表存活过滤再截断，用候选冗余对抗窗口污染。
+    QDRANT_SEARCH_OVERSAMPLE_FACTOR = 5
     # 熔断状态：进程级共享，记录 (连续失败次数, 熔断截止时间戳)；0 次失败或熔断已过期时不生效。
     _qdrant_breaker_state: dict[str, Any] = {"consecutive_failures": 0, "open_until": 0.0}
 
@@ -946,6 +950,121 @@ class TicketEmbeddingService:
         return ticket_ids, []
 
     @classmethod
+    def cleanup_orphan_ticket_embeddings(
+        cls,
+        query_db: Session,
+        config: dict[str, Any] | None = None,
+        batch_size: int = 500,
+        max_batches: int = 20,
+    ) -> dict[str, Any]:
+        """
+        清扫向量记录中的孤儿数据（工单已不存在的残留）。
+
+        孤儿来源：迁移整表替换工单表、历史清理链路未联动删向量。孤儿点在
+        Qdrant 检索中占据前排窗口挤掉真相似单。清理顺序：先删 Qdrant 点
+        （按 DB 孤儿行定位），再删本地向量行；任一批失败即终止，避免行先删
+        导致死点失去定位依据。
+        :param query_db: 数据库会话
+        :param config: 相似度配置，传空则读取当前配置
+        :param batch_size: 每批处理孤儿数量
+        :param max_batches: 单次清扫最大批次数（防单轮任务耗时失控）
+        :return: 清扫结果摘要（孤儿总数、已删本地行数、已删 Qdrant 点数）
+        """
+        active_config = config or cls.get_similarity_config(query_db)
+        orphan_total = TicketDao.count_orphan_embedding_objects(query_db)
+        result: dict[str, Any] = {
+            "orphanTotal": orphan_total,
+            "deletedEmbeddingRows": 0,
+            "deletedQdrantPoints": 0,
+            "batches": 0,
+            "abortedReason": None,
+        }
+        if not orphan_total:
+            return result
+        logger.info(
+            f"工单向量孤儿清扫开始: orphanTotal={orphan_total}, batchSize={batch_size}, maxBatches={max_batches}"
+        )
+        for _ in range(max_batches):
+            orphan_ids = TicketDao.list_orphan_embedding_object_ids(query_db, limit=batch_size, offset=0)
+            if not orphan_ids:
+                break
+            try:
+                # 先删 Qdrant 点（按 DB 孤儿行定位死点），失败抛出终止本轮。
+                if active_config.get("enabled", True) and active_config.get("provider") == cls.PROVIDER_QDRANT:
+                    result["deletedQdrantPoints"] += cls.delete_qdrant_points_by_ids(active_config, orphan_ids)
+                # 再删本地向量行并提交；行删成功后死点已消失，下轮定位自动收敛。
+                result["deletedEmbeddingRows"] += TicketDao.delete_embedding_records_by_object_ids(query_db, orphan_ids)
+                query_db.commit()
+            except Exception as exc:
+                query_db.rollback()
+                result["abortedReason"] = str(exc)
+                logger.error(f"工单向量孤儿清扫批次失败终止: batchIds={orphan_ids[:20]}, error={exc}")
+                break
+            result["batches"] += 1
+        logger.info(
+            f"工单向量孤儿清扫结束: orphanTotal={orphan_total}, deletedEmbeddingRows={result['deletedEmbeddingRows']}, "
+            f"deletedQdrantPoints={result['deletedQdrantPoints']}, batches={result['batches']}, "
+            f"aborted={result['abortedReason'] or '-'}"
+        )
+        return result
+
+    @classmethod
+    async def cleanup_orphan_ticket_embeddings_async(
+        cls,
+        query_db: AsyncSession,
+        config: dict[str, Any] | None = None,
+        batch_size: int = 500,
+        max_batches: int = 20,
+    ) -> dict[str, Any]:
+        """
+        清扫向量记录中的孤儿数据（异步主方法，语义与同步版一致）。
+        :param query_db: 异步数据库会话
+        :param config: 相似度配置，传空则读取当前配置
+        :param batch_size: 每批处理孤儿数量
+        :param max_batches: 单次清扫最大批次数（防单轮任务耗时失控）
+        :return: 清扫结果摘要
+        """
+        active_config = config or await cls.get_similarity_config_async(query_db)
+        orphan_total = await TicketDao.count_orphan_embedding_objects_async(query_db)
+        result: dict[str, Any] = {
+            "orphanTotal": orphan_total,
+            "deletedEmbeddingRows": 0,
+            "deletedQdrantPoints": 0,
+            "batches": 0,
+            "abortedReason": None,
+        }
+        if not orphan_total:
+            return result
+        logger.info(
+            f"工单向量孤儿清扫开始: orphanTotal={orphan_total}, batchSize={batch_size}, maxBatches={max_batches}"
+        )
+        for _ in range(max_batches):
+            orphan_ids = await TicketDao.list_orphan_embedding_object_ids_async(query_db, limit=batch_size, offset=0)
+            if not orphan_ids:
+                break
+            try:
+                if active_config.get("enabled", True) and active_config.get("provider") == cls.PROVIDER_QDRANT:
+                    result["deletedQdrantPoints"] += await cls.delete_qdrant_points_by_ids_async(
+                        active_config, orphan_ids
+                    )
+                result["deletedEmbeddingRows"] += await TicketDao.delete_embedding_records_by_object_ids_async(
+                    query_db, orphan_ids
+                )
+                await query_db.commit()
+            except Exception as exc:
+                await query_db.rollback()
+                result["abortedReason"] = str(exc)
+                logger.error(f"工单向量孤儿清扫批次失败终止: batchIds={orphan_ids[:20]}, error={exc}")
+                break
+            result["batches"] += 1
+        logger.info(
+            f"工单向量孤儿清扫结束: orphanTotal={orphan_total}, deletedEmbeddingRows={result['deletedEmbeddingRows']}, "
+            f"deletedQdrantPoints={result['deletedQdrantPoints']}, batches={result['batches']}, "
+            f"aborted={result['abortedReason'] or '-'}"
+        )
+        return result
+
+    @classmethod
     def rebuild_ticket_embeddings(
         cls,
         query_db: Session,
@@ -1085,6 +1204,9 @@ class TicketEmbeddingService:
             f"工单向量重建结束: total={total}, processed={processed}, failed={failed}, skipped={skipped}, "
             f"provider={active_config.get('provider')}, qdrantSynced={qdrant_synced}"
         )
+        # 重建后顺带清扫孤儿向量：迁移整表替换等场景产生的死点重建不补也不删，
+        # 会长期占据 Qdrant 检索前排窗口；清扫失败只记录不中断重建结果。
+        cleanup_result = cls.cleanup_orphan_ticket_embeddings(query_db, config=active_config)
         return {
             "total": total,
             "processed": processed,
@@ -1097,6 +1219,7 @@ class TicketEmbeddingService:
             "failedItems": failed_items[:20],
             "provider": active_config.get("provider"),
             "qdrantSynced": qdrant_synced,
+            "orphanCleanup": cleanup_result,
         }
 
     @classmethod
@@ -1202,16 +1325,20 @@ class TicketEmbeddingService:
         provider = cls._normalize_provider(config.get("provider"))
         safe_limit = min(max(limit or 5, 1), 100)
         data_source = cls.DATA_SOURCE_LOCAL_DB
+        # Qdrant 超额取：集合残留死点会挤占前排窗口，按倍数扩大取回量，
+        # 装配层按 ticket 表存活过滤后再截断到 safe_limit；本地扫描按需全量
+        # 打分后自身截断，无需超额。
+        oversample_limit = min(safe_limit * cls.QDRANT_SEARCH_OVERSAMPLE_FACTOR, 500)
         if provider == cls.PROVIDER_QDRANT:
             if cls._qdrant_fallback_enabled(config) and cls._qdrant_breaker_open():
                 logger.warning("Qdrant熔断期内，缓存向量检索直接走本地库")
                 scored = cls.search_embedding_records_by_vector(
-                    query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                    query_db, query_vector, oversample_limit, config, cls.PROVIDER_EMBEDDING
                 )
                 data_source = cls.DATA_SOURCE_LOCAL_DB
             else:
                 try:
-                    scored = cls.search_qdrant_by_vector(query_vector, safe_limit + 1, config)
+                    scored = cls.search_qdrant_by_vector(query_vector, oversample_limit, config)
                     cls._record_qdrant_success()
                     data_source = cls.DATA_SOURCE_QDRANT
                 except Exception as exc:
@@ -1220,11 +1347,11 @@ class TicketEmbeddingService:
                     cls._record_qdrant_failure(exc)
                     logger.warning(f"Qdrant缓存向量查询异常，回退本地向量扫描: error={exc}")
                     scored = cls.search_embedding_records_by_vector(
-                        query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                        query_db, query_vector, oversample_limit, config, cls.PROVIDER_EMBEDDING
                     )
                     data_source = cls.DATA_SOURCE_LOCAL_DB
         else:
-            scored = cls.search_embedding_records_by_vector(query_db, query_vector, safe_limit + 1, config, provider)
+            scored = cls.search_embedding_records_by_vector(query_db, query_vector, oversample_limit, config, provider)
         if exclude_ticket_id:
             scored.pop(int(exclude_ticket_id), None)
         return cls._build_ticket_search_result(query_db, scored, safe_limit, config, data_source=data_source)
@@ -1479,6 +1606,13 @@ class TicketEmbeddingService:
             if _score >= threshold
         ][:limit]
         ticket_map = {ticket.ticket_id: ticket for ticket in TicketDao.get_tickets_by_ids(query_db, top_ids)}
+        # 候选与存活对比日志：Qdrant 集合残留死点被过滤时在此可见，用于发现窗口污染。
+        missing_ids = [ticket_id for ticket_id in top_ids if ticket_id not in ticket_map]
+        if missing_ids:
+            logger.warning(
+                f"相似检索候选含已不存在工单，已过滤: dataSource={data_source or '-'}, "
+                f"candidateCount={len(top_ids)}, missingCount={len(missing_ids)}, missingTicketIds={missing_ids[:20]}"
+            )
         result = []
         for ticket_id in top_ids:
             ticket = ticket_map.get(ticket_id)
@@ -1554,6 +1688,163 @@ class TicketEmbeddingService:
             f"Qdrant写入完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
             f"collection={qdrant_config.get('collection')}, vectorDimension={len(vector)}, reused={reused}"
         )
+
+    @classmethod
+    def delete_ticket_from_qdrant(
+        cls,
+        config: dict[str, Any],
+        ticket_id: int,
+    ) -> bool:
+        """
+        从 Qdrant 集合删除指定工单的向量点。
+
+        工单删除（软删）或清理链路调用：软删不清向量会让死点长期占据 Qdrant
+        检索前排窗口（点 ID 即工单ID，可精确按 ID 删除）。
+        collection 不存在视为已清理返回 False；删除失败不抛出，避免影响删除
+        工单主流程，由日志告警与兜底重建任务的孤儿清扫二次收敛。
+        :param config: 相似度配置
+        :param ticket_id: 工单ID（即 Qdrant 点 ID）
+        :return: 是否执行了删除请求（collection 不存在返回 False）
+        """
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        collection = str(qdrant_config.get("collection") or "").strip()
+        if not collection:
+            logger.warning(f"Qdrant删点跳过: ticket_id={ticket_id}, reason=collection未配置")
+            return False
+        headers = cls._qdrant_headers(qdrant_config)
+        timeout = cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        detail_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}")
+        detail_response = httpx.get(detail_url, headers=headers, timeout=timeout)
+        if detail_response.status_code == 404:
+            logger.info(f"Qdrant删点跳过: ticket_id={ticket_id}, collection={collection}, reason=collection不存在")
+            return False
+        cls._raise_for_qdrant_status(detail_response, f"读取 collection: collection={collection}")
+        delete_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}/points/delete")
+        delete_response = httpx.post(
+            delete_url,
+            headers=headers,
+            json={"points": [int(ticket_id)]},
+            timeout=timeout,
+        )
+        cls._raise_for_qdrant_status(delete_response, f"删除工单向量点: ticket_id={ticket_id}")
+        logger.info(f"Qdrant删点完成: ticket_id={ticket_id}, collection={collection}")
+        return True
+
+    @classmethod
+    async def delete_ticket_from_qdrant_async(
+        cls,
+        config: dict[str, Any],
+        ticket_id: int,
+    ) -> bool:
+        """
+        从 Qdrant 集合删除指定工单的向量点（异步主方法，语义与同步版一致）。
+        :param config: 相似度配置
+        :param ticket_id: 工单ID（即 Qdrant 点 ID）
+        :return: 是否执行了删除请求（collection 不存在返回 False）
+        """
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        collection = str(qdrant_config.get("collection") or "").strip()
+        if not collection:
+            logger.warning(f"Qdrant删点跳过: ticket_id={ticket_id}, reason=collection未配置")
+            return False
+        headers = cls._qdrant_headers(qdrant_config)
+        timeout = cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        detail_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}")
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            detail_response = await client.get(detail_url, headers=headers)
+            if detail_response.status_code == 404:
+                logger.info(f"Qdrant删点跳过: ticket_id={ticket_id}, collection={collection}, reason=collection不存在")
+                return False
+            cls._raise_for_qdrant_status(detail_response, f"读取 collection: collection={collection}")
+            delete_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}/points/delete")
+            delete_response = await client.post(
+                delete_url,
+                headers=headers,
+                json={"points": [int(ticket_id)]},
+            )
+            cls._raise_for_qdrant_status(delete_response, f"删除工单向量点: ticket_id={ticket_id}")
+        logger.info(f"Qdrant删点完成: ticket_id={ticket_id}, collection={collection}")
+        return True
+
+    @classmethod
+    def delete_qdrant_points_by_ids(
+        cls,
+        config: dict[str, Any],
+        ticket_ids: list[int],
+    ) -> int:
+        """
+        按 ID 批量删除 Qdrant 向量点（孤儿清扫用）。
+
+        任意批次删除失败抛出异常由调用方终止本轮清扫：Qdrant 点先删、本地
+        向量行后删的顺序保证失败时不产生「DB 行已删但 Qdrant 点永残留」的
+        不可见孤儿（清扫按 DB 孤儿行定位死点，行先删会让死点失去定位依据）。
+        :param config: 相似度配置
+        :param ticket_ids: 工单ID列表（即 Qdrant 点 ID）
+        :return: 已成功删除的点数
+        """
+        if not ticket_ids:
+            return 0
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        collection = str(qdrant_config.get("collection") or "").strip()
+        if not collection:
+            logger.warning(f"Qdrant批量删点跳过: count={len(ticket_ids)}, reason=collection未配置")
+            return 0
+        headers = cls._qdrant_headers(qdrant_config)
+        timeout = cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        detail_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}")
+        detail_response = httpx.get(detail_url, headers=headers, timeout=timeout)
+        if detail_response.status_code == 404:
+            logger.info(f"Qdrant批量删点跳过: collection={collection}, reason=collection不存在")
+            return 0
+        cls._raise_for_qdrant_status(detail_response, f"读取 collection: collection={collection}")
+        delete_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}/points/delete")
+        # 单点删除接口按 500 一批请求，控制单次请求体规模。
+        deleted = 0
+        for chunk_start in range(0, len(ticket_ids), 500):
+            chunk = [int(item) for item in ticket_ids[chunk_start : chunk_start + 500]]
+            delete_response = httpx.post(delete_url, headers=headers, json={"points": chunk}, timeout=timeout)
+            cls._raise_for_qdrant_status(delete_response, f"批量删除向量点: count={len(chunk)}")
+            deleted += len(chunk)
+        logger.info(f"Qdrant批量删点完成: collection={collection}, deleted={deleted}")
+        return deleted
+
+    @classmethod
+    async def delete_qdrant_points_by_ids_async(
+        cls,
+        config: dict[str, Any],
+        ticket_ids: list[int],
+    ) -> int:
+        """
+        按 ID 批量删除 Qdrant 向量点（异步主方法，语义与同步版一致）。
+        :param config: 相似度配置
+        :param ticket_ids: 工单ID列表（即 Qdrant 点 ID）
+        :return: 已成功删除的点数
+        """
+        if not ticket_ids:
+            return 0
+        qdrant_config = config.get("qdrant") if isinstance(config.get("qdrant"), dict) else {}
+        collection = str(qdrant_config.get("collection") or "").strip()
+        if not collection:
+            logger.warning(f"Qdrant批量删点跳过: count={len(ticket_ids)}, reason=collection未配置")
+            return 0
+        headers = cls._qdrant_headers(qdrant_config)
+        timeout = cls._safe_int(qdrant_config.get("timeoutSeconds"), 15, 1, 120)
+        detail_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}")
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            detail_response = await client.get(detail_url, headers=headers)
+            if detail_response.status_code == 404:
+                logger.info(f"Qdrant批量删点跳过: collection={collection}, reason=collection不存在")
+                return 0
+            cls._raise_for_qdrant_status(detail_response, f"读取 collection: collection={collection}")
+            delete_url = cls._qdrant_url(qdrant_config, f"/collections/{collection}/points/delete")
+            deleted = 0
+            for chunk_start in range(0, len(ticket_ids), 500):
+                chunk = [int(item) for item in ticket_ids[chunk_start : chunk_start + 500]]
+                delete_response = await client.post(delete_url, headers=headers, json={"points": chunk})
+                cls._raise_for_qdrant_status(delete_response, f"批量删除向量点: count={len(chunk)}")
+                deleted += len(chunk)
+        logger.info(f"Qdrant批量删点完成: collection={collection}, deleted={deleted}")
+        return deleted
 
     @classmethod
     def _ensure_qdrant_collection(
@@ -2534,6 +2825,13 @@ class TicketEmbeddingService:
         ][:limit]
         ticket_rows = await TicketDao.get_tickets_by_ids_async(query_db, top_ids)
         ticket_map = {ticket.ticket_id: ticket for ticket in ticket_rows}
+        # 候选与存活对比日志：语义与同步版一致，死点被过滤时在此可见。
+        missing_ids = [ticket_id for ticket_id in top_ids if ticket_id not in ticket_map]
+        if missing_ids:
+            logger.warning(
+                f"相似检索候选含已不存在工单，已过滤: dataSource={data_source or '-'}, "
+                f"candidateCount={len(top_ids)}, missingCount={len(missing_ids)}, missingTicketIds={missing_ids[:20]}"
+            )
         result = []
         for ticket_id in top_ids:
             ticket = ticket_map.get(ticket_id)
@@ -2644,16 +2942,18 @@ class TicketEmbeddingService:
         provider = cls._normalize_provider(config.get("provider"))
         safe_limit = min(max(limit or 5, 1), 100)
         data_source = cls.DATA_SOURCE_LOCAL_DB
+        # Qdrant 超额取：语义与同步版一致，集合残留死点由装配层存活过滤兜底。
+        oversample_limit = min(safe_limit * cls.QDRANT_SEARCH_OVERSAMPLE_FACTOR, 500)
         if provider == cls.PROVIDER_QDRANT:
             if cls._qdrant_fallback_enabled(config) and cls._qdrant_breaker_open():
                 logger.warning("Qdrant熔断期内，缓存向量检索直接走本地库")
                 scored = await cls.search_embedding_records_by_vector_async(
-                    query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                    query_db, query_vector, oversample_limit, config, cls.PROVIDER_EMBEDDING
                 )
                 data_source = cls.DATA_SOURCE_LOCAL_DB
             else:
                 try:
-                    scored = await cls.search_qdrant_by_vector_async(query_vector, safe_limit + 1, config)
+                    scored = await cls.search_qdrant_by_vector_async(query_vector, oversample_limit, config)
                     cls._record_qdrant_success()
                     data_source = cls.DATA_SOURCE_QDRANT
                 except Exception as exc:
@@ -2662,12 +2962,12 @@ class TicketEmbeddingService:
                     cls._record_qdrant_failure(exc)
                     logger.warning(f"Qdrant缓存向量查询异常，回退本地向量扫描: error={exc}")
                     scored = await cls.search_embedding_records_by_vector_async(
-                        query_db, query_vector, safe_limit + 1, config, cls.PROVIDER_EMBEDDING
+                        query_db, query_vector, oversample_limit, config, cls.PROVIDER_EMBEDDING
                     )
                     data_source = cls.DATA_SOURCE_LOCAL_DB
         else:
             scored = await cls.search_embedding_records_by_vector_async(
-                query_db, query_vector, safe_limit + 1, config, provider
+                query_db, query_vector, oversample_limit, config, provider
             )
         if exclude_ticket_id:
             scored.pop(int(exclude_ticket_id), None)
@@ -3449,6 +3749,8 @@ class TicketEmbeddingService:
             f"工单向量重建结束: total={total}, processed={processed}, failed={failed}, skipped={skipped}, "
             f"provider={active_config.get('provider')}, qdrantSynced={qdrant_synced}"
         )
+        # 重建后顺带清扫孤儿向量：语义与同步版一致，清扫失败只记录不中断重建结果。
+        cleanup_result = await cls.cleanup_orphan_ticket_embeddings_async(query_db, config=active_config)
         return {
             "total": total,
             "processed": processed,
@@ -3461,6 +3763,7 @@ class TicketEmbeddingService:
             "failedItems": failed_items[:20],
             "provider": active_config.get("provider"),
             "qdrantSynced": qdrant_synced,
+            "orphanCleanup": cleanup_result,
         }
 
     @classmethod

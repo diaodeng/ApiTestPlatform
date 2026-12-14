@@ -1219,6 +1219,143 @@ class TicketDao:
         await db.execute(update(Ticket).where(Ticket.ticket_id == ticket_id).values(**data))
 
     @classmethod
+    async def delete_embedding_records_by_object_id(cls, db: AsyncSession, object_id: int) -> int:
+        """
+        删除指定对象的全部向量记录（所有用途/模型/版本一并清理）。
+
+        工单软删除联动调用：保留向量行会在孤儿清扫与本地扫描中反复成为噪声。
+        :param db: 数据库会话
+        :param object_id: 对象ID（工单ID）
+        :return: 删除行数
+        """
+        result = await db.execute(
+            delete(EmbeddingRecord).where(
+                EmbeddingRecord.object_type == "ticket", EmbeddingRecord.object_id == object_id
+            )
+        )
+        return result.rowcount or 0
+
+    @classmethod
+    def list_orphan_embedding_object_ids(cls, db: Session, limit: int = 500, offset: int = 0) -> list[int]:
+        """
+        分页查询向量记录中工单已不存在的孤儿对象ID（左连接 ticket 表反查）。
+
+        供兜底重建任务的孤儿清扫步骤使用：迁移整表替换、物理清理工单等场景
+        产生的向量残留，重建任务只补缺失不删孤儿，需在此显式识别。
+        :param db: 数据库会话
+        :param limit: 每页数量
+        :param offset: 偏移量
+        :return: 孤儿工单ID列表（按ID排序，保证分页稳定）
+        """
+        rows = (
+            db.query(EmbeddingRecord.object_id)
+            .outerjoin(Ticket, Ticket.ticket_id == EmbeddingRecord.object_id)
+            .filter(
+                EmbeddingRecord.object_type == "ticket",
+                Ticket.ticket_id.is_(None),
+            )
+            .order_by(EmbeddingRecord.object_id.asc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        return [int(row[0]) for row in rows]
+
+    @classmethod
+    def count_orphan_embedding_objects(cls, db: Session) -> int:
+        """
+        统计向量记录中工单已不存在的孤儿对象数量（去重后）。
+        :param db: 数据库会话
+        :return: 孤儿工单数
+        """
+        return int(
+            (
+                db.query(func.count(func.distinct(EmbeddingRecord.object_id)))
+                .outerjoin(Ticket, Ticket.ticket_id == EmbeddingRecord.object_id)
+                .filter(
+                    EmbeddingRecord.object_type == "ticket",
+                    Ticket.ticket_id.is_(None),
+                )
+                .scalar()
+            )
+            or 0
+        )
+
+    @classmethod
+    async def list_orphan_embedding_object_ids_async(
+        cls, db: AsyncSession, limit: int = 500, offset: int = 0
+    ) -> list[int]:
+        """
+        分页查询向量记录中工单已不存在的孤儿对象ID（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param limit: 每页数量
+        :param offset: 偏移量
+        :return: 孤儿工单ID列表（按ID排序，保证分页稳定）
+        """
+        stmt = (
+            select(EmbeddingRecord.object_id)
+            .outerjoin(Ticket, Ticket.ticket_id == EmbeddingRecord.object_id)
+            .where(
+                EmbeddingRecord.object_type == "ticket",
+                Ticket.ticket_id.is_(None),
+            )
+            .order_by(EmbeddingRecord.object_id.asc())
+            .offset(offset)
+            .limit(limit)
+        )
+        rows = (await db.execute(stmt)).all()
+        return [int(row[0]) for row in rows]
+
+    @classmethod
+    async def count_orphan_embedding_objects_async(cls, db: AsyncSession) -> int:
+        """
+        统计向量记录中工单已不存在的孤儿对象数量（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :return: 孤儿工单数
+        """
+        stmt = (
+            select(func.count(func.distinct(EmbeddingRecord.object_id)))
+            .outerjoin(Ticket, Ticket.ticket_id == EmbeddingRecord.object_id)
+            .where(
+                EmbeddingRecord.object_type == "ticket",
+                Ticket.ticket_id.is_(None),
+            )
+        )
+        return int((await db.execute(stmt)).scalar() or 0)
+
+    @classmethod
+    async def delete_embedding_records_by_object_ids_async(cls, db: AsyncSession, object_ids: list[int]) -> int:
+        """
+        按对象ID列表批量删除向量记录（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param object_ids: 对象ID列表
+        :return: 删除行数
+        """
+        if not object_ids:
+            return 0
+        result = await db.execute(
+            delete(EmbeddingRecord).where(
+                EmbeddingRecord.object_type == "ticket", EmbeddingRecord.object_id.in_(object_ids)
+            )
+        )
+        return result.rowcount or 0
+
+    @classmethod
+    def delete_embedding_records_by_object_ids(cls, db: Session, object_ids: list[int]) -> int:
+        """
+        按对象ID列表批量删除向量记录（孤儿清扫用）。
+        :param db: 数据库会话
+        :param object_ids: 对象ID列表
+        :return: 删除行数
+        """
+        if not object_ids:
+            return 0
+        result = db.query(EmbeddingRecord).filter(
+            EmbeddingRecord.object_type == "ticket", EmbeddingRecord.object_id.in_(object_ids)
+        ).delete(synchronize_session=False)
+        return result or 0
+
+    @classmethod
     async def update_tickets_by_ids(cls, db: AsyncSession, ticket_ids: list[int], data: dict) -> int:
         """
         按工单ID列表批量更新字段。

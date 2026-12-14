@@ -771,6 +771,11 @@ class TicketQdrantFallbackTests(unittest.TestCase):
         """用例结束后重置熔断状态。"""
         TicketEmbeddingService._qdrant_breaker_state = {"consecutive_failures": 0, "open_until": 0.0}
 
+    def _response(self, status_code: int, body: dict) -> httpx.Response:
+        """构造 httpx 响应用于模拟 Qdrant HTTP 返回。"""
+        content = json.dumps(body, ensure_ascii=False).encode("utf-8")
+        return httpx.Response(status_code, content=content, headers={"Content-Type": "application/json"})
+
     @staticmethod
     def _qdrant_config(fallback: bool = True) -> dict:
         """构造 provider=qdrant 的规范化配置，可切换回退开关。"""
@@ -954,6 +959,90 @@ class TicketQdrantFallbackTests(unittest.TestCase):
         local_mock.assert_called_once()
         self.assertEqual(build_mock.call_args.kwargs.get("data_source"), "local_db")
 
+    def test_cache_vector_search_oversamples_qdrant_results(self):
+        """缓存向量链路 Qdrant 检索应超额取（limit×倍数），对抗集合残留死点挤占前排窗口。"""
+        config = self._qdrant_config()
+        with (
+            patch.object(
+                TicketEmbeddingService,
+                "search_qdrant_by_vector",
+                return_value={},
+            ) as qdrant_mock,
+            patch.object(TicketEmbeddingService, "_build_ticket_search_result", return_value=[]),
+        ):
+            TicketEmbeddingService.search_tickets_by_vector(object(), [1.0, 0.0, 0.0], 5, config)
+
+        # limit=5 → 超额取 5×5=25，而非旧的 limit+1=6
+        self.assertEqual(qdrant_mock.call_args.args[1], 5 * TicketEmbeddingService.QDRANT_SEARCH_OVERSAMPLE_FACTOR)
+
+    def test_async_cache_vector_search_oversamples_qdrant_results(self):
+        """异步缓存向量链路 Qdrant 检索应超额取，语义与同步版一致。"""
+        config = self._qdrant_config()
+
+        async def scenario():
+            with (
+                patch.object(TicketEmbeddingService, "search_qdrant_by_vector_async", return_value={}) as qdrant_mock,
+                patch.object(TicketEmbeddingService, "_build_ticket_search_result_async", return_value=[]),
+            ):
+                await TicketEmbeddingService.search_tickets_by_vector_async(object(), [1.0, 0.0, 0.0], 5, config)
+            return qdrant_mock
+
+        qdrant_mock = asyncio.run(scenario())
+        self.assertEqual(qdrant_mock.call_args.args[1], 5 * TicketEmbeddingService.QDRANT_SEARCH_OVERSAMPLE_FACTOR)
+
+    def test_delete_ticket_from_qdrant_posts_point_ids(self):
+        """单工单 Qdrant 删点应按点ID请求 points/delete 接口。"""
+        config = self._qdrant_config()
+        detail_response = self._response(200, {"result": {"status": "green"}})
+        delete_response = self._response(200, {"result": []})
+        with (
+            patch("modules.ticket.service.ai.ticket_embedding_service.httpx.get", return_value=detail_response),
+            patch(
+                "modules.ticket.service.ai.ticket_embedding_service.httpx.post",
+                return_value=delete_response,
+            ) as post_mock,
+        ):
+            executed = TicketEmbeddingService.delete_ticket_from_qdrant(config, 12345)
+
+        self.assertTrue(executed)
+        self.assertEqual(
+            post_mock.call_args.kwargs["json"],
+            {"points": [12345]},
+        )
+        self.assertIn("/points/delete", post_mock.call_args.args[0])
+
+    def test_delete_ticket_from_qdrant_skips_missing_collection(self):
+        """collection 不存在时删点应跳过并返回 False，不抛错。"""
+        config = self._qdrant_config()
+        detail_response = self._response(404, {"result": {"status": "red"}})
+        with patch(
+            "modules.ticket.service.ai.ticket_embedding_service.httpx.get",
+            return_value=detail_response,
+        ):
+            executed = TicketEmbeddingService.delete_ticket_from_qdrant(config, 12345)
+
+        self.assertFalse(executed)
+
+    def test_delete_qdrant_points_by_ids_chunks_requests(self):
+        """批量删点应按 500 一批分块请求 points/delete。"""
+        config = self._qdrant_config()
+        detail_response = self._response(200, {"result": {"status": "green"}})
+        delete_response = self._response(200, {"result": []})
+        ticket_ids = list(range(1, 1201))
+        with (
+            patch("modules.ticket.service.ai.ticket_embedding_service.httpx.get", return_value=detail_response),
+            patch(
+                "modules.ticket.service.ai.ticket_embedding_service.httpx.post",
+                return_value=delete_response,
+            ) as post_mock,
+        ):
+            deleted = TicketEmbeddingService.delete_qdrant_points_by_ids(config, ticket_ids)
+
+        self.assertEqual(deleted, 1200)
+        self.assertEqual(post_mock.call_count, 3)
+        self.assertEqual(post_mock.call_args_list[0].kwargs["json"], {"points": list(range(1, 501))})
+        self.assertEqual(post_mock.call_args_list[2].kwargs["json"], {"points": list(range(1001, 1201))})
+
     def test_async_search_falls_back_to_local(self):
         """异步链路 Qdrant 异常时应回退本地扫描并写入 _dataSource 标注。"""
         config = self._qdrant_config()
@@ -1066,6 +1155,8 @@ class TicketQdrantFallbackTests(unittest.TestCase):
             patch.object(TicketEmbeddingService, "vectorize_ticket", side_effect=fake_vectorize),
             patch.object(TicketEmbeddingService, "_write_embedding_execution_record", return_value=None),
             patch("modules.ticket.service.ai.ticket_embedding_service.SessionLocal"),
+            # 重建尾部新增的孤儿清扫步骤：隔离 DAO 真查询（MockDb 无 query 能力）
+            patch.object(TicketDao, "count_orphan_embedding_objects", return_value=0),
         )
 
     @staticmethod
@@ -1175,6 +1266,154 @@ class TicketQdrantFallbackTests(unittest.TestCase):
         self.assertEqual(result["skipped"], len(tickets) - TicketEmbeddingService.REBUILD_ITEM_FAILURE_ABORT_LIMIT)
         self.assertIsNotNone(result["abortReason"])
         self.assertIn("连续", result["abortReason"])
+
+
+class TicketOrphanEmbeddingCleanupTests(unittest.TestCase):
+    """孤儿向量清扫（工单已不存在的残留向量）回归测试。"""
+
+    def _qdrant_config(self) -> dict:
+        """构造 provider=qdrant 的规范化配置。"""
+        return TicketEmbeddingService._normalize_config_for_save(
+            {
+                "provider": "qdrant",
+                "threshold": 0,
+                "embedding": {
+                    "provider": "openai_compatible",
+                    "endpoint": "http://embedding.local/v1/embeddings",
+                    "model": "mock-embedding",
+                    "version": "v1",
+                    "dimension": 3,
+                },
+                "qdrant": {"url": "http://qdrant.local", "collection": "ticket_similarity"},
+            }
+        )
+
+    def test_cleanup_orphans_deletes_qdrant_points_then_local_rows(self):
+        """清扫应先删 Qdrant 点再删本地行，两步都执行且提交。"""
+        config = self._qdrant_config()
+        db = type("MockDb", (), {"commit": lambda self: None, "rollback": lambda self: None})()
+        orphan_pool = [101, 102]
+
+        def fake_list_orphans(_db, limit=500, offset=0):
+            """模拟每批删完后孤儿收敛：消费式返回，删一批少一批。"""
+            page = orphan_pool[:limit]
+            del orphan_pool[:limit]
+            return page
+
+        with (
+            patch.object(TicketDao, "count_orphan_embedding_objects", return_value=2),
+            patch.object(TicketDao, "list_orphan_embedding_object_ids", side_effect=fake_list_orphans),
+            patch.object(
+                TicketEmbeddingService,
+                "delete_qdrant_points_by_ids",
+                return_value=2,
+            ) as qdrant_delete_mock,
+            patch.object(TicketDao, "delete_embedding_records_by_object_ids", return_value=3) as row_delete_mock,
+        ):
+            result = TicketEmbeddingService.cleanup_orphan_ticket_embeddings(db, config=config)
+
+        # 顺序断言：Qdrant 点先删（按 DB 孤儿行定位），本地行后删
+        self.assertEqual(qdrant_delete_mock.call_args.args[1], [101, 102])
+        self.assertEqual(row_delete_mock.call_args.args[1], [101, 102])
+        self.assertEqual(result["deletedQdrantPoints"], 2)
+        self.assertEqual(result["deletedEmbeddingRows"], 3)
+        self.assertEqual(result["batches"], 1)
+        self.assertIsNone(result["abortedReason"])
+
+    def test_cleanup_orphans_aborts_when_qdrant_delete_fails(self):
+        """Qdrant 删点失败应终止本轮且不删本地行：行先删会让死点失去定位依据。"""
+        config = self._qdrant_config()
+        db = type("MockDb", (), {"commit": lambda self: None, "rollback": lambda self: None})()
+        with (
+            patch.object(TicketDao, "count_orphan_embedding_objects", return_value=2),
+            patch.object(TicketDao, "list_orphan_embedding_object_ids", return_value=[101, 102]),
+            patch.object(
+                TicketEmbeddingService,
+                "delete_qdrant_points_by_ids",
+                side_effect=RuntimeError("qdrant down"),
+            ),
+            patch.object(TicketDao, "delete_embedding_records_by_object_ids") as row_delete_mock,
+        ):
+            result = TicketEmbeddingService.cleanup_orphan_ticket_embeddings(db, config=config)
+
+        row_delete_mock.assert_not_called()
+        self.assertIsNotNone(result["abortedReason"])
+        self.assertIn("qdrant down", result["abortedReason"])
+        self.assertEqual(result["deletedEmbeddingRows"], 0)
+
+    def test_cleanup_orphans_skips_when_no_orphans(self):
+        """无孤儿时清扫应零操作返回。"""
+        db = type("MockDb", (), {"commit": lambda self: None, "rollback": lambda self: None})()
+        with (
+            patch.object(TicketDao, "count_orphan_embedding_objects", return_value=0),
+            patch.object(TicketDao, "list_orphan_embedding_object_ids") as list_orphan_mock,
+        ):
+            result = TicketEmbeddingService.cleanup_orphan_ticket_embeddings(db, config=self._qdrant_config())
+
+        list_orphan_mock.assert_not_called()
+        self.assertEqual(result["orphanTotal"], 0)
+        self.assertEqual(result["batches"], 0)
+
+    def test_cleanup_orphans_respects_max_batches(self):
+        """清扫批次数达到上限应停止，防止单轮任务耗时失控。"""
+        db = type("MockDb", (), {"commit": lambda self: None, "rollback": lambda self: None})()
+        with (
+            patch.object(TicketDao, "count_orphan_embedding_objects", return_value=100000),
+            patch.object(
+                TicketDao, "list_orphan_embedding_object_ids", return_value=[1, 2]
+            ) as list_orphan_mock,
+            patch.object(TicketEmbeddingService, "delete_qdrant_points_by_ids", return_value=2),
+            patch.object(TicketDao, "delete_embedding_records_by_object_ids", return_value=2),
+        ):
+            result = TicketEmbeddingService.cleanup_orphan_ticket_embeddings(
+                db, config=self._qdrant_config(), max_batches=3
+            )
+
+        self.assertEqual(result["batches"], 3)
+        self.assertEqual(list_orphan_mock.call_count, 3)
+
+    def test_cleanup_orphans_async_semantics_match_sync(self):
+        """异步清扫语义与同步版一致：先删 Qdrant 点再删本地行。"""
+        config = self._qdrant_config()
+        db = type(
+            "MockAsyncDb",
+            (),
+            {
+                "commit": AsyncMock(),
+                "rollback": AsyncMock(),
+            },
+        )()
+
+        async def scenario():
+            orphan_pool = [201]
+
+            async def fake_list_orphans(_db, limit=500, offset=0):
+                """模拟每批删完后孤儿收敛：消费式返回，删一批少一批。"""
+                page = orphan_pool[:limit]
+                del orphan_pool[:limit]
+                return page
+
+            with (
+                patch.object(TicketDao, "count_orphan_embedding_objects_async", new=AsyncMock(return_value=1)),
+                patch.object(TicketDao, "list_orphan_embedding_object_ids_async", side_effect=fake_list_orphans),
+                patch.object(
+                    TicketEmbeddingService, "delete_qdrant_points_by_ids_async", new=AsyncMock(return_value=1)
+                ) as qdrant_delete_mock,
+                patch.object(
+                    TicketDao, "delete_embedding_records_by_object_ids_async", new=AsyncMock(return_value=1)
+                ) as row_delete_mock,
+            ):
+                return (
+                    await TicketEmbeddingService.cleanup_orphan_ticket_embeddings_async(db, config=config),
+                    qdrant_delete_mock,
+                    row_delete_mock,
+                )
+
+        result, qdrant_delete_mock, row_delete_mock = asyncio.run(scenario())
+        self.assertEqual(qdrant_delete_mock.call_args.args[1], [201])
+        self.assertEqual(row_delete_mock.call_args.args[1], [201])
+        self.assertEqual(result["deletedQdrantPoints"], 1)
+        self.assertEqual(result["deletedEmbeddingRows"], 1)
 
 
 if __name__ == "__main__":
