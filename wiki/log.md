@@ -8,6 +8,15 @@ updated: 2026-12-15
 
 # 操作日志
 
+## [2026-12-15] FIX | Agent 整包日志解压按后缀分派导致 7z 包报 File is not a zip file（魔数嗅探修复）
+
+- 现象（INC00002401294，阿里云 taskId 2082387867249664，execution 2082424142937088）：工单 AI 分析失败 `AI_WORKER_EXECUTION_ERROR: File is not a zip file`。只读探查：日志拉取记录 2082328719895552 的包为真实 7z（CDN 魔数 `37 7a bc af 27 1c` 实锤、Content-Length 与服务器一致），`commandResultUrl` 后缀 .7z、text 为空走整包分析模式，Agent 下载后解压即报错。该单同日更早失败为 git 凭据/仓库根问题（独立事项），17:08 这次已过 git 环节、卡在解压。
+- 根因：client_new `_extract_archive_sync` 纯按文件后缀分派解压器，而整包日志落盘固定命名 `source_logs.zip`（工作区路径与 log_cache 缓存路径两处硬编码）——真实格式是 7z 也被强制走 `zipfile.ZipFile`，`.zip` 分支无兜底直接抛错。服务端 `ticket_log_archive_util.py` 本身已支持 7z（py7zr+系统 7z），问题只在 Agent 侧。
+- 改法（方案A，魔数嗅探）：①新增 `_detect_archive_kind`：读文件头 8 字节识别 zip(PK)/7z/rar/gz/bz2/xz，tar 无魔数单独校验偏移 257 的 ustar；②`_extract_archive_sync` 改魔数优先分派（rar 直走系统 7z、gz 先判 tar.gz 再退单文件），魔数未识别退回按后缀旧行为；③zip 分支保留 7z 兜底（zipfile 失败转 py7zr→系统 7z），防魔数边界误判；④`_download_archive_sync` 按 URL 后缀校正落盘扩展名（纯排查便利，解压不依赖后缀）。缓存 key 基于 URL/路径+大小+mtime，不受改名影响。
+- 验证：py_compile 通过；三场景脚本（server/scripts/verify_agent_archive_magic_detect.py，client_new 目录下运行）全过——7z 命名 .zip 按魔数识别并解压成功、真实 zip 不受影响、.7z 后缀路径回归正常。
+- 教训：①「落盘统一命名 + 按后缀分派」组合在来源格式不可控时必然踩坑，解压器分派应以文件内容（魔数）为准、后缀仅作提示；②py7zr `getnames()` 含目录条目，断言解压结果要按 `is_file()` 过滤（既有行为，非本次引入）。
+- 部署欠账：Agent 重打包（179 机器 client_new）；部署后对 INC00002401294 重新发起分析即可（CDN 包长期可下载）。
+
 ## [2026-12-15] FIX | AI聚合配置保存报 ChunkedIteratorResult await 崩溃（异步化3a漏改链路补齐）
 
 - 现象：AI聚合配置页保存报 `object ChunkedIteratorResult can't be used in 'await' expression`，保存失败。

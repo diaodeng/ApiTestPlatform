@@ -3313,6 +3313,11 @@ class TicketAiAnalysisService:
         if not url.strip():
             return None
         target_path.parent.mkdir(parents=True, exist_ok=True)
+        # 按 URL 后缀校正落盘扩展名：日志包真实格式可能是 7z 等，统一 .zip 命名
+        # 会误导人工排查；解压分派按魔数识别，不依赖该扩展名。
+        url_suffix = Path(url.split("?")[0]).suffix.lower()
+        if url_suffix and url_suffix != target_path.suffix.lower():
+            target_path = target_path.with_suffix(url_suffix)
         with httpx.stream("GET", url, timeout=httpx.Timeout(300.0, connect=10.0)) as response:
             response.raise_for_status()
             with target_path.open("wb") as file_obj:
@@ -3407,19 +3412,105 @@ class TicketAiAnalysisService:
             return None
         return None
 
+    # 常见压缩格式的文件头魔数（zip 系列含空包 EOCD 头）
+    MAGIC_ZIP = (b"PK\x03\x04", b"PK\x05\x06")
+    MAGIC_7Z = b"7z\xbc\xaf\x27\x1c"
+    MAGIC_RAR = b"Rar!"
+    MAGIC_GZ = b"\x1f\x8b"
+    MAGIC_BZ2 = b"BZh"
+    MAGIC_XZ = b"\xfd7zXZ\x00"
+
+    @staticmethod
+    def _detect_archive_kind(archive_path: Path) -> str:
+        """
+        按文件头魔数识别压缩包真实格式。
+
+        日志包下载落盘统一命名为 source_logs.zip，真实格式可能与后缀不一致
+        （如 POC 端产出 7z 包），仅按后缀分派会误用 zipfile 解压 7z 报
+        File is not a zip file，因此解压前先读文件头识别真实格式。
+        :param archive_path: 压缩包路径
+        :return: 格式标识（zip/7z/rar/tar/gz/bz2/xz），无法识别返回空字符串
+        """
+        try:
+            with archive_path.open("rb") as file_obj:
+                header = file_obj.read(8)
+        except OSError:
+            return ""
+        if header.startswith(TicketAiAnalysisService.MAGIC_ZIP):
+            return "zip"
+        if header.startswith(TicketAiAnalysisService.MAGIC_7Z):
+            return "7z"
+        if header.startswith(TicketAiAnalysisService.MAGIC_RAR):
+            return "rar"
+        if header.startswith(TicketAiAnalysisService.MAGIC_GZ):
+            return "gz"
+        if header.startswith(TicketAiAnalysisService.MAGIC_BZ2):
+            return "bz2"
+        if header.startswith(TicketAiAnalysisService.MAGIC_XZ):
+            return "xz"
+        # tar 无文件头魔数：ustar 标识位于偏移 257，单独校验
+        try:
+            with archive_path.open("rb") as file_obj:
+                file_obj.seek(257)
+                if file_obj.read(5) == b"ustar":
+                    return "tar"
+        except OSError:
+            pass
+        return ""
+
+    @staticmethod
+    def _extract_with_7z_fallback(archive_path: Path, extract_dir: Path) -> list[str]:
+        """
+        7z 兜底解压：先尝试 py7zr（不依赖后缀），失败后走系统 7z 命令（支持 rar 等格式）。
+        :param archive_path: 压缩包路径
+        :param extract_dir: 解压目录
+        :return: 解压后的文件相对路径列表
+        """
+        try:
+            return TicketAiAnalysisService._extract_7z(archive_path, extract_dir)
+        except Exception as exc:
+            logger.warning(f"py7zr 解压失败，fallback 到系统 7z，archive={archive_path}，reason={exc}")
+            return TicketAiAnalysisService._extract_by_system_7z(archive_path, extract_dir)
+
     @staticmethod
     def _extract_archive_sync(archive_path: Path, extract_dir: Path) -> list[str]:
         """
         同步解压日志压缩包到工作区目录（实现体，由 _extract_archive 在线程池中调用）。
-        支持 zip / 7z / tar / tar.gz / tgz / bz2 / xz / gz 等常见格式。
+        支持 zip / 7z / rar / tar / tar.gz / tgz / bz2 / xz / gz 等常见格式。
+
+        落盘文件名固定为 source_logs.zip，真实格式可能与后缀不一致，
+        因此解压分派以魔数识别结果优先，识别失败再按后缀兜底。
         :param archive_path: 压缩包路径
         :param extract_dir: 解压目录
         :return: 解压后的文件相对路径列表
         """
         extract_dir.mkdir(parents=True, exist_ok=True)
-        name = archive_path.name.lower()
-        if name.endswith(".7z"):
+        kind = TicketAiAnalysisService._detect_archive_kind(archive_path)
+        if kind == "zip":
+            # zip 分支保留 7z 兜底：防止魔数边界误判导致 zipfile 报错后任务直接失败
+            try:
+                return TicketAiAnalysisService._extract_zip(archive_path, extract_dir)
+            except Exception as exc:
+                logger.warning(f"zip 解压失败，兜底 7z 解压，archive={archive_path}，reason={exc}")
+                return TicketAiAnalysisService._extract_with_7z_fallback(archive_path, extract_dir)
+        if kind == "7z":
             return TicketAiAnalysisService._extract_7z(archive_path, extract_dir)
+        if kind == "rar":
+            # py7zr 不支持 rar，直接走系统 7z 命令
+            return TicketAiAnalysisService._extract_by_system_7z(archive_path, extract_dir)
+        if kind == "tar":
+            return TicketAiAnalysisService._extract_tar(archive_path, extract_dir)
+        if kind == "gz":
+            # gz 可能是 tar.gz：优先按 tar 解压，失败退回单文件 gzip 解压
+            if tarfile.is_tarfile(archive_path):
+                return TicketAiAnalysisService._extract_tar(archive_path, extract_dir)
+            return TicketAiAnalysisService._extract_gz(archive_path, extract_dir)
+        if kind == "bz2":
+            return TicketAiAnalysisService._extract_bz2(archive_path, extract_dir)
+        if kind == "xz":
+            return TicketAiAnalysisService._extract_xz(archive_path, extract_dir)
+        # 魔数未识别（如空文件、罕见格式头）时退回按后缀分派，保持旧行为
+        name = archive_path.name.lower()
         if name.endswith(".zip"):
             return TicketAiAnalysisService._extract_zip(archive_path, extract_dir)
         if tarfile.is_tarfile(archive_path):
@@ -3430,11 +3521,7 @@ class TicketAiAnalysisService:
             return TicketAiAnalysisService._extract_bz2(archive_path, extract_dir)
         if name.endswith(".xz"):
             return TicketAiAnalysisService._extract_xz(archive_path, extract_dir)
-        # 兜底：尝试 py7zr（不依赖后缀的场景），再失败则走系统 7z
-        try:
-            return TicketAiAnalysisService._extract_7z(archive_path, extract_dir)
-        except Exception:
-            return TicketAiAnalysisService._extract_by_system_7z(archive_path, extract_dir)
+        return TicketAiAnalysisService._extract_with_7z_fallback(archive_path, extract_dir)
 
     @staticmethod
     async def _extract_archive(archive_path: Path, extract_dir: Path) -> list[str]:
