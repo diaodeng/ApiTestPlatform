@@ -3,10 +3,21 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # 操作日志
+
+## [2026-12-15] FIX | AI聚合配置保存报 ChunkedIteratorResult await 崩溃（异步化3a漏改链路补齐）
+
+- 现象：AI聚合配置页保存报 `object ChunkedIteratorResult can't be used in 'await' expression`，保存失败。
+- 根因：9-29 异步化阶段3a（ec2a9b6f）把 `config_dao`/`config_service` 全链路异步化，但 `ai_config_controller`/`ai_config_service` 不在改动清单里漏网——controller 仍注入同步 Session（`Depends(get_db)`），保存后刷新缓存 `await init_cache_sys_config_services(同步Session)` 内部走异步版 `get_config_list` → `await db.execute()`，同步 Session 的 execute 返回 ChunkedIteratorResult 被 await 即崩。6-05 建链时 DAO 还是同步版所以当时正常。
+- 隐藏第二坑（同次修复）：`_upsert_config` 调异步版 `edit_config_dao` 漏 `await`，协程从未执行——期间对已存在配置键的更新实际从未落库（新增键可落但被报错触发的 rollback 回滚），即"看似只报错、实际也没保存成功"。
+- 改法：controller 两个端点注入改 `AsyncSession = Depends(async_get_db)`；service 全方法异步化（summary/update/_upsert/读辅助改 `get_config_detail_by_key` 异步版），`edit_config_dao` 补 `await`，commit/rollback 补 await；顺带修复 summary 接口同步 DAO 阻塞事件循环问题。
+- 排查手法：报错文案全库 grep 定位到 log_annotation 的历史同款崩溃注释（module_hrm 域先例），再沿 init_cache 调用链反查各调用方 Session 类型，发现仅 ai_config 链路传同步 Session；`git log -S "async def get_config_list"` 锁定引入提交。
+- 教训：异步化批量改造以「DAO 文件清单」为界容易漏掉旁路调用链（同一 DAO 的消费方散布在未列入清单的文件）；改 DAO 同步→异步后应全库 grep 该 DAO 方法名核对每个调用方的会话类型与 await，`Session` 类型注解的 async 接口是漏改的显性信号。
+- 验证：ruff 通过；sqlite 内存库 E2E（summary 9行/新键保存/已存在键更新落库/回读核对值与操作人）全过；两模块 import 冒烟通过。AiConfigService 仅 controller 一个消费方，无其他调用方受影响。
+- 部署欠账：服务端重启（无 SQL、无 dist）。
 
 ## [2026-12-14] FIX | 相似工单骤减根因=Qdrant 孤儿死点挤占检索窗口（清理+超额取+删除联动三收口）
 

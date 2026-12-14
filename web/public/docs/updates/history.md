@@ -3,6 +3,10 @@
 本文件按时间倒序收录平台功能变更的一句话摘要，便于快速了解"最近改了什么"；技术实现细节与根因分析不再在此展开。
 
 
+## 2026-12-15
+
+- 修复 AI 配置中心保存报错 `object ChunkedIteratorResult can't be used in 'await' expression`：保存/读取链路补齐异步化改造遗漏的会话类型切换，同时修复此前对已存在配置项的更新未真正落库的隐藏问题。（部署：服务端重启；无 SQL 无 dist 动作）（说明：[AI 配置中心](../ai_config_center.md)）
+
 ## 2026-12-14
 
 - SN 评论同步数据源换源 + 新增 SN 附件同步到飞书位表：评论改读工单本体备注字段聚合文本拆条（journal 底表受 SN ACL 静默返回空已废弃，现有凭证即拿无需管理员授权），新增独立附件通道采集 sys_attachment 上传到飞书附件列（默认列 "(IT)工单附件" 可配、按附件 sys_id 幂等追加、超 30MB 跳过、目标表复用回写配置），两能力开关默认关可配置打开。（部署：服务端重启 + Web 重建 dist；无 SQL；存量补数跑任务 `{"maxTickets":500,"disableTimeWindow":true}`）（说明：[工单同步配置](../ticket-sync-automation.md)）

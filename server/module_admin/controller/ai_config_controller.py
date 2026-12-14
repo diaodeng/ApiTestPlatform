@@ -1,7 +1,7 @@
 from fastapi import APIRouter, Depends, Request
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.get_db import get_db
+from config.get_db import async_get_db
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.ai_config_vo import AiConfigUpdateModel
 from module_admin.service.ai_config_service import AiConfigService
@@ -17,16 +17,16 @@ aiConfigController = APIRouter(prefix="/system/aiconfig", dependencies=[Depends(
 )
 async def get_ai_config_summary(
     request: Request,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
 ):
     """
     获取 AI 聚合配置页数据。
     :param request: Request对象
-    :param query_db: orm对象
+    :param query_db: 异步orm对象
     :return: 聚合配置数据
     """
     try:
-        summary = AiConfigService.get_ai_config_summary_services(query_db)
+        summary = await AiConfigService.get_ai_config_summary_services(query_db)
         return ResponseUtil.success(data=summary)
     except Exception as exc:
         return ResponseUtil.error(msg=str(exc))
@@ -36,14 +36,14 @@ async def get_ai_config_summary(
 async def update_ai_config(
     request: Request,
     update_ai_config_model: AiConfigUpdateModel,
-    query_db: Session = Depends(get_db),
+    query_db: AsyncSession = Depends(async_get_db),
     current_user: CurrentUserModel = Depends(LoginService.get_current_user),
 ):
     """
     保存 AI 聚合配置。
     :param request: Request对象
     :param update_ai_config_model: 配置更新对象
-    :param query_db: orm对象
+    :param query_db: 异步orm对象
     :param current_user: 当前登录用户对象
     :return: 保存结果
     """

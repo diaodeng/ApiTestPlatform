@@ -2,7 +2,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy.orm import Session
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from module_admin.dao.config_dao import ConfigDao
 from module_admin.entity.do.config_do import SysConfig
@@ -115,17 +115,19 @@ class AiConfigService:
     )
 
     @classmethod
-    def _get_config_model(cls, db: Session, config_key: str, default_value: str, config_name: str, remark: str):
+    async def _get_config_model(
+        cls, db: AsyncSession, config_key: str, default_value: str, config_name: str, remark: str
+    ):
         """
         获取单个系统参数的展示模型。
-        :param db: orm对象
+        :param db: 异步orm对象
         :param config_key: 参数键名
         :param default_value: 默认值
         :param config_name: 参数名称
         :param remark: 参数说明
         :return: 配置项模型
         """
-        config_info = ConfigDao.get_config_detail_by_key_sync(db, config_key)
+        config_info = await ConfigDao.get_config_detail_by_key(db, config_key)
         current_value = getattr(config_info, "config_value", None)
         return AiConfigSummaryItemModel(
             field_name=next(item["field_name"] for item in cls.CONFIG_DEFS if item["config_key"] == config_key),
@@ -137,15 +139,15 @@ class AiConfigService:
         )
 
     @classmethod
-    def _get_config_text(cls, db: Session, config_key: str, default_value: str) -> str:
+    async def _get_config_text(cls, db: AsyncSession, config_key: str, default_value: str) -> str:
         """
         获取系统参数文本值。
-        :param db: orm对象
+        :param db: 异步orm对象
         :param config_key: 参数键名
         :param default_value: 默认值
         :return: 参数值
         """
-        config_info = ConfigDao.get_config_detail_by_key_sync(db, config_key)
+        config_info = await ConfigDao.get_config_detail_by_key(db, config_key)
         if not config_info:
             return default_value
         value = getattr(config_info, "config_value", None)
@@ -154,24 +156,24 @@ class AiConfigService:
         return str(value)
 
     @classmethod
-    def _get_config_int(cls, db: Session, config_key: str, default_value: int) -> int:
+    async def _get_config_int(cls, db: AsyncSession, config_key: str, default_value: int) -> int:
         """
         获取系统参数整数值。
-        :param db: orm对象
+        :param db: 异步orm对象
         :param config_key: 参数键名
         :param default_value: 默认值
         :return: 整数参数值
         """
-        raw_value = cls._get_config_text(db, config_key, "")
+        raw_value = await cls._get_config_text(db, config_key, "")
         try:
             return int(raw_value)
         except Exception:
             return int(default_value)
 
     @classmethod
-    def _upsert_config(
+    async def _upsert_config(
         cls,
-        db: Session,
+        db: AsyncSession,
         *,
         config_key: str,
         config_name: str,
@@ -181,7 +183,7 @@ class AiConfigService:
     ):
         """
         新增或更新系统参数。
-        :param db: orm对象
+        :param db: 异步orm对象
         :param config_key: 参数键名
         :param config_name: 参数名称
         :param config_value: 参数值
@@ -190,10 +192,11 @@ class AiConfigService:
         :return: 无
         """
         now = datetime.now()
-        config_info = ConfigDao.get_config_detail_by_key_sync(db, config_key)
+        config_info = await ConfigDao.get_config_detail_by_key(db, config_key)
         value_text = "" if config_value is None else str(config_value)
         if config_info:
-            ConfigDao.edit_config_dao(
+            # 异步编辑 DAO 必须显式 await 才会真正执行更新语句（此前漏 await 导致已存在键的更新从未落库）
+            await ConfigDao.edit_config_dao(
                 db,
                 {
                     "config_id": config_info.config_id,
@@ -222,14 +225,14 @@ class AiConfigService:
         )
 
     @classmethod
-    def get_ai_config_summary_services(cls, db: Session) -> AiConfigSummaryModel:
+    async def get_ai_config_summary_services(cls, db: AsyncSession) -> AiConfigSummaryModel:
         """
         获取 AI 聚合配置页所需数据。
-        :param db: orm对象
+        :param db: 异步orm对象
         :return: 聚合配置数据
         """
         config_rows = [
-            cls._get_config_model(
+            await cls._get_config_model(
                 db,
                 item["config_key"],
                 item["default_value"],
@@ -239,40 +242,40 @@ class AiConfigService:
             for item in cls.CONFIG_DEFS
         ]
         summary = AiConfigSummaryModel(
-            analysis_worker_command=cls._get_config_text(
+            analysis_worker_command=await cls._get_config_text(
                 db, TicketAiAnalysisService.CONFIG_WORKER_COMMAND, TicketAiAnalysisService.DEFAULT_WORKER_COMMAND
             ),
-            analysis_worker_model=cls._get_config_text(
+            analysis_worker_model=await cls._get_config_text(
                 db, TicketAiAnalysisService.CONFIG_WORKER_MODEL, TicketAiAnalysisService.DEFAULT_WORKER_MODEL
             ),
-            analysis_worker_sandbox=cls._get_config_text(
+            analysis_worker_sandbox=await cls._get_config_text(
                 db, TicketAiAnalysisService.CONFIG_WORKER_SANDBOX, TicketAiAnalysisService.DEFAULT_WORKER_SANDBOX
             ),
-            analysis_worker_timeout_sec=cls._get_config_int(
+            analysis_worker_timeout_sec=await cls._get_config_int(
                 db, TicketAiAnalysisService.CONFIG_WORKER_TIMEOUT, TicketAiAnalysisService.DEFAULT_WORKER_TIMEOUT
             ),
-            analysis_workspace_root=cls._get_config_text(
+            analysis_workspace_root=await cls._get_config_text(
                 db,
                 TicketAiAnalysisService.CONFIG_WORKSPACE_ROOT,
                 str(TicketAiAnalysisService.DEFAULT_WORKSPACE_ROOT),
             ),
-            analysis_agent_code=cls._get_config_text(
+            analysis_agent_code=await cls._get_config_text(
                 db, TicketAiAnalysisService.CONFIG_AGENT_CODE, TicketAiAnalysisService.DEFAULT_AGENT_CODE
             ),
-            analysis_server_max_concurrent_tasks=cls._get_config_int(
+            analysis_server_max_concurrent_tasks=await cls._get_config_int(
                 db,
                 TicketAiAnalysisService.CONFIG_SERVER_MAX_CONCURRENT_TASKS,
                 TicketAiAnalysisService.DEFAULT_SERVER_MAX_CONCURRENT_TASKS,
             ),
             analysis_log_mode=TicketAiAnalysisService._normalize_log_analysis_mode(
-                cls._get_config_text(
+                await cls._get_config_text(
                     db,
                     TicketAiAnalysisService.CONFIG_LOG_ANALYSIS_MODE,
                     TicketAiAnalysisService.DEFAULT_LOG_ANALYSIS_MODE,
                 )
             ),
             analysis_log_window_missing_strategy=TicketAiAnalysisService._normalize_log_window_missing_strategy(
-                cls._get_config_text(
+                await cls._get_config_text(
                     db,
                     TicketAiAnalysisService.CONFIG_LOG_WINDOW_MISSING_STRATEGY,
                     TicketAiAnalysisService.DEFAULT_LOG_WINDOW_MISSING_STRATEGY,
@@ -287,14 +290,14 @@ class AiConfigService:
     async def update_ai_config_services(
         cls,
         request: Request,
-        query_db: Session,
+        query_db: AsyncSession,
         page_object: AiConfigUpdateModel,
         current_user_name: str,
     ) -> CrudResponseModel:
         """
         更新 AI 聚合配置。
         :param request: Request对象
-        :param query_db: orm对象
+        :param query_db: 异步orm对象
         :param page_object: 配置更新对象
         :param current_user_name: 当前用户名
         :return: 更新结果
@@ -314,7 +317,7 @@ class AiConfigService:
                     if normalized_value < 1:
                         raise ValueError("工单AI分析服务端并发任务数必须大于等于 1")
                     value = normalized_value
-                cls._upsert_config(
+                await cls._upsert_config(
                     query_db,
                     config_key=config_def["config_key"],
                     config_name=config_def["config_name"],
@@ -322,11 +325,11 @@ class AiConfigService:
                     remark=config_def["remark"],
                     current_user_name=current_user_name,
                 )
-            query_db.commit()
+            await query_db.commit()
             from module_admin.service.config_service import ConfigService
 
             await ConfigService.init_cache_sys_config_services(query_db, request.app.state.redis)
             return CrudResponseModel(is_success=True, message="保存成功")
         except Exception as exc:
-            query_db.rollback()
+            await query_db.rollback()
             raise exc
