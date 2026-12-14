@@ -8,6 +8,17 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] FIX | 重放规则复写邮箱不落盘致 SN 回写位表人员错配（含存量 6 单修复与飞书话题 230002 定案）
+
+- 现象：SCTASK000000677021 系统内一线/负责人=熊杰，位表 (IT) L1 PIC / 1.5 当前负责人=Andrew Wong；同批另 5 单（SCTASK000000673400、INC00002368636、INC00002402577、INC00002396232、INC00002396447）同款错配；该单飞书话题未发出。
+- 根因（人员错配）：`replay_assignment_after_module_fill`（补模块后重放）旧版只复写三槽位姓名，规则解析出的邮箱只进审计返回不写 `external_field_mapping` 快照；SN 回写人员转换 `_convert_user_async` 邮箱优先（emailField=firstLineAssigneeEmail）→ 读到 SN 拉取旧快照 andrew.wong → 位表写错人。主链路 `appliedEmails` 落点正确（ticket_sync_service），仅 replay 链路漏。
+- 根因（话题未发）：推送链路本身正常触发且路由命中（P3+POS→oc_15203ab...），飞书 API 返回 230002 "Bot/User can NOT be out of the chat"——机器人不在路由配置的群里；发送 0 成功→未标记去重→分派通知/AI 回帖因无话题锚点跳过（no_anchor_and_create_disabled）。属环境配置（机器人加群），非代码问题。
+- 修复（98c8d039）：①replay 三槽位循环里规则邮箱先于"同名同人跳过"收集（姓名/邮箱同轮解析必须同步落盘）；②新增 emails-and-not-changed 分支：姓名无变化也补落邮箱快照；③复写落库时邮箱并入 efm（与主链路 appliedEmails 同落点）。3 个新单测覆盖（落盘/只补邮箱/保留其他键），163 测试过。
+- 存量修复（server/scripts/tmp_fix_efm_email_mismatch_20261214.py）：探查口径=三槽位有系统用户但 efm 邮箱缺失/与 sys_user 不一致；重放（replay）+回写（writeback_for_ticket）两步；7 单全部命中重放，回写 3 更新+3 新增+1 无差异；位表重复行 3 条（旧 Andrew Wong 行，反查瞬时报错走了新建）已删；终验 6 单 L1/负责人全对上（用户追认 396232/396447 按当前规则口径维持熊杰）。
+- 坑：①replay 的 `config=None` 直接 return None 不现读配置（线上调用方都显式传 config，脚本首次跑 6 单全 skip 是这个原因）；②演练模式对 TicketDao.update_ticket_sync 打桩挡不住 ORM 属性脏检查——replay 内部改 ORM 对象后 db.commit() 照样落库，"演练只读"必须连 commit 一起拦截（本次 396232 槽位被演练改写，用户追认维持）；③SN 回写反查接口瞬时网络错（error 文本 URL 后为空）→ 按"找不到"新建 → 位表重复行，重放类脚本跑完必须查重；④群推送 sendMode=feishu_app 时机器人必须在每个路由 chatIds 的群里，230002 错误不重试且静默（发送完成日志 0 成功）。
+- 部署：已部署阿里云（单文件覆盖 ticket_sync_field_mapping_service.py + fastapi/celery-worker/celery-beat 三进程重启），存量修复脚本与位表清理已执行完，无部署欠账。
+- 待办：用户把机器人（cli_aa91fb192238dcc7）加进 P3+POS 路由群 oc_15203ab07d26c830240fdb9caa8de501（以及同款路由群核对），加群后下轮 SN 同步自动重发话题（group_push_sent_once=false 未锁）。
+
 ## [2026-12-14] FIX | feishuRecordUrl 对 SN/SG 单误返回外部链接（取值优先级设计错误）
 
 - 现象：SN 单（SCTASK000000677021）模板 `${feishuRecordUrl}` 输出的是 SN 链接而非飞书链接。
