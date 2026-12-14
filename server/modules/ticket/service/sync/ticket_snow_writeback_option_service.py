@@ -112,7 +112,8 @@ class TicketSnowWritebackOptionService:
         {"value": "ticketStatus", "label": "SN 原始状态值（ticketStatus）"},
     ]
 
-    # 飞书字段类型 → 写入类型建议（与回写子服务支持的 valueType 枚举对齐）
+    # 飞书字段类型 → 写入类型建议（与回写子服务支持的 valueType 枚举对齐；
+    # Attachment=飞书附件列 type=17，SG 拉取附件经现取现传写入）
     FEISHU_TYPE_TO_VALUE_TYPE = {
         "SingleSelect": "single_select",
         "MultiSelect": "single_select",
@@ -121,6 +122,7 @@ class TicketSnowWritebackOptionService:
         "DateTime": "date",
         "CreatedTime": "date",
         "ModifiedTime": "date",
+        "Attachment": "attachment",
     }
 
     @classmethod
@@ -292,11 +294,16 @@ class TicketSnowWritebackOptionService:
             if not field_name:
                 continue
             feishu_type = str(item.get("type") or "").strip()
+            # ui_type 优先（附件列 type=17 会被数字形态覆盖建议，Attachment 名更直观）；
+            # 无 ui_type 时回退数字 type 的字符串形态查映射
+            ui_type = str(item.get("ui_type") or "").strip()
             field_items.append({
                 "name": field_name,
                 "type": feishu_type,
                 # 类型可识别时给出写入类型建议（仅建议不强制，用户可改）
-                "valueTypeSuggestion": cls.FEISHU_TYPE_TO_VALUE_TYPE.get(feishu_type, "text"),
+                "valueTypeSuggestion": cls.FEISHU_TYPE_TO_VALUE_TYPE.get(
+                    ui_type or feishu_type, "text"
+                ),
             })
         field_names = [item["name"] for item in field_items]
         return {

@@ -493,6 +493,7 @@ export default {
       editorPlaceholder: '输入评论内容，支持 {\'@\'} 提及、图片与文件',
       submitComment: '发表评论',
       ticketAttachments: '工单附件',
+      sgAttachmentGroup: '邮件附件 (SG)',
       commentRecords: '评论记录',
       countUnit: '{n} 条',
       noComments: '暂无评论',

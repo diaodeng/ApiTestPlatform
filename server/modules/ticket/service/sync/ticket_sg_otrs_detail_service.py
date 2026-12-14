@@ -5,7 +5,10 @@
 1. 工单详情页：标题、工单号、Ticket Information（label/value 解析）；
 2. Customer Information 异步 widget；
 3. 邮件正文 article HTML 抓取与清洗（去隐藏元素/邮件头冗余/签名特例）；
-4. 正文内嵌图片下载（内存二进制流转，供附件列上传）。
+4. 附件元信息采集（两源合并，只采元信息不下载字节）：
+   - 邮件正文内嵌 img（AgentTicketAttachment;Subaction=HTMLView 链接）；
+   - 详情页附件区文件（AttachmentData Hidden 块内 <a> 链接，如 xlsx/log/word）；
+   附件字节延迟到拉取编排确认入库后下载上传（避免快照跳过的单反复下载）。
 
 解析与清洗逻辑与原 sg 工单提取脚本 read_ticket.py 的提取段保持一致，
 仅将 requests 替换为会话服务的 httpx 客户端、base64 JSON 落盘改为内存流转。
@@ -13,12 +16,11 @@
 
 import re
 from typing import Any
-from urllib.parse import parse_qs, urlparse
 
 import httpx
 from bs4 import BeautifulSoup
 
-from modules.ticket.entity.vo.ticket_sg_otrs_vo import SgOtrsTicketData, SgOtrsTicketImage
+from modules.ticket.entity.vo.ticket_sg_otrs_vo import SgOtrsTicketData, SgOtrsTicketFile
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import (
     SgOtrsSessionInvalidError,
     TicketSgOtrsSessionService,
@@ -359,49 +361,27 @@ class TicketSgOtrsDetailService:
         return "\n".join(final_lines)
 
     @classmethod
-    def _get_extension_from_content_type(cls, content_type: str) -> str:
+    def _collect_inline_images(
+        cls, article_html: str, article_id: str, host: str
+    ) -> list[SgOtrsTicketFile]:
         """
-        按 Content-Type 推断图片扩展名（原脚本 get_extension_from_content_type 同款）。
-
-        :param content_type: 图片 MIME 类型。
-        :return: 扩展名（默认 png）。
-        """
-        if not content_type:
-            return ".png"
-        content_type = content_type.lower()
-        if "jpeg" in content_type or "jpg" in content_type:
-            return ".jpg"
-        if "png" in content_type:
-            return ".png"
-        if "gif" in content_type:
-            return ".gif"
-        if "webp" in content_type:
-            return ".webp"
-        return ".png"
-
-    @classmethod
-    def _extract_images(
-        cls, client: httpx.Client, cookie: str, article_html: str, article_id: str, host: str
-    ) -> list[SgOtrsTicketImage]:
-        """
-        下载正文内嵌图片为内存二进制（原脚本 extract_images_as_base64 同款）。
+        采集邮件正文内嵌图片的附件元信息（不下载字节）。
 
         实现过程：遍历 img 标签的 src（相对路径补域名），从 URL 的 FileID 参数
-        取文件标识；单张下载失败记录告警并跳过，不中断整单提取。
+        取文件标识；只记录下载直链等元信息，字节下载与文件名/类型确认延迟到
+        拉取编排确认入库后的 finalize 阶段（避免快照跳过的单反复下载）。
 
-        :param client: 抓取用客户端。
-        :param cookie: 会话 cookie。
         :param article_html: 邮件正文 HTML。
-        :param article_id: article ID（文件命名用）。
+        :param article_id: article ID（附件归属与命名用）。
         :param host: OTRS 域名。
-        :return: 图片列表（content 为二进制）。
+        :return: 内嵌图附件元信息列表（source=inline）。
         """
         soup = BeautifulSoup(article_html, "html.parser")
         img_tags = soup.find_all("img")
         if not img_tags:
             logger.info(f"SG 提取正文无内嵌图片: article_id={article_id}")
             return []
-        images: list[SgOtrsTicketImage] = []
+        files: list[SgOtrsTicketFile] = []
         for idx, img in enumerate(img_tags, start=1):
             src = img.get("src", "")
             if not src:
@@ -412,35 +392,91 @@ class TicketSgOtrsDetailService:
                 img_url = src
             else:
                 continue
-            parsed_url = urlparse(img_url)
-            query_params = parse_qs(parsed_url.query)
-            file_id = query_params.get("FileID", ["unknown"])[0] or f"unknown_{idx}"
-            try:
-                img_response = cls._get(client, cookie, img_url)
-                if img_response.status_code != 200:
-                    logger.warning(
-                        f"SG 提取图片下载失败: article_id={article_id}, file_id={file_id}, "
-                        f"http={img_response.status_code}"
-                    )
-                    continue
-            except Exception as exc:
-                logger.warning(
-                    f"SG 提取图片下载异常: article_id={article_id}, file_id={file_id}, error={exc}"
-                )
-                continue
-            content_type = img_response.headers.get("Content-Type", "")
-            ext = cls._get_extension_from_content_type(content_type)
-            images.append(
-                SgOtrsTicketImage(
+            # OTRS 附件 URL 参数用分号分隔（parse_qs 只认 &，会把整段当单键），正则直取 FileID
+            query_text = img_url.split("?", 1)[1] if "?" in img_url else ""
+            file_match = re.search(r"(?:^|;|&)FileID=([^;&]+)", query_text)
+            file_id = file_match.group(1) if file_match else f"unknown_{idx}"
+            files.append(
+                SgOtrsTicketFile(
                     file_id=file_id,
-                    filename=f"article_{article_id}_file_{file_id}{ext}",
-                    content_type=content_type or "image/png",
-                    content=img_response.content,
-                    src_url=img_url,
+                    article_id=str(article_id),
+                    source="inline",
+                    download_url=img_url,
+                    # 内嵌图页面不展示文件名，下载后按 Content-Disposition 回填
+                    filename="",
+                    content_type="",
                 )
             )
-            logger.info(f"SG 提取图片成功: article_id={article_id}, file_id={file_id}")
-        return images
+        if files:
+            logger.info(
+                f"SG 采集内嵌图片元信息: article_id={article_id}, count={len(files)}"
+            )
+        return files
+
+    @classmethod
+    def _collect_zoom_attachments(cls, detail_html: str, host: str) -> list[SgOtrsTicketFile]:
+        """
+        采集详情页附件区的文件元信息（不下载字节）。
+
+        实现过程：解析详情页 AgentTicketZoom HTML 中 AttachmentData Hidden 块内的
+        附件链接（Action=AgentTicketAttachment;TicketID=..;ArticleID=..;FileID=N），
+        链接文本即文件名（xlsx/log/word 等真附件不内嵌显示，只出现在这里）。
+
+        :param detail_html: 详情页 HTML。
+        :param host: OTRS 域名。
+        :return: 附件区文件元信息列表（source=attachment）。
+        """
+        files: list[SgOtrsTicketFile] = []
+        pattern = re.compile(
+            r'(?is)href="(/otrs/index\.pl\?Action=AgentTicketAttachment;'
+            r'TicketID=\d+;ArticleID=(\d+);FileID=(\d+))"[^>]*>\s*([^<]+?)\s*</a>'
+        )
+        for match in pattern.finditer(detail_html):
+            url_path, article_id, file_id, name = (
+                match.group(1),
+                match.group(2),
+                match.group(3),
+                match.group(4).strip(),
+            )
+            files.append(
+                SgOtrsTicketFile(
+                    file_id=file_id,
+                    article_id=article_id,
+                    source="attachment",
+                    download_url=f"https://{host}{url_path}",
+                    filename=name,
+                    content_type="",
+                )
+            )
+        if files:
+            logger.info(f"SG 采集附件区文件元信息: count={len(files)}")
+        return files
+
+    @classmethod
+    def merge_attachment_files(cls, *groups: list[SgOtrsTicketFile]) -> list[SgOtrsTicketFile]:
+        """
+        合并多来源附件元信息并按 (article_id, file_id) 去重。
+
+        优先保留页面带文件名的条目（attachment 形态），内嵌图形态兜底；
+        同键冲突时 attachment 覆盖 inline（两者下载地址等价）。
+
+        :param groups: 多个附件元信息列表（依次合并）。
+        :return: 去重后的附件元信息列表（保持首次出现顺序）。
+        """
+        merged: dict[tuple[str, str], SgOtrsTicketFile] = {}
+        for group in groups:
+            for item in group or []:
+                key = (str(item.article_id), str(item.file_id))
+                existing = merged.get(key)
+                if existing is None:
+                    merged[key] = item
+                    continue
+                # 冲突合并：文件名/类型优先取已知值（attachment 形态页面直接给出）
+                if not existing.filename and item.filename:
+                    existing.filename = item.filename
+                if not existing.content_type and item.content_type:
+                    existing.content_type = item.content_type
+        return list(merged.values())
 
     @classmethod
     def extract_ticket(
@@ -523,8 +559,15 @@ class TicketSgOtrsDetailService:
             article_response, f"邮件正文 article_id={article_id}"
         )
         email_content = cls.clean_html_to_email_text(article_response.text)
-        images = cls._extract_images(
-            client, cookie, article_response.text, article_id, host
+        # 附件元信息两源合并：正文内嵌图 + 详情页附件区文件（只采元信息不下载）
+        inline_files = cls._collect_inline_images(
+            article_response.text, article_id, host
+        )
+        zoom_files = cls._collect_zoom_attachments(response.text, host)
+        attachments = cls.merge_attachment_files(inline_files, zoom_files)
+        logger.info(
+            f"SG 附件元信息采集完成: ticket_id={effective_ticket_id}, "
+            f"inline={len(inline_files)}, attachment={len(zoom_files)}, total={len(attachments)}"
         )
 
         return SgOtrsTicketData(
@@ -538,5 +581,5 @@ class TicketSgOtrsDetailService:
             ticket_information=ticket_info,
             customer_information=customer_info,
             email_content=email_content,
-            images=images,
+            attachments=attachments,
         )

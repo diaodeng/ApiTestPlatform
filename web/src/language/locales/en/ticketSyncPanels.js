@@ -730,6 +730,8 @@ export default {
       standaloneAppSecret: 'Standalone app appSecret',
       standaloneAppSecretPlaceholder: 'appSecret of the standalone app, filled in as a pair with appId',
       userOpenId: 'Person (open_id)',
+      attachment: 'Attachment',
+      attachmentValueDesc: 'Writes SG pull attachments (idempotent append by filename, no value needed)',
       joinSeparator: 'Multi-value separator',
     },
 

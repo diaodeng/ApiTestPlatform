@@ -7,7 +7,9 @@
 3. 双层查重（ticketNo 权威 + sourceRecordId 辅助）、快照哈希去重、来源冲突让位；
 4. 走 TicketSyncService.sync_external_ticket 公共入库（模块归属/状态/人员/通知/AI
    全部由 detect_fields 公共解析，本服务不承载任何业务路由）；
-5. 附件策略：邮件图片 URL 可匿名直连时存直连链接，否则二进制传飞书 im 文件（mediaKey）。
+5. 附件策略（全类型附件：图片/xlsx/log/word 等）：详情阶段只采附件元信息并纳入
+   快照哈希；确认入库后 finalize 阶段才下载字节并按策略处理——匿名可直连的内嵌图
+   存直连链接，否则统一二进制传飞书 im 文件（mediaKey）。
 
 设计要点（详见 wiki/features/ticket-sg-otrs-pull-design.md）：
 - SOURCE_SYSTEM/SYNC_SCENE = "sg_pull"，与 snow_pull/bitable_pull 并列的独立来源；
@@ -17,6 +19,7 @@
 
 import asyncio
 import json
+import re
 from typing import Any
 
 import httpx
@@ -25,7 +28,7 @@ from sqlalchemy.orm import Session
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
-from modules.ticket.entity.vo.ticket_sg_otrs_vo import SgOtrsTicketData
+from modules.ticket.entity.vo.ticket_sg_otrs_vo import SgOtrsTicketData, SgOtrsTicketFile
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
@@ -92,8 +95,10 @@ class TicketSgPullService:
         "P4": "P3",
     }
 
-    # 快照哈希输入白名单（SN 同口径：只吃映射后业务字段，附件不参与哈希）
-    # currentAssigneeName/internalOwner 为 2026-12-13 补抓 Owner/Responsible 后新增产出键
+    # 快照哈希输入白名单（SN 同口径：只吃映射后业务字段 + 附件元信息签名）
+    # currentAssigneeName/internalOwner 为 2026-12-13 补抓 Owner/Responsible 后新增产出键；
+    # attachmentMeta 为 2026-12-14 附件链路重构新增：附件清单（文件名/来源/大小）纳入哈希，
+    # 使 OTRS 侧新增/删除附件会触发重入库补附件（存量单哈希无此键，首轮拉取自动补附件）
     SNAPSHOT_HASH_FIELDS = (
         "ticketNo",
         "title",
@@ -113,7 +118,11 @@ class TicketSgPullService:
         "createTime",
         "ticketUrl",
         "stepReason",
+        "attachmentMeta",
     )
+
+    # 单附件字节数上限（飞书 im 文件接口上限 30MB，超限跳过并告警）
+    MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024
 
     @classmethod
     def build_system_current_user(cls) -> CurrentUserModel:
@@ -391,13 +400,27 @@ class TicketSgPullService:
                     "ticketNo": sync_object.ticket_no,
                     "title": str(sync_object.title or ""),
                     "isNew": existing_ticket is None,
+                    "attachmentCount": len(ticket_data.attachments or []),
                 }
             )
             logger.info(
                 f"SG 拉取 dryRun 命中: no={sync_object.ticket_no}, "
-                f"isNew={existing_ticket is None}"
+                f"isNew={existing_ticket is None}, attachmentCount={len(ticket_data.attachments or [])}"
             )
             return
+        # 演练/跳过/冲突让位都不下载；确认要入库后才 finalize 附件（下载字节+传飞书），
+        # 避免快照未变的单每轮重复下载上传（重构前的资源浪费点）
+        finalized = cls._finalize_attachments(
+            cookie=cookie,
+            pull_config=pull_config,
+            config=config,
+            ticket_no=sync_object.ticket_no,
+            attachments=ticket_data.attachments,
+        )
+        if finalized:
+            extra_data = dict(sync_object.extra_data or {})
+            extra_data["sg_otrs_attachments"] = {"attachments": finalized}
+            sync_object.extra_data = extra_data
         result = TicketSyncService.sync_external_ticket(
             db,
             sync_object,
@@ -586,12 +609,10 @@ class TicketSgPullService:
             )
             return None
 
-        # 6. 附件解析 + extraData（external_field_mapping 快照 + sg_otrs_pull 元数据）
-        attachments = cls._resolve_ticket_attachments(
-            config=config,
-            pull_config=pull_config,
-            images=ticket_data.images,
-        )
+        # 6. extraData（external_field_mapping 快照 + sg_otrs_pull 元数据）；
+        #    附件在此阶段只产出元信息签名参与快照哈希（OTRS 侧新增/删除附件会改变
+        #    哈希触发重入库），字节下载与飞书上传延迟到确认入库后的 finalize 阶段
+        attachment_meta = cls._collect_attachment_meta(ticket_data.attachments)
         pushed_at = parse_otrs_datetime(display_values.get("Created"))
         payload["recordId"] = str(ticket_data.ticket_id or "")
         payload["source"] = {
@@ -616,11 +637,9 @@ class TicketSgPullService:
         external_field_mapping.update(mapping_payload)
         external_field_mapping["sgRecordId"] = ticket_data.ticket_id
         extra_data["external_field_mapping"] = external_field_mapping
-        if attachments:
-            extra_data["sg_otrs_attachments"] = {"otrsImages": attachments}
         extra_data["sg_otrs_pull"] = {
             "recordId": ticket_data.ticket_id,
-            "snapshotHash": cls._build_snapshot_hash(payload),
+            "snapshotHash": cls._build_snapshot_hash(payload, attachment_meta),
             "sourceSystem": cls.SOURCE_SYSTEM,
             "pulledAt": SyncUtil.now_iso(),
         }
@@ -632,121 +651,296 @@ class TicketSgPullService:
             return None
 
     @classmethod
-    def _resolve_ticket_attachments(
-        cls,
-        *,
-        config: dict[str, Any],
-        pull_config: dict[str, Any],
-        images: list[Any],
-    ) -> list[dict[str, Any]]:
+    def _collect_attachment_meta(cls, attachments: list[SgOtrsTicketFile]) -> list[dict[str, Any]]:
         """
-        解析邮件图片为附件条目（URL 直连优先，否则传飞书 im 文件）。
+        将附件元信息归一为快照哈希用签名清单（无网络副作用）。
 
-        实现过程：
-        - always_upload：跳过直连测试一律上传飞书；
-        - auto（默认）：不带会话 cookie 匿名 GET 图片 URL，HTTP 200 且响应为图片
-          时视为可直连，存 {"name","url"}；否则把已下载的二进制传飞书
-          （im/v1/files，feishuAuth 应用凭证），存 {"name","mediaKey","size"}；
-        - 未配置飞书凭证时飞书形态降级为跳过并告警（不阻断工单入库）。
+        实现过程：按 (articleId, fileId) 已去重的附件列表产出稳定签名字段
+        （文件名/来源/归属），顺序保持页面出现顺序；inline 形态页面无文件名，
+        签名用 file_id 兜底，下载后回填的真实文件名不参与哈希（避免同一附件
+        因文件名差异反复重入库）。
 
-        :param config: 工单同步配置总字典（feishuAuth 凭证来源）。
-        :param pull_config: 归一化后的 sgPull 配置。
-        :param images: SgOtrsTicketImage 列表。
-        :return: 附件条目列表（url 形态 / mediaKey 形态混合）。
+        :param attachments: 详情阶段采集的附件元信息列表。
+        :return: 签名字典列表（仅参与哈希计算，不入库）。
         """
-        if not images:
-            return []
-        attachment_mode = str(pull_config.get("attachmentMode") or "auto").strip().lower()
-        app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(config)
-        attachments: list[dict[str, Any]] = []
-        for image in images:
-            name = image.filename or f"otrs_{image.file_id}.png"
-            if attachment_mode != "always_upload":
-                accessible, _ = cls._test_public_image_url(image.src_url)
-                if accessible:
-                    attachments.append({"name": name, "url": image.src_url})
-                    continue
-            if not app_id or not app_secret:
-                logger.warning(
-                    f"SG 附件无法上传飞书（feishuAuth 凭证未配置），跳过: name={name}"
-                )
-                continue
-            try:
-                media_key = TicketSgOtrsSessionService.call_with_retry(
-                    lambda img=image: cls._upload_image_to_feishu(
-                        app_id=app_id,
-                        app_secret=app_secret,
-                        image=img,
-                    ),
-                    f"上传 SG 附件 {name}",
-                    max_retries=int(pull_config.get("maxRetries") or 3),
-                    delay_sec=int(pull_config.get("retryDelaySec") or 2),
-                )
-                attachments.append(
-                    {"name": name, "mediaKey": media_key, "size": len(image.content), "contentType": image.content_type}
-                )
-            except Exception as exc:
-                logger.warning(f"SG 附件上传飞书失败（跳过不阻断）: name={name}, error={exc}")
-        return attachments
+        return [
+            {
+                "articleId": str(item.article_id or ""),
+                "fileId": str(item.file_id or ""),
+                "source": str(item.source or ""),
+                "filename": str(item.filename or ""),
+            }
+            for item in attachments or []
+        ]
 
     @classmethod
-    def _test_public_image_url(cls, url: str) -> tuple[bool, str]:
+    def _finalize_attachments(
+        cls,
+        *,
+        cookie: str,
+        pull_config: dict[str, Any],
+        config: dict[str, Any],
+        ticket_no: str,
+        attachments: list[SgOtrsTicketFile],
+    ) -> list[dict[str, Any]]:
         """
-        匿名直连测试图片 URL（不带会话 cookie）。
+        附件最终化：下载字节并按策略处理为可持久化条目（确认入库后才调用）。
 
-        :param url: 图片地址。
+        实现过程（单附件失败告警跳过，不阻断工单入库）：
+        - 带 cookie 下载附件字节（call_with_retry 线性退避）；
+        - 单文件超过 30MB 跳过（飞书 im 文件接口上限）；
+        - inline 内嵌图 + auto 模式：先匿名直连测试，可直连存 {"name","url"}；
+        - 其余（真附件一律/直连不可达）：二进制传飞书 im 文件（feishuAuth 凭证），
+          存 {"name","mediaKey","size","contentType"}；
+        - 文件名兜底链：页面已知名 → 下载响应 Content-Disposition → file_id 推断。
+
+        :param cookie: 当前会话 cookie（下载附件用）。
+        :param pull_config: 归一化后的 sgPull 配置。
+        :param config: 工单同步配置总字典（feishuAuth 凭证来源）。
+        :param ticket_no: 显示工单号（日志定位用）。
+        :param attachments: 详情阶段采集的附件元信息列表。
+        :return: 可持久化附件条目列表（url/mediaKey 形态混合）。
+        """
+        if not attachments:
+            return []
+        attachment_mode = str(pull_config.get("attachmentMode") or "auto").strip().lower()
+        # feishuAuth 凭证：嵌套段 + 总配置平铺合并（resolve_feishu_auth 只读平铺键，
+        # 库内凭证存于 feishuAuth 嵌套段，直接传总配置会恒判"凭证未配置"——重构前丢图根因）
+        feishu_auth_config = {**dict(config.get("feishuAuth") or {}), **dict(config or {})}
+        app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(feishu_auth_config)
+        timeout_sec = int(pull_config.get("timeoutSec") or 30)
+        finalized: list[dict[str, Any]] = []
+        with TicketSgOtrsSessionService.build_http_client(timeout_sec=timeout_sec) as client:
+            for item in attachments:
+                name = str(item.filename or "").strip()
+                try:
+                    response = TicketSgOtrsSessionService.call_with_retry(
+                        lambda it=item: TicketSgOtrsDetailService._get(
+                            client, cookie, it.download_url
+                        ),
+                        f"下载 SG 附件 {name or item.file_id}",
+                        max_retries=int(pull_config.get("maxRetries") or 3),
+                        delay_sec=int(pull_config.get("retryDelaySec") or 2),
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"SG 附件下载失败（跳过不阻断）: ticket_no={ticket_no}, "
+                        f"file_id={item.file_id}, error={exc}"
+                    )
+                    continue
+                if response.status_code != 200:
+                    logger.warning(
+                        f"SG 附件下载失败（跳过不阻断）: ticket_no={ticket_no}, "
+                        f"file_id={item.file_id}, http={response.status_code}"
+                    )
+                    continue
+                content_type = cls._extract_response_content_type(response.headers.get("Content-Type", ""))
+                disposition_name = cls._extract_disposition_filename(
+                    response.headers.get("Content-Disposition", "")
+                )
+                name = name or disposition_name
+                content = response.content
+                if len(content) > cls.MAX_ATTACHMENT_BYTES:
+                    logger.warning(
+                        f"SG 附件超过飞书大小上限（跳过）: ticket_no={ticket_no}, "
+                        f"name={name or item.file_id}, size={len(content)}"
+                    )
+                    continue
+                if not name:
+                    ext = cls._infer_extension(content_type)
+                    name = f"article_{item.article_id}_file_{item.file_id}{ext}"
+                # 内嵌图 auto 模式先试匿名直连（URL 不带 cookie 可访问时存直连链接，
+                # 前端免代理直接展示）；真附件 URL 必须带 cookie，直连无意义不测试
+                if item.source == "inline" and attachment_mode != "always_upload":
+                    accessible, _ = cls._test_public_url(name, content_type, item.download_url)
+                    if accessible:
+                        finalized.append(
+                            {"name": name, "url": item.download_url, "contentType": content_type, "size": len(content)}
+                        )
+                        continue
+                if not app_id or not app_secret:
+                    logger.warning(
+                        f"SG 附件无法上传飞书（feishuAuth 凭证未配置），跳过: ticket_no={ticket_no}, name={name}"
+                    )
+                    continue
+                try:
+                    media_key = TicketSgOtrsSessionService.call_with_retry(
+                        lambda it=item, nm=name, ct=content_type, data=content: cls._upload_file_to_feishu(
+                            app_id=app_id,
+                            app_secret=app_secret,
+                            filename=nm,
+                            content_type=ct,
+                            content=data,
+                        ),
+                        f"上传 SG 附件 {name}",
+                        max_retries=int(pull_config.get("maxRetries") or 3),
+                        delay_sec=int(pull_config.get("retryDelaySec") or 2),
+                    )
+                    finalized.append(
+                        {"name": name, "mediaKey": media_key, "size": len(content), "contentType": content_type}
+                    )
+                except Exception as exc:
+                    logger.warning(
+                        f"SG 附件上传飞书失败（跳过不阻断）: ticket_no={ticket_no}, name={name}, error={exc}"
+                    )
+        if finalized:
+            logger.info(
+                f"SG 附件最终化完成: ticket_no={ticket_no}, total={len(attachments)}, ok={len(finalized)}"
+            )
+        return finalized
+
+    @classmethod
+    def _test_public_url(cls, name: str, content_type: str, url: str) -> tuple[bool, str]:
+        """
+        匿名直连测试附件 URL（不带会话 cookie）。
+
+        实现过程：先看 URL 是否需要 cookie（OTRS 附件地址带 index.pl 一律不可直连，
+        省一次无效请求）；再匿名 GET，HTTP 200 且 Content-Type 与文件名后缀均为
+        图片时才视为可直连（直连链接会直接在前端 <img> 展示）。
+
+        :param name: 文件名（后缀判断用）。
+        :param content_type: 下载响应的 Content-Type。
+        :param url: 附件下载直链。
         :return: (是否可匿名直连, 失败原因)。
         """
         normalized = str(url or "").strip()
-        if not normalized:
-            return False, "empty_url"
+        if not normalized or "index.pl" in normalized:
+            return False, "session_required"
         try:
             response = httpx.get(normalized, timeout=8, follow_redirects=True)
         except Exception as exc:
             return False, str(exc)
         if response.status_code != 200:
             return False, f"http_{response.status_code}"
-        content_type = response.headers.get("Content-Type", "").lower()
-        if content_type and "image" not in content_type:
-            return False, f"content_type_{content_type}"
+        response_type = response.headers.get("Content-Type", "").lower()
+        effective_type = content_type.lower() or response_type
+        if effective_type and "image" not in effective_type:
+            return False, f"content_type_{effective_type}"
+        if not cls._is_image_name(name):
+            return False, "not_image_name"
         return True, ""
 
     @classmethod
-    def _upload_image_to_feishu(cls, *, app_id: str, app_secret: str, image: Any) -> str:
+    def _extract_response_content_type(cls, raw_content_type: str) -> str:
         """
-        上传图片二进制到飞书 im 文件并返回 media_key（同步包装异步上传）。
+        从响应 Content-Type 提取纯 MIME（去掉 name= 参数与空白）。
+
+        :param raw_content_type: 原始 Content-Type 头。
+        :return: MIME 类型（如 image/png），空入参回退空串。
+        """
+        return str(raw_content_type or "").split(";", 1)[0].strip().lower()
+
+    @classmethod
+    def _extract_disposition_filename(cls, disposition: str) -> str:
+        """
+        从 Content-Disposition 提取文件名（优先 filename*=utf-8'' 编码形态）。
+
+        :param disposition: 原始 Content-Disposition 头。
+        :return: 文件名（取不到返回空串）。
+        """
+        text = str(disposition or "")
+        if not text:
+            return ""
+        encoded = re.search(r"filename\*=(?:utf-8|UTF-8)''([^;]+)", text)
+        if encoded:
+            try:
+                from urllib.parse import unquote
+
+                return unquote(encoded.group(1)).strip()
+            except Exception:
+                pass
+        plain = re.search(r'filename="([^"]+)"', text)
+        if plain:
+            return plain.group(1).strip()
+        return ""
+
+    @classmethod
+    def _infer_extension(cls, content_type: str) -> str:
+        """
+        按 MIME 类型推断文件扩展名（文件名兜底命名用）。
+
+        :param content_type: MIME 类型。
+        :return: 带点扩展名（未知回退 .bin）。
+        """
+        normalized = str(content_type or "").lower()
+        mapping = {
+            "image/png": ".png",
+            "image/jpeg": ".jpg",
+            "image/gif": ".gif",
+            "image/webp": ".webp",
+            "application/pdf": ".pdf",
+            "application/zip": ".zip",
+            "text/plain": ".txt",
+            "text/html": ".html",
+            "text/csv": ".csv",
+            "application/vnd.ms-excel": ".xls",
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": ".xlsx",
+            "application/msword": ".doc",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+        }
+        for prefix, ext in mapping.items():
+            if normalized.startswith(prefix):
+                return ext
+        return ".bin"
+
+    @classmethod
+    def _is_image_name(cls, name: str) -> bool:
+        """
+        判断文件名是否为图片后缀（直连展示形态限定，非图片一律走飞书中转）。
+
+        :param name: 文件名。
+        :return: 是否图片后缀。
+        """
+        lowered = str(name or "").lower()
+        return bool(re.search(r"\.(png|jpe?g|gif|bmp|webp|svg)$", lowered))
+
+    @classmethod
+    def _upload_file_to_feishu(
+        cls, *, app_id: str, app_secret: str, filename: str, content_type: str, content: bytes
+    ) -> str:
+        """
+        上传附件二进制到飞书 im 文件并返回 media_key（同步包装异步上传）。
 
         实现过程：复用 notify 服务 upload_feishu_file_async（im/v1/files，file_type
-        按扩展名归一），SG 拉取链路为同步执行，用 asyncio.run 驱动异步方法
-        （与 SN 回写服务嵌套驱动先例同款）。
+        按扩展名归一，支持 pdf/doc/xls/ppt/mp4/stream 等全类型），SG 拉取链路为
+        同步执行，用 asyncio.run 驱动异步方法（与 SN 回写服务嵌套驱动先例同款）。
 
         :param app_id: 飞书应用 app_id。
         :param app_secret: 飞书应用 app_secret。
-        :param image: SgOtrsTicketImage。
+        :param filename: 文件名（file_type 归一与上传命名用）。
+        :param content_type: MIME 类型。
+        :param content: 附件二进制。
         :return: 飞书 file_key（mediaKey）。
         """
         file_type = TicketSyncNotifyService.normalize_feishu_file_type(
-            filename=image.filename, content_type=image.content_type
+            filename=filename, content_type=content_type
         )
         return asyncio.run(
             TicketSyncNotifyService.upload_feishu_file_async(
                 app_id=app_id,
                 app_secret=app_secret,
-                file_bytes=image.content,
-                filename=image.filename or "otrs_image.png",
+                file_bytes=content,
+                filename=filename or "otrs_attachment.bin",
                 file_type=file_type,
             )
         )
 
     @classmethod
-    def _build_snapshot_hash(cls, payload: dict[str, Any]) -> str:
+    def _build_snapshot_hash(cls, payload: dict[str, Any], attachment_meta: list[dict[str, Any]] | None = None) -> str:
         """
-        基于映射后载荷白名单字段计算快照哈希（SN 同款口径）。
+        基于映射后载荷白名单字段 + 附件元信息签名计算快照哈希（SN 同款口径扩展）。
+
+        实现过程：白名单字段取 payload 值；attachmentMeta 单独注入哈希输入
+        （不写回 payload，避免进入 TicketExternalSyncUpsertModel 校验）——
+        OTRS 侧附件清单变化会改变哈希触发重入库补附件；存量单无此键，
+        首轮拉取自动补附件。
 
         :param payload: 外部同步字段字典。
+        :param attachment_meta: 附件元信息签名列表（可空）。
         :return: SHA256 哈希。
         """
         snapshot_source = {key: payload.get(key) for key in cls.SNAPSHOT_HASH_FIELDS}
+        snapshot_source["attachmentMeta"] = attachment_meta or []
         return SyncUtil.text_sha256(json.dumps(snapshot_source, ensure_ascii=False, sort_keys=True, default=str))
 
     @classmethod

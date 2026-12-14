@@ -9,7 +9,6 @@ import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 os.environ.setdefault("DB_TYPE", "sqlite")
@@ -46,20 +45,15 @@ class TestSgOwnerMappingDefaults:
             },
             customer_information={"Firstname": "San", "Lastname": "Zhang", "Email": "zhang.san@x.com"},
             email_content="正文",
-            images=[],
+            attachments=[],
         )
         config = {"externalSyncRequiredFields": [], "sgPull": {"enabled": True}}
-        with patch.object(
-            TicketSgPullService,
-            "_resolve_ticket_attachments",
-            return_value=[],
-        ):
-            sync_object = TicketSgPullService.build_sg_pull_sync_object(
-                ticket_data=ticket_data,
-                pull_config={"fieldMappings": []},
-                config=config,
-                required_fields=["ticketNo", "title", "description", "createTime", "reporterName", "reporterEmail"],
-            )
+        sync_object = TicketSgPullService.build_sg_pull_sync_object(
+            ticket_data=ticket_data,
+            pull_config={"fieldMappings": []},
+            config=config,
+            required_fields=["ticketNo", "title", "description", "createTime", "reporterName", "reporterEmail"],
+        )
         assert sync_object is not None
         # 处理人字段进入模型顶层
         assert sync_object.current_assignee_name == "root"

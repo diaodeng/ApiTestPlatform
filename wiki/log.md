@@ -8,6 +8,18 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] REFACTOR | SG 工单附件链路重构（全类型附件两阶段处理+查看端点+回写附件列）
+
+- 背景：用户验证发现 SG 带图工单（实锤一张三图单）附件一张都没落库——每轮拉取日志"提取图片成功"紧随"附件无法上传飞书（feishuAuth 凭证未配置）"。根因是 `_resolve_ticket_attachments` 把同步配置总字典直传 `resolve_feishu_auth`，该方法只读平铺键（appId/feishuAppId/authAppId），而库内凭证存于 `feishuAuth` 嵌套段——全库其他十余处调用方都有 `{**feishu_auth, **config}` 平铺惯例，唯独 SG 这处漏了。附件丢弃仅 WARNING 不进 failures，全程无感。
+- 次生缺陷：①旧链路只解析正文内嵌 `<img>`，OTRS 详情页附件区（`AttachmentData Hidden` 块，xlsx/log/word 真附件）完全未解析；②附件解析发生在快照 skip 判定之前，凭证修复后本会每轮重复下载+上传；③`sg_otrs_attachments` 无任何查看消费方（设计文档声称"复用评论媒体换链"实际没接线）。
+- 重构方案：附件两阶段——详情阶段只采元信息（两源合并 `(articleId, fileId)` 去重）并纳入快照哈希签名，确认入库后才 finalize（下载字节+传飞书）；存储键 `otrsImages`→`attachments`；凭证修复按平铺惯例。查看链路新增流式端点 `GET /ticket/{id}/sg-attachments/{index}`（mediaKey 走 im 文件回源流式代理——im 文件无临时链接不能 302；url 形态 302），前端附件区 SG 分组特判渲染。
+- 回写扩展：valueType 新增 `attachment`——读 SG 附件 → 现值 token 按文件名复用（幂等）→ 新文件现取现传 `upload_bitable_attachment` → 现值+新 token 合并整列写（飞书附件列 PUT 是覆盖语义，带全现值才实现追加）；`_bitable_value_equal` 补 token 集合比较（写形态 `[{"file_token"}]` vs 读形态 `[{"file_token","name",...}]` 结构不同，标量归一恒不等会破坏幂等防环）。关键认知：im 文件 mediaKey ≠ bitable 附件 file_token，必须现取字节重传。
+- 存量补数机制：附件签名入哈希后存量单哈希必变，首轮拉取自动重入库补附件（无需手工 forceSync）；已关闭单不在拉取范围无法补。
+- 教训：①外部服务凭证传参要用全库统一惯例（平铺合并），"直接透传总配置"看似省事实则依赖方法内部键形态假设；②设计文档声称的能力（"详情页可换链查看"）与实现是否接线要核对消费方存在性；③附件类每轮可变资源要么纳入哈希触发补数、要么确认入库后再处理，不能在 skip 判定前做有副作用的工作。
+- 测试：新增 test_ticket_sg_attachment_chain.py 23 例（元信息签名/哈希纳入/两源合并/Zoom 块解析/收集分组/回写转换幂等/token 相等/Disposition 提取），回归 SN 回写 42+owner 2+job 契约+场景 21 全过；ruff 全过。
+- 文档：wiki/features/ticket-sg-otrs-pull-design.md 第 6 节重写；ticket-sync-automation.md 6.9 节附件/回写口径更新；job_tasks.md SG 小节参数表+存量补附件指引；history.md 一句话条目。
+- 待办：部署（服务端重启+dist 重建）后由用户跑存量补附件任务一轮。
+
 ## [2026-12-14] FIX | 重放规则复写邮箱不落盘致 SN 回写位表人员错配（含存量 6 单修复与飞书话题 230002 定案）
 
 - 现象：SCTASK000000677021 系统内一线/负责人=熊杰，位表 (IT) L1 PIC / 1.5 当前负责人=Andrew Wong；同批另 5 单（SCTASK000000673400、INC00002368636、INC00002402577、INC00002396232、INC00002396447）同款错配；该单飞书话题未发出。

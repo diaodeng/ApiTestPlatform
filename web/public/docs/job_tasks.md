@@ -162,7 +162,7 @@
 ### SG 工单拉取
 
 - **调用方法**：`module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync`
-- **功能**：从 SG helpdesk（OTRS/Znuny 前端）按更新时间窗增量抓取工单（所有状态进窗，含关闭单；关闭事件不丢失），经字段映射写入内部工单模型后走公共入库链路（模块归属/状态映射/人员映射/通知/AI 全走平台公共解析）；工单号幂等 + 快照哈希去重；邮件图片 URL 可直连时存链接，否则传飞书。适用 SG helpdesk 工单进平台场景。
+- **功能**：从 SG helpdesk（OTRS/Znuny 前端）按更新时间窗增量抓取工单（所有状态进窗，含关闭单；关闭事件不丢失），经字段映射写入内部工单模型后走公共入库链路（模块归属/状态映射/人员映射/通知/AI 全走平台公共解析）；工单号幂等 + 快照哈希去重；邮件附件（图片/xlsx/log/word 等全类型）采集入库，详情页可查看，确认入库后才下载上传。适用 SG helpdesk 工单进平台场景。
 - **参数**：均可选，留空使用「工单同步配置 → SG 工单拉取」配置；支持 `sgPull` 嵌套对象或平铺字段（驼峰/下划线均可）。
 
 | 参数 | 类型 | 说明 |
@@ -180,6 +180,7 @@
 | maxRetries | 数字 | 瞬态错误最大尝试次数 |
 | retryDelaySec | 数字 | 瞬态错误基础退避秒数（等待=该值×尝试次数） |
 | conflictPolicy | 字符串 | 来源冲突策略：skip / overwrite |
+| attachmentMode | 字符串 | 附件策略：auto=内嵌图直连优先其余传飞书 / always_upload=一律传飞书 |
 | fieldMappings | 数组 | 字段映射覆盖（[{sourceField, targetField}]） |
 | priorityMappings | 对象 | Service P 码 → 内部优先级映射覆盖 |
 | forceSync | 布尔 | 跳过快照增量判断强制入库（全量补数用） |
@@ -190,7 +191,8 @@
 {"enabled": true, "dryRun": false, "maxTickets": 50, "forceSync": false}
 ```
 
-- **注意**：上线先保持 dryRun=true 跑一轮，核对任务日志 dryRunCandidates（工单号/是否新单）与模块/状态映射解析结果后再关演练。工单号幂等（00007955 与 7955 视为同一单）+ 快照哈希去重，重跑不重复建单；存量单属多维表格拉取来源时默认让位跳过（skipReasons 计 `sg_conflict_bitable_owner`）。回写多维表格在「工单同步配置 → SG 工单拉取 → 回写」段配置（复用 SN 回写模式，默认关）。需先在「凭证管理」创建 basic_auth 凭证绑定（OTRS 客服账密），并在配置页绑定后才能运行。
+- **注意**：上线先保持 dryRun=true 跑一轮，核对任务日志 dryRunCandidates（工单号/是否新单/附件数）与模块/状态映射解析结果后再关演练。工单号幂等（00007955 与 7955 视为同一单）+ 快照哈希去重（含附件清单签名，OTRS 侧附件增删会自动重入库补附件），重跑不重复建单；存量单属多维表格拉取来源时默认让位跳过（skipReasons 计 `sg_conflict_bitable_owner`）。回写多维表格在「工单同步配置 → SG 工单拉取 → 回写」段配置（复用 SN 回写模式，默认关，写入类型支持附件列）。需先在「凭证管理」创建 basic_auth 凭证绑定（OTRS 客服账密），并在配置页绑定后才能运行。
+- **存量补附件**（2026-12-14 起）：对全部开放单跑 `{"maxTickets": 500, "disableTimeWindow": true}` 一轮（附件签名纳入哈希使全部单哈希变化自动重入库补附件）；单张单补附件跑 `{"forceSync": true, "maxTickets": 1}`（需配合窗口参数让目标单进窗，或直接 disableTimeWindow）；已关闭单不在拉取范围无法补。
 
 ### ServiceNow 空模块工单回填
 

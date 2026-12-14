@@ -215,21 +215,42 @@ class TicketAttachmentUrlService:
         """
         从工单 extra_data 中提取附件元信息分组。
 
+        实现过程：多维表格附件（bitable_attachments，fileToken 形态）原样分组；
+        SG 拉取附件（sg_otrs_attachments.attachments，url/mediaKey 形态）单独
+        归入 sg_otrs_attachments 分组，条目携带 name/size/contentType 与
+        mediaKey/url 之一，查看链路由 SG 附件端点按形态分流（流式代理/302）。
+
         :param ticket_extra_data: 工单 extra_data JSON。
-        :return: {来源字段: [{fileToken,name,size,type}]}；无附件返回空字典。
+        :return: {来源字段: [{fileToken,name,size,type} | SG条目]}；无附件返回空字典。
         """
         if not isinstance(ticket_extra_data, dict):
             return {}
-        raw = ticket_extra_data.get("bitable_attachments")
-        if not isinstance(raw, dict):
-            return {}
         result: dict[str, list[dict[str, Any]]] = {}
-        for field_name, items in raw.items():
-            if not isinstance(items, list):
-                continue
-            normalized_items = [
-                item for item in items if isinstance(item, dict) and str(item.get("fileToken") or "").strip()
-            ]
-            if normalized_items:
-                result[str(field_name)] = normalized_items
+        raw = ticket_extra_data.get("bitable_attachments")
+        if isinstance(raw, dict):
+            for field_name, items in raw.items():
+                if not isinstance(items, list):
+                    continue
+                normalized_items = [
+                    item for item in items if isinstance(item, dict) and str(item.get("fileToken") or "").strip()
+                ]
+                if normalized_items:
+                    result[str(field_name)] = normalized_items
+        sg_raw = ticket_extra_data.get("sg_otrs_attachments")
+        if isinstance(sg_raw, dict):
+            sg_items = sg_raw.get("attachments")
+            if isinstance(sg_items, list):
+                normalized_sg = [
+                    {
+                        "name": str(item.get("name") or ""),
+                        "size": item.get("size") or 0,
+                        "contentType": str(item.get("contentType") or ""),
+                        **({"mediaKey": str(item["mediaKey"])} if str(item.get("mediaKey") or "").strip() else {}),
+                        **({"url": str(item["url"])} if str(item.get("url") or "").strip() else {}),
+                    }
+                    for item in sg_items
+                    if isinstance(item, dict) and str(item.get("name") or "").strip()
+                ]
+                if normalized_sg:
+                    result["sg_otrs_attachments"] = normalized_sg
         return result

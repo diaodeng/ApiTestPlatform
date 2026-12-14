@@ -556,6 +556,7 @@ def _build_sg_otrs_pull_config_override(kwargs: dict[str, Any]) -> dict[str, Any
         "maxRetries": ("maxRetries", "max_retries"),
         "retryDelaySec": ("retryDelaySec", "retry_delay_sec"),
         "conflictPolicy": ("conflictPolicy", "conflict_policy"),
+        "attachmentMode": ("attachmentMode", "attachment_mode"),
         "fieldMappings": ("fieldMappings", "field_mappings"),
         "priorityMappings": ("priorityMappings", "priority_mappings"),
         "forceSync": ("forceSync", "force_sync"),
@@ -600,6 +601,7 @@ def pull_sg_otrs_ticket_sync(
     | maxRetries | 数字 | 否 | 3 | 瞬态错误最大尝试次数 |
     | retryDelaySec | 数字 | 否 | 2 | 瞬态错误基础退避秒数（等待=该值×尝试次数） |
     | conflictPolicy | 字符串 | 否 | skip | 来源冲突策略：skip 遇多维表格来源单跳过 / overwrite 覆盖 |
+    | attachmentMode | 字符串 | 否 | auto | 附件策略：auto=内嵌图匿名可直连存链接否则传飞书 / always_upload=一律传飞书 |
     | fieldMappings | 数组 | 否 | 配置中心 | 字段映射覆盖（[{sourceField, targetField}]） |
     | priorityMappings | 对象 | 否 | 配置中心 | Service P 码 → 内部优先级映射覆盖 |
     | forceSync | 布尔 | 否 | false | 跳过快照增量判断强制入库（全量补数用） |
@@ -617,7 +619,10 @@ def pull_sg_otrs_ticket_sync(
     - 首轮开启前建议 dryRun=true 跑一轮，核对 dryRunCandidates 判定结果后再关演练。
     - 工单号幂等（00007955 与 7955 视为同一单）+ 快照哈希去重，重跑不重复建单；
       存量单属多维表格拉取来源时默认让位跳过（skipReasons 计 sg_conflict_bitable_owner）。
-    - 邮件图片 URL 可匿名直连时存直连链接，否则传飞书 im 文件（记录 mediaKey）。
+    - 附件（图片/xlsx/log/word 等全类型）：详情阶段只采附件元信息并纳入快照哈希，
+      确认入库后才下载字节按策略处理；OTRS 侧附件清单变化会触发重入库补附件。
+    - 存量补附件：对存量开放单跑 {"maxTickets": 500, "disableTimeWindow": true}
+      一轮即可（附件签名纳入哈希使全部单哈希变化自动重入库）；已关闭单不在拉取范围。
 
     详细文档：web/public/docs/job_tasks.md 的「SG 工单拉取」小节
     """

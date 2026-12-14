@@ -3,7 +3,7 @@
   import { getCurrentInstance } from 'vue';
   import { useI18n } from 'vue-i18n';
   import { Document } from '@element-plus/icons-vue';
-  import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
+  import { addTicketComment, buildTicketAttachmentUrl, buildTicketCommentMediaUrl, buildTicketSgAttachmentUrl, getTicketAttachments, getTicketComments } from '@/api/ticket/ticket';
   import CommentRichEditor from './CommentRichEditor.vue';
 
   const { t } = useI18n();
@@ -199,7 +199,56 @@
     return urls;
   }
 
-  // === 评论穿插展示：结构化片段 → 占位符+媒体 → legacy 三级回退 ===
+  // === SG（OTRS）拉取附件：独立分组形态（name/mediaKey|url），走 SG 专用查看端点 ===
+
+  /**
+   * 判断附件分组是否为 SG 拉取附件（后端 sg_otrs_attachments 分组）。
+   * @param {object} group 附件分组 {fieldLabel, files}。
+   * @returns {boolean} 是否 SG 分组。
+   */
+  function isSgAttachmentGroup(group) {
+    return String(group.fieldLabel || '') === 'sg_otrs_attachments';
+  }
+
+  /**
+   * 构建 SG 附件查看地址（mediaKey 后端流式代理 / url 后端 302 直链）。
+   * @param {number} index 附件在 SG 分组内的下标（后端按 index 取条目）。
+   * @returns {string} 查看地址。
+   */
+  function sgAttachmentSrc(index) {
+    return buildTicketSgAttachmentUrl(props.ticketId, index);
+  }
+
+  /**
+   * SG 附件分组标签（i18n；sg_otrs_attachments 为逻辑键不直接展示）。
+   * @param {object} group 附件分组。
+   * @returns {string} 展示标签。
+   */
+  function attachmentGroupLabel(group) {
+    if (isSgAttachmentGroup(group)) return t('ticketMain.comments.sgAttachmentGroup');
+    return group.fieldLabel;
+  }
+
+  /**
+   * SG 附件是否图片（按持久化 contentType 与文件名后缀判断；流式响应头不可靠）。
+   * @param {object} file SG 附件条目 {name, contentType, mediaKey|url}。
+   * @returns {boolean} 是否图片。
+   */
+  function isSgImageFile(file) {
+    const type = String(file.contentType || '').toLowerCase();
+    const name = String(file.name || '').toLowerCase();
+    return type.includes('image') || /\.(png|jpe?g|gif|bmp|webp|svg)$/.test(name);
+  }
+
+  /**
+   * 收集 SG 附件分组全部图片地址（按顺序），预览层全量切换。
+   * @param {object} sgGroup SG 附件分组。
+   * @returns {Array<string>} SG 附件图片地址。
+   */
+  function allSgPreviewImages(sgGroup) {
+    const files = sgGroup?.files || [];
+    return files.map((file, index) => (isSgImageFile(file) ? sgAttachmentSrc(index) : '')).filter(Boolean);
+  }
   const COMMENT_MEDIA_PLACEHOLDERS = new Set(['[图片]', '[文件]', '[视频]', '[音频]']);
 
   /**
@@ -634,15 +683,35 @@
       </div>
     </section>
 
-    <!-- 多维表格附件字段（按来源字段分组）：图片缩略图点击遮罩预览，文件点击直接下载 -->
+    <!-- 工单附件区（多维表格附件字段 + SG拉取附件）：图片缩略图点击遮罩预览，文件点击直接下载 -->
     <section v-if="ticketAttachmentGroups.length" v-loading="ticketAttachmentsLoading" class="ticket-attachments-panel">
       <div class="comment-list-heading">
         <span>{{ $t('ticketMain.comments.ticketAttachments') }}</span>
         <span class="comment-count">{{ $t('ticketMain.comments.countUnit', { n: ticketAttachmentGroups.reduce((n, g) => n + g.files.length, 0) }) }}</span>
       </div>
       <div v-for="group in ticketAttachmentGroups" :key="group.fieldLabel" class="attachment-group">
-        <div class="attachment-group-label">{{ group.fieldLabel }}</div>
-        <div class="attachment-group-files">
+        <div class="attachment-group-label">{{ attachmentGroupLabel(group) }}</div>
+        <!-- SG 拉取附件：条目无 fileToken，走 SG 专用查看端点（mediaKey 流式代理 / url 302） -->
+        <div v-if="isSgAttachmentGroup(group)" class="attachment-group-files">
+          <template v-for="(file, fileIdx) in group.files" :key="`${file.name}-${fileIdx}`">
+            <el-image
+              v-if="isSgImageFile(file)"
+              class="attachment-file-image"
+              :src="sgAttachmentSrc(fileIdx)"
+              :preview-src-list="allSgPreviewImages(group)"
+              :initial-index="Math.max(allSgPreviewImages(group).indexOf(sgAttachmentSrc(fileIdx)), 0)"
+              preview-teleported
+              fit="cover"
+              :alt="file.name"
+            />
+            <a v-else class="attachment-file-link" :href="sgAttachmentSrc(fileIdx)" :download="file.name">
+              <el-icon><Document /></el-icon>
+              <span class="attachment-file-name">{{ file.name }}</span>
+            </a>
+          </template>
+        </div>
+        <!-- 多维表格附件字段：fileToken 换临时链接 -->
+        <div v-else class="attachment-group-files">
           <template v-for="file in group.files" :key="file.fileToken">
             <!-- 工单附件图片：不加 lazy（理由同评论图片），预览层同样切换全量附件图片 -->
             <el-image

@@ -1560,6 +1560,7 @@
                             <el-option :label="$t('ticketSyncPanels.source.singleSelect')" value="single_select" />
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />
                             <el-option :label="$t('ticketSyncPanels.source.date')" value="date" />
+                            <el-option :label="$t('ticketSyncPanels.source.attachment')" value="attachment" />
                           </el-select>
                         </template>
                       </el-table-column>
@@ -1575,6 +1576,7 @@
                             v-model="scope.row.emailField"
                             :placeholder="$t('ticketSyncPanels.source.emailFieldPlaceholder')"
                           />
+                          <span v-else-if="scope.row.valueType === 'attachment'" class="mapping-desc">{{ $t('ticketSyncPanels.source.attachmentValueDesc') }}</span>
                           <span v-else class="mapping-desc">-</span>
                         </template>
                       </el-table-column>
@@ -2237,6 +2239,7 @@
                             <el-option :label="$t('ticketSyncPanels.source.singleSelect')" value="single_select" />
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />
                             <el-option :label="$t('ticketSyncPanels.source.date')" value="date" />
+                            <el-option :label="$t('ticketSyncPanels.source.attachment')" value="attachment" />
                           </el-select>
                         </template>
                       </el-table-column>
@@ -2252,6 +2255,7 @@
                             v-model="scope.row.emailField"
                             :placeholder="$t('ticketSyncPanels.source.emailFieldPlaceholder')"
                           />
+                          <span v-else-if="scope.row.valueType === 'attachment'" class="mapping-desc">{{ $t('ticketSyncPanels.source.attachmentValueDesc') }}</span>
                           <span v-else class="mapping-desc">-</span>
                         </template>
                       </el-table-column>

@@ -602,6 +602,11 @@ export function buildTicketAttachmentUrl(ticketId, fileToken) {
   return buildMediaUrl(`/ticket/${ticketId}/attachments/${fileToken}/url`);
 }
 
+// 构建 SG（OTRS）拉取附件查看地址：mediaKey 形态后端流式代理回源字节、url 形态后端 302 直链
+export function buildTicketSgAttachmentUrl(ticketId, index) {
+  return buildMediaUrl(`/ticket/${ticketId}/sg-attachments/${index}`);
+}
+
 // 构建评论媒体（群消息图片/文件）直链地址；mediaIndex 用于 post 富文本多内嵌媒体选择
 export function buildTicketCommentMediaUrl(commentId, mediaIndex) {
   const path = mediaIndex !== undefined

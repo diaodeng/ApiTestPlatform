@@ -729,6 +729,8 @@ export default {
       standaloneAppSecret: '独立应用 appSecret',
       standaloneAppSecretPlaceholder: '独立应用的 appSecret，与 appId 成对填写',
       userOpenId: '人员(open_id)',
+      attachment: '附件',
+      attachmentValueDesc: '写入 SG 拉取附件（按文件名幂等追加，无需配置值）',
       joinSeparator: '多值分隔符',
     },
 

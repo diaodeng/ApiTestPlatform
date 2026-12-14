@@ -491,6 +491,7 @@ export default {
       editorPlaceholder: 'Enter comment, supports {\'@\'}mentions, images and files',
       submitComment: 'Post Comment',
       ticketAttachments: 'Ticket Attachments',
+      sgAttachmentGroup: 'Email Attachments (SG)',
       commentRecords: 'Comments',
       countUnit: '{n}',
       noComments: 'No comments yet',

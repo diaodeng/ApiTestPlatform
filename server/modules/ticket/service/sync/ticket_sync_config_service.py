@@ -726,9 +726,10 @@ class TicketSyncConfigService:
             "ticketField": str(raw_lookup.get("ticketField") or "ticket_no").strip(),
         }
         # 字段映射归一化：只保留表格列名与内部字段名齐全的行，valueType 限定枚举
+        # attachment：SG 拉取附件写入飞书附件列（现取现传 + 按文件名幂等追加）
         raw_mappings = merged.get("fieldMappings") if isinstance(merged.get("fieldMappings"), list) else []
         normalized_mappings: list[dict[str, Any]] = []
-        value_types = {"text", "single_select", "user", "date"}
+        value_types = {"text", "single_select", "user", "date", "attachment"}
         for item in raw_mappings:
             if not isinstance(item, dict):
                 continue

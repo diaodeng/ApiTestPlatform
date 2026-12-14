@@ -23,8 +23,12 @@ import json
 from datetime import datetime
 from typing import Any
 
+import httpx
+from fastapi.concurrency import run_in_threadpool
+
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.attachment.ticket_comment_media_url_service import TicketCommentMediaUrlService
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
@@ -450,6 +454,14 @@ class TicketSnowBitableWritebackService:
                     )
                 elif value_type == "date":
                     converted = cls._convert_date(raw_value)
+                elif value_type == "attachment":
+                    converted = await cls._convert_attachment_async(
+                        db=db,
+                        runtime_config=runtime_config,
+                        ticket=ticket,
+                        bitable_field=bitable_field,
+                        field_meta=field_meta,
+                    )
                 else:
                     converted = str(raw_value)
             except Exception as exc:
@@ -465,6 +477,148 @@ class TicketSnowBitableWritebackService:
             converted = cls._wrap_multiselect_if_needed(bitable_field, converted, field_meta)
             write_pairs.append((bitable_field, converted))
         return dict(write_pairs), notes
+
+    @classmethod
+    async def _convert_attachment_async(
+        cls,
+        *,
+        db,
+        runtime_config: dict[str, Any],
+        ticket: Ticket,
+        bitable_field: str,
+        field_meta: dict[str, dict[str, Any]],
+    ) -> list[dict[str, Any]] | None:
+        """
+        附件列转换：把 SG 拉取附件（sg_otrs_attachments）转为飞书附件列写入值。
+
+        实现过程（"只增不改"幂等）：
+        1. 读工单 extra_data.sg_otrs_attachments.attachments 条目（name/mediaKey|url 形态）；
+        2. 无附件返回 None（软失败留痕跳过）；
+        3. 读目标记录现值附件 token（FeishuBitableUtil.extract_attachment_tokens），
+           已存在同名文件的 token 直接复用（不重复上传）；
+        4. 新文件现取现传：mediaKey 走 get_uploaded_file_async 回源字节，url 走 httpx 下载，
+           upload_bitable_attachment（drive/v1/medias/upload，parent_type=bitable_file）换 file_token；
+        5. 返回现值 token + 新 token 合并列表 [{"file_token": ...}]（飞书附件列 PUT 是整列覆盖，
+           必须带全现值才能实现追加语义）。
+
+        :param db: 数据库会话（feishuAuth 凭证读取用）。
+        :param runtime_config: 回写运行时配置（appToken/appId/appSecret）。
+        :param ticket: 工单 ORM 实体。
+        :param bitable_field: 目标附件列名（日志用）。
+        :param field_meta: 字段元数据（列类型校验用）。
+        :return: 附件列写入值；无附件或全部上传失败返回 None。
+        """
+        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        sg_raw = extra_data.get("sg_otrs_attachments")
+        sg_items = sg_raw.get("attachments") if isinstance(sg_raw, dict) else []
+        sg_items = [item for item in (sg_items or []) if isinstance(item, dict)]
+        if not sg_items:
+            return None
+        # 目标列类型守卫：元数据存在且不是附件列（飞书 type=17/Attachment）时告警跳过，防误配写坏列
+        meta = field_meta.get(bitable_field)
+        if meta:
+            type_tokens = {str(meta.get("type")), str(meta.get("type_name") or ""), str(meta.get("ui_type") or "")}
+            if not (type_tokens & {"17", "Attachment", "ATTACHMENT"}):
+                logger.warning(
+                    f"SN回写附件列映射目标不是附件列: field={bitable_field}, "
+                    f"type={meta.get('type')}, ui_type={meta.get('ui_type')}"
+                )
+                return None
+
+        app_id = str(runtime_config.get("appId") or "").strip()
+        app_secret = str(runtime_config.get("appSecret") or "").strip()
+        app_token = str(runtime_config.get("appToken") or "").strip()
+        if not app_id or not app_secret or not app_token:
+            logger.warning("SN回写附件列上传凭证/目标表缺失")
+            return None
+
+        # 现值 token 按"文件名→token"索引：同名复用实现幂等（重跑不重复上传）
+        current_value = None
+        try:
+            record_id = cls._read_cached_record_id(ticket)
+            if record_id:
+                current_fields = await cls._read_record_fields_async(runtime_config, record_id)
+                current_value = current_fields.get(bitable_field)
+        except Exception as exc:
+            logger.warning(f"SN回写附件列读现值失败按全量重传处理: field={bitable_field}, error={exc}")
+            current_value = None
+        existing_by_name: dict[str, str] = {}
+        reused_tokens: list[str] = []
+        for token_item in FeishuBitableUtil.extract_attachment_tokens(current_value):
+            token = str(token_item.get("fileToken") or "").strip()
+            name = str(token_item.get("name") or "").strip()
+            if token:
+                reused_tokens.append(token)
+                if name:
+                    existing_by_name.setdefault(name, token)
+
+        upload_tokens: list[str] = []
+        for item in sg_items:
+            name = str(item.get("name") or "").strip()
+            if name and name in existing_by_name:
+                continue
+            content, content_type = await cls._fetch_attachment_bytes_async(db, item)
+            if content is None:
+                logger.warning(
+                    f"SN回写附件字节获取失败(跳过): ticket_no={ticket.ticket_no}, field={bitable_field}, name={name}"
+                )
+                continue
+            try:
+                # drive/v1/medias/upload 是同步接口，异步链路用线程池包装避免阻塞事件循环
+                file_token = await run_in_threadpool(
+                    TicketSyncNotifyService.upload_bitable_attachment,
+                    app_id=app_id,
+                    app_secret=app_secret,
+                    app_token=app_token,
+                    file_bytes=content,
+                    filename=name or "attachment.bin",
+                    content_type=content_type or "application/octet-stream",
+                )
+                upload_tokens.append(file_token)
+                if name:
+                    existing_by_name[name] = file_token
+            except Exception as exc:
+                logger.warning(
+                    f"SN回写附件上传失败(跳过): ticket_no={ticket.ticket_no}, field={bitable_field}, "
+                    f"name={name}, error={exc}"
+                )
+        if not upload_tokens:
+            # 全部附件已在目标列（或全部失败）：有现值即视为已同步，返回 None 交给 diff 判定
+            return None if not reused_tokens else [{"file_token": token} for token in reused_tokens]
+        return [{"file_token": token} for token in reused_tokens + upload_tokens]
+
+    @classmethod
+    async def _fetch_attachment_bytes_async(cls, db, item: dict[str, Any]) -> tuple[bytes | None, str]:
+        """
+        按附件条目形态获取字节：mediaKey 走飞书 im 文件回源，url 走 httpx 下载。
+
+        :param db: 数据库会话（mediaKey 形态读 feishuAuth 凭证用）。
+        :param item: SG 附件条目 {name, mediaKey|url, contentType}。
+        :return: (字节, content_type)；获取失败字节为 None。
+        """
+        media_key = str(item.get("mediaKey") or "").strip()
+        if media_key:
+            # feishuAuth 凭证（嵌套段 + 总配置平铺，resolve_feishu_auth 只读平铺键）；
+            # 同步配置读取包线程池，避免阻塞事件循环
+            sync_config = await run_in_threadpool(TicketSyncConfigService.load_sync_config_sync, db)
+            feishu_auth_config = {**dict(sync_config.get("feishuAuth") or {}), **dict(sync_config or {})}
+            app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(feishu_auth_config)
+            if not app_id or not app_secret:
+                return None, ""
+            content, content_type = await TicketCommentMediaUrlService.get_uploaded_file_async(
+                app_id=app_id, app_secret=app_secret, file_key=media_key
+            )
+            return content, content_type
+        direct_url = str(item.get("url") or "").strip()
+        if direct_url:
+            try:
+                async with httpx.AsyncClient(timeout=60, follow_redirects=True) as client:
+                    response = await client.get(direct_url)
+                if response.status_code == 200:
+                    return response.content, response.headers.get("Content-Type", "").split(";", 1)[0].strip()
+            except Exception:
+                return None, ""
+        return None, ""
 
     @classmethod
     def _wrap_multiselect_if_needed(
@@ -674,8 +828,37 @@ class TicketSnowBitableWritebackService:
                 if isinstance(item, dict)
             }
             return target_ids == current_ids
+        # 附件字段：写入 [{"file_token": ...}]、现值 [{"file_token", "name", "size", "type"}]，
+        # 结构不同不能走标量归一（json dump 恒不等会破坏"只增不改"幂等），按 token 集合比较
+        target_tokens = cls._attachment_token_set(target)
+        if target_tokens is not None:
+            current_tokens = cls._attachment_token_set(current)
+            if current_tokens is None:
+                return False
+            return target_tokens == current_tokens
         # 其余类型统一归一化文本比较（单选现值是选项文本、日期现值是毫秒时间戳）
         return cls._scalar_text(target) == cls._scalar_text(current)
+
+    @classmethod
+    def _attachment_token_set(cls, value: Any) -> set[str] | None:
+        """
+        提取附件字段值的 file_token 集合；非附件列表结构返回 None（交给其他比较分支）。
+
+        实现过程：值必须是列表且每个元素都是带 file_token/fileToken 键的 dict 才视为
+        附件形态（写入形态只有 file_token，现值形态含 name/size/type）；空列表视为
+        附件形态的空集合（目标列为空时用于"写入空=现值空"判定）。
+        """
+        if not isinstance(value, list):
+            return None
+        tokens: set[str] = set()
+        for item in value:
+            if not isinstance(item, dict):
+                return None
+            token = str(item.get("file_token") or item.get("fileToken") or "").strip()
+            if not token:
+                return None
+            tokens.add(token)
+        return tokens
 
     @classmethod
     def _scalar_text(cls, value: Any) -> str:
