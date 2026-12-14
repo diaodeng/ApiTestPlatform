@@ -16,7 +16,6 @@ import json
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
-import httpx
 from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
@@ -26,6 +25,9 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.sync.ticket_service_now_ack_write_service import TicketServiceNowAckWriteService
+from modules.ticket.service.sync.ticket_service_now_attachment_sync_service import (
+    TicketServiceNowAttachmentSyncService,
+)
 from modules.ticket.service.sync.ticket_service_now_variable_service import TicketServiceNowVariableService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
@@ -34,6 +36,8 @@ from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_person_alias_util import complete_assignee_alias_pair
 from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pair
+from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
+from modules.ticket.util.ticket_snow_comment_text_util import parse_comment_aggregate_text
 from utils.log_util import logger
 
 
@@ -370,6 +374,24 @@ class TicketServiceNowPullService:
             # 评论同步失败不影响工单数据，只记日志与失败明细
             logger.exception(f"ServiceNow 评论同步失败: table={table}, error={exc}")
             table_summary["failures"].append({"table": table, "reason": f"comment_sync_failed: {exc}"})
+        # 附件同步段（独立通道）：sys_attachment 采集 → 飞书位表附件列追加上传；
+        # 与评论段同级触发（窗口内单），不依赖快照哈希变化（纯附件追加不改工单哈希）
+        try:
+            attachment_summary = TicketServiceNowAttachmentSyncService.sync_table_attachments(
+                db,
+                pull_config=pull_config,
+                table=table,
+                instance_url=instance_url,
+                request_headers=request_headers,
+                processed_records=processed_records,
+                page_size=page_size,
+            )
+            if attachment_summary:
+                table_summary["attachmentSync"] = attachment_summary
+        except Exception as exc:
+            # 附件同步失败不影响工单数据，只记日志与失败明细
+            logger.exception(f"ServiceNow 附件同步失败: table={table}, error={exc}")
+            table_summary["failures"].append({"table": table, "reason": f"attachment_sync_failed: {exc}"})
         return table_summary
 
     @classmethod
@@ -645,10 +667,13 @@ class TicketServiceNowPullService:
         display_value: bool,
     ) -> tuple[list[dict[str, Any]], bool]:
         """
-        ServiceNow Table API 通用只读 GET 查询（工单与评论 journal 共用）。
+        ServiceNow Table API 通用只读 GET 查询（委托 ServiceNowTableApiUtil）。
+
+        实现已下沉 util 层（附件同步子服务共用，消除拉取服务↔附件子服务循环导入）；
+        本方法保留作拉取链路调用入口与测试桩位置。
 
         :param instance_url: 实例地址。
-        :param table: 表名（incident/sc_task/sys_journal_field）。
+        :param table: 表名（incident/sc_task/sys_attachment 等）。
         :param query: 编码查询。
         :param page_size: 单页条数。
         :param offset: 分页偏移。
@@ -657,38 +682,16 @@ class TicketServiceNowPullService:
         :param display_value: 是否返回显示文本。
         :return: (记录列表, 是否还有下一页)。
         """
-        url = f"{instance_url}/api/now/table/{table}"
-        params = {
-            "sysparm_query": query,
-            "sysparm_limit": page_size,
-            "sysparm_offset": offset,
-            "sysparm_fields": fields,
-            "sysparm_display_value": "true" if display_value else "false",
-        }
-        # 只读护栏：仅允许 GET；任何非 GET 方法的调用在此直接抛错
-        method = "GET"
-        if method != "GET":
-            raise ValueError(f"ServiceNow 拉取仅允许 GET 请求，拒绝执行 {method}")
-        response = httpx.get(
-            url,
-            params=params,
+        return ServiceNowTableApiUtil.request_list(
+            instance_url=instance_url,
+            table=table,
+            query=query,
+            page_size=page_size,
+            offset=offset,
             headers=headers,
-            timeout=httpx.Timeout(10.0, read=60.0),
+            fields=fields,
+            display_value=display_value,
         )
-        if response.status_code == 401:
-            raise PermissionError(f"ServiceNow 认证失败(401)，请检查凭证绑定账密: url={url}")
-        if response.status_code == 403:
-            raise PermissionError(f"ServiceNow 无表读权限(403): table={table}")
-        if response.status_code != 200:
-            raise RuntimeError(
-                f"ServiceNow 拉取失败: table={table}, status={response.status_code}, body={response.text[:300]}"
-            )
-        data = response.json()
-        records = data.get("result") if isinstance(data, dict) else None
-        if not isinstance(records, list):
-            raise RuntimeError(f"ServiceNow 响应结构异常: table={table}, body={response.text[:300]}")
-        has_more = len(records) >= page_size
-        return records, has_more
 
     # ServiceNow 字段 → 外部同步字段的内置默认映射；table_config.fieldMappings 提供时覆盖同名字段。
     # 支持同一 sourceField 映射到多个 targetField（成对 list，配置覆盖按 sourceField+targetField 匹配）。
@@ -1076,24 +1079,31 @@ class TicketServiceNowPullService:
             summary=summary,
         )
 
-    # 评论同步（二期，独立通道）：数据源为 SN journal 底表 sys_journal_field，
-    # 幂等键 = sha256("snow_comment|{工单sys_id}|{journal_sys_id}")，复用 ticket_comment
-    # 的 source_segment_key + source_content_hash 双口径去重；写评论不动工单 revision、不触发后处理。
-    JOURNAL_TABLE = "sys_journal_field"
-    JOURNAL_FIELDS = "sys_id,element,element_id,value,sys_created_by,sys_created_on"
-    # 客户可见备注默认同步；内部工作日志默认关（SN 侧内部讨论敏感）
-    DEFAULT_COMMENT_ELEMENTS = ("comments",)
+    # 评论同步（二期，独立通道）：数据源为记录本体 comments/work_notes 字段
+    # （sysparm_display_value=true 返回"时间戳 - 人 (类型)"聚合文本）。
+    # 历史背景：原走 journal 底表 sys_journal_field，2026-12-10/12-14 两次实测该表
+    # 受表级 ACL 静默返回空（连全表对照也 0 条），而本体字段 dv=true 有值（journal
+    # 字段级 ACL 放行聚合读），故换源。幂等键 = sha256("snow_comment_v2|{工单sys_id}|
+    # {时间戳}|{作者}|{类型}|{内容哈希}")，复用 ticket_comment 的 source_segment_key +
+    # source_content_hash 双口径去重；写评论不动工单 revision、不触发后处理。
+    # 旧键前缀 snow_comment 依赖拿不到的 journal sys_id 且从未产出过数据，无需迁移。
+    COMMENT_RECORD_FIELDS = "sys_id,comments,work_notes"
 
     @classmethod
-    def build_comment_segment_key(cls, *, ticket_sys_id: str, journal_sys_id: str) -> str:
+    def build_comment_segment_key(cls, *, ticket_sys_id: str, entry_hash: str) -> str:
         """
         构建 SN 评论幂等键（与 bitable_comment 幂等键同构的稳定哈希）。
 
-        :param ticket_sys_id: 工单在 SN 的 sys_id（journal.element_id）。
-        :param journal_sys_id: journal 条目自身的 sys_id（全局唯一）。
+        v2 键：本体字段聚合文本拆条后无 journal sys_id 可用，改用
+        "条目内容哈希"（时间戳+作者+类型+正文的 sha256，SnowParsedComment.content_hash）
+        作条目唯一性锚点；SN 侧编辑评论会推高 sys_updated_on 使单进窗口，
+        内容变化 → 条目哈希变化 → 生成新键走 created（旧键条目自然废弃，不删除）。
+
+        :param ticket_sys_id: 工单在 SN 的 sys_id。
+        :param entry_hash: 解析条目内容哈希（64 位十六进制）。
         :return: 稳定幂等键。
         """
-        raw_key = "|".join(["snow_comment", str(ticket_sys_id or "").strip(), str(journal_sys_id or "").strip()])
+        raw_key = "|".join(["snow_comment_v2", str(ticket_sys_id or "").strip(), str(entry_hash or "").strip()])
         return hashlib.sha256(raw_key.encode("utf-8")).hexdigest()
 
     @classmethod
@@ -1127,8 +1137,12 @@ class TicketServiceNowPullService:
         page_size: int,
     ) -> dict[str, Any]:
         """
-        评论同步段：对窗口内处理的记录批量查询 SN journal 并幂等写入内部评论。
+        评论同步段：对窗口内处理的记录批量读取本体评论字段并幂等写入内部评论。
 
+        数据源（2026-12-14 换源）：记录本体 Table API 的 comments/work_notes 字段
+        （dv=true 聚合文本）——journal 底表受表级 ACL 静默返回空已实锤两次。
+        每批一次查询（sys_idIN）覆盖本批工单，聚合文本经
+        TicketSnowCommentTextUtil.parse_comment_aggregate_text 拆条后逐条幂等入库。
         工单范围 = 本轮窗口拉到的记录对应的内部工单（不要求工单本次有字段变化——
         评论追加会推高 sys_updated_on 使记录进窗口，而工单哈希不含评论，所以
         快照跳过的单也要走评论同步）。仅处理 snow_pull 来源的工单。
@@ -1140,7 +1154,7 @@ class TicketServiceNowPullService:
         :param request_headers: 请求头（含 Authorization）。
         :param processed_records: 本轮处理的 (工单sys_id, 工单号) 列表。
         :param page_size: 分页大小。
-        :return: 评论同步摘要（queriedTickets/journalCount/created/updated/skipped）；未启用返回空 dict。
+        :return: 评论同步摘要（queriedTickets/commentCount/created/updated/skipped）；未启用返回空 dict。
         """
         comment_config = pull_config.get("commentSync") if isinstance(pull_config.get("commentSync"), dict) else {}
         if not SyncUtil.to_bool(comment_config.get("enabled"), False):
@@ -1148,7 +1162,6 @@ class TicketServiceNowPullService:
         if not processed_records:
             return {}
         include_work_notes = SyncUtil.to_bool(comment_config.get("includeWorkNotes"), False)
-        elements = list(cls.DEFAULT_COMMENT_ELEMENTS) + (["work_notes"] if include_work_notes else [])
 
         # 解析内部工单：按工单号查找 + snow_pull 来源门控；返回 (ticket_sys_id, ticket_id) 映射
         ticket_map: dict[str, int] = {}
@@ -1159,7 +1172,7 @@ class TicketServiceNowPullService:
             ticket_map[str(ticket_sys_id)] = int(ticket.ticket_id)
         summary: dict[str, Any] = {
             "queriedTickets": len(ticket_map),
-            "journalCount": 0,
+            "commentCount": 0,
             "created": 0,
             "updated": 0,
             "skipped": 0,
@@ -1167,75 +1180,87 @@ class TicketServiceNowPullService:
         if not ticket_map:
             return summary
 
-        # 批量查询 journal：element_idIN + elementIN + 创建时间窗口，一次查询覆盖本批工单
-        window_start = cls._resolve_window_start(pull_config)
-        element_ids = ",".join(ticket_map.keys())
-        query = (
-            f"element_idIN{element_ids}"
-            f"^elementIN{','.join(elements)}"
-            f"^sys_created_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}"
-            f"^ORDERBYsys_created_on"
-        )
+        # 批量读取本体评论字段：sys_idIN 覆盖本批工单；includeWorkNotes=false 时只取 comments
+        # （本体字段是聚合文本，无增量窗口概念，每轮读全量靠幂等键收敛）
+        fields = cls.COMMENT_RECORD_FIELDS if include_work_notes else "sys_id,comments"
         entries: list[dict[str, Any]] = []
         offset = 0
         seen_offsets: set[int] = set()
+        sys_id_list = ",".join(ticket_map.keys())
         while True:
             if offset in seen_offsets:
                 logger.error(
-                    f"ServiceNow 评论 journal 分页循环熔断: table={cls.JOURNAL_TABLE}, offset={offset}"
+                    f"ServiceNow 评论本体字段分页循环熔断: table={table}, offset={offset}"
                 )
                 break
             seen_offsets.add(offset)
-            journal_page, has_more = cls._request_service_now_list(
+            records_page, has_more = cls._request_service_now_list(
                 instance_url=instance_url,
-                table=cls.JOURNAL_TABLE,
-                query=query,
+                table=table,
+                query=f"sys_idIN{sys_id_list}^ORDERBYsys_created_on",
                 page_size=page_size,
                 offset=offset,
                 headers=request_headers,
-                fields=cls.JOURNAL_FIELDS,
+                fields=fields,
                 display_value=True,
             )
-            entries.extend(journal_page)
+            entries.extend(records_page)
             if not has_more:
                 break
             offset += page_size
             if len(seen_offsets) >= cls.MAX_PAGES_PER_TABLE:
-                logger.error(f"ServiceNow 评论 journal 超出单轮最大页数: pages={len(seen_offsets)}")
+                logger.error(f"ServiceNow 评论本体字段超出单轮最大页数: pages={len(seen_offsets)}")
                 break
-        summary["journalCount"] = len(entries)
 
-        for entry in entries:
-            ticket_sys_id = str(entry.get("element_id") or "").strip()
-            journal_sys_id = str(entry.get("sys_id") or "").strip()
-            ticket_id = ticket_map.get(ticket_sys_id)
-            content = str(entry.get("value") or "").strip()
-            if not ticket_id or not journal_sys_id or not content:
+        for record in entries:
+            record_sys_id = str(record.get("sys_id") or "").strip()
+            ticket_id = ticket_map.get(record_sys_id)
+            if not ticket_id:
                 summary["skipped"] += 1
                 continue
-            element = str(entry.get("element") or "comments").strip() or "comments"
-            action_result = TicketCommentCoreService.upsert_synced_comment(
-                db,
-                ticket_id=ticket_id,
-                content=content,
-                user_name=str(entry.get("sys_created_by") or "").strip() or "ServiceNow",
-                source_type="service_now",
-                source_system=cls.SOURCE_SYSTEM,
-                source_record_id=ticket_sys_id,
-                source_field=element,
-                source_segment_key=cls.build_comment_segment_key(
-                    ticket_sys_id=ticket_sys_id, journal_sys_id=journal_sys_id
-                ),
-                source_segment_index=0,
-                source_content_hash=SyncUtil.text_sha256(content),
-                external_created_at=cls._parse_service_now_datetime(entry.get("sys_created_on")),
-                is_internal=element == "work_notes",
-            )
-            action = str(action_result[1] or "skipped")
-            summary[action] = int(summary.get(action) or 0) + 1
+            # 逐字段拆条入库：comments（外部可见）必处理；work_notes 仅配置打开时处理
+            field_elements = [("comments", record.get("comments"))]
+            if include_work_notes:
+                field_elements.append(("work_notes", record.get("work_notes")))
+            for element, aggregate_text in field_elements:
+                for parsed in parse_comment_aggregate_text(aggregate_text):
+                    content = parsed.content
+                    if not content:
+                        summary["skipped"] += 1
+                        continue
+                    # 降级条目（created_on 为空）：类型按字段名锚定，不信任解析结果
+                    parsed_element = element if not parsed.created_on else parsed.element
+                    # includeWorkNotes=false 时解析出的 work_notes 条目跳过（聚合文本里混入的内部内容不落库）
+                    if parsed_element == "work_notes" and not include_work_notes:
+                        summary["skipped"] += 1
+                        continue
+                    is_internal = parsed_element == "work_notes"
+                    operator = parsed.author or "ServiceNow"
+                    external_created_at = None
+                    if parsed.created_on:
+                        external_created_at = cls._parse_service_now_datetime(parsed.created_on)
+                    action_result = TicketCommentCoreService.upsert_synced_comment(
+                        db,
+                        ticket_id=ticket_id,
+                        content=content,
+                        user_name=operator,
+                        source_type="service_now",
+                        source_system=cls.SOURCE_SYSTEM,
+                        source_record_id=record_sys_id,
+                        source_field=parsed_element,
+                        source_segment_key=cls.build_comment_segment_key(
+                            ticket_sys_id=record_sys_id, entry_hash=parsed.content_hash
+                        ),
+                        source_segment_index=0,
+                        source_content_hash=SyncUtil.text_sha256(content),
+                        external_created_at=external_created_at,
+                        is_internal=is_internal,
+                    )
+                    action = str(action_result[1] or "skipped")
+                    summary[action] = int(summary.get(action) or 0) + 1
+        summary["commentCount"] = int(summary["created"]) + int(summary["updated"])
         logger.info(
-            f"ServiceNow 评论同步完成: table={table}, queried_tickets={summary['queriedTickets']}, "
-            f"journal={summary['journalCount']} created={summary['created']} "
-            f"updated={summary['updated']} skipped={summary['skipped']}"
+            f"ServiceNow 评论同步完成(本体字段): table={table}, queried_tickets={summary['queriedTickets']}, "
+            f"created={summary['created']} updated={summary['updated']} skipped={summary['skipped']}"
         )
         return summary

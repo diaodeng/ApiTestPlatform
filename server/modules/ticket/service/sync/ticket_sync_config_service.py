@@ -520,13 +520,22 @@ class TicketSyncConfigService:
                 },
             ],
             "forceSync": False,
-            # 评论同步段（二期，独立通道）：数据源 SN journal 底表 sys_journal_field，
-            # 幂等键 journal sys_id；写评论不动工单 revision、不触发后处理。
+            # 评论同步段（二期，独立通道）：数据源为记录本体 comments/work_notes 字段
+            # （dv=true 聚合文本拆条；journal 底表 ACL 静默返回空已废弃，见拉取服务注释），
+            # 幂等键 snow_comment_v2|sys_id|条目哈希；写评论不动工单 revision、不触发后处理。
             "commentSync": {
                 # 客户可见备注（comments）默认同步，总开关默认关（上线灰度用）
                 "enabled": False,
-                # 内部工作日志（work_notes）默认关：SN 侧内部讨论敏感
+                # 内部工作日志（work_notes）默认关：SN 侧内部讨论敏感，可手动打开
                 "includeWorkNotes": False,
+            },
+            # 附件同步段：SN sys_attachment 采集 → 上传飞书位表附件列（默认关）。
+            # 目标表/凭证/记录定位复用 bitableWriteback 段配置，仅附件列名独立可配。
+            "attachmentSync": {
+                # 总开关：默认关（上线灰度用）
+                "enabled": False,
+                # 目标附件列名（必须存在于 bitableWriteback 目标表且为附件列类型）
+                "bitableField": "(IT)工单附件",
             },
             # 接单回写段：对本轮新建且同步成功的工单把 assigned_to 写回 SN 表示已接单（默认关）
             "ackWrite": cls.default_service_now_ack_write_config(),
@@ -1962,6 +1971,13 @@ class TicketSyncConfigService:
         config["commentSync"] = {
             "enabled": SyncUtil.to_bool(raw_comment_sync.get("enabled"), False),
             "includeWorkNotes": SyncUtil.to_bool(raw_comment_sync.get("includeWorkNotes"), False),
+        }
+        # 附件同步段归一化（SN 附件上传飞书位表附件列，默认关；目标表复用 bitableWriteback）
+        raw_attachment_sync = config.get("attachmentSync") if isinstance(config.get("attachmentSync"), dict) else {}
+        config["attachmentSync"] = {
+            "enabled": SyncUtil.to_bool(raw_attachment_sync.get("enabled"), False),
+            # 目标附件列名：strip 后留空回退默认列名（防手写空串写坏映射）
+            "bitableField": str(raw_attachment_sync.get("bitableField") or "(IT)工单附件").strip() or "(IT)工单附件",
         }
         # 接单回写段归一化（新建工单把 assigned_to 写回 SN 表示已接单，默认关）
         config["ackWrite"] = cls.normalize_service_now_ack_write_config(config.get("ackWrite"))

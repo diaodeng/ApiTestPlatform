@@ -329,6 +329,31 @@ SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接�
 
 23 个单测（`tests/test_ticket_service_now_ack_write.py`：归一化夹取/无候选/未启用/缺 assignTo/assigned_to 非空跳过/已接单跳过/演练模式/三态分类矩阵/403 探测分支/值形态参数/写凭据回退与失败/标记读写）+ SN 拉取/对账回归 49 过 + 前端 vite build 过 + ruff 新文件零问题。部署 = 服务端重启 + dist，无 SQL 无新定时任务。
 
+## 16. 评论换源 + 附件同步（2026-12-14 实施）
+
+### 16.1 评论数据源换源（journal 底表 → 工单本体字段）
+
+**根因定案（2026-12-10/12-14 两次实测）**：`sys_journal_field` 表级 ACL 无权限时静默返回空（不报错，连全表对照也 0 条），journal 底表方案永久不可用；而工单本体 Table API 读 `comments`/`work_notes` 字段在 `sysparm_display_value=true` 时有值（journal 字段级 ACL 放行聚合读，SCTASK000000672796 实锤 2 条评论完整拿到）。**无需等 SN 管理员授权**。
+
+- 换源实现：`_sync_table_comments` 改为 `sys_idIN<本批>` 批查本体字段（`COMMENT_RECORD_FIELDS = "sys_id,comments,work_notes"`，includeWorkNotes=false 时只查 comments），聚合文本经 `TicketSnowCommentTextUtil.parse_comment_aggregate_text`（新 util，纯函数）按头部行正则 `^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) - (.+?) \(([^()]*)\)$` 拆条；整块无头部行降级单条入库（不丢数据）；
+- 幂等键 v2：`snow_comment_v2|{工单sys_id}|{条目内容哈希}`（哈希=时间戳+作者+类型+正文 sha256）。旧键 `snow_comment|...|{journal_sys_id}` 依赖拿不到的 journal sys_id 且从未产出过数据，无迁移负担；SN 侧编辑评论 → 条目哈希变化 → 新键 created（历史保留）；
+- includeWorkNotes 双保险：关闭时查询不带 work_notes 字段 + 聚合文本里拆出的 Work notes 类型条目也过滤；
+- 注意：本体字段不进主拉取白名单（否则评论追加推高工单哈希误触发后处理）；dv=false 时 comments 返回空串，必须 display_value=true。
+
+### 16.2 附件同步段（attachmentSync，新独立通道）
+
+**实锤依据（2026-12-14）**：`sys_attachment` 列表查询（table_sys_idIN，display_value=false）+ `GET /api/now/attachment/{附件sys_id}/file` 二进制下载，现有凭证全链路可用（SCTASK000000672796 4 张同名 png 下载成功 MD5 全等；坑：下载必须用附件自身 sys_id，文件名当 sys_id 会 404）。
+
+- 子服务 `ticket_service_now_attachment_sync_service.py`（`TicketServiceNowAttachmentSyncService`）：挂载点在 `_pull_single_table` 评论同步段之后（try/except 隔离同级段）；对窗口内 processed_records（snow_pull 门控）执行"sys_attachment 批查元数据 → 与 extra_data.uploadedSysIds 差集 → 定位飞书记录 → 现取现传 → 现值 token 合并 PUT → 留痕立即 commit"；
+- 配置 `snowPull.attachmentSync`：`enabled`（默认关）+ `bitableField`（目标附件列名，默认 `(IT)工单附件`，可配；列类型守卫 type=17 误配告警跳过）；目标表/凭证/记录定位复用 `bitableWriteback` 段（`resolve_writeback_runtime_config` + `_locate_record_async`），不新增独立目标表配置；
+- 幂等口径：**按附件 sys_id 不按文件名**（实测同名 4 文件场景，文件名去重会丢 3 个）；飞书侧现值 token 合并实现追加语义（附件列 PUT 整列覆盖必须带全现值）；单附件 >30MB 跳过计 skippedOversize；
+- 循环导入收口：Table API 通用 GET 下沉 `modules/ticket/util/ticket_service_now_table_api_util.py`（`ServiceNowTableApiUtil.request_list`），拉取服务原方法改薄委托（保测试桩位置），附件子服务引 util 不引拉取服务；
+- 留痕：`extra_data.service_now_attachments` = {attachments 快照, uploadedSysIds, lastSyncedAt}；非 ORM 对象（测试替身）跳过 flag_modified。
+
+### 16.3 验证与部署
+
+60 个单测过（解析 util 11 + SN 拉取 39 + 附件同步 10）+ ruff 新文件零问题（config service 存量超长行非本次引入）+ 前端 vite build 过 + i18n zh/en 键齐全。前端 SN 拉取卡片摘要行第 4 开关 + 设置弹窗附件两配置项；`useSyncConfig.js` 默认/回显/保存 payload 三处 attachmentSync 键同步。部署 = 服务端重启（fastapi+celery）+ dist 重建；存量补数 = 任务参数 `{"maxTickets":500,"disableTimeWindow":true}`。
+
 ## 参见
 
 - [工单外部同步与内网拉取流程](../flows/ticket-external-sync-flow.md)

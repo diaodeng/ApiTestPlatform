@@ -887,6 +887,13 @@
                     :inactive-text="$t('ticketSyncPanels.common.off')"
                     size="small"
                   />
+                  {{ $t('ticketSyncPanels.source.attachmentSync') }}：<el-switch
+                    v-model="form.snowPull.attachmentSync.enabled"
+                    inline-prompt
+                    :active-text="$t('ticketSyncPanels.common.on')"
+                    :inactive-text="$t('ticketSyncPanels.common.off')"
+                    size="small"
+                  />
                 </div>
               </div>
               <div class="card-summary-item">
@@ -1049,6 +1056,32 @@
                     />
                     <div class="switch-inline-desc__text">
                       {{ $t('ticketSyncPanels.source.includeWorkNotesDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncPanels.source.attachmentSync')">
+                    <el-switch
+                      v-model="form.snowPull.attachmentSync.enabled"
+                      inline-prompt
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
+                    />
+                    <div class="switch-inline-desc__text">
+                      {{ $t('ticketSyncPanels.source.attachmentSyncDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncPanels.source.attachmentSyncField')">
+                    <el-input
+                      v-model="form.snowPull.attachmentSync.bitableField"
+                      :disabled="!form.snowPull.attachmentSync.enabled"
+                      :placeholder="$t('ticketSyncPanels.source.attachmentSyncFieldPlaceholder')"
+                      style="width: 100%"
+                    />
+                    <div class="switch-inline-desc__text">
+                      {{ $t('ticketSyncPanels.source.attachmentSyncFieldDesc') }}
                     </div>
                   </el-form-item>
                 </el-col>

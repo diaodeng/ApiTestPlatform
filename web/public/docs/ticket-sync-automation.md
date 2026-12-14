@@ -500,21 +500,39 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 - **场景开关**：入库流程页签"场景 × 步骤 开关总表"的「ServiceNow拉取」列控制该场景的 AI 提取/翻译/AI 分类/自动识别/自动拉日志/自动 AI 分析/群推送。
 - **凭证准备**：先在「统一凭证管理」创建 basic_auth 类型凭证（用户名/密码）并新建绑定（业务类型 `ticket_servicenow_pull`、投影 `basic_auth`），再在本卡片选择绑定；建议该服务账号在 SN 侧只授只读角色。
 
-**同步 SN 备注评论（commentSync，二期）**：
+**同步 SN 备注评论（commentSync，二期；2026-12-14 起数据源换为工单本体字段）**：
 
 | 配置项 | 说明 | 默认值 |
 | --- | --- | --- |
-| 同步SN备注评论 | 独立评论通道总开关；按 SN journal 底表 `sys_journal_field` 逐条同步为工单评论 | 关 |
-| 包含内部工作日志 | 是否同时同步 `work_notes`（SN 侧内部讨论，敏感） | 否 |
+| 同步SN备注评论 | 独立评论通道总开关；读取工单本体备注字段并拆条同步为工单评论 | 关 |
+| 包含内部工作日志 | 是否同时同步 `work_notes`（SN 侧内部讨论，敏感），可手动打开 | 否 |
 
 机制说明：
 
-- **数据源**：`GET /api/now/table/sys_journal_field` 按 `element_idIN<本批工单sys_id>^elementINcomments[,work_notes]^sys_created_on>=<窗口起点>` 批量查询，每条 journal 记录对应一条内部评论；需要服务账号对 `sys_journal_field` 有读 ACL（管理员授权一次）。
-- **幂等**：评论幂等键 = `snow_comment|{工单sys_id}|{journal_sys_id}`（journal sys_id 全局唯一），配合内容哈希双口径去重——同一备注无论重拉多少次只写一次，已写入的评论内容变化会更新而不是重复新增。
+- **数据源（2026-12-14 换源）**：读取工单本体 Table API 的 `comments`/`work_notes` 字段（`sysparm_display_value=true` 时返回"时间戳 - 人 (类型)"聚合文本），按头部行拆条后逐条入库。历史方案走 `sys_journal_field` 底表，实测该表受 SN 表级 ACL 限制静默返回空（无权限不报错），而本体字段聚合读现有凭证即可拿到，无需再向 SN 管理员申请授权。
+- **幂等**：评论幂等键 = `snow_comment_v2|{工单sys_id}|{条目内容哈希}`（哈希覆盖时间戳+作者+类型+正文），配合内容哈希双口径去重——同一备注无论重拉多少轮只写一次，已写入的评论内容变化（SN 侧编辑）会生成新键新增而不是覆盖历史。
+- **解析降级**：聚合文本一条头部行都拆不出时整块降级为单条入库，宁可边界不精确也不丢内容；`includeWorkNotes` 关闭时聚合文本里混入的 `Work notes` 类型条目会被过滤不落库（双保险）。
 - **独立通道**：评论写入不动工单版本（revision）、不触发翻译/AI 等后处理链路；工单增量按 `sys_updated_on` 窗口照常运行（评论追加会推高 sys_updated_on 使记录进窗口，但工单哈希不含评论，两者互不干扰）。
 - **来源门控**：评论只同步给 snow_pull 链路维护的工单（`external_sync.sourceSystem=snow_pull`），不会挂到外部推送或多维表格来源的同号工单上。
-- **显示与统计**：评论人取 journal 的 `sys_created_by`（显示名）；`work_notes` 评论标记为内部评论；任务摘要 `commentSync` 字段输出 queriedTickets/journalCount/created/updated/skipped。
+- **显示与统计**：评论人取聚合文本头部行的作者显示名、时间取头部行时间戳；`work_notes` 评论标记为内部评论；任务摘要 `commentSync` 字段输出 queriedTickets/commentCount/created/updated/skipped。
 - **默认口径**：`comments`（客户可见备注）随开关启用同步；`work_notes` 需手动开启"包含内部工作日志"。
+
+**同步 SN 附件到飞书位表（attachmentSync，2026-12-14 起）**：
+
+| 配置项 | 说明 | 默认值 |
+| --- | --- | --- |
+| 附件同步 | 独立附件通道总开关：采集 SN 工单附件并上传到飞书位表附件列 | 关 |
+| 附件目标列名 | 目标附件列名，必须存在于回写配置的目标表中且为附件（Attachment）类型列 | (IT)工单附件 |
+
+机制说明：
+
+- **数据源**：`GET /api/now/table/sys_attachment` 按 `table_sys_idIN<本批工单sys_id>` 批量查附件元数据；命中附件用 `GET /api/now/attachment/{附件sys_id}/file` 下载二进制（与工单拉取共用凭证绑定，现有权限即可，无需额外授权）。
+- **上传目标**：复用「回写多维表格（bitableWriteback）」段的目标表/凭证/记录定位配置（record_id 缓存优先、field_match 按工单号反查），不单独维护目标表；记录定位不到时留痕跳过，不会新建行。
+- **幂等追加**：按附件 sys_id 幂等（`extra_data.service_now_attachments.uploadedSysIds` 留痕），同一附件只上传一次；飞书侧现值 token 合并实现"只增不改"追加语义（附件列是整列覆盖写，自动带上已有附件 token）。注意是**按 sys_id 不按文件名**——SN 侧同名文件（同一图重复上传多次）每个都会保留，不会丢失。
+- **超限保护**：单附件超过 30MB 跳过并计入摘要 `skippedOversize`（飞书上传上限），不影响其他附件。
+- **独立通道**：与评论同步段同级触发（每轮拉取窗口内的工单都处理，不依赖工单字段变化——纯附件追加不改工单哈希）；上传失败/列类型误配只告警跳过，不影响工单入库与主链路。
+- **存量补数**：开关打开后存量单不自动补，需手动跑任务参数 `{"maxTickets": 500, "disableTimeWindow": true}` 全量过一轮（forceSync 口径）。
+- **任务摘要**：`attachmentSync` 字段输出 queriedTickets/attachmentCount/uploaded/reused/skipped/skippedOversize/failed。
 
 **SN 工单对账（reconcile，失联回刷）**：
 

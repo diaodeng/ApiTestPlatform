@@ -327,6 +327,8 @@ export function useSyncConfig(proxy) {
         overrideApplyWindow: true,
         priorityMappings: [],
       commentSync: { enabled: false, includeWorkNotes: false },
+      // 附件同步段：SN 附件上传飞书位表附件列（与后端 default_service_now_pull_config.attachmentSync 同构）
+      attachmentSync: { enabled: false, bitableField: '(IT)工单附件' },
       // 接单回写段：新建工单把 assigned_to 写回 SN 表示已接单（与后端 default_service_now_ack_write_config 同构）
       ackWrite: {
         enabled: false,
@@ -944,6 +946,11 @@ export function useSyncConfig(proxy) {
       commentSync: {
         enabled: Boolean(snowPull.commentSync?.enabled),
         includeWorkNotes: Boolean(snowPull.commentSync?.includeWorkNotes),
+      },
+      // 附件同步段回填：与后端 normalize_service_now_pull_config.attachmentSync 同构
+      attachmentSync: {
+        enabled: Boolean(snowPull.attachmentSync?.enabled),
+        bitableField: String(snowPull.attachmentSync?.bitableField || '(IT)工单附件'),
       },
       // 接单回写段回填：与后端 normalize_service_now_ack_write_config 同构
       ackWrite: {
@@ -1950,6 +1957,11 @@ export function useSyncConfig(proxy) {
         commentSync: {
           enabled: Boolean(payload.snowPull?.commentSync?.enabled),
           includeWorkNotes: Boolean(payload.snowPull?.commentSync?.includeWorkNotes),
+        },
+        // 附件同步段归一化：列名 strip 非空（与后端 normalize_service_now_pull_config.attachmentSync 同口径）
+        attachmentSync: {
+          enabled: Boolean(payload.snowPull?.attachmentSync?.enabled),
+          bitableField: String(payload.snowPull?.attachmentSync?.bitableField || '').trim() || '(IT)工单附件',
         },
         // 接单回写段归一化：重试次数夹取 0~5（与后端 normalize_service_now_ack_write_config 同口径）
         ackWrite: {

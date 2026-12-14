@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.util.ticket_snow_comment_text_util import parse_comment_aggregate_text
 
 
 def _sample_display_record() -> dict:
@@ -426,18 +427,18 @@ class TestNormalizeServiceNowPullConfig:
 
 
 class TestCommentSegmentKey:
-    """SN 评论幂等键测试。"""
+    """SN 评论幂等键测试（v2：本体字段拆条哈希口径）。"""
 
     def test_segment_key_stable_and_distinct(self):
-        """同一 journal 条目键稳定；不同条目键互不相同。"""
+        """同一拆条条目键稳定；不同条目键互不相同。"""
         key_a = TicketServiceNowPullService.build_comment_segment_key(
-            ticket_sys_id="sys_1", journal_sys_id="j_1"
+            ticket_sys_id="sys_1", entry_hash="a" * 64
         )
         key_a_again = TicketServiceNowPullService.build_comment_segment_key(
-            ticket_sys_id="sys_1", journal_sys_id="j_1"
+            ticket_sys_id="sys_1", entry_hash="a" * 64
         )
         key_b = TicketServiceNowPullService.build_comment_segment_key(
-            ticket_sys_id="sys_1", journal_sys_id="j_2"
+            ticket_sys_id="sys_1", entry_hash="b" * 64
         )
         assert key_a == key_a_again
         assert key_a != key_b
@@ -506,18 +507,21 @@ class TestSyncTableComments:
         assert result["queriedTickets"] == 0
         request_mock.assert_not_called()
 
-    def test_journal_entries_written_with_idempotent_keys(self):
-        """journal 条目应按 snow_comment|sys_id|journal_sys_id 幂等键写入并统计动作。"""
+    def test_aggregate_text_written_with_idempotent_keys(self):
+        """本体 comments 聚合文本应拆条按 snow_comment_v2 幂等键写入并统计动作。"""
         config = _pull_config(commentSync={"enabled": True})
         ticket = self._snow_owned_ticket()
-        journal_entries = [
+        # dv=true 本体字段聚合文本（2026-12-14 SCTASK000000672796 实测形态）
+        records = [
             {
-                "sys_id": "j_1",
-                "element": "comments",
-                "element_id": "sys_1",
-                "value": "已联系门店确认网络正常",
-                "sys_created_by": "lipchen@dairy-farm.com.hk",
-                "sys_created_on": "2026-11-25 10:00:00",
+                "sys_id": "sys_1",
+                "comments": (
+                    "2026-12-09 12:39:23 - Romel Pagsibigan (Additional comments)\n"
+                    "Updated Region\n"
+                    "\n"
+                    "2026-12-08 17:49:57 - Ze Chen Quah (Additional comments)\n"
+                    "Attaching flat key images"
+                ),
             }
         ]
         with patch(
@@ -525,7 +529,7 @@ class TestSyncTableComments:
             return_value=ticket,
         ), patch(
             "modules.ticket.service.sync.ticket_service_now_pull_service.TicketServiceNowPullService._request_service_now_list",
-            return_value=(journal_entries, False),
+            return_value=(records, False),
         ) as request_mock, patch(
             "modules.ticket.service.sync.ticket_service_now_pull_service.TicketCommentCoreService.upsert_synced_comment",
             return_value=(None, "created"),
@@ -539,36 +543,43 @@ class TestSyncTableComments:
                 processed_records=[("sys_1", "INC00001513626")],
                 page_size=200,
             )
-        assert result["journalCount"] == 1
-        assert result["created"] == 1
-        # 查询只查 comments（includeWorkNotes 默认关），且带 element_idIN + 时间窗
-        journal_query = request_mock.call_args.kwargs["query"]
-        assert "element_idINsys_1" in journal_query
-        assert "elementINcomments" in journal_query
-        assert "work_notes" not in journal_query
-        assert "sys_created_on>=" in journal_query
-        upsert_kwargs = upsert_mock.call_args.kwargs
-        assert upsert_kwargs["ticket_id"] == 5
-        assert upsert_kwargs["content"] == "已联系门店确认网络正常"
-        assert upsert_kwargs["source_type"] == "service_now"
-        assert upsert_kwargs["source_field"] == "comments"
-        assert upsert_kwargs["is_internal"] is False
-        assert upsert_kwargs["source_segment_key"] == TicketServiceNowPullService.build_comment_segment_key(
-            ticket_sys_id="sys_1", journal_sys_id="j_1"
+        assert result["created"] == 2
+        # 查询走本体表 incident（非 journal 底表），只取 comments 字段（includeWorkNotes 默认关）
+        assert request_mock.call_args.kwargs["table"] == "incident"
+        assert request_mock.call_args.kwargs["fields"] == "sys_id,comments"
+        assert request_mock.call_args.kwargs["display_value"] is True
+        assert "sys_idINsys_1" in request_mock.call_args.kwargs["query"]
+        # 两条拆条分别入库：操作人/时间戳来自解析头部行
+        first_call, second_call = upsert_mock.call_args_list
+        assert first_call.kwargs["ticket_id"] == 5
+        assert first_call.kwargs["content"] == "Updated Region"
+        assert first_call.kwargs["user_name"] == "Romel Pagsibigan"
+        assert first_call.kwargs["source_type"] == "service_now"
+        assert first_call.kwargs["source_field"] == "comments"
+        assert first_call.kwargs["is_internal"] is False
+        assert first_call.kwargs["external_created_at"] is not None
+        assert second_call.kwargs["content"] == "Attaching flat key images"
+        assert second_call.kwargs["user_name"] == "Ze Chen Quah"
+        # 幂等键 = v2 前缀 + 拆条内容哈希
+        from modules.ticket.util.ticket_snow_comment_text_util import parse_comment_aggregate_text
+
+        parsed_entries = parse_comment_aggregate_text(records[0]["comments"])
+        assert first_call.kwargs["source_segment_key"] == TicketServiceNowPullService.build_comment_segment_key(
+            ticket_sys_id="sys_1", entry_hash=parsed_entries[0].content_hash
+        )
+        assert second_call.kwargs["source_segment_key"] == TicketServiceNowPullService.build_comment_segment_key(
+            ticket_sys_id="sys_1", entry_hash=parsed_entries[1].content_hash
         )
 
     def test_work_notes_only_when_enabled(self):
-        """includeWorkNotes 开启时查询应包含 work_notes 且按 is_internal 写入。"""
+        """includeWorkNotes 开启时查询应包含 work_notes 字段且按 is_internal 写入。"""
         config = _pull_config(commentSync={"enabled": True, "includeWorkNotes": True})
         ticket = self._snow_owned_ticket()
-        journal_entries = [
+        records = [
             {
-                "sys_id": "j_w1",
-                "element": "work_notes",
-                "element_id": "sys_1",
-                "value": "内部：等待厂商回复",
-                "sys_created_by": "rtasupport",
-                "sys_created_on": "2026-11-25 11:00:00",
+                "sys_id": "sys_1",
+                "comments": "",
+                "work_notes": "2026-11-25 11:00:00 - rtasupport (Work notes)\n内部：等待厂商回复",
             }
         ]
         with patch(
@@ -576,7 +587,7 @@ class TestSyncTableComments:
             return_value=ticket,
         ), patch(
             "modules.ticket.service.sync.ticket_service_now_pull_service.TicketServiceNowPullService._request_service_now_list",
-            return_value=(journal_entries, False),
+            return_value=(records, False),
         ) as request_mock, patch(
             "modules.ticket.service.sync.ticket_service_now_pull_service.TicketCommentCoreService.upsert_synced_comment",
             return_value=(None, "created"),
@@ -590,15 +601,60 @@ class TestSyncTableComments:
                 processed_records=[("sys_1", "INC00001513626")],
                 page_size=200,
             )
-        assert "elementINcomments,work_notes" in request_mock.call_args.kwargs["query"]
+        assert request_mock.call_args.kwargs["fields"] == "sys_id,comments,work_notes"
         upsert_kwargs = upsert_mock.call_args.kwargs
+        assert upsert_kwargs["content"] == "内部：等待厂商回复"
         assert upsert_kwargs["source_field"] == "work_notes"
         assert upsert_kwargs["is_internal"] is True
 
-    def test_same_journal_entry_idempotent_key_unchanged_across_runs(self):
-        """同一 journal 条目跨轮次幂等键不变（去重由 upsert_synced_comment 内部完成）。"""
+    def test_work_notes_filtered_when_disabled(self):
+        """includeWorkNotes 关闭时：查询不带 work_notes 字段，聚合文本里拆出的
+        work_notes 条目也不会落库（双保险）。"""
+        config = _pull_config(commentSync={"enabled": True})
+        ticket = self._snow_owned_ticket()
+        # comments 聚合文本里混入一条 Work notes 类型条目（dv=true 聚合文本按类型混合）
+        records = [
+            {
+                "sys_id": "sys_1",
+                "comments": (
+                    "2026-11-25 10:00:00 - Alice (Additional comments)\n客户可见内容\n"
+                    "\n"
+                    "2026-11-25 10:05:00 - Bob (Work notes)\n内部讨论不应落库"
+                ),
+            }
+        ]
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketDao.get_ticket_by_no_sync",
+            return_value=ticket,
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketServiceNowPullService._request_service_now_list",
+            return_value=(records, False),
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketCommentCoreService.upsert_synced_comment",
+            return_value=(None, "created"),
+        ) as upsert_mock:
+            result = TicketServiceNowPullService._sync_table_comments(
+                None,
+                pull_config=config,
+                table="incident",
+                instance_url="https://snow.example.com",
+                request_headers={},
+                processed_records=[("sys_1", "INC00001513626")],
+                page_size=200,
+            )
+        # 只有客户可见条目入库，内部条目 skipped
+        assert result["created"] == 1
+        assert result["skipped"] == 1
+        upsert_kwargs = upsert_mock.call_args.kwargs
+        assert upsert_kwargs["content"] == "客户可见内容"
+        assert upsert_kwargs["is_internal"] is False
+
+    def test_same_entry_idempotent_key_unchanged_across_runs(self):
+        """同一拆条条目跨轮次幂等键不变（去重由 upsert_synced_comment 内部完成）。"""
+        aggregate_text = "2026-11-25 10:00:00 - u (Additional comments)\n同一内容"
         entry_key = TicketServiceNowPullService.build_comment_segment_key(
-            ticket_sys_id="sys_1", journal_sys_id="j_1"
+            ticket_sys_id="sys_1",
+            entry_hash=parse_comment_aggregate_text(aggregate_text)[0].content_hash,
         )
         config = _pull_config(commentSync={"enabled": True})
         with patch(
@@ -606,19 +662,7 @@ class TestSyncTableComments:
             return_value=self._snow_owned_ticket(),
         ), patch(
             "modules.ticket.service.sync.ticket_service_now_pull_service.TicketServiceNowPullService._request_service_now_list",
-            return_value=(
-                [
-                    {
-                        "sys_id": "j_1",
-                        "element": "comments",
-                        "element_id": "sys_1",
-                        "value": "同一内容",
-                        "sys_created_by": "u",
-                        "sys_created_on": "2026-11-25 10:00:00",
-                    }
-                ],
-                False,
-            ),
+            return_value=([{"sys_id": "sys_1", "comments": aggregate_text}], False),
         ), patch(
             "modules.ticket.service.sync.ticket_service_now_pull_service.TicketCommentCoreService.upsert_synced_comment",
             return_value=(None, "skipped"),
