@@ -175,7 +175,7 @@
 | 分派通知 | 分派实际生效（新建或人员变化）时在飞书会话 **@ 变更后的人员**（只圈本轮变化的角色，不圈全量角色）；同一工单同一圈人人员组合只通知一次 | 关 |
 | 无话题时新建话题 | 无话题锚点时先按现有群推送路由发工单信息消息建话题再回帖 @；关闭则无话题不发 | 关 |
 | 独立通知群 | 通知目标群 chat_id；留空走现有群推送路由规则选群 | 空 |
-| 通知模板 | `{ticketNo}/{title}/{ruleName}/{mentions}` 变量（`{mentions}`=全部圈中人 @ 标签连拼）；按角色独立 @：`{currentAssigneeMention}/{firstLineMention}/{internalOwnerMention}`（查不到飞书用户的角色为空串）；链接变量 `{feishuRecordUrl}`（飞书多维表格记录链接，取工单留痕，取不到为空串）；留空用内置默认（默认角色行为"角色名：@人"格式） | 空 |
+| 通知模板 | `{ticketNo}/{title}/{ruleName}/{mentions}` 变量（`{mentions}`=全部圈中人 @ 标签连拼）；按角色独立 @：`{currentAssigneeMention}/{firstLineMention}/{internalOwnerMention}`（查不到飞书用户的角色为空串）；链接变量 `{feishuRecordUrl}`（飞书多维表格记录链接，取工单留痕——bitable 拉取或 SN/SG 回写过才有值，仅认飞书域名，取不到为空串）；留空用内置默认（默认角色行为"角色名：@人"格式） | 空 |
 | 映射规则 | 规则名 + 工单条件 + 状态槽位（可选）+ 三类人员槽位 | 空 |
 
 规则说明：

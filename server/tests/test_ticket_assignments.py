@@ -985,8 +985,8 @@ class TestNotifyTicketAssignment:
 
         # 有留痕：替换为记录链接（模板带 {mentions} 避免"未带 at 自动追加"守卫干扰）
         ticket = self._ticket()
-        ticket.extra_data = {"external_field_mapping": {"bitableRecordUrl": "https://feishu.example/record/xyz"}}
-        assert _run(ticket) == "链接=https://feishu.example/record/xyz<at user_id=\"ou_a\"></at>"
+        ticket.extra_data = {"external_field_mapping": {"bitableRecordUrl": "https://example.feishu.cn/record/xyz"}}
+        assert _run(ticket) == "链接=https://example.feishu.cn/record/xyz<at user_id=\"ou_a\"></at>"
         # 无留痕：占位符替换为空串
         assert _run(self._ticket()) == "链接=<at user_id=\"ou_a\"></at>"
 

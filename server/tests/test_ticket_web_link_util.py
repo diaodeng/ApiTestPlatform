@@ -2,7 +2,7 @@
 飞书链接工具（TicketWebLinkUtil）测试。
 
 覆盖：平台详情页链接生成（既有）+ 飞书记录链接提取 extract_feishu_record_url
-（三处留痕取值优先级/非 http 链接拒认/无留痕返回空串）。
+（两处飞书专用留痕取值优先级/http 前缀校验/飞书域名白名单/无留痕返回空串）。
 """
 
 from types import SimpleNamespace
@@ -19,24 +19,38 @@ class TestExtractFeishuRecordUrl:
     def test_field_mapping_priority_first(self):
         """第一优先级：external_field_mapping.bitableRecordUrl（bitable 拉取留痕）。"""
         ticket = self._ticket({
-            "external_field_mapping": {"bitableRecordUrl": "https://feishu.example/record/a"},
-            "external_sync": {"source": {"recordUrl": "https://feishu.example/record/b"}},
-            "snow_bitable_writeback": {"recordUrl": "https://feishu.example/record/c"},
+            "external_field_mapping": {"bitableRecordUrl": "https://example.feishu.cn/record/a"},
+            "snow_bitable_writeback": {"recordUrl": "https://example.feishu.cn/record/c"},
         })
-        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://feishu.example/record/a"
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://example.feishu.cn/record/a"
 
-    def test_external_sync_source_fallback(self):
-        """第二优先级：external_sync.source.recordUrl。"""
+    def test_source_record_url_not_used(self):
+        """external_sync.source.recordUrl 不参与取值：SN/SG 拉取单该键是外部链接，非飞书链接。"""
         ticket = self._ticket({
-            "external_sync": {"source": {"recordUrl": "https://feishu.example/record/b"}},
-            "snow_bitable_writeback": {"recordUrl": "https://feishu.example/record/c"},
+            "external_sync": {"source": {"recordUrl": "https://dfiretailgroup.service-now.com/nav_to.do?uri=x"}},
         })
-        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://feishu.example/record/b"
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == ""
 
     def test_writeback_trace_fallback(self):
-        """第三优先级：snow_bitable_writeback.recordUrl（SN 回写补查留痕）。"""
-        ticket = self._ticket({"snow_bitable_writeback": {"recordUrl": "https://feishu.example/record/c"}})
-        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://feishu.example/record/c"
+        """第二优先级：snow_bitable_writeback.recordUrl（SN/SG 回写补查留痕）。"""
+        ticket = self._ticket({"snow_bitable_writeback": {"recordUrl": "https://example.feishu.cn/record/c"}})
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://example.feishu.cn/record/c"
+
+    def test_non_feishu_host_rejected(self):
+        """host 不在飞书域名白名单（如误写入的 SN 链接）：拒认返回空串。"""
+        ticket = self._ticket({
+            "snow_bitable_writeback": {
+                "recordUrl": "https://dfiretailgroup.service-now.com/nav_to.do?uri=sc_task.do?sys_id=x"
+            }
+        })
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == ""
+
+    def test_larksuite_host_accepted(self):
+        """海外飞书域（larksuite.com）同样认可。"""
+        ticket = self._ticket({
+            "external_field_mapping": {"bitableRecordUrl": "https://example.larksuite.com/record/a"}
+        })
+        assert TicketWebLinkUtil.extract_feishu_record_url(ticket) == "https://example.larksuite.com/record/a"
 
     def test_record_id_only_rejected(self):
         """只有 recordId（非完整 URL）不算链接：不伪造，返回空串。"""

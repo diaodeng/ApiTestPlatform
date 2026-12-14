@@ -8,6 +8,26 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] FIX | feishuRecordUrl 对 SN/SG 单误返回外部链接（取值优先级设计错误）
+
+- 现象：SN 单（SCTASK000000677021）模板 `${feishuRecordUrl}` 输出的是 SN 链接而非飞书链接。
+- 根因：`extract_feishu_record_url` 三级优先级中的第 2 级 `external_sync.source.recordUrl` 语义实为"来源系统记录链接"——SN 拉取（ticket_service_now_pull_service:893）/SG 拉取（ticket_sg_pull_service:599）在该键写的是各自外部 ticket_url，仅 bitable 拉取（ticket_bitable_pull_service:537）恰好是飞书链接；设计时误把该键当 bitable 快照专用，SN 单第 1 级不命中（bitableRecordUrl 仅 bitable 拉取写）→ 第 2 级错误短路返回 SN 链接。
+- 修法（方案 A+加固，用户拍板）：①删除第 2 级，只认两处飞书专用留痕（external_field_mapping.bitableRecordUrl / snow_bitable_writeback.recordUrl）；②飞书域名白名单（.feishu.cn/.larksuite.com，urlsplit 取 hostname 后缀匹配）——两处留痕构造上必是飞书域，校验纯防未来其他链路误写，防御性。
+- 口径变化：SN/SG 单只有回写多维表格成功留痕后 feishuRecordUrl 才有值，否则空串+日志（回归"取不到日志提示不报错"原口径）；bitable 拉取单不受影响（其两键同值，优先级 1 覆盖）。
+- 测试：工具 6→8 例（source_record_url_not_used/non_feishu_host_rejected/larksuite_host_accepted 新增、原 external_sync_source_fallback 删除）；分派通知测试桩链接改 example.feishu.cn（原 feishu.example 被白名单拒认后暴露断言失效——白名单生效的间接验证）；99 passed。
+- 文档/提示同步：zh/en 语言包 varFeishuRecordUrlExample 两处（补"SN/SG 单须回写过才有值"）、ticket_notification.md 两处变量表、ticket-sync-automation.md ①.5 行。
+- 部署欠账：服务端重启 + Web 重建 dist（与同日通知改动一并部署；用户要求部署前须其确认，勿自动部署）。
+
+## [2026-12-14] OPS | 阿里云日志搜索启用 ripgrep（EXTRA_PATH_DIRS 机制）
+
+- 现象：日志关键字搜索报"扫描量超过保护阈值"，日志显示 `tool=python，reason=rg_not_found`——代码本就优先 rg（`shutil.which("rg")`），但阿里云 Debian 13 服务器未装 ripgrep，一直走 Python 降级搜索被 `maxPythonSearchBytes`（256MB）拦截。
+- 环境墙：fastapi/celery 以 **root** 运行（supervisor 托管），PATH 是 systemd 默认 6 个系统目录且全 root 只读；xj 的 sudo 仅免密 `supervisorctl`（/etc/sudoers.d 单条授权），apt 装 ripgrep 与写 /usr/local/bin 均需 root 密码，非交互 SSH 无法输入。
+- 改法：①服务器下载 rg 14.1.1 musl 静态版放 `/home/xj/bin/rg`（github releases 直下，免依赖免 root，不随应用包重部署丢失）；②`server/config/env.py` 的 `parse_cli_args` 末尾新增通用 `EXTRA_PATH_DIRS` 环境变量支持：按 `os.pathsep` 拆分、前置注入进程 PATH（附加目录优先+去重），fastapi 与 celery 共用该入口统一生效；③服务器 `.env.dev` 配 `EXTRA_PATH_DIRS=/home/xj/bin`。
+- 验证：本地 uv 模拟注入逻辑 PASS（附加目录前置+Linux 冒号分隔）；服务器以 root systemd 默认 PATH 模拟 `parse_cli_args` 后 `shutil.which('rg')` 命中 `/home/xj/bin/rg` PASS；`sudo supervisorctl restart` 三进程重启成功，celery 正常消费任务、fastapi startup complete；重启前查 `ticket_ai_analysis_task` 无 running、近 2h 0 条、`ticket_log_pull_record` 无 running。
+- 坑：①`ssh -tt` 在无 stdin 通道下 sudo 仍失败且会挂死等待密码输入（180s 超时），非交互 sudo 密码不可行，只能走 NOPASSWD 白名单内命令；②fastapi.err.log 里的 bs4 ImportError 是 12-11 旧日志（stat mtime 实锤），与本次无关勿误判；③ruff B019×6 为 HEAD 基线存量，新增 13 行无新告警。
+- 部署状态：已部署（env.py scp+md5 校验一致 `.env.dev` 已配+已重启），rg 生效待下一次真实搜索日志确认 `tool=rg`；本地改动（env.py+文档）待提交。
+- 备份：服务器 `/home/xj/qtr/api/config/env.py.bak.20261214021936`、`.env.dev.bak.*`。
+
 ## [2026-12-14] IMPL | 工单 AI 分析弹窗与协同 tab 配置区简化（版本+分析日志外显，技术配置收高级折叠）
 
 - 需求：发起 AI 分析弹窗 9+ 个技术字段全部平铺让用户觉得复杂；AI 分析 tab「AI 配置」栏整段提示文字挤压左侧表单。方案评估定案：收起≠清空不传，默认值照常填入表单照常提交，收起只是视觉折叠。

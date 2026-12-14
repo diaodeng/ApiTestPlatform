@@ -1,4 +1,5 @@
 import re
+from urllib.parse import urlsplit
 
 from loguru import logger
 
@@ -24,6 +25,10 @@ class TicketWebLinkUtil:
 
     # 站内详情路径模板（history 形式，无 #；前端 index.html 负责改写为 hash 供 vue-router 命中）
     _DETAIL_PATH_TEMPLATE = '/ticket/detail/{ticket_id}'
+
+    # 飞书域名白名单：feishuRecordUrl 只认飞书多维表格链接，防止其他链路把外部
+    # 系统链接误写进留痕键后被当成飞书链接（防御性加固，当前两处留痕构造上必是飞书域）
+    _FEISHU_URL_HOST_SUFFIXES = ('.feishu.cn', '.larksuite.com', '.feishu.cn')
 
     @classmethod
     def build_ticket_detail_url(cls, ticket_id) -> str:
@@ -54,12 +59,13 @@ class TicketWebLinkUtil:
         从工单留痕数据中提取飞书多维表格记录链接（模板变量 feishuRecordUrl 取值）。
 
         实现过程：
-        1. 依次读取三处留痕（按写入时间与可靠性排序）：
+        1. 依次读取两处飞书专用留痕（按写入时间与可靠性排序）：
            a. extra_data.external_field_mapping.bitableRecordUrl —— bitable 拉取落库时写入；
-           b. extra_data.external_sync.source.recordUrl —— 同步快照来源记录链接；
-           c. extra_data.snow_bitable_writeback.recordUrl —— SN 回写多维表格成功后补查留痕。
-        2. 链接必须以 http:// 或 https:// 开头才视为有效（record_id 拼不成完整链接，
-           与现有"不伪造不可访问链接"口径一致，recordId 本身不作为链接兜底）；
+           b. extra_data.snow_bitable_writeback.recordUrl —— SN/SG 回写多维表格成功后补查留痕。
+           ⚠️ 不取 external_sync.source.recordUrl：该键是"来源系统记录链接"（SN/SG 拉取
+           单写入的是 SN/SG 外部链接，仅 bitable 拉取恰好是飞书链接），不能作为飞书链接依据。
+        2. 候选值校验：以 http:// 或 https:// 开头（record_id 拼不成完整链接，与现有
+           "不伪造不可访问链接"口径一致）且 host 属于飞书域名白名单，双条件同时满足才返回；
         3. 全部取不到时打 info 日志提示（不报错、不中断），返回空串；
            模板侧空串不渲染（调用方按各自模板口径处理）。
 
@@ -67,22 +73,22 @@ class TicketWebLinkUtil:
         :return: 飞书记录链接；取不到值时返回空串
         """
         extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        # 三处留痕按优先级逐个取值，前一处有有效链接即短路返回
+        # 两处飞书专用留痕按优先级逐个取值，前一处有有效链接即短路返回
         candidates = []
         field_mapping = extra_data.get('external_field_mapping')
         if isinstance(field_mapping, dict):
             candidates.append(field_mapping.get('bitableRecordUrl'))
-        external_sync = extra_data.get('external_sync')
-        if isinstance(external_sync, dict):
-            source = external_sync.get('source')
-            if isinstance(source, dict):
-                candidates.append(source.get('recordUrl'))
         writeback = extra_data.get('snow_bitable_writeback')
         if isinstance(writeback, dict):
             candidates.append(writeback.get('recordUrl'))
         for candidate in candidates:
             text = str(candidate or '').strip()
-            if text.startswith('http://') or text.startswith('https://'):
+            # 校验 1：完整 http/https 链接
+            if not (text.startswith('http://') or text.startswith('https://')):
+                continue
+            # 校验 2：host 属飞书域名白名单（防御非飞书链接误入留痕键）
+            hostname = urlsplit(text).hostname or ''
+            if any(hostname.endswith(suffix) for suffix in cls._FEISHU_URL_HOST_SUFFIXES):
                 return text
         # 取不到值只做日志提示，不抛错（模板变量空值是合法状态）
         ticket_no = str(getattr(ticket, 'ticket_no', '') or '')
