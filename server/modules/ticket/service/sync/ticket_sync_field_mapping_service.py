@@ -1569,6 +1569,13 @@ class TicketSyncFieldMappingService:
             # 纯邮箱人（规则未配 userId）：保持外部原文口径不覆盖（与旧 replay 口径一致）
             if person_id <= 0:
                 continue
+            # 规则解析出的邮箱始终随复写落到 efm 快照（不管姓名是否变化）：
+            # 姓名/邮箱是同一轮规则解析的两半，只复写姓名不落邮箱会让回写
+            # （SN回写 emailField 邮箱优先路）读到旧人邮箱——SCTASK000000677021
+            # 姓名复写成熊杰但 firstLineAssigneeEmail 还是 SN 拉取快照 Andrew Wong，
+            # 位表 L1 PIC 写成了错误人员的直接根因。
+            if person.get("email"):
+                emails[slot_email_keys[role_key]] = str(person["email"])
             # 新值与现值相同（同名同人）跳过写库
             if SyncUtil.safe_int(getattr(ticket, id_col, None)) == person_id and (
                 str(getattr(ticket, name_col, "") or "").strip() == person_name
@@ -1576,13 +1583,20 @@ class TicketSyncFieldMappingService:
                 continue
             update_data[id_col] = person_id
             update_data[name_col] = person_name
-            if person.get("email"):
-                emails[slot_email_keys[role_key]] = str(person["email"])
             changed = True
         # 状态槽位（可选）：命中规则且配置了 status 时覆盖状态映射结果
         if status_override:
             update_data["status"] = status_override
             assignment_result["statusApplied"] = True
+            changed = True
+        # 姓名无变化但解析出邮箱时（上轮只复写了姓名/邮箱后补配），仍需落盘邮箱快照
+        if emails and not changed:
+            efm_existing = extra_data.get("external_field_mapping")
+            next_efm = dict(efm_existing) if isinstance(efm_existing, dict) else {}
+            next_efm.update(emails)
+            next_extra_data = dict(extra_data)
+            next_extra_data["external_field_mapping"] = next_efm
+            update_data["extra_data"] = next_extra_data
             changed = True
         if not changed:
             return None
@@ -1592,6 +1606,13 @@ class TicketSyncFieldMappingService:
             "rule": matched_name,
             "replayedAt": SyncUtil.now_iso(),
         }
+        # 规则邮箱并入 efm 快照（主链路 appliedEmails 同落点）：回写 emailField 从这里取值，
+        # 必须与三槽位姓名同步更新，否则回写邮箱路读到旧人邮箱（本服务根治前的生产问题）
+        if emails:
+            efm_existing = next_extra_data.get("external_field_mapping")
+            next_efm = dict(efm_existing) if isinstance(efm_existing, dict) else {}
+            next_efm.update(emails)
+            next_extra_data["external_field_mapping"] = next_efm
         update_data["extra_data"] = next_extra_data
         TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
         db.commit()

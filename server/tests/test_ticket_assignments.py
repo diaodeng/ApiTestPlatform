@@ -1196,3 +1196,121 @@ class TestReplayAssignmentAfterModuleFill:
         # 兜底规则命中但纯邮箱人槽位：不覆盖外部原文口径
         assert result is None
         update_mock.assert_not_called()
+
+    def test_replay_writes_resolved_email_to_efm_snapshot(self):
+        """复写姓名时规则解析邮箱同步落盘 external_field_mapping 快照（根治回写错人）。
+
+        SCTASK000000677021 根因回归：replay 只复写姓名（熊杰）不落邮箱，
+        firstLineAssigneeEmail 快照残留 SN 拉取旧值（Andrew Wong），SN 回写
+        emailField 邮箱优先路读到旧邮箱把位表 L1 PIC 写成错误人员。
+        """
+        rules = [
+            {
+                "name": "非港澳POS工单",
+                "condition": "contains(module_name, 'POS')",
+                "firstLine": {"userId": 3},
+                "internalOwner": {"userId": 3},
+            }
+        ]
+        ticket = self._ticket(
+            module_name="POS-销售回传",
+            extra_data={
+                "assignment_rule_mark": {"rule": "兜底"},
+                "external_field_mapping": {
+                    "firstLineAssigneeEmail": "andrew.wong@rtasia.com.hk",
+                    "internalOwnerEmail": "andrew.wong@rtasia.com.hk",
+                },
+            },
+        )
+        sys_user = SimpleNamespace(user_id=3, user_name="panda", nick_name="熊杰", email="jie.xiong@dmall.com")
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = sys_user
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
+            )
+        assert result is not None
+        assert result["changed"] is True
+        # 规则解析邮箱（sys_user 自动带出）必须同步进 appliedEmails 与 efm 快照
+        assert result["appliedEmails"]["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
+        data = update_mock.call_args.args[2]
+        efm = data["extra_data"]["external_field_mapping"]
+        assert efm["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
+        assert efm["internalOwnerEmail"] == "jie.xiong@dmall.com"
+        # 原有其他快照键不丢
+        assert data["extra_data"]["assignment_rule_mark"]["rule"] == "非港澳POS工单"
+
+    def test_replay_name_unchanged_still_writes_email_to_efm(self):
+        """姓名无变化但解析出邮箱时仍落盘邮箱快照（上轮只复写姓名的存量单补齐场景）。"""
+        rules = [
+            {
+                "name": "非港澳POS工单",
+                "condition": "contains(module_name, 'POS')",
+                "firstLine": {"userId": 3},
+            }
+        ]
+        ticket = self._ticket(
+            module_name="POS-销售回传",
+            extra_data={
+                "assignment_rule_mark": {"rule": "非港澳POS工单", "replayedAt": "2026-12-14T08:20:49"},
+                "external_field_mapping": {"firstLineAssigneeEmail": "andrew.wong@rtasia.com.hk"},
+            },
+        )
+        # 库内一线已是熊杰(userId=3)与规则解析一致 → 姓名复写跳过，但邮箱快照须更新
+        ticket.first_line_assignee_id = 3
+        ticket.first_line_assignee_name = "熊杰"
+        sys_user = SimpleNamespace(user_id=3, user_name="panda", nick_name="熊杰", email="jie.xiong@dmall.com")
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = sys_user
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
+            )
+        assert result is not None
+        assert result["changed"] is True
+        data = update_mock.call_args.args[2]
+        # 工单三槽位字段无变化（不含姓名列），但 efm 快照邮箱已更新
+        assert "first_line_assignee_id" not in data
+        assert "first_line_assignee_name" not in data
+        assert data["extra_data"]["external_field_mapping"]["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
+
+    def test_replay_keeps_other_efm_keys_when_writing_email(self):
+        """邮箱落盘只增量更新对应键，external_field_mapping 其他键原样保留。"""
+        rules = [
+            {
+                "name": "非港澳POS工单",
+                "condition": "contains(module_name, 'POS')",
+                "firstLine": {"userId": 3},
+            }
+        ]
+        ticket = self._ticket(
+            module_name="POS-销售回传",
+            extra_data={
+                "assignment_rule_mark": {"rule": "兜底"},
+                "external_field_mapping": {
+                    "firstLineAssigneeEmail": "andrew.wong@rtasia.com.hk",
+                    "reporterEmail": "zechen.quah@dfiretailgroup.com",
+                    "internalOwner": "DFVDR JV Dmall Support",
+                },
+            },
+        )
+        sys_user = SimpleNamespace(user_id=3, user_name="panda", nick_name="熊杰", email="jie.xiong@dmall.com")
+        db = MagicMock()
+        db.query.return_value.filter.return_value.first.return_value = sys_user
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+        ) as update_mock:
+            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+                db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
+            )
+        assert result is not None
+        data = update_mock.call_args.args[2]
+        efm = data["extra_data"]["external_field_mapping"]
+        assert efm["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
+        # 未涉及的快照键不动
+        assert efm["reporterEmail"] == "zechen.quah@dfiretailgroup.com"
+        assert efm["internalOwner"] == "DFVDR JV Dmall Support"
