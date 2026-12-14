@@ -14,7 +14,11 @@ ServiceNow 拉取回写飞书多维表格子服务。
   text 直写、single_select 走 valueMap 匹配选项文本、user 解析 open_id、date 转毫秒时间戳。
 - 人员口径（用户拍板）：人员字段写 open_id；邮箱优先（emailField 配置的内部字段），
   邮箱解析不到退回姓名匹配群成员缓存，再不行跳过该字段并告警，不阻断整条回写。
-- 失败口径（用户拍板）：仅告警不重试——失败写审计日志并随摘要返回，下轮快照变化自然重试。
+- 失败口径：写失败仅告警不重试（下轮快照变化自然重试）；反查接口失败与"查不到"严格区分——
+  失败先间断重试（1s/3s 退避），仍失败跳过本轮绝不降级新增（2026-12-14 位表重复行治理，
+  根因=反查失败被当"查不到"新建+留痕无 commit 被回滚致缓存兜底失效）。
+- 留痕即提交：回写结果写入工单 extra_data 后立即 commit，保证 recordId 缓存真实落库，
+  激活"反查落空退回缓存"兜底与新增前短窗口二次确认（防重复建行）。
 - dryRun：只计算差异不真写，日志透出"将写入什么"供灰度验证。
 - 全异步：后处理执行层已入 Celery/本地线程池，本服务统一用异步主方法。
 """
@@ -41,6 +45,17 @@ class TicketSnowBitableWritebackService:
 
     # 回写结果写入工单 extra_data 的键（记录缓存 + 最近回写留痕）
     EXTRA_WRITEBACK_KEY = "snow_bitable_writeback"
+
+    # 反查接口超时（秒）：反查是回写第一道门，大表 filter 求值较慢，放宽到 60s 降低假性失败
+    LOOKUP_TIMEOUT_SEC = 60
+    # 反查失败间断重试次数（含首次）与退避间隔（秒）：1s/3s 两轮退避覆盖瞬时抖动/偶发 400
+    LOOKUP_RETRY_MAX_ATTEMPTS = 3
+    LOOKUP_RETRY_DELAYS_SEC = (1, 3)
+    # 新增前二次确认窗口（秒）：窗口内已有成功新增留痕则拒绝再建（防极端情况连续建行）
+    RECENT_CREATE_GUARD_WINDOW_SEC = 600
+    # 回写后补发飞书链接回帖的留痕标记键（extra_data.snow_bitable_writeback 内布尔值）：
+    # 每张工单只补一次（首轮推送时链接必然未生成，回写拿到链接后话题内补一条）
+    FEISHU_LINK_REPLIED_KEY = "feishuLinkReplied"
 
     @classmethod
     def writeback_for_ticket(cls, db, ticket: Ticket, *, sync_scene: str) -> dict[str, Any]:
@@ -219,6 +234,15 @@ class TicketSnowBitableWritebackService:
                 if not bool(writeback.get("createWhenMissing")):
                     summary["reason"] = "record_not_found_and_create_disabled"
                     return summary
+                # 新增前二次确认（2026-12-14 位表重复行治理）：短窗口内已有成功新增留痕时
+                # 拒绝再建改告警——极端情况下（反查漏判/并发轮次）防止同一工单连续建行；
+                # 超过窗口视为留痕过期（表格行可能已被人工删除），放行重建
+                duplicate_note = cls._check_recent_create_guard(ticket)
+                if duplicate_note:
+                    summary["reason"] = duplicate_note
+                    logger.warning(f"SN回写新增拦截: ticket_no={ticket.ticket_no}, reason={duplicate_note}")
+                    cls._attach_ticket_audit(db, ticket, summary, record_id="")
+                    return summary
                 if dry_run:
                     summary["skipped"] = False
                     summary["reason"] = "dry_run"
@@ -246,6 +270,11 @@ class TicketSnowBitableWritebackService:
                     )
                 logger.info(f"SN回写新增成功: ticket_no={ticket.ticket_no}, record_id={new_record_id or '-'}")
             cls._attach_ticket_audit(db, ticket, summary, record_id=str(summary.get("recordId") or ""))
+            # 回写拿到飞书链接后话题内补发链接消息（幂等，失败不影响主链路）：
+            # 首轮群推送先于回写时 feishuRecordUrl 必为空，这里兜底补一条直达链接
+            await cls._send_feishu_link_reply_async(
+                db, ticket, record_url=str(summary.get("recordUrl") or ""), summary=summary
+            )
             return summary
         except Exception as exc:
             # 失败口径（用户拍板）：仅告警不重试，下轮快照变化自然重试
@@ -292,6 +321,14 @@ class TicketSnowBitableWritebackService:
         """
         定位目标记录。
 
+        实现过程：
+        1. record_id 模式优先用缓存记录 ID（免反查外呼）；
+        2. field_match 模式按自定义字段反查——反查接口失败（网络抖动/飞书 4xx/5xx）与
+           "确实查不到"是两种语义：失败先间断重试（1s/3s 退避），仍失败按"查失败"处理
+           返回失败原因（上层跳过本轮不新增），绝不把失败降级成"查不到"去新建，防止重复行；
+        3. 反查真没查到（接口成功但无命中）且缓存有记录 ID 时退回缓存兜底
+           （表格行可能改了编号列）。
+
         :return: (record_id, 失败原因)；record_id 为空且原因为空表示"未查到记录"（走新增分支）。
         """
         lookup = writeback.get("lookup") if isinstance(writeback.get("lookup"), dict) else {}
@@ -309,11 +346,37 @@ class TicketSnowBitableWritebackService:
                 f"bitableField={bitable_field or '-'}, lookupValue={lookup_value or '-'}"
             )
             return "", "lookup_field_or_value_missing"
-        record_id = await cls._search_record_id_async(
-            runtime_config=runtime_config,
-            bitable_field=bitable_field,
-            lookup_value=lookup_value,
-        )
+        # 反查失败间断重试（1s/3s 退避）：瞬时网络抖动/偶发 400 大多一次重试即恢复；
+        # 全部失败按"查失败"跳过本轮，绝不降级新增（2026-12-14 位表重复行根因收口）。
+        # 语义契约：_search_record_id_async 抛异常=接口失败（可重试），返回空串=真查不到（不重试）
+        record_id = ""
+        last_error: Exception | None = None
+        for attempt in range(cls.LOOKUP_RETRY_MAX_ATTEMPTS):
+            if attempt > 0:
+                await asyncio.sleep(
+                    cls.LOOKUP_RETRY_DELAYS_SEC[min(attempt - 1, len(cls.LOOKUP_RETRY_DELAYS_SEC) - 1)]
+                )
+            try:
+                record_id = await cls._search_record_id_async(
+                    runtime_config=runtime_config,
+                    bitable_field=bitable_field,
+                    lookup_value=lookup_value,
+                )
+                last_error = None
+                break
+            except Exception as exc:
+                last_error = exc
+                logger.warning(
+                    f"SN回写反查接口异常(第{attempt + 1}次): ticket_no={ticket.ticket_no}, "
+                    f"bitableField={bitable_field}, value={lookup_value}, error={exc}"
+                )
+        if last_error is not None:
+            logger.warning(
+                f"SN回写反查接口重试后仍失败跳过本轮(不新增): ticket_no={ticket.ticket_no}, "
+                f"bitableField={bitable_field}, value={lookup_value}, "
+                f"attempts={cls.LOOKUP_RETRY_MAX_ATTEMPTS}, last_error={last_error}"
+            )
+            return "", "lookup_failed_no_create"
         if not record_id and cached_record_id:
             # 反查落空但缓存有记录 ID：表格行可能改了编号列，退回缓存兜底
             logger.warning(
@@ -332,10 +395,11 @@ class TicketSnowBitableWritebackService:
         lookup_value: str,
     ) -> str:
         """
-        按自定义字段值反查记录 ID（records/search + filter 精确匹配）。
+        按自定义字段值反查记录 ID（records 列表 GET + 等值公式 filter 精确匹配）。
 
-        filter 采用 CurrentValue.[字段名]="值" 文本公式，与飞书 records/search 的
-        filter 公式语义一致；命中多条取第一条（正常业务下工单号唯一）。
+        filter 采用 CurrentValue.[字段名]="值" 文本公式；命中多条取第一条（正常业务下工单号唯一）。
+        语义契约（2026-12-14 位表重复行治理）：接口异常向上抛出（供上层间断重试后跳过本轮），
+        返回空串仅表示"接口成功但无命中"（真查不到）——两种结果严格区分，失败绝不降级新建。
         """
         # 反查走 records 列表 GET 接口 + 等值公式 filter：该环境 records/search 端点对
         # filter 参数不生效（实测全表返回），列表接口等值公式实测生效；公式引擎不支持
@@ -368,6 +432,9 @@ class TicketSnowBitableWritebackService:
                             "filter": formula,
                             "with_shared_url": "true",
                         },
+                        # 反查是回写链路的第一道门：超时放宽到 60s（默认 30s），
+                        # 降低大表 filter 求值与网络抖动导致的假性失败
+                        timeout_sec=cls.LOOKUP_TIMEOUT_SEC,
                     )
                 ).get("data") or {}
                 items = response_data.get("items") or []
@@ -394,10 +461,11 @@ class TicketSnowBitableWritebackService:
                 if matched_record_id:
                     break
         except Exception as exc:
+            # 失败语义：向上抛出供上层间断重试与"查失败跳过不新增"判定（不与"查不到"混同）
             logger.warning(
                 f"SN回写反查记录失败: bitableField={bitable_field}, value={lookup_value}, error={exc}"
             )
-            return ""
+            raise
         return matched_record_id
 
     @classmethod
@@ -911,6 +979,37 @@ class TicketSnowBitableWritebackService:
         return ""
 
     @classmethod
+    def _check_recent_create_guard(cls, ticket: Ticket) -> str:
+        """
+        新增前二次确认：短窗口内已有成功新增留痕时返回拦截原因（空串=放行）。
+
+        实现过程：读 extra_data.snow_bitable_writeback 的 created 标记与 lastWritebackAt，
+        窗口内（RECENT_CREATE_GUARD_WINDOW_SEC）且 created=True 且 recordId 非空 →
+        判定疑似重复建行，返回拦截原因；超过窗口放行（表格行可能已被人工删除需重建）。
+        依赖留痕 commit 落库（_attach_ticket_audit 内已提交），无留痕=放行不影响首次新增。
+        """
+        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        writeback = extra_data.get(cls.EXTRA_WRITEBACK_KEY)
+        if not isinstance(writeback, dict):
+            return ""
+        if not (bool(writeback.get("created")) and str(writeback.get("recordId") or "").strip()):
+            return ""
+        last_at = str(writeback.get("lastWritebackAt") or "").strip()
+        if not last_at:
+            return ""
+        try:
+            last_dt = datetime.strptime(last_at, "%Y-%m-%d %H:%M:%S")
+        except Exception:
+            return ""
+        elapsed = (datetime.now() - last_dt).total_seconds()
+        if elapsed > cls.RECENT_CREATE_GUARD_WINDOW_SEC:
+            return ""
+        return (
+            f"recent_create_guard_hit: 已于 {last_at} 新增过记录 "
+            f"recordId={writeback.get('recordId')}，{cls.RECENT_CREATE_GUARD_WINDOW_SEC}秒窗口内拒绝重复建行"
+        )
+
+    @classmethod
     async def _resolve_record_shared_url_async(
         cls,
         *,
@@ -947,6 +1046,110 @@ class TicketSnowBitableWritebackService:
             return ""
 
     @classmethod
+    async def _send_feishu_link_reply_async(
+        cls,
+        db,
+        ticket: Ticket,
+        *,
+        record_url: str,
+        summary: dict[str, Any],
+    ) -> None:
+        """
+        回写拿到飞书记录链接后，在工单群话题内补发一条链接回帖（异步主方法）。
+
+        背景：延后后处理链路里群推送先于回写执行，首轮推送时飞书记录尚未创建，
+        模板变量 feishuRecordUrl 必为空（2026-12-14 SCTASK000000677198 定案）；
+        回写成功补查到链接后，在已发话题内补一条链接消息，保证群里可直达多维表格行。
+
+        实现过程：
+        1. 前置校验：链接为空/非 dryRun/首次（extra_data.snow_bitable_writeback.feishuLinkReplied
+           不为 true）任一不满足直接返回；dryRun 或无链接不补帖也不置标记（下轮真实回写再补）；
+        2. 读群推送锚点（同步 DAO：本协程内 db 是同步 Session）：无锚点=工单没发过群消息，
+           无话题可回帖，静默返回（补帖是增强能力，不触发补发工单信息）；
+        3. 置幂等标记并随留痕提交（先占坑再发送：发送失败只告警不回滚标记，
+           下轮回写 no_diff 短路时仍会走到本方法补发，避免因偶发失败永久丢失链接消息）；
+        4. 按锚点逐群发纯文本回帖（reply_in_thread=True），内容=工单号+飞书链接。
+
+        :param db: 同步数据库会话。
+        :param ticket: 工单 ORM 实体。
+        :param record_url: 回写补查到的飞书记录分享链接。
+        :param summary: 回写结果摘要（dryRun 判定用）。
+        """
+        normalized_url = str(record_url or "").strip()
+        if not normalized_url or bool(summary.get("dryRun")):
+            return
+        try:
+            extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+            writeback = (
+                extra_data.get(cls.EXTRA_WRITEBACK_KEY)
+                if isinstance(extra_data.get(cls.EXTRA_WRITEBACK_KEY), dict)
+                else {}
+            )
+            # 幂等闸门：已补发过（feishuLinkReplied=true）直接返回
+            if bool(writeback.get(cls.FEISHU_LINK_REPLIED_KEY)):
+                return
+            # 置幂等标记并立即落库（先占坑：即使发送失败，下轮 no_diff 短路也会重试补发）
+            writeback[cls.FEISHU_LINK_REPLIED_KEY] = True
+            extra_data[cls.EXTRA_WRITEBACK_KEY] = writeback
+            ticket.extra_data = extra_data
+            TicketDao.update_ticket_sync(db, ticket.ticket_id, {"extra_data": extra_data})
+            db.commit()
+        except Exception as exc:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+            logger.warning(
+                f"SN回写链接补帖幂等标记失败(不影响主链路): ticket_no={ticket.ticket_no}, error={exc}"
+            )
+            return
+        try:
+            # 查群消息锚点（同步 Session）：无锚点=没发过群消息，无话题可回帖
+            from modules.ticket.dao.ticket_group_push_anchor_dao import TicketGroupPushAnchorDao
+
+            anchors = TicketGroupPushAnchorDao.list_anchors_by_ticket_id(db, ticket.ticket_id)
+            if not anchors:
+                logger.info(
+                    f"SN回写链接补帖跳过: ticket_no={ticket.ticket_no}, reason=工单无群消息锚点（未发过群推送）"
+                )
+                return
+            # 回帖凭证复用群推送配置：从全局同步配置解析 feishuApp 凭证
+            full_config = TicketSyncConfigService.load_sync_config_sync(db)
+            push_config = full_config.get("groupPush") if isinstance(full_config.get("groupPush"), dict) else {}
+            app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(push_config)
+            if not app_id or not app_secret:
+                logger.warning(
+                    f"SN回写链接补帖跳过: ticket_no={ticket.ticket_no}, reason=飞书应用凭证未配置"
+                )
+                return
+            content = f"{ticket.ticket_no} 飞书多维表格记录：{normalized_url}"
+            success_count = 0
+            for anchor in anchors:
+                message_id = str(anchor.message_id or "").strip()
+                if not message_id:
+                    continue
+                try:
+                    await TicketSyncNotifyService.send_feishu_thread_reply_async(
+                        app_id=app_id,
+                        app_secret=app_secret,
+                        message_id=message_id,
+                        content=content,
+                        reply_in_thread=True,
+                    )
+                    success_count += 1
+                except Exception as exc:
+                    logger.warning(
+                        f"SN回写链接补帖发送失败(不影响主链路): ticket_no={ticket.ticket_no}, "
+                        f"message_id={message_id}, error={exc}"
+                    )
+            logger.info(
+                f"SN回写链接补帖完成: ticket_no={ticket.ticket_no}, "
+                f"anchors={len(anchors)}, success={success_count}, url={normalized_url}"
+            )
+        except Exception as exc:
+            logger.warning(f"SN回写链接补帖失败(不影响主链路): ticket_no={ticket.ticket_no}, error={exc}")
+
+    @classmethod
     def _attach_ticket_audit(
         cls,
         db,
@@ -972,6 +1175,7 @@ class TicketSnowBitableWritebackService:
             record_url = str(summary.get("recordUrl") or "").strip()
             if not record_url:
                 record_url = str(old_writeback.get("recordUrl") or "").strip()
+            # 链接补帖幂等标记跨轮保留：本次留痕重建段时不丢已补发标记
             extra_data[cls.EXTRA_WRITEBACK_KEY] = {
                 "recordId": record_id,
                 "recordUrl": record_url,
@@ -980,7 +1184,20 @@ class TicketSnowBitableWritebackService:
                 "dryRun": bool(summary.get("dryRun")),
                 "reason": str(summary.get("reason") or ""),
                 "lastWritebackAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                cls.FEISHU_LINK_REPLIED_KEY: bool(old_writeback.get(cls.FEISHU_LINK_REPLIED_KEY)),
             }
             TicketDao.update_ticket_sync(db, ticket.ticket_id, {"extra_data": extra_data})
+            # 同步回写内存对象：同一轮内紧随其后的链接补帖方法读本属性判定幂等
+            ticket.extra_data = extra_data
+            # 立即提交（2026-12-14 修复）：延后后处理 Celery 会话长事务横跨 AI 分类/向量刷新等
+            # 多环节，留痕若不 commit 会在会话 close 时随未提交事务回滚丢失——recordId 缓存
+            # 从未落库导致"反查落空退回缓存"兜底 0 次命中、下轮重复建行；同时规避长事务
+            # 撞 1020 Record has changed 行版本冲突。留痕 commit 失败仍只告警不影响主链路。
+            db.commit()
         except Exception as exc:
+            # commit 失败可能污染会话事务状态，回滚清场防影响后续环节（向量刷新等自带 commit）
+            try:
+                db.rollback()
+            except Exception:
+                pass
             logger.warning(f"SN回写留痕失败(不影响主链路): ticket_no={ticket.ticket_no}, error={exc}")

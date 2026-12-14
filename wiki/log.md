@@ -8,6 +8,23 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] FEAT | SN/SG 回写拿到飞书链接后话题内补发链接回帖（幂等）
+
+- 背景：SCTASK000000677198 飞书话题中链接为空只读定案——延后后处理链路里群推送（finalize_publish_state）先于 bitable 回写执行，SN 拉取单无 external_field_mapping.bitableRecordUrl（bitable_pull 专属），首轮推送时 feishuRecordUrl 必为空（即使现查飞书也无解，记录尚未创建）；且回写成功后留痕因未 commit 被会话回滚（与位表重复建行同根因），链接补查成功但没存住。
+- 修复（writeback_service 两处）：①新增 `_send_feishu_link_reply_async`——回写拿到 recordUrl 且非 dryRun 后，读群推送锚点（同步 DAO，协程内 db 是同步 Session）逐群话题内补一条纯文本回帖（工单号+链接），复用群推送凭证解析与异步话题回帖接口；幂等用 extra_data.snow_bitable_writeback.feishuLinkReplied 标记，先占坑落库再发送（发送失败仅告警不回滚标记，下轮 no_diff 短路仍会走到补帖重试）。②`_attach_ticket_audit` 重建留痕段时保留 feishuLinkReplied 旧值（否则每轮回写覆写丢标记）并回写 ticket.extra_data 内存对象（同轮内补帖读最新留痕）。补帖整体失败不影响回写主链路；无锚点（未发过群推送）静默跳过，不触发补发工单信息。
+- 拍板口径：补一条消息而非修改已发消息——本链路推送是纯文本，飞书 PATCH 更新仅支持 interactive 卡片；补帖时间线自然、有留痕可审计。
+- 测试：writeback 56 passed（新增 4：逐锚点发送+标记落库/已补发跳过/无链接或演练跳过/发送失败标记已占坑）；群推送回归 36 passed；ruff 清零。
+- 部署：与位表重复建行修复同一批（服务端重启）；存量三单（SCTASK677198/677190/INC00002408818）留痕回滚待补数，补数后链接即随下轮推送/回帖自然带出。
+
+## [2026-12-14] FIX | SN 回写位表重复建行三层收口（反查失败降级新增+留痕回滚+新增守卫缺失）
+
+- 现象：阿里云位表 2026-12-13/14 出现同工单多行（INC00002358830×2、INC00002407628×3 等 6 张）；INC00002358830 时间线=11:01 反查网络错（空描述）→新增 reczz28lH0F4fsDE，11:10 反查 400 →新增 reczz28lH9etSgtR。量化：两天反查失败 27 次（12-13 十次/12-14 十七次；形态一 9 次空描述网络抖动、形态二 400 Bad Request filter 公式偶发拒）、新增 21 次/更新仅 4 次、"反查落空退回缓存"日志 0 次命中。
+- 根因三层：①`_search_record_id_async` except 返回空串，上层无法区分"接口失败"与"真查不到"，失败照走 createWhenMissing 新增；②`_attach_ticket_audit` 只 update 不 commit，Celery 延后处理会话 close 时未提交事务回滚，recordId 缓存从未落库→缓存兜底失效（与 SCTASK677198 话题链接空同根因）；③同一单多轮同步各带新快照哈希，dispatch 去重不拦，每轮都触发回写、每次反查失败都建行。
+- 修复（三处全在 writeback_service）：①反查失败语义重构——`_search_record_id_async` 异常改为向上抛（返回空串仅=真查不到），`_locate_record_async` 捕获后间断重试（1s/3s 退避共三次），仍失败返回 `lookup_failed_no_create` 上层跳过本轮绝不新增；反查超时单独放宽 60s（LOOKUP_TIMEOUT_SEC，默认链路 30s 不动）；②留痕后立即 `db.commit()`（异常 rollback 清场）激活缓存兜底与守卫；③新增前 `_check_recent_create_guard` 二次确认——10 分钟窗口（RECENT_CREATE_GUARD_WINDOW_SEC）内已有 created=true 留痕拒绝再建（`recent_create_guard_hit`），超窗放行（表格行可能被人工删除需重建）。
+- 测试：writeback 52 passed（原 39+新 13：重试跳过/二次恢复/真查不到不重试/端到端拦新增/守卫四分支/留痕 commit+rollback）；SN 链路回归 110 passed；ruff 清零。
+- 教训：新增是不可逆写操作，查询失败的代价应是"本轮不写"而不是"写错方式"；类级瞬时状态标记传递失败语义在并发下不安全，改用异常契约更干净；留痕类"顺手写"必须跟 commit，否则在长事务会话里等于没写。
+- 部署：服务端重启（无 SQL 无新任务）；位表存量 6 张重复行待人工删（可按工单号反查命中数>1 找出）。
+
 ## [2026-12-14] REFACTOR | SG 工单附件链路重构（全类型附件两阶段处理+查看端点+回写附件列）
 
 - 背景：用户验证发现 SG 带图工单（实锤一张三图单）附件一张都没落库——每轮拉取日志"提取图片成功"紧随"附件无法上传飞书（feishuAuth 凭证未配置）"。根因是 `_resolve_ticket_attachments` 把同步配置总字典直传 `resolve_feishu_auth`，该方法只读平铺键（appId/feishuAppId/authAppId），而库内凭证存于 `feishuAuth` 嵌套段——全库其他十余处调用方都有 `{**feishu_auth, **config}` 平铺惯例，唯独 SG 这处漏了。附件丢弃仅 WARNING 不进 failures，全程无感。

@@ -452,6 +452,209 @@ class TestRecordLocate:
         assert note == ""
 
 
+class TestLookupRetryAndNoCreate:
+    """反查失败间断重试与"查失败跳过不新增"测试（2026-12-14 位表重复行治理）。"""
+
+    @pytest.mark.asyncio
+    async def test_search_failure_retries_then_skips_no_create(self):
+        """反查接口失败：间断重试后仍失败 → 返回 lookup_failed_no_create，绝不走新增。"""
+        call_count = {"n": 0}
+
+        async def _always_fail(**kwargs):
+            call_count["n"] += 1
+            raise RuntimeError("feishu down")
+
+        with patch.object(
+            TicketSnowBitableWritebackService,
+            "_search_record_id_async",
+            side_effect=_always_fail,
+        ), patch(
+            "asyncio.sleep",
+            AsyncMock(),
+        ):
+            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
+                runtime_config={"appToken": "a", "tableId": "t"},
+                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
+                ticket=_ticket(),
+            )
+        assert record_id == ""
+        assert note == "lookup_failed_no_create"
+        assert call_count["n"] == TicketSnowBitableWritebackService.LOOKUP_RETRY_MAX_ATTEMPTS
+
+    @pytest.mark.asyncio
+    async def test_search_failure_second_attempt_recovers(self):
+        """反查瞬时失败第一次（抛异常）、第二次成功 → 用成功结果，不拦截。"""
+        results = iter([RuntimeError("transient"), "rec_retry_hit"])
+
+        async def _fail_then_hit(**kwargs):
+            item = next(results)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        with patch.object(
+            TicketSnowBitableWritebackService,
+            "_search_record_id_async",
+            side_effect=_fail_then_hit,
+        ), patch(
+            "asyncio.sleep",
+            AsyncMock(),
+        ):
+            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
+                runtime_config={"appToken": "a", "tableId": "t"},
+                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
+                ticket=_ticket(),
+            )
+        assert record_id == "rec_retry_hit"
+        assert note == ""
+
+    @pytest.mark.asyncio
+    async def test_search_miss_no_retry_when_no_failure(self):
+        """接口成功但无命中（真查不到）：不触发重试，直接返回空走新增。"""
+        call_count = {"n": 0}
+
+        async def _miss_only(**kwargs):
+            call_count["n"] += 1
+            return ""
+
+        with patch.object(
+            TicketSnowBitableWritebackService,
+            "_search_record_id_async",
+            side_effect=_miss_only,
+        ):
+            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
+                runtime_config={"appToken": "a", "tableId": "t"},
+                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
+                ticket=_ticket(),
+            )
+        assert record_id == ""
+        assert note == ""
+        assert call_count["n"] == 1
+
+    @pytest.mark.asyncio
+    async def test_lookup_failed_blocks_create_in_writeback(self):
+        """端到端：反查失败 → 回写整体跳过且不调新增接口。"""
+        config = _writeback_config(dryRun=False, createWhenMissing=True)
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value={"snowPull": {"bitableWriteback": config}},
+        ), patch.object(
+            TicketSnowBitableWritebackService, "_locate_record_async",
+            return_value=("", "lookup_failed_no_create"),
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".create_bitable_record_async",
+            AsyncMock(),
+        ) as mock_create, patch.object(
+            TicketSnowBitableWritebackService, "_attach_ticket_audit",
+        ):
+            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
+                None, _ticket(), sync_scene="snow_pull"
+            )
+        assert summary["skipped"] is True
+        assert summary["reason"] == "lookup_failed_no_create"
+        mock_create.assert_not_awaited()
+
+
+class TestRecentCreateGuard:
+    """新增前短窗口二次确认测试（防极端情况连续建行）。"""
+
+    def _ticket_with_recent_create(self, seconds_ago: int) -> SimpleNamespace:
+        """构造带最近新增留痕的工单替身。"""
+        from datetime import timedelta
+
+        last_at = (datetime.now() - timedelta(seconds=seconds_ago)).strftime("%Y-%m-%d %H:%M:%S")
+        return _ticket(extra_data={
+            "snow_bitable_writeback": {
+                "recordId": "rec_created_before",
+                "created": True,
+                "lastWritebackAt": last_at,
+            }
+        })
+
+    def test_recent_create_blocked(self):
+        """窗口内（<600s）已有成功新增留痕：返回拦截原因。"""
+        note = TicketSnowBitableWritebackService._check_recent_create_guard(
+            self._ticket_with_recent_create(seconds_ago=60)
+        )
+        assert "recent_create_guard_hit" in note
+
+    def test_old_create_allowed(self):
+        """超过窗口（>600s）的留痕放行（表格行可能已被人工删除需重建）。"""
+        note = TicketSnowBitableWritebackService._check_recent_create_guard(
+            self._ticket_with_recent_create(seconds_ago=3600)
+        )
+        assert note == ""
+
+    def test_updated_trace_not_blocked(self):
+        """留痕是更新（created=False）不拦新增（更新路径本就该走反查命中，此处仅守卫新增）。"""
+        from datetime import timedelta
+
+        last_at = (datetime.now() - timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M:%S")
+        ticket = _ticket(extra_data={
+            "snow_bitable_writeback": {
+                "recordId": "rec_updated_before",
+                "created": False,
+                "lastWritebackAt": last_at,
+            }
+        })
+        assert TicketSnowBitableWritebackService._check_recent_create_guard(ticket) == ""
+
+    def test_no_trace_allowed(self):
+        """无留痕（首次新增）放行。"""
+        assert TicketSnowBitableWritebackService._check_recent_create_guard(_ticket()) == ""
+
+    @pytest.mark.asyncio
+    async def test_guard_blocks_create_in_writeback(self):
+        """端到端：窗口内已有新增留痕 → 拒绝再建，不调新增接口。"""
+        config = _writeback_config(dryRun=False, createWhenMissing=True)
+        ticket = self._ticket_with_recent_create(seconds_ago=60)
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value={"snowPull": {"bitableWriteback": config}},
+        ), patch.object(
+            TicketSnowBitableWritebackService, "_locate_record_async",
+            return_value=("", ""),
+        ), patch.object(
+            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".create_bitable_record_async",
+            AsyncMock(),
+        ) as mock_create, patch.object(
+            TicketSnowBitableWritebackService, "_attach_ticket_audit",
+        ):
+            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
+                None, ticket, sync_scene="snow_pull"
+            )
+        assert summary["skipped"] is True
+        assert "recent_create_guard_hit" in summary["reason"]
+        mock_create.assert_not_awaited()
+
+
+class TestAttachAuditCommits:
+    """留痕立即 commit 测试（激活 recordId 缓存兜底与新增守卫）。"""
+
+    def test_attach_audit_commits_and_rollbacks_on_error(self):
+        """留痕成功后必须 commit；写库异常时 rollback 清场。"""
+        from unittest.mock import MagicMock
+
+        # 成功路径：update+commit 各一次
+        db_ok = MagicMock()
+        TicketSnowBitableWritebackService._attach_ticket_audit(
+            db_ok, _ticket(), {"updated": True}, record_id="rec_1"
+        )
+        db_ok.commit.assert_called_once()
+
+        # 失败路径：update 抛异常 → rollback 清场、不 commit
+        db_bad = MagicMock()
+        db_bad.commit.side_effect = RuntimeError("commit failed")
+        TicketSnowBitableWritebackService._attach_ticket_audit(
+            db_bad, _ticket(), {"updated": True}, record_id="rec_1"
+        )
+        db_bad.rollback.assert_called_once()
+
+
 class TestDryRunAndUpdate:
     """演练与更新路径测试。"""
 
@@ -622,3 +825,109 @@ class TestAttachTicketAuditRecordUrl:
         """无旧值且 summary 未带：留空串（取不到走日志提示口径）。"""
         extra = self._run_attach(_ticket(), {"updated": True})
         assert extra["snow_bitable_writeback"]["recordUrl"] == ""
+
+
+class TestFeishuLinkReply:
+    """回写拿到飞书链接后话题内补发链接回帖（幂等，2026-12-14 链接空补帖能力）。"""
+
+    def _run_reply(self, ticket, *, record_url="https://duodian.feishu.cn/record/abc", summary=None):
+        """patch 掉 DAO/锚点/飞书外发后执行补帖，返回关键调用参数。"""
+        from unittest.mock import MagicMock
+
+        summary = summary if summary is not None else {"dryRun": False, "updated": True}
+        db = MagicMock()
+        anchors = [SimpleNamespace(message_id="om_1"), SimpleNamespace(message_id="om_2")]
+        with patch(
+            "modules.ticket.dao.ticket_dao.TicketDao.update_ticket_sync"
+        ) as update_mock, patch(
+            "modules.ticket.dao.ticket_group_push_anchor_dao.TicketGroupPushAnchorDao"
+            ".list_anchors_by_ticket_id",
+            return_value=anchors,
+        ), patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value={"groupPush": {"feishuAppId": "app", "feishuAppSecret": "sec"}},
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".resolve_feishu_auth",
+            return_value=("app", "sec"),
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".send_feishu_thread_reply_async",
+            new_callable=AsyncMock,
+        ) as reply_mock:
+            import asyncio as _asyncio
+
+            _asyncio.run(
+                TicketSnowBitableWritebackService._send_feishu_link_reply_async(
+                    db, ticket, record_url=record_url, summary=summary
+                )
+            )
+        return reply_mock, update_mock
+
+    def test_replies_to_each_anchor_once(self):
+        """首次补帖：每个锚点发一条话题回帖，幂等标记随留痕落库。"""
+        ticket = _ticket(extra_data={"snow_bitable_writeback": {"recordId": "rec_1"}})
+        reply_mock, update_mock = self._run_reply(ticket)
+        assert reply_mock.await_count == 2
+        # 首次调用参数校验：话题内回帖 + 链接出现在正文
+        kwargs = reply_mock.await_args_list[0].kwargs
+        assert kwargs["message_id"] == "om_1"
+        assert kwargs["reply_in_thread"] is True
+        assert "https://duodian.feishu.cn/record/abc" in kwargs["content"]
+        # 幂等标记已写入 extra_data 并持久化
+        written = update_mock.call_args.args[2]["extra_data"]
+        assert written["snow_bitable_writeback"]["feishuLinkReplied"] is True
+
+    def test_skips_when_already_replied(self):
+        """已补发过（feishuLinkReplied=true）：直接返回不重复发送。"""
+        ticket = _ticket(
+            extra_data={"snow_bitable_writeback": {"recordId": "rec_1", "feishuLinkReplied": True}}
+        )
+        reply_mock, update_mock = self._run_reply(ticket)
+        reply_mock.assert_not_awaited()
+        update_mock.assert_not_called()
+
+    def test_skips_when_no_url_or_dry_run(self):
+        """无链接或演练模式：不发送也不置幂等标记（下轮真实回写再补）。"""
+        ticket = _ticket()
+        reply_mock, update_mock = self._run_reply(ticket, record_url="", summary={"dryRun": False})
+        reply_mock.assert_not_awaited()
+        update_mock.assert_not_called()
+        reply_mock2, _ = self._run_reply(ticket, summary={"dryRun": True})
+        reply_mock2.assert_not_awaited()
+
+    def test_mark_persisted_before_send_failure(self):
+        """发送失败：幂等标记已先落库（占坑），发送仅告警不回滚。"""
+        from unittest.mock import MagicMock
+
+        ticket = _ticket()
+        db = MagicMock()
+        with patch(
+            "modules.ticket.dao.ticket_dao.TicketDao.update_ticket_sync"
+        ), patch(
+            "modules.ticket.dao.ticket_group_push_anchor_dao.TicketGroupPushAnchorDao"
+            ".list_anchors_by_ticket_id",
+            return_value=[SimpleNamespace(message_id="om_1")],
+        ), patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value={"groupPush": {}},
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".resolve_feishu_auth",
+            return_value=("app", "sec"),
+        ), patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".send_feishu_thread_reply_async",
+            new_callable=AsyncMock,
+            side_effect=RuntimeError("feishu down"),
+        ):
+            import asyncio as _asyncio
+
+            _asyncio.run(
+                TicketSnowBitableWritebackService._send_feishu_link_reply_async(
+                    db, ticket, record_url="https://duodian.feishu.cn/record/abc",
+                    summary={"dryRun": False},
+                )
+            )
+        # 标记已占坑：ticket.extra_data 内 feishuLinkReplied=True（发送失败不回滚）
+        assert ticket.extra_data["snow_bitable_writeback"]["feishuLinkReplied"] is True
