@@ -8,6 +8,27 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] FIX | 相似工单骤减根因=Qdrant 孤儿死点挤占检索窗口（清理+超额取+删除联动三收口）
+
+- 现象（INC00002411323）：阿里云相似工单 1 条，prod 相同工单相似结果很多。只读实测：本单向量查 Qdrant top10 中 rank2/3/4/6 全是已不存在工单的残留点（score 0.83~0.87，恰为 12-09/12-12 同族 Bamboo 7E 日結點算单）——`search_qdrant_by_vector` 只取 top limit+1=6，死点挤占前排后回查 ticket 表装配被静默丢弃，窗口内只剩 1 条真单。
+- 根因链：①12-13 prod→阿里云迁移整表替换 ticket 表，迁移前阿里云自建 2383 个工单（11-30~12-13 已向量化）被抹掉但向量残留（embedding_record 2383 行孤儿 + Qdrant 2381 死点，迁移时未迁向量、旧点一直没清）；②`delete_ticket` 只软删（del_flag=2）不清理向量，孤儿无生产者收敛路径；③每日兜底重建只补缺失/过期、不删孤儿 → 孤儿永不自愈。prod 无整表替换故向量与存活单一致，同族历史单全在。
+- 三层修复（提交 e762da2c）：
+  - **A 一次性清理**（脚本 server/scripts/tmp_cleanup_orphan_embeddings.py，阿里云已执行）：备份孤儿行 3891 行到 /tmp/orphan_embedding_backup_20261214_185818.json → 先删 Qdrant 死点 2383（先点后行，失败即终止不删行，防行先删死点失去定位依据）→ 删本地行 3891。复核：孤儿 0、Qdrant 10376→7999 点 ≈ 有效工单 8003。端到端复测本单前排 6 名全真单，5 条真相似回归。
+  - **B 搜索加固**（ticket_embedding_service）：`search_tickets_by_vector` 同步/异步 Qdrant 分支改超额取 `limit×QDRANT_SEARCH_OVERSAMPLE_FACTOR(5)`（上限 500），装配层按 ticket 存活过滤后截断；装配层新增候选含死单 WARNING 日志（missingTicketIds 前 20）便于发现窗口污染。本地扫描路径本身按需全量打分不受影响。
+  - **C 根因联动**：①`delete_ticket` service 在软删+事件同一事务内删本地向量行（delete_embedding_records_by_object_id），commit 后按当前配置 provider=qdrant 时调 `delete_ticket_from_qdrant_async` 删 Qdrant 点（失败仅告警不回滚工单删除，孤儿清扫兜底）；②`cleanup_orphan_ticket_embeddings` 同步/异步两变体（count/list_orphan + 批量删点 delete_qdrant_points_by_ids 500/批 + 删本地行，max_batches=20 防失控），接入 rebuild_ticket_embeddings 两变体尾部，重建结果带 orphanCleanup 摘要；DAO 新增孤儿识别（outerjoin ticket 反查）与批量删除方法。
+- 测试：test_ticket_embedding_service 新增 11 例（超额取同步/异步、单点删 404 跳过、批量删点分块、清扫先点后行/删点失败终止不删行/无孤儿零操作/max_batches 上限/异步语义对齐）58 passed；全量 ticket 1389 passed（feishu dispatch 1 失败为存量，stash 对照同败）；ruff 清零。
+- 教训：①向量类派生数据没有自己的生命周期管理（不随源删除、不随重建清扫）时，整表替换/清理迁移必然产生不可见孤儿——迁移方案要显式覆盖"派生索引怎么跟着变"；②top-K 窗口检索对集合纯净度零容忍，外部向量库结果必须超额取+回源过滤，不能信任库内数据与业务表一致；③先删可重定位的下游（Qdrant 点按 DB 行定位）再删定位依据（DB 行），失败终止优于部分成功。
+- 部署：服务端重启生效（B/C 是代码改动；A 清理已直接生效，重启只为让加固+清扫上线）；下次兜底重建任务执行时 orphanCleanup 步骤自动核账。
+
+## [2026-12-14] OPS | 阿里云模块「价签 ESL」改名「店务 - 价签 ESL」（字典+存量+配置三处闭环）
+
+- 背景：bitable 源表「系统模块」列选项与 SN/SG 回写目标表选项均由外部同步改为新名「店务 - 价签 ESL」，平台侧字典/存量数据/同步配置需对齐（用户拍板三口径：源表会改名、回写目标表会改名、NULL 存量单挂 ID）。
+- 现状摸底（全库只读清点）：hrm_module 11 行（一项目一行，module_code=price_tag_esl）；ticket 281 条旧名（243 条 module_id=NULL 为 12-01 字典回填前存量，38 条已挂 ID）；ticket_statistics_daily 1241 条快照；automation 配置含旧名仅 3 处（moduleMappings[4].moduleName 已是新名、snowPull/sgPull 回写 valueMap 各 1 旧键）；fieldRules/AI moduleOptions/相似案例/向量 metadata/问题实例/周期快照均零引用；ticket.extra_data 里 243 处 `"系统模块": "价签 ESL"` 是外部源数据快照不刷。
+- 执行（脚本 server/scripts/rename_esl_module_aliyun_20261214.py，预演断言→备份 /tmp/esl_rename_backup_20261214.json→单事务→验证）：①hrm_module 11 行改名（ID/code 不动，引用方稳定）；②ticket 刷名 281 行；③按 project_id 挂 ID 240 行（3 条 project_id 为 NULL 的单保持 NULL 属预期）；④统计快照刷名 1241 行（module_id 保持原值不动统计口径）；⑤配置 JSON：SN/SG valueMap 旧内部值改指新选项文本+新增恒等键（旧键保留兼容），moduleMappings[4].keywords 补旧值「价签 ESL」过渡兜底（防源表改名落地前旧值断链，命中映射按 moduleCode 解析落新字典名）。零代码改动、无需重启服务（automation 配置实时读库）。
+- 验证：字典新名 11 行/残留旧名 0/挂 ID 后 278 条分布在 8 个字典 ID 上/valueMap 回读 2 处就绪/keywords 兜底在位/新值精确匹配样例命中。
+- 教训：①改名前先全库扫 COLUMN_NAME LIKE '%module%' 的快照列 + 配置 JSON 递归找路径分布，把"源数据快照"（extra_data）与"平台快照"（statistics）分开处置，前者保留原貌；②映射目标名先行（12-14 白天配置更新已写新名）反而提示了改名意图，摸底阶段别假设配置一定滞后；③keywords 精确匹配（lower 全等）是断链高危点——字典改名后源表旧值落空会重新堆积 moduleName-only，补旧值兜底是廉价保险。
+- 遗留：①外部源表/回写目标表改名由表维护者执行，落地后新单走新值精确匹配；②3 条 project_id=NULL 单无字典归属保持 NULL（INC00001814637 等）；③模块下拉等前端展示走字典表自动出新名，无需发版。
+
 ## [2026-12-14] FIX | 人员规则条件字段注入库内定案模块（SN 每轮同步兜底复写回退人员）
 
 - 现象（INC00002409715 只读定案）：SN 单 12:50 建单时模块为空 → 「其余」兜底规则写 Andrew Wong(10)；50 秒后 AI 分类补 POS-客户端（conf=0.8 达闸门合规）→ replay 命中「非港澳POS工单」成功写熊杰(3)（12:51 群推送日志实锤，非"被库内现值保护挡住"——初判勘误）；**13:00 第二轮同步又把人复写回 Andrew**，且 SN 每 10 分钟一轮会持续回退。
