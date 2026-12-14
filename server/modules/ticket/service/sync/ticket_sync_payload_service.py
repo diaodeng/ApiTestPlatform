@@ -22,6 +22,7 @@ from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
     ModuleMappingResult,
     TicketSyncFieldMappingService,
 )
+from modules.ticket.service.sync.ticket_sync_module_guard_service import TicketSyncModuleGuardService
 from modules.ticket.service.sync.ticket_sync_status_guard_service import TicketSyncStatusGuardService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
@@ -276,6 +277,13 @@ class TicketSyncPayloadService:
             incoming_mapped_status=str((detected or {}).get("status") or "").strip(),
             sync_scene=sync_scene,
         )
+        # 模块未命中守卫：SN/SG 拉取场景库内已有定案模块（人工/AI/回填产物）时，
+        # 映射未命中不清空不覆写模块三字段（判定只读 ORM 列，无时序要求）。
+        # 拦截语义在下方模块未命中分支生效；审计块在 payload 组装尾部写入。
+        module_guard_decision = TicketSyncModuleGuardService.evaluate_main_flow(
+            ticket=ticket,
+            sync_scene=sync_scene,
+        )
         source_extra = dict(ticket.extra_data or {}) if ticket and isinstance(ticket.extra_data, dict) else {}
         extra_data = dict(source_extra)
         if isinstance(sync_object.extra_data, dict):
@@ -472,7 +480,15 @@ class TicketSyncPayloadService:
         if raw_project_name and not str(payload.get("merchant_name") or "").strip():
             payload["merchant_name"] = raw_project_name
 
+        # 模块未命中保留原始文本开关（moduleNameKeepRawOnMiss，默认 true 现状行为）：
+        # false 时不把未命中的外部模块文本写入 module_name/module_code（留空由人工/回填任务补），
+        # 原始文本仍留存 extra_data.external_field_mapping 快照与 meta.source.moduleName 可追溯。
+        # 提到分支外读取：命中轮虽不消费该开关，守卫审计如实记录当轮配置值。
+        keep_raw_on_miss = (sync_config or {}).get("moduleNameKeepRawOnMiss")
+        keep_raw_on_miss = True if keep_raw_on_miss is None else bool(keep_raw_on_miss)
         # 模块写入：使用 detected 中的 ModuleMappingResult 原子写入三个字段
+        # incoming_module_name 审计默认空串：映射命中轮不进入未命中分支，保持默认即可。
+        incoming_module_name = ""
         module_result = (detected or {}).get("moduleMappingResult") if isinstance(detected, dict) else None
         if isinstance(module_result, ModuleMappingResult) and (
             module_result.mapping_matched or module_result.resolved_module_id
@@ -516,15 +532,18 @@ class TicketSyncPayloadService:
             incoming_module_value = TicketSyncFieldMappingService.has_incoming_module_value(sync_object, detected)
             if is_remote_pull and not incoming_module_name:
                 incoming_module_value = False
-            # 模块映射未命中是否保留原始文本开关（moduleNameKeepRawOnMiss，默认 true 现状行为）：
-            # false 时不把未命中的外部模块文本写入 module_name/module_code（留空由人工/回填任务补），
-            # 原始文本仍留存 extra_data.external_field_mapping 快照与 meta.source.moduleName 可追溯。
-            keep_raw_on_miss = (sync_config or {}).get("moduleNameKeepRawOnMiss")
-            keep_raw_on_miss = True if keep_raw_on_miss is None else bool(keep_raw_on_miss)
             if not module_id and incoming_module_value and keep_raw_on_miss:
-                payload["module_id"] = None
-                payload["module_code"] = ""
-                payload["module_name"] = incoming_module_name
+                if module_guard_decision.keep_internal:
+                    # 模块守卫拦截：库内已有定案模块（映射命中/AI 分类/回填任务/人工编辑产物），
+                    # 映射未命中不清空不覆写，保留库内三字段；源原文仍留存
+                    # extra_data.external_field_mapping 快照与 meta.source.moduleName 可追溯。
+                    payload["module_id"] = ticket.module_id
+                    payload["module_code"] = str(getattr(ticket, "module_code", "") or "").strip()
+                    payload["module_name"] = ticket.module_name
+                else:
+                    payload["module_id"] = None
+                    payload["module_code"] = ""
+                    payload["module_name"] = incoming_module_name
             elif not module_id and ticket:
                 payload["module_id"] = ticket.module_id
                 payload["module_code"] = str(getattr(ticket, "module_code", "") or "").strip()
@@ -622,6 +641,18 @@ class TicketSyncPayloadService:
         # SN 状态守卫审计写入 external_sync.statusGuard：记录判定依据（本次/上次 SN 状态文本、
         # 本次映射结果、库内状态）供详情页透出与排查还原；非 snow_pull 场景 audit.scope 为场景名。
         meta["statusGuard"] = status_guard_decision.audit
+        # 模块守卫审计写入 external_sync.moduleGuard：记录拦截口径（库内定案模块、未命中的源原文、
+        # 开关与映射命中状态）供排查还原；放行轮同样写入，与状态守卫审计口径一致。
+        # incomingModuleName 只在未命中分支有定义，命中轮保持分支前的空串默认值。
+        meta["moduleGuard"] = TicketSyncModuleGuardService.build_audit_with_context(
+            decision=module_guard_decision,
+            incoming_module_name=incoming_module_name,
+            keep_raw_on_miss=keep_raw_on_miss,
+            mapping_matched=bool(
+                isinstance(module_result, ModuleMappingResult)
+                and (module_result.mapping_matched or module_result.resolved_module_id)
+            ),
+        )
         extra_data = cls.attach_meta(extra_data, meta)
         payload["extra_data"] = extra_data
         if not ticket:

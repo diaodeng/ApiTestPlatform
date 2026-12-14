@@ -5,6 +5,7 @@
 
 ## 2026-12-15
 
+- SN/SG 拉取链路新增模块未命中守卫：存量工单已有定案模块（映射命中/AI 分类/回填任务/人工编辑）时，模块映射未命中的同步轮不再清空模块、不再写回源系统原文（此前 AI 归类的模块会被下一轮无关字段变化的同步覆写回队列原文，导致按模块名匹配的群推送路由不命中），守卫判定口径记录在工单扩展字段 moduleGuard 供排查。（部署：服务端重启；无 SQL 无 dist 无新任务）（说明：[工单同步配置](../ticket-sync-automation.md)）
 - 修复工单 AI 分析整包日志解压报 `File is not a zip file`：Agent 侧解压改为按文件头魔数识别真实格式（日志包落盘统一命名 .zip 但来源可能是 7z 等格式，此前按后缀强制用 zip 解压导致失败），zip 分支补 7z 兜底、下载落盘按 URL 后缀校正扩展名。（部署：Agent 客户端重打包；无服务端/SQL/dist 动作；部署后对失败工单重新发起分析即可）（说明：[工单深度 AI 分析](../ticket_ai_analysis.md)）
 - 修复 AI 配置中心保存报错 `object ChunkedIteratorResult can't be used in 'await' expression`：保存/读取链路补齐异步化改造遗漏的会话类型切换，同时修复此前对已存在配置项的更新未真正落库的隐藏问题。（部署：服务端重启；无 SQL 无 dist 动作）（说明：[AI 配置中心](../ai_config_center.md)）
 

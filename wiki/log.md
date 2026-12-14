@@ -8,6 +8,15 @@ updated: 2026-12-15
 
 # 操作日志
 
+## [2026-12-15] FIX | SN/SG 拉取链路模块未命中守卫（库内定案模块防未命中覆写，00012148 同族根治）
+
+- 背景（承接 12-14 两案）：①工单 00012148 AI 归类 POS-促销后被 SG 同步轮覆写回队列原文 `CSSVDR Dmall Support`，群推送 `contains(module_name,'POS')` 路由不命中回退空全局（12-14 定案方案 B）；②12-09 上线的模块回填任务补出的模块存在被下一轮更新冲掉的结构风险（实测 0 条是"没触发"非"免疫"）。根因=`ticket_sync_payload_service.py` 映射未命中分支在 `moduleNameKeepRawOnMiss=true`（阿里云实测 true）时每轮清空 module_id 并写源原文，`has_incoming_module_value` 对 SG 恒为 true（module_name 恒带队列文本）。
+- 改法（镜像状态守卫 TicketSyncStatusGuardService 结构）：①新增 `ticket_sync_module_guard_service.py`（ModuleGuardDecision + evaluate_main_flow + build_audit_with_context，~120 行）；②payload 服务接线三处：函数前部判定（紧挨状态守卫）、未命中分支拦截改写（库内 module_id 非空时保留三字段）、尾部审计 `meta["moduleGuard"]`（无条件写含放行轮）；③作用域白名单 snow_pull/sg_pull，external_sync/bitable_pull/remote_pull 不受影响。
+- 设计取舍：无开关（结构性防复写=硬规则，与状态守卫/e2e83580 同口径）；映射命中轮不介入（配置意志照常覆盖）；库内仅 module_name 无 module_id 的历史原文单不保护（等回填/映射/人工）；`meta.source.moduleName` 保持记录源原文（12-14 排查正是靠它）；`moduleNameKeepRawOnMiss` 读取提到分支外（命中轮审计如实记录配置值，避免默认值假象）。
+- 坑两枚：①审计块引用 `incoming_module_name` 只在未命中分支有定义，命中轮会 NameError——分支前显式初始化空串默认值，不用 `dir()` 作用域探测（反模式）；②`merge_external_text_fields` 只处理状态/人员/商家/门店，不碰模块三字段，守卫拦截值不会被下游冲掉（已核实）。
+- 验证：新增 test_ticket_sync_module_guard.py 13 例全过（snow/sg 拦截、新单/空 module_id 放行、场景白名单、payload 级保留三字段+审计+meta.source 仍记原文、映射命中绕过、keepRawOnMiss=false 保留分支、其他字段照常更新）；回归 143 过（状态守卫+SN拉取+回填+映射边界）；全量 999 过 1 失败=飞书事件分发引擎测试需连内网 MySQL 192.168.100.12（环境依赖，与本次无关）；ruff 本次 3 文件全净（全仓 486 错为 HEAD 存量，stash 前后数量一致实锤）。
+- 部署：仅服务端重启（fastapi+celery-worker）；无 SQL/dist/新任务。部署后 E2E 验证点：挑库内有模块+未命中文本的 SG 单跑 sync_single_record → module_id 保留 + meta.moduleGuard.kept=true + 日志"模块守卫拦截未命中覆写"；00012148 复测群推送应命中 POS 路由。
+
 ## [2026-12-15] FIX | Agent 整包日志解压按后缀分派导致 7z 包报 File is not a zip file（魔数嗅探修复）
 
 - 现象（INC00002401294，阿里云 taskId 2082387867249664，execution 2082424142937088）：工单 AI 分析失败 `AI_WORKER_EXECUTION_ERROR: File is not a zip file`。只读探查：日志拉取记录 2082328719895552 的包为真实 7z（CDN 魔数 `37 7a bc af 27 1c` 实锤、Content-Length 与服务器一致），`commandResultUrl` 后缀 .7z、text 为空走整包分析模式，Agent 下载后解压即报错。该单同日更早失败为 git 凭据/仓库根问题（独立事项），17:08 这次已过 git 环节、卡在解压。
