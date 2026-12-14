@@ -131,7 +131,10 @@ class TestConditionFieldsSnapshotKeys:
 
     def test_snapshot_keys_merged_without_overriding_model_fields(self):
         """快照键补充模型没有的键（ticketStore 等），不覆盖已有模型字段（识别结果优先）。"""
-        sync_object = SimpleNamespace(module_name="识别后的模块", status="pending", ticket_no="INC1", title="t")
+        # extra_data：builder 需读 external_sync.system 快照（12-13 sourceSystem 注入起必需）
+        sync_object = SimpleNamespace(
+            module_name="识别后的模块", status="pending", ticket_no="INC1", title="t", extra_data={},
+        )
         fields = TicketSyncAutomationServiceHelper.build_fields(
             sync_object,
             overrides={"module_name": "识别覆盖值"},

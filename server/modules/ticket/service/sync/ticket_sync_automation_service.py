@@ -182,7 +182,14 @@ class TicketSyncAutomationService:
         if field_rule_config.get("enabled") and field_rule_config.get("rules"):
             field_rule_result = TicketSyncFieldMappingService.resolve_ticket_field_rules(
                 db,
-                condition_fields=cls._build_assignment_condition_fields(sync_object, snapshot_keys=mapping_payload),
+                condition_fields=cls._build_assignment_condition_fields(
+                    sync_object,
+                    snapshot_keys=mapping_payload,
+                    # 字段归属规则与人员规则共用条件字段：更新场景同步注入库内键
+                    #（internal_* 人员槽位 + 定案模块），保证"库内有人/按定案模块分流"
+                    # 类归属规则在主链路与人员规则同口径
+                    existing_ticket=existing_ticket,
+                ),
                 rules=field_rule_config.get("rules") or [],
             )
         rule_assignments = (field_rule_result or {}).get("assignments") or {}
@@ -813,14 +820,19 @@ class TicketSyncAutomationService:
         （sourceSystem=external_sync.system 快照，snow_pull/sg_pull 等拉取链路各自独立取值，
         供规则条件按来源分流，如"仅 SN 未指派单改一线"），再叠加库内存量工单键
         （internal_current_assignee_id/internal_first_line_assignee_id/internal_internal_owner_id，
-        取库内现值，供规则按"库内是否已有人"分流，如 SN reopen 未指派但库内已有人时只改状态），
-        最后叠加本轮识别结果覆盖（模块/项目/商家/状态以识别值为准）。
+        取库内现值，供规则按"库内是否已有人"分流，如 SN reopen 未指派但库内已有人时只改状态；
+        模块三键同理——本轮载荷/识别值/快照都没有模块时注入库内定案模块，避免 SN 每轮
+        同步都按"模块为空"评估规则、兜底规则把首轮按定案模块写对的人员复写回去，
+        INC00002409715 实例：replay 按模块写对熊杰后，下轮主链 module_name 空 →「其余」
+        兜底复写 Andrew），最后叠加本轮识别结果覆盖（模块/项目/商家/状态以识别值为准）。
 
         :param sync_object: 外部同步载荷模型。
         :param overrides: 识别结果覆盖键值。
         :param snapshot_keys: 外部字段映射快照键（targetField 名 → 原始值）。
         :param existing_ticket: 库内存量工单（更新场景传入，新建为 None）；提供时注入
-            internal_* 三个人员槽位库内 ID 键（无人为 None，None 与数字比较安全返回 False）。
+            internal_* 三个人员槽位库内 ID 键（无人为 None，None 与数字比较安全返回 False）；
+            模块三键在识别值/快照均无值时注入库内定案值（识别值与快照优先，与
+            模块链"字典命中>AI 回填>透传文本"优先级同构——库内现值即上游定案产物）。
         :return: 条件表达式求值字段字典。
         """
         from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
@@ -849,6 +861,20 @@ class TicketSyncAutomationService:
             fields["internal_internal_owner_id"] = SyncUtil.safe_int(
                 getattr(existing_ticket, "internal_owner_id", None)
             ) or None
+            # 库内定案模块键：SN/SG 等拉取链路本轮载荷不带模块（SN 队列文本映射未命中、
+            # AI 分类回填是后处理），识别值/快照也拿不到时若仍按空模块求值，含模块条件的
+            # 专属规则全不命中、兜底规则每轮复写人员（INC00002409715 二轮回退根因）。
+            # 注入库内定案值后规则链与首轮口径一致；识别值/快照有值时以它们优先（见下方
+            # overrides 叠加），SG 透传文本场景库内也是透传文本，行为与旧版一致。
+            if not str(fields.get("module_name") or "").strip() and not SyncUtil.safe_int(
+                fields.get("module_id")
+            ):
+                existing_module_name = str(getattr(existing_ticket, "module_name", "") or "").strip()
+                existing_module_id = SyncUtil.safe_int(getattr(existing_ticket, "module_id", None))
+                if existing_module_name or existing_module_id:
+                    fields["module_name"] = existing_module_name
+                    fields["module_id"] = existing_module_id
+                    fields["module_code"] = str(getattr(existing_ticket, "module_code", "") or "").strip()
         for key, value in (overrides or {}).items():
             if value not in (None, ""):
                 fields[key] = value

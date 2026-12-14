@@ -8,6 +8,16 @@ updated: 2026-12-14
 
 # 操作日志
 
+## [2026-12-14] FIX | 人员规则条件字段注入库内定案模块（SN 每轮同步兜底复写回退人员）
+
+- 现象（INC00002409715 只读定案）：SN 单 12:50 建单时模块为空 → 「其余」兜底规则写 Andrew Wong(10)；50 秒后 AI 分类补 POS-客户端（conf=0.8 达闸门合规）→ replay 命中「非港澳POS工单」成功写熊杰(3)（12:51 群推送日志实锤，非"被库内现值保护挡住"——初判勘误）；**13:00 第二轮同步又把人复写回 Andrew**，且 SN 每 10 分钟一轮会持续回退。
+- 根因：模块的「字典命中>AI 回填>透传」优先级只管**写模块字段**，产物（定案模块）没有喂给**人员规则条件求值**——主链每轮规则评估时 `module_name` 来自本轮载荷/识别值/快照（SN 拉取均拿不到），`_build_assignment_condition_fields` 不从 `existing_ticket` 注入库内定案模块 → `contains(module_name,"POS")` 永不命中 → 兜底每轮复写。模块链定了案、人员链看不到，两层脱节。
+- 修复（`ticket_sync_automation_service.py`）：①`_build_assignment_condition_fields` 在识别值/快照均无模块时从 `existing_ticket` 注入库内定案 module_name/module_id/module_code（识别值优先不覆盖，与模块链优先级同构；新建场景无存量行为不变；库内名称/ID 任一有值即视为定案；SG 透传文本场景库内也是透传文本，行为与旧版一致）；②ticketFieldRules 调用点同步传 `existing_ticket`（此前漏传，internal_* 人员键对归属规则也不生效，同类缺口一并补齐）。replay 链路自取 ticket 模块无需改。
+- 效果：部署后 SN 存量错配单**下一轮同步自愈**（条件恢复命中专属规则），无需补数脚本；「其余」只在模块确实从未定案时生效。
+- 测试：test_ticket_assignments 新增 6 例（更新注入/新建不注入/识别值优先/SG 透传不回退/仅 ID 无名称/库内全空不注入）；顺手修存量欠账 test_ticket_field_rules 桩缺 `extra_data`（12-13 sourceSystem 注入起 builder 必读该键，干净 HEAD 同败实锤）。相关 158 passed；全量 1943 passed（feishu_event_dispatch_engine 1 失败为存量，stash 对照同败与本次无关）；ruff 清零。
+- 教训：①中间态证据（群推送人员日志）推翻"被保护挡住"的推断——最终态+留痕只能看到"谁写的"，两时点人员对比才能定位"谁改回的"；②上游定案产物要显式喂给下游条件求值，"字段写对了"不等于"条件能看到"。
+- 部署：服务端重启（阿里云+prod）；与 facc9cc5（AI 置信度闸门+identify 守卫）同批上线收口两处模块优先级缺口。
+
 ## [2026-12-14] FEAT | SN/SG 回写拿到飞书链接后话题内补发链接回帖（幂等）
 
 - 背景：SCTASK000000677198 飞书话题中链接为空只读定案——延后后处理链路里群推送（finalize_publish_state）先于 bitable 回写执行，SN 拉取单无 external_field_mapping.bitableRecordUrl（bitable_pull 专属），首轮推送时 feishuRecordUrl 必为空（即使现查飞书也无解，记录尚未创建）；且回写成功后留痕因未 commit 被会话回滚（与位表重复建行同根因），链接补查成功但没存住。

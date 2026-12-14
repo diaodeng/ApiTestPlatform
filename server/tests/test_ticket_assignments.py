@@ -138,6 +138,125 @@ class TestResolveTicketAssignment:
         )
         assert "sourceSystem" not in TicketSyncAutomationServiceHelper.build_fields(sync_legacy, None)
 
+    @staticmethod
+    def _sync_with_db_module(module_name, module_id=2039162827025408, module_code="pos_client"):
+        """库内存量工单桩：含 AI 分类回填后的定案模块（INC00002409715 场景）。"""
+        return SimpleNamespace(
+            module_name=module_name, module_id=module_id, module_code=module_code,
+            current_assignee_id=None, first_line_assignee_id=None, internal_owner_id=None,
+            extra_data={},
+        )
+
+    def test_condition_fields_builder_injects_db_module_for_update(self):
+        """更新场景：本轮载荷/识别值/快照均无模块 → 注入库内定案模块（INC00002409715 修复）。
+
+        SN 每轮同步载荷不带模块，AI 分类是后处理回填；不注入库内模块时含模块条件的
+        专属规则（如 contains(module_name,"POS")）全不命中，兜底规则每轮把首轮按
+        定案模块写对的人员复写回去。
+        """
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={},
+        )
+        existing = self._sync_with_db_module("POS-客户端")
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object, None, existing_ticket=existing
+        )
+        assert fields["module_name"] == "POS-客户端"
+        assert fields["module_id"] == 2039162827025408
+        assert fields["module_code"] == "pos_client"
+        # 注入后非港澳 POS 专属规则命中，不再落兜底
+        rules = _config(
+            rules=[
+                {"name": "非港澳POS工单", "condition": 'contains(module_name,"POS")', "firstLine": {"userId": 3}},
+                {"name": "其余", "condition": "", "firstLine": {"userId": 10}},
+            ]
+        )["rules"]
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            side_effect=lambda db, slot: {"userId": 3, "name": "熊杰", "email": "", "source": "system_user"},
+        ):
+            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+                MagicMock(), condition_fields=fields, rules=rules,
+            )
+        assert result is not None
+        assert result["matchedRule"]["name"] == "非港澳POS工单"
+        assert result["roles"]["firstLine"]["userId"] == 3
+
+    def test_condition_fields_builder_no_db_module_injection_on_create(self):
+        """新建场景（不传 existing_ticket）不注入库内模块，行为与旧版一致。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={},
+        )
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(sync_object, None)
+        assert fields["module_name"] == ""
+        assert fields["module_id"] is None
+
+    def test_condition_fields_builder_detected_module_wins_over_db(self):
+        """识别值优先：本轮识别出模块时以识别值为准，库内旧模块不覆盖。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={},
+        )
+        existing = self._sync_with_db_module("店务")
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object, {"module_name": "POS-客户端"}, existing_ticket=existing
+        )
+        assert fields["module_name"] == "POS-客户端"
+
+    def test_condition_fields_builder_sg_passthrough_module_kept(self):
+        """SG 透传场景：本轮载荷带透传模块文本时不被库内值替换（映射未命中原样透传口径不变）。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="CSSVDR Dmall Support", module_id=None, status="processing",
+            ticket_no="0001", title="t", extra_data={},
+        )
+        existing = self._sync_with_db_module("CSSVDR Dmall Support", module_id=None, module_code="")
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object, None, existing_ticket=existing
+        )
+        # 载荷已有模块名 → 注入分支不触发，module_id 保持载荷原值 None
+        assert fields["module_name"] == "CSSVDR Dmall Support"
+        assert fields["module_id"] is None
+
+    def test_condition_fields_builder_db_module_without_name_only_id(self):
+        """库内只有 module_id 无名称时同样注入（名称/ID 任一有值即视为已定案）。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={},
+        )
+        existing = self._sync_with_db_module("", module_id=123, module_code="")
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object, None, existing_ticket=existing
+        )
+        assert fields["module_id"] == 123
+        assert fields["module_name"] == ""
+
+    def test_condition_fields_builder_empty_db_module_not_injected(self):
+        """库内模块也未定案（名称/ID 全空）→ 不注入，保持空模块走兜底（行为不变）。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="", module_id=None, status="pending", ticket_no="INC1", title="t",
+            extra_data={},
+        )
+        existing = self._sync_with_db_module("", module_id=None, module_code="")
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object, None, existing_ticket=existing
+        )
+        assert fields["module_name"] == ""
+        assert fields["module_id"] is None
+
 
 class TicketSyncAutomationServiceHelper:
     """借 _build_assignment_condition_fields 做字段构建测试（避免整链 detect 依赖）。"""
