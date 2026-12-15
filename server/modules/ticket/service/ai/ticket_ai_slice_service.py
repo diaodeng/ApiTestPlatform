@@ -46,6 +46,10 @@ DEFAULT_SLICE_SINGLE_FILE_MAX_BYTES = 153600  # 150KB：单文件超此值按时
 # 汇总任务 slice_no 固定为 0（排序时天然在最前，聚合判断用 != 0 区分）。
 MERGE_SLICE_NO = 0
 
+# 数据库字段长度护栏：status_desc/error_message 为 varchar(200)，prompt_text 为 Text 不限长。
+# 合并片 slice_target 可能拼接十几个文件名（实测 16 文件 388 字符），落库前统一截断。
+DB_SHORT_FIELD_LIMIT = 190
+
 # 主任务状态描述（聚合态，前端任务列表直接可读）。
 AGG_STATUS_DESC = {
     TicketAiAnalysisStatus.CREATED.value: "拆分调度中",
@@ -402,7 +406,7 @@ class TicketAiSliceService:
                 prompt_path=parent_task.prompt_path,
                 result_path=parent_task.result_path,
                 status=TicketAiAnalysisStatus.CREATED.value,
-                status_desc=f"子任务{item.slice_no}待执行：{item.slice_target}",
+                status_desc=cls._clip_db_text(f"子任务{item.slice_no}待执行：{item.slice_target}"),
                 prompt_text=item.summary,
                 # 片元数据快照 + 主任务配置继承：派发链按 sliceItem 组装取证
                 # prompt 与 slicePlan 契约；配置快照整份继承保证 worker 凭证可用
@@ -738,15 +742,30 @@ class TicketAiSliceService:
             count += 1
         return count
 
+    @staticmethod
+    def _clip_db_text(text: str | None) -> str | None:
+        """
+        截断到数据库短字段安全长度（status_desc/error_message varchar(200)）。
+        None 原样返回；超长截断并追加省略标记，保证 INSERT/UPDATE 不撞 1406。
+        :param text: 原始文本
+        :return: 截断后的文本
+        """
+        if text is None:
+            return None
+        text = str(text)
+        if len(text) <= DB_SHORT_FIELD_LIMIT:
+            return text
+        return text[: DB_SHORT_FIELD_LIMIT - 3] + "..."
+
     @classmethod
     def _mark_row(cls, db: Session, task_id: int, status: str, status_desc: str) -> None:
-        """更新层级任务状态行。"""
+        """更新层级任务状态行（status_desc 超长自动截断）。"""
         TicketAiDao.update_task(
             db,
             task_id,
             {
                 "status": status,
-                "status_desc": status_desc,
+                "status_desc": cls._clip_db_text(status_desc),
                 "update_time": datetime.now(),
             },
         )
@@ -764,14 +783,14 @@ class TicketAiSliceService:
         finished_at: datetime | None = None,
         token_usage: dict[str, int] | None = None,
     ) -> None:
-        """更新主任务聚合状态行（仅聚合链路调用，注意行锁已持有）。"""
+        """更新主任务聚合状态行（仅聚合链路调用，注意行锁已持有；短字段超长自动截断）。"""
         data: dict[str, Any] = {
             "status": status,
-            "status_desc": status_desc,
+            "status_desc": cls._clip_db_text(status_desc),
             "update_time": datetime.now(),
         }
         if error_message is not None:
-            data["error_message"] = error_message
+            data["error_message"] = cls._clip_db_text(error_message)
         if analysis_result is not None:
             data["analysis_result"] = analysis_result
         if finished_at is not None:

@@ -147,6 +147,41 @@ class SlicePayloadExtensionTests(unittest.TestCase):
         self.assertEqual(ext["sliceNo"], 0)
 
 
+class DbTextClipTests(unittest.TestCase):
+    """数据库短字段截断守卫测试（1406 Data too long 复发防护）。"""
+
+    def test_clip_short_text_unchanged(self):
+        """短文本与 None 原样保留。"""
+        self.assertIsNone(TicketAiSliceService._clip_db_text(None))
+        self.assertEqual(TicketAiSliceService._clip_db_text("子任务1待执行"), "子任务1待执行")
+
+    def test_clip_long_text_to_190(self):
+        """超长文本截断到 190 并带省略标记。"""
+        clipped = TicketAiSliceService._clip_db_text("x" * 500)
+        self.assertEqual(len(clipped), 190)
+        self.assertTrue(clipped.endswith("..."))
+
+    def test_merged_slice_target_long_desc_clipped(self):
+        """25 个同尺寸文件拆 4 片：合并片 status_desc（含 16 个文件名）落库前被截断。"""
+        files = (
+            [{"name": f"2026-12-08.log.{i}", "bytes": 5000000} for i in range(19)]
+            + [{"name": f"other{i}.log", "bytes": 100000} for i in range(6)]
+        )
+        with (
+            patch.object(TicketAiSliceService, "_get_min_bytes_to_slice", return_value=0),
+            patch.object(TicketAiSliceService, "_get_max_slices", return_value=4),
+            patch.object(TicketAiSliceService, "_get_single_file_max_bytes", return_value=153600),
+        ):
+            plan = TicketAiSliceService.build_slice_plan(_fake_db(), {"files": files})
+        self.assertEqual(len(plan), 4)
+        for item in plan:
+            desc = f"子任务{item.slice_no}待执行：{item.slice_target}"
+            self.assertLessEqual(
+                len(TicketAiSliceService._clip_db_text(desc)), 190,
+                f"slice{item.slice_no} 的 status_desc 截断后仍超 varchar(200) 安全长度",
+            )
+
+
 class SliceConfigTests(unittest.TestCase):
     """配置聚合读写测试（键位与收敛口径）。"""
 
