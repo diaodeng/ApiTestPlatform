@@ -16,6 +16,23 @@ export function getTicketSimilarityConfig() {
   });
 }
 
+// 查询工单AI分析拆分配置
+export function getTicketAiSliceConfig() {
+  return request({
+    url: '/ticket/ai/analysis/slice-config',
+    method: 'get',
+  });
+}
+
+// 保存工单AI分析拆分配置
+export function saveTicketAiSliceConfig(data) {
+  return request({
+    url: '/ticket/ai/analysis/slice-config',
+    method: 'put',
+    data,
+  });
+}
+
 // 保存相似工单检索配置
 export function saveTicketSimilarityConfig(data) {
   return request({

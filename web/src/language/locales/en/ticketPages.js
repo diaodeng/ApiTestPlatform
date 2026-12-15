@@ -1217,5 +1217,26 @@ export default {
       configDigest: 'Config digest: {digest}',
       noConfig: '(no config)',
     },
+    sliceConfig: {
+      title: 'Ticket AI Analysis Slicing Config',
+      dialogTitle: 'Ticket AI Analysis Slicing Config',
+      settings: 'Settings',
+      enable: 'Enable Slicing',
+      maxSlices: 'Max Subtasks',
+      minBytes: 'No-Slice Threshold',
+      singleFileMax: 'Single-File Threshold',
+      summary: {
+        maxSlices: 'Max Subtasks',
+        minBytes: 'No-Slice Threshold',
+        singleFileMax: 'Single-File Threshold',
+      },
+      help: {
+        enable: 'When enabled, AI analysis tasks with a log pull record first run a "planning round" (the Agent only downloads logs and returns the manifest without consuming model calls). The server splits large logs into several subtasks for parallel forensic analysis, and a final merge task combines the conclusions. The number of subtasks is determined by the thresholds below and the max subtask count.',
+        maxSlices: 'Maximum subtasks per analysis (2-6). When there are more log files than this, extra files are merged into one slice. More subtasks mean smaller per-slice content, less risk of hitting the output limit, but more concurrency slots occupied.',
+        minBytes: 'When total log content is below this size (in bytes), no slicing happens and the task runs as a normal single task (60KB=61440).',
+        singleFileMax: 'A log file larger than this size (in bytes) becomes its own slice (150KB=153600), and the subtask searches it by time windows.',
+      },
+      positiveWarning: 'Slice thresholds must be positive integers',
+    },
   },
 };

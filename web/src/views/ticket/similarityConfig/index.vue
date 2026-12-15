@@ -419,6 +419,9 @@
         </el-button>
       </el-space>
     </el-card>
+
+    <!-- 工单AI分析拆分配置（阶段三）：摘要卡+设置弹窗，复用本页配置卡样式 -->
+    <TicketAiSliceConfigCard class="mt16" />
   </div>
 </template>
 
@@ -430,6 +433,7 @@
     saveTicketSimilarityConfig,
   } from '@/api/ticket/ticket';
   import { useI18n } from 'vue-i18n';
+  import TicketAiSliceConfigCard from './TicketAiSliceConfigCard.vue';
 
   const { proxy } = getCurrentInstance();
   const { t } = useI18n();

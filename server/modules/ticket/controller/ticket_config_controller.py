@@ -15,6 +15,7 @@ from module_admin.service.login_service import LoginService
 from modules.ticket.entity.vo.ticket_vo import (
     KnowledgeArticleModel,
     KnowledgeArticleQueryModel,
+    TicketAiSliceConfigModel,
     TicketEmbeddingRebuildRequestModel,
     TicketSimilarityConfigModel,
     TicketStatisticsExcludedQueryModel,
@@ -25,6 +26,7 @@ from modules.ticket.entity.vo.ticket_vo import (
     WorkflowStatusModel,
     WorkflowTransitionModel,
 )
+from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
 from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingService
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.stats.ticket_custom_metric_service import TicketCustomMetricService
@@ -84,6 +86,57 @@ async def save_ticket_similarity_config(
             query_db,
             data,
             current_user_name=current_user.user.user_name if current_user and current_user.user else "system",
+        )
+        return ResponseUtil.success(data=saved_config, msg="保存成功")
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketConfigController.get(
+    "/ai/analysis/slice-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:similarity:config:list"))],
+)
+async def get_ticket_ai_slice_config(request: Request, query_db: AsyncSession = Depends(async_get_db)):
+    """
+    获取工单 AI 分析拆分配置接口。
+    :param request: 请求对象
+    :param query_db: 数据库会话
+    :return: 拆分开关、最大子任务数与拆分阈值
+    """
+    try:
+        config = await TicketAiSliceService.get_slice_config_async(query_db)
+        return ResponseUtil.success(data=config)
+    except Exception as e:
+        await query_db.rollback()
+        logger.exception(e)
+        return ResponseUtil.error(msg=str(e))
+
+
+@ticketConfigController.put(
+    "/ai/analysis/slice-config",
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:similarity:config:edit"))],
+)
+async def save_ticket_ai_slice_config(
+    request: Request,
+    config_object: TicketAiSliceConfigModel,
+    query_db: AsyncSession = Depends(async_get_db),
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """
+    保存工单 AI 分析拆分配置接口。
+    :param request: 请求对象
+    :param config_object: 拆分开关、最大子任务数与拆分阈值
+    :param query_db: 数据库会话
+    :param current_user: 当前登录用户
+    :return: 保存后的规范化配置
+    """
+    try:
+        saved_config = await TicketAiSliceService.save_slice_config_async(
+            query_db,
+            config_object.model_dump(by_alias=True, exclude_none=False),
+            operator_name=current_user.user.user_name if current_user and current_user.user else "system",
         )
         return ResponseUtil.success(data=saved_config, msg="保存成功")
     except Exception as e:

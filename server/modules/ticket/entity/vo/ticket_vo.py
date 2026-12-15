@@ -1148,6 +1148,22 @@ class TicketSimilarityCaseStatusModel(BaseModel):
     remark: str | None = Field(default="", max_length=2000, description="状态变更说明")
 
 
+class TicketAiSliceConfigModel(BaseModel):
+    """
+    工单 AI 分析拆分配置模型（阶段三拆分链路的接口契约）。
+
+    四个配置项与 sys_config 独立键一一对应（ticket.ai.slice.*），
+    maxSlices 与执行链同口径收敛 2~6。
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, from_attributes=True, populate_by_name=True)
+
+    enabled: bool = Field(default=False, description="是否启用拆分链路（主任务规划轮+N子任务+汇总）")
+    max_slices: int = Field(default=4, ge=2, le=6, description="最大子任务数（2-6）")
+    min_bytes_to_slice: int = Field(default=61440, ge=1, description="不拆分阈值（日志内容总字节数）")
+    single_file_max_bytes: int = Field(default=153600, ge=1, description="单文件独立成片阈值（字节数）")
+
+
 class TicketSimilarityConfigModel(BaseModel):
     """
     工单相似度配置模型，用于可视化保存 Provider、Embedding、Qdrant 和场景触发开关。

@@ -583,6 +583,14 @@ class TicketAiAnalysisTask(Base):
     source_log_view_mode: Mapped[str] = mapped_column(
         String(20), nullable=False, default="stored", comment="日志来源模式"
     )
+    # 阶段三拆分（2026-12-15）：主任务=调度壳（拆分/汇总/聚合，不跑 codex），
+    # 子任务=按片真实分析，汇总任务=合并各片发现。NULL 即传统单任务。
+    parent_task_id: Mapped[int | None] = mapped_column(
+        BigInteger, nullable=True, default=None, comment="主任务ID（子任务/汇总任务指向主任务，NULL为传统单任务）"
+    )
+    slice_no: Mapped[int | None] = mapped_column(
+        Integer, nullable=True, default=None, comment="拆分序号（子任务从1开始，汇总任务为0，主任务/单任务为NULL）"
+    )
     submitted_by_id: Mapped[int | None] = mapped_column(BigInteger, nullable=True, comment="提交人ID")
     submitted_by_name: Mapped[str] = mapped_column(String(100), nullable=True, default="", comment="提交人名称")
     create_by: Mapped[str] = mapped_column(String(100), nullable=True, default="", comment="创建者")

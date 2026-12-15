@@ -118,6 +118,38 @@ class TicketAiDao:
         return db.query(TicketAiAnalysisTask).filter(TicketAiAnalysisTask.task_id == task_id).first()
 
     @classmethod
+    def list_child_tasks(cls, db: Session, parent_task_id: int) -> list[TicketAiAnalysisTask]:
+        """
+        查询主任务下的全部层级任务（子任务+汇总任务，按 slice_no 升序）。
+        阶段三拆分链路使用：聚合状态判断、取消级联、重试定位。
+        :param db: 数据库会话
+        :param parent_task_id: 主任务ID
+        :return: 子任务+汇总任务列表（slice_no=0 为汇总任务，1..N 为子任务）
+        """
+        return (
+            db.query(TicketAiAnalysisTask)
+            .filter(TicketAiAnalysisTask.parent_task_id == parent_task_id)
+            .order_by(TicketAiAnalysisTask.slice_no.asc())
+            .all()
+        )
+
+    @classmethod
+    def get_task_by_id_for_update(cls, db: Session, task_id: int) -> TicketAiAnalysisTask | None:
+        """
+        行锁读取任务（聚合判断与终态写回之间的竞态防护）。
+        仅在事务内调用：调用方负责 commit/rollback 释放锁。
+        :param db: 数据库会话
+        :param task_id: 任务ID
+        :return: 任务对象（已加行锁）
+        """
+        return (
+            db.query(TicketAiAnalysisTask)
+            .filter(TicketAiAnalysisTask.task_id == task_id)
+            .with_for_update()
+            .first()
+        )
+
+    @classmethod
     def add_task(cls, db: Session, task: TicketAiAnalysisTask) -> TicketAiAnalysisTask:
         """
         新增分析任务。
@@ -677,6 +709,21 @@ class TicketAiDao:
         """
         stmt = select(TicketAiAnalysisTask).where(TicketAiAnalysisTask.task_id == task_id).limit(1)
         return (await db.execute(stmt)).scalars().first()
+
+    @classmethod
+    async def list_child_tasks_async(cls, db: AsyncSession, parent_task_id: int) -> list[TicketAiAnalysisTask]:
+        """
+        查询主任务下的全部层级任务（异步主方法，语义与同步版一致）。
+        :param db: 异步数据库会话
+        :param parent_task_id: 主任务ID
+        :return: 子任务+汇总任务列表（slice_no=0 为汇总任务，1..N 为子任务）
+        """
+        stmt = (
+            select(TicketAiAnalysisTask)
+            .where(TicketAiAnalysisTask.parent_task_id == parent_task_id)
+            .order_by(TicketAiAnalysisTask.slice_no.asc())
+        )
+        return list((await db.execute(stmt)).scalars().all())
 
     @classmethod
     async def add_task_async(cls, db: AsyncSession, task: TicketAiAnalysisTask) -> TicketAiAnalysisTask:

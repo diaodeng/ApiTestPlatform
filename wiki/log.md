@@ -8,6 +8,19 @@ updated: 2026-12-15
 
 # 操作日志
 
+## [2026-12-15] FEAT | 工单 AI 分析大日志拆分链路（阶段三：规划轮+N子任务并行取证+汇总合并）
+
+- 背景（承接 INC00002411957 定案）：codex CLI 任何版本/任何配置途径都不支持设置 Responses API 的 max_output_tokens（Mock E2E 实锤），网关默认截断线极小；阶段1 纯 prompt 分步指令被实测证伪（qwen 第二轮就 `Get-Content -Raw` 整吞 126KB context.json，prompt 对工具行为无约束力）。唯一出路=物理把子任务输入切小，用户拍板跳过 v3.1 直接上阶段三。
+- 关键设计转折：服务端创建任务时拿不到日志文件清单（source_logs_manifest.json 是 Agent 解压后才在工作区生成的）——拆分规划不能在创建入口做。方案改为"主任务首轮=规划轮"：主任务正常派发但 Agent 检测 slicePlan.sliceRole=planning 时不启动 codex worker，读 manifest 概要写 slice_plan_result.json 零模型调用回传；服务端 handle_planning_result 按概要 build_slice_plan → create_slice_family 创建 N 个子任务逐个 queue_task → aggregate_parent_status 聚合 → 汇总任务（slice_no=0）跑 codex 合并 → finalize_parent_on_merge_done 回填主任务 analysis_result。不拆（<60KB）或规划轮拿不到清单自动回落普通分析（日志已缓存，清掉 sliceRole 标记重新排队）。
+- 层级模型（复用任务表仅加两列 parent_task_id/slice_no + 聚合索引，DDL `server/sql/20261215_ticket_ai_task_slice_columns.sql`）：主任务壳（上下文 sliceRole=planning 标记）、子任务 1..N（analysis_context.sliceItem 存片元数据，派发链据此组装配证 prompt 与契约）、汇总任务 slice_no=0。传统单任务两列 NULL 零影响。
+- 契约与执行分流：下发 payload 新增顶层 slicePlan 段（parentTaskId/sliceNo/totalSlices/sliceRole/sliceTarget，下发通道 message 是自由 dict 无 Pydantic 丢弃风险，Agent 侧才需显式解析）；_process_task 按 _resolve_task_slice_role 三分流——planning/forensic 走"早期分流"（schema 校验前，产物 findings/manifest 结构不走标准 result schema 校验、不走工单写回、直接入 analysis_result），merge 走标准链路（产物即标准 schema）。取证 prompt 硬约束：禁 Get-Content -Raw/cat 整读、grep/行窗定位、发现即写 findings.json、回复一行 status JSON；汇总 prompt 注入各片 topFindings 轻量摘要（防撑爆汇总上下文）。
+- 坑三枚：①层级任务必须整份继承主任务 analysis_context（_inherit_parent_context 剥离 sliceRole/sliceManifest）——_load_workspace_context_payload 重建链只从快照恢复 selectedAiProviderCode/workerRuntimeConfig 等键，漏继承=子任务 worker 无 Provider 凭证；②规划轮产物不是标准 schema，若不提前分流会在 _validate_analysis_result_schema 处误判失败——早期分流分支插在 parsed_result 提取后、schema 校验前；③Agent 侧 handle_request 的 @classmethod 装饰器串位（新方法插在类方法与实例方法之间把 cls 参数弄丢）——重构后立即 ast.parse 验证。
+- 并发语义：子任务逐个 queue_task（复用服务端总并发 BoundedSemaphore+Agent 本机信号量排队），真实并发=两层门控收敛，无新并发机制；取消主任务 cancel_slice_family 级联取消全部非终态层级任务；汇总失败保留子任务发现（error_message 提示可重试汇总）。
+- 配置：4 个独立 sys_config 键（ticket.ai.slice.enabled/maxSlices/minBytesToSlice/singleFileMaxBytes，默认 false/4/60KB/150KB，maxSlices 收敛 2-6）；get/save 聚合接口 `/ticket/ai/analysis/slice-config`（VO TicketAiSliceConfigModel Pydantic 契约）；配置卡（摘要卡+设置弹窗+HelpTip）挂相似工单配置页底部，中英语言包补 sliceConfig 域。
+- 验证：新增 test_ticket_ai_slice_service.py 14 例全过（规划边界/大文件独立/小文件合并/片数收敛/三种 prompt 约束/契约键位/配置收敛/上下文继承剥离）；全量 2019 passed（唯一失败 test_ticket_feishu_event_dispatch_engine 主循环压力测试 stash 基线同败=存量环境依赖，与本次无关）；服务端 4 文件 + controller/VO ruff 全净；前端改动文件 acorn 语法全过；slice 服务规划逻辑输出与方案预期一致。
+- 部署欠账：服务端重启（fastapi+celery）+ Web 重建 dist + Agent 重打包 + DDL 两列执行 + sys_config 开关落库（灰度：开关默认关，拿 INC00002380675 验证后开）。真单回归点：规划轮状态"日志清单就绪"、子任务 slice 状态流转、汇总后主任务 analysis_result 与前端展示、取消级联、回落轮正常出结论。
+
+
 ## [2026-12-15] FIX | SN/SG 拉取链路模块未命中守卫（库内定案模块防未命中覆写，00012148 同族根治）
 
 - 背景（承接 12-14 两案）：①工单 00012148 AI 归类 POS-促销后被 SG 同步轮覆写回队列原文 `CSSVDR Dmall Support`，群推送 `contains(module_name,'POS')` 路由不命中回退空全局（12-14 定案方案 B）；②12-09 上线的模块回填任务补出的模块存在被下一轮更新冲掉的结构风险（实测 0 条是"没触发"非"免疫"）。根因=`ticket_sync_payload_service.py` 映射未命中分支在 `moduleNameKeepRawOnMiss=true`（阿里云实测 true）时每轮清空 module_id 并写源原文，`has_incoming_module_value` 对 SG 恒为 true（module_name 恒带队列文本）。

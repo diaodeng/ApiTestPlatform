@@ -1676,6 +1676,7 @@ class TicketAiAnalysisService:
         submitted_by_name: str | None = None,
         submitted_by_id: int | None = None,
         backend_log_tid: str = "",
+        slice_plan: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         构建发送给 Agent 的 AI 分析请求体。
@@ -1690,6 +1691,8 @@ class TicketAiAnalysisService:
         :param result_path: 结果文件路径
         :param resume: 是否复用上次分析会话
         :param resume_from_workspace_path: 上次任务 workspace 路径
+        :param slice_plan: 拆分链路扩展段（planning/forensic/merge 角色契约；
+            None 即传统单任务，不下发该段）
         :return: 请求体
         """
         # 顶层 ticket 写入工作区 ticket.json（Worker prompt 引导优先阅读）且
@@ -1747,6 +1750,11 @@ class TicketAiAnalysisService:
             payload["resume"] = True
         if resume_from_workspace_path:
             payload["resumeFromWorkspacePath"] = resume_from_workspace_path
+        # 拆分链路契约段：Agent 侧按 sliceRole 区分规划轮（只出 manifest 概要）、
+        # 取证子任务（只出 findings.json）与汇总任务（出标准 result schema）。
+        # 传统单任务不下发该段，Agent 行为与历史完全一致。
+        if slice_plan:
+            payload["slicePlan"] = slice_plan
         return payload
 
     @staticmethod
@@ -4050,6 +4058,111 @@ class TicketAiAnalysisService:
         TicketAiDao.update_task(db, task_id, update_data)
 
     @classmethod
+    def _build_slice_merge_prompt_from_children(
+        cls,
+        db: Session,
+        parent_task_id: int,
+        child_rows: list[Any],
+    ) -> str:
+        """
+        从子任务取证结果构建汇总 prompt。
+
+        各子任务 findings.json 内容在取证成功写回时已存入其 analysis_result
+        （SliceFindings 结构），此处只取轻量摘要（片号/目标/条数/前几条线索）
+        注入汇总 prompt，避免整包 findings 撑爆汇总上下文。
+        :param db: 数据库会话
+        :param parent_task_id: 主任务ID
+        :param child_rows: 子任务行列表（含 slice_no/analysis_result）
+        :return: 汇总 prompt 文本
+        """
+        try:
+            from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+        except ImportError:  # pragma: no cover
+            raise
+
+        summaries: list[dict[str, Any]] = []
+        for row in child_rows:
+            slice_no = getattr(row, "slice_no", None)
+            if slice_no == 0 or slice_no is None:
+                continue
+            result = row.analysis_result if isinstance(row.analysis_result, dict) else {}
+            findings = result.get("slices") or []
+            slice_findings: list[dict[str, Any]] = []
+            if isinstance(findings, list):
+                for seg in findings:
+                    if isinstance(seg, dict) and seg.get("findings"):
+                        slice_findings = list(seg.get("findings") or [])
+                        break
+            top = []
+            for f in slice_findings[:8]:
+                if not isinstance(f, dict):
+                    continue
+                top.append(
+                    {
+                        "summary": str(f.get("summary") or "")[:200],
+                        "file": str(f.get("file") or ""),
+                        "line": f"{f.get('lineStart')}-{f.get('lineEnd')}",
+                        "severity": str(f.get("severity") or "info"),
+                    }
+                )
+            summaries.append(
+                {
+                    "sliceNo": slice_no,
+                    "target": str(row.prompt_text or ""),
+                    "findingCount": len(slice_findings),
+                    "topFindings": top,
+                }
+            )
+        return TicketAiSliceService.build_merge_prompt(parent_task_id, summaries)
+
+    @classmethod
+    def _after_slice_task_terminal(cls, db: Session, task: TicketAiAnalysisTask) -> None:
+        """
+        拆分层级任务终态回调（成功/失败写回后统一调用）。
+
+        - 子任务（slice_no>=1）：聚合主任务状态（全部终态时创建并派发汇总任务）；
+        - 汇总任务（slice_no=0）：把产物与终态回填主任务；
+        - 主任务规划轮（无 parent_task_id 且上下文带 sliceRole=planning）：
+          由成功分支直接调用 handle_planning_result，不走本方法。
+        回调异常只记日志不抛出：层级聚合失败不应覆盖任务本身的真实终态。
+        :param db: 数据库会话
+        :param task: 已终态的任务行
+        :return: 无
+        """
+        parent_task_id = getattr(task, "parent_task_id", None)
+        if not parent_task_id:
+            return
+        try:
+            from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+
+            if (task.slice_no or 0) == 0:
+                TicketAiSliceService.finalize_parent_on_merge_done(db, task)
+            else:
+                TicketAiSliceService.aggregate_parent_status(db, int(parent_task_id))
+            logger.info(
+                f"AI拆分任务[{parent_task_id}] 层级终态回调完成: task_id={task.task_id}, "
+                f"slice_no={task.slice_no}, status={task.status}"
+            )
+        except Exception as exc:
+            logger.exception(
+                f"AI拆分任务[{parent_task_id}] 层级终态回调失败（不覆盖任务终态）: "
+                f"task_id={task.task_id}, error={exc}"
+            )
+            db.rollback()
+
+    @staticmethod
+    def _resolve_task_slice_role(task: TicketAiAnalysisTask) -> str | None:
+        """
+        解析任务在拆分链路中的角色。
+        :param task: 任务行
+        :return: planning=主任务规划轮 | forensic=取证子任务 | merge=汇总任务 | None=传统单任务
+        """
+        if getattr(task, "parent_task_id", None):
+            return "merge" if (task.slice_no or 0) == 0 else "forensic"
+        ctx = task.analysis_context if isinstance(task.analysis_context, dict) else {}
+        if str(ctx.get("sliceRole") or "").strip() == "planning":
+            return "planning"
+        return None
     def ensure_pending_task_support(cls) -> None:
         """
         保持与启动恢复逻辑兼容的说明占位。
@@ -4704,6 +4817,13 @@ class TicketAiAnalysisService:
         logger.info(
             f"工单 AI 分析任务已取消: task_id={task_id}, ticket_id={ticket_id}, operator={cls._user_name(current_user)}"
         )
+        # 拆分链路级联取消（同步链路口径与异步一致）。
+        try:
+            from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+
+            TicketAiSliceService.cancel_slice_family(db, task_id, operator_name=cls._user_name(current_user))
+        except Exception as slice_cancel_exc:
+            logger.warning(f"AI分析任务[{task_id}] 拆分层级级联取消失败（不影响主任务取消）: {slice_cancel_exc}")
         # 执行中的任务向 Agent 发送取消通知（协作式：Agent 尽力停止 Worker，
         # 通知失败不影响取消结果，Worker 迟到结果会被服务端丢弃写回）。
         if task.status == TicketAiAnalysisStatus.RUNNING.value and notify_agent_code:
@@ -6052,6 +6172,79 @@ class TicketAiAnalysisService:
         token_usage_payload: dict[str, Any] | None = None
         error_code: str | None = None
         failure_message: str | None = None
+        # 拆分链路角色契约组装：主任务=规划轮（只出 manifest 概要）、子任务=取证
+        # （只出 findings.json）、汇总任务=标准 result schema。传统单任务三段全 None。
+        slice_plan_extension: dict[str, Any] | None = None
+        slice_effective_prompt = prompt_template
+        slice_task_role = cls._resolve_task_slice_role(task)
+        if slice_task_role == "planning":
+            # 主任务规划轮：不跑取证不跑结论，Agent 完成日志下载/解压/manifest 后
+            # 只回传文件清单概要（服务端创建时拿不到压缩包内容，规划必须等 manifest）。
+            try:
+                from modules.ticket.service.ai.ticket_ai_slice_service import (
+                    SLICE_ROLE_PLANNING,
+                    TicketAiSliceService,
+                )
+
+                slice_plan_extension = TicketAiSliceService.build_slice_payload_extension(
+                    SLICE_ROLE_PLANNING, 0, 0, 0, "日志清单规划"
+                )
+                slice_effective_prompt = TicketAiSliceService.build_planning_prompt()
+                cls._log_task_step(task_id, "SLICE", "规划轮角色契约已组装（不跑取证）")
+            except Exception as slice_exc:
+                logger.exception(f"AI分析任务[{task_id}] 规划轮契约组装失败: {slice_exc}")
+                raise ValueError(f"规划轮契约组装失败: {slice_exc}") from slice_exc
+        elif slice_task_role in ("forensic", "merge"):
+            parent_id_int = int(getattr(task, "parent_task_id", 0) or 0)
+            try:
+                from modules.ticket.service.ai.ticket_ai_slice_service import (
+                    SLICE_ROLE_FORENSIC,
+                    SLICE_ROLE_MERGE,
+                    TicketAiSliceService,
+                )
+
+                child_rows = TicketAiDao.list_child_tasks(db, parent_id_int)
+                if slice_task_role == "merge":
+                    # 汇总任务：注入各片取证摘要，输出标准 result schema
+                    slice_plan_extension = TicketAiSliceService.build_slice_payload_extension(
+                        SLICE_ROLE_MERGE, parent_id_int, 0, len(child_rows), "汇总归因"
+                    )
+                    slice_effective_prompt = cls._build_slice_merge_prompt_from_children(
+                        db, parent_id_int, child_rows
+                    )
+                    cls._log_task_step(task_id, "SLICE", "汇总任务角色契约已组装", child_count=len(child_rows))
+                else:
+                    # 取证子任务：按本片目标组装配证 prompt，只输出 findings.json。
+                    # 片元数据在创建子任务时写入 analysis_context.sliceItem（handle_planning_result 落库）。
+                    plan_ctx = task.analysis_context if isinstance(task.analysis_context, dict) else {}
+                    slice_meta = plan_ctx.get("sliceItem") if isinstance(plan_ctx.get("sliceItem"), dict) else {}
+                    slice_item = TicketAiSliceService.SlicePlanItem(
+                        slice_no=int(getattr(task, "slice_no", 0) or 0),
+                        slice_target=str(slice_meta.get("sliceTarget") or task.prompt_text or ""),
+                        slice_scope=str(slice_meta.get("sliceScope") or "file"),
+                        content_bytes=int(slice_meta.get("contentBytes") or 0),
+                        summary=str(slice_meta.get("summary") or ""),
+                    )
+                    total = len([r for r in child_rows if (r.slice_no or 0) != 0])
+                    slice_plan_extension = TicketAiSliceService.build_slice_payload_extension(
+                        SLICE_ROLE_FORENSIC,
+                        parent_id_int,
+                        int(getattr(task, "slice_no", 0) or 0),
+                        total,
+                        slice_item.slice_target,
+                    )
+                    slice_effective_prompt = TicketAiSliceService.build_forensic_prompt(slice_item, total)
+                    cls._log_task_step(
+                        task_id,
+                        "SLICE",
+                        "取证子任务角色契约已组装",
+                        slice_no=int(getattr(task, "slice_no", 0) or 0),
+                        target=slice_item.slice_target,
+                    )
+            except Exception as slice_exc:
+                # 契约组装失败按普通失败处理（不静默回落：子任务缺契约会导致 Agent 误跑全量分析）
+                logger.exception(f"AI分析任务[{task_id}] 拆分契约组装失败: {slice_exc}")
+                raise ValueError(f"拆分子任务契约组装失败: {slice_exc}") from slice_exc
         try:
             request_payload = cls._build_agent_request_payload(
                 task_id=task_id,
@@ -6061,13 +6254,14 @@ class TicketAiAnalysisService:
                 provider_env_overrides=provider_env_overrides,
                 ticket_payload=ticket_payload,
                 timeline_payload=timeline_payload,
-                prompt_template=prompt_template,
+                prompt_template=slice_effective_prompt,
                 schema_payload=schema_payload,
                 result_path=result_file,
                 timeout_sec=timeout_sec,
                 submitted_by_name=getattr(task, "submitted_by_name", None),
                 submitted_by_id=getattr(task, "submitted_by_id", None),
                 backend_log_tid=backend_log_tid,
+                slice_plan=slice_plan_extension,
             )
             request_id = cls._build_agent_request_id(task_id)
             # request_id 是本次真实 Agent 调用的唯一标识，写入审计 payload 后
@@ -6228,6 +6422,131 @@ class TicketAiAnalysisService:
             result_text = ""
             if response_payload:
                 result_text = cls._dumps(response_payload)
+            # ---- 拆分链路早期分流（标准 schema 校验前）----
+            # 规划轮与取证子任务的产物（slice_plan_result 概要 / findings 结构）
+            # 不是标准 result schema，不走下方 schema 校验与工单写回，走各自的
+            # 轻量终态路径；汇总任务产物与标准 schema 一致，走正常链路。
+            slice_task_role_early = cls._resolve_task_slice_role(task)
+            if slice_task_role_early in ("planning", "forensic"):
+                token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump, response_object)
+                parsed_slice_result = (
+                    response_payload.get("analysis_result")
+                    or response_payload.get("analysisResult")
+                    or response_payload.get("result")
+                )
+                if isinstance(parsed_slice_result, str):
+                    try:
+                        parsed_slice_result = json.loads(parsed_slice_result)
+                    except Exception:
+                        parsed_slice_result = None
+                if not isinstance(parsed_slice_result, dict):
+                    error_code = "AI_SLICE_RESULT_INVALID"
+                    role_label = "规划轮" if slice_task_role_early == "planning" else "取证子任务"
+                    failure_message = f"{role_label}未返回可解析的产物结果"
+                    cls._log_task_step(task_id, "FAIL", failure_message, error_code=error_code)
+                    db.commit()
+                    raise ValueError(failure_message)
+                finished_at = datetime.now()
+                slice_tokens = cls._normalize_token_usage(token_usage_payload) or {}
+                if slice_task_role_early == "planning":
+                    # 规划轮成功：manifest 概要写进任务上下文 sliceManifest 段，
+                    # 状态置 success（前端可见），随后立即分流规划
+                    plan_ctx = task.analysis_context if isinstance(task.analysis_context, dict) else {}
+                    plan_ctx["sliceManifest"] = parsed_slice_result
+                    cls._mark_task_status(
+                        db,
+                        task_id,
+                        status=TicketAiAnalysisStatus.SUCCESS.value,
+                        status_desc="日志清单就绪（规划轮）",
+                        finished_at=finished_at,
+                        analysis_result=parsed_slice_result,
+                        raw_output=(result_text or "")[:2000],
+                        command_line=f"agent:{agent_code}",
+                        input_token_count=slice_tokens.get("input_token_count"),
+                        output_token_count=slice_tokens.get("output_token_count"),
+                        total_token_count=slice_tokens.get("total_token_count"),
+                    )
+                    TicketAiDao.update_task(db, task_id, {"analysis_context": plan_ctx})
+                    db.commit()
+                    if audit_execution_id:
+                        cls._update_execution_record(
+                            db,
+                            audit_execution_id,
+                            status="success",
+                            provider_code=requested_provider_code or None,
+                            model_name=worker_model_override or None,
+                            response_payload={"slicePlanning": parsed_slice_result},
+                            response_text=result_text,
+                            token_usage=token_usage_payload,
+                        )
+                        db.commit()
+                    # 重新读取主任务行，交给规划分流（拆分派发 or 回落单任务）
+                    fresh_parent = TicketAiDao.get_task_by_id(db, task_id)
+                    if fresh_parent is None:
+                        logger.error(f"AI分析任务[{task_id}] 规划轮完成后主任务行读取失败")
+                        return
+                    from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+
+                    action = TicketAiSliceService.handle_planning_result(db, fresh_parent)
+                    cls._log_task_step(
+                        task_id,
+                        "SLICE",
+                        "规划轮完成并已分流",
+                        action=action,
+                    )
+                    if action == "fallback":
+                        # 回落单任务：清掉规划契约标记后重新排队普通分析
+                        # （日志已由规划轮下载缓存，回落轮直接复用工作区）
+                        fb_ctx = (
+                            fresh_parent.analysis_context
+                            if isinstance(fresh_parent.analysis_context, dict)
+                            else {}
+                        )
+                        fb_ctx.pop("sliceRole", None)
+                        fb_ctx.pop("sliceManifest", None)
+                        TicketAiDao.update_task(db, task_id, {"analysis_context": fb_ctx})
+                        db.commit()
+                        cls.queue_task(task_id)
+                    return
+                # 取证子任务成功：findings 结构直接入库 analysis_result（供汇总任务读取）
+                cls._mark_task_status(
+                    db,
+                    task_id,
+                    status=TicketAiAnalysisStatus.SUCCESS.value,
+                    status_desc=f"取证完成（slice{task.slice_no}）",
+                    finished_at=finished_at,
+                    analysis_result=parsed_slice_result,
+                    raw_output=(result_text or "")[:2000],
+                    command_line=f"agent:{agent_code}",
+                    input_token_count=slice_tokens.get("input_token_count"),
+                    output_token_count=slice_tokens.get("output_token_count"),
+                    total_token_count=slice_tokens.get("total_token_count"),
+                )
+                db.commit()
+                if audit_execution_id:
+                    cls._update_execution_record(
+                        db,
+                        audit_execution_id,
+                        status="success",
+                        provider_code=requested_provider_code or None,
+                        model_name=worker_model_override or None,
+                        response_payload={"sliceFindings": parsed_slice_result},
+                        response_text=result_text,
+                        token_usage=token_usage_payload,
+                    )
+                    db.commit()
+                slice_llm_turns = list(response_dump.get("llm_turns") or [])
+                if slice_llm_turns:
+                    TicketAiCallAuditService.write_llm_turn_records_sync(
+                        ticket_id=ticket.ticket_id,
+                        diagnosis_task_id=str(task_id),
+                        llm_turns=slice_llm_turns,
+                        model_name=str(worker_model_override or ""),
+                    )
+                # 子任务终态回调：聚合主任务状态（全部终态时创建派发汇总任务）
+                cls._after_slice_task_terminal(db, task)
+                cls._log_task_step(task_id, "DONE", f"取证子任务 slice{task.slice_no} 完成")
+                return
             parsed_result = (
                 response_payload.get("analysis_result")
                 or response_payload.get("analysisResult")
@@ -6486,6 +6805,36 @@ class TicketAiAnalysisService:
             # 历史案例自动关联（阶段四）：结构化结论向量化（scope=analysis_conclusion），
             # 后续新工单分析时检索历史结论注入 similarAnalysis；后台独立会话失败只告警。
             TicketAiConclusionVectorService.submit_vectorize_conclusion(ticket.ticket_id, normalized)
+            # ---- 拆分链路分流：主任务规划轮 / 层级任务终态回调 ----
+            # 主任务（无 parent_task_id）且下发过规划轮契约时，本任务的成功产物是
+            # slice_plan_result.json（manifest 概要，写回时已存 analysis_result），
+            # 此处读取并分流：拆分 → 创建子任务派发；不拆 → 回落普通单任务分析。
+            # 层级任务（子任务/汇总任务）在终态写回后聚合主任务状态或回填产物。
+            task_parent_id_after = getattr(task, "parent_task_id", None)
+            if not task_parent_id_after and isinstance((task.analysis_context or {}), dict) and (
+                task.analysis_context or {}
+            ).get("sliceRole") == "planning":
+                # 重新读取主任务行（写回链路已更新 analysis_result），交给规划分流
+                fresh_parent = TicketAiDao.get_task_by_id(db, task_id)
+                if fresh_parent is not None:
+                    from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+
+                    action = TicketAiSliceService.handle_planning_result(db, fresh_parent)
+                    if action == "sliced":
+                        # 已拆分派发：主任务进入子任务执行中，规划轮到此完成。
+                        cls._log_task_step(task_id, "SLICE", "规划轮完成，已拆分派发子任务")
+                        return
+                    # 回落单任务：直接用规划轮已缓存的工作区重新排队普通分析
+                    # （清掉规划契约标记，避免回落轮再次进入本分支）
+                    plan_ctx = fresh_parent.analysis_context if isinstance(fresh_parent.analysis_context, dict) else {}
+                    plan_ctx.pop("sliceRole", None)
+                    TicketAiDao.update_task(db, task_id, {"analysis_context": plan_ctx})
+                    db.commit()
+                    cls._log_task_step(task_id, "SLICE", "规划轮完成，不满足拆分条件，回落单任务分析")
+                    TicketAiAnalysisService.queue_task(task_id)
+                    return
+            else:
+                cls._after_slice_task_terminal(db, task)
             cls._finalize_sync_publish_after_ai(
                 db,
                 ticket_id=ticket.ticket_id,
@@ -7856,6 +8205,23 @@ class TicketAiAnalysisService:
                 created_by_name=cls._user_name(current_user),
             ),
         )
+        # 拆分链路开关（阶段三）：开启且本次带日志拉取记录时，主任务先走规划轮
+        # （Agent 只下载日志出 manifest 概要，不跑取证），规划轮成功后按 manifest
+        # 拆分子任务。无日志记录的分析（纯工单上下文）内容量不构成拆分意义，不走规划。
+        slice_enabled = False
+        try:
+            from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+
+            slice_enabled = await TicketAiSliceService.is_slice_enabled_async(db) and bool(
+                context_payload.get("sourceLogPullRecordId")
+            )
+        except Exception as slice_cfg_exc:
+            logger.warning(f"工单 AI 分析拆分开关读取失败，按关闭处理: {slice_cfg_exc}")
+        if slice_enabled:
+            task_context_payload["sliceRole"] = "planning"
+            logger.info(
+                f"工单 AI 分析拆分链路启用，主任务走规划轮: ticket_id={ticket_id}, task_id={task_id}"
+            )
         task = TicketAiAnalysisTask(
             task_id=task_id,
             ticket_id=ticket.ticket_id,
@@ -8205,6 +8571,13 @@ class TicketAiAnalysisService:
         logger.info(
             f"工单 AI 分析任务已取消: task_id={task_id}, ticket_id={ticket_id}, operator={cls._user_name(current_user)}"
         )
+        # 拆分链路级联取消：被取消的是拆分主任务时，同步取消其全部非终态子任务/汇总任务。
+        try:
+            from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+
+            TicketAiSliceService.cancel_slice_family(db, task_id, operator_name=cls._user_name(current_user))
+        except Exception as slice_cancel_exc:
+            logger.warning(f"AI分析任务[{task_id}] 拆分层级级联取消失败（不影响主任务取消）: {slice_cancel_exc}")
         # 执行中的任务向 Agent 发送取消通知（协作式：Agent 尽力停止 Worker，
         # 通知失败不影响取消结果，Worker 迟到结果会被服务端丢弃写回）。
         if task.status == TicketAiAnalysisStatus.RUNNING.value and notify_agent_code:

@@ -1215,5 +1215,26 @@ export default {
       configDigest: '配置摘要指纹：{digest}',
       noConfig: '（无配置）',
     },
+    sliceConfig: {
+      title: '工单AI分析拆分配置',
+      dialogTitle: '工单AI分析拆分配置',
+      settings: '设置',
+      enable: '启用拆分',
+      maxSlices: '最大子任务数',
+      minBytes: '不拆分阈值',
+      singleFileMax: '单文件切分阈值',
+      summary: {
+        maxSlices: '最大子任务数',
+        minBytes: '不拆分阈值',
+        singleFileMax: '单文件切分阈值',
+      },
+      help: {
+        enable: '开启后，带日志拉取记录的 AI 分析任务先走"规划轮"（Agent 只下载日志并回传清单，不消耗模型调用），服务端按清单把大日志拆成多个子任务并行取证，最后由汇总任务合并结论。子任务数由下方阈值与最大子任务数共同决定。',
+        maxSlices: '单次分析最多拆出的子任务数量（2-6）。日志文件多于该数量时，超出的文件合并为一片。子任务越多单片内容越少、越不容易触顶输出上限，但占用并发槽位也越多。',
+        minBytes: '日志内容总字节数低于该值时不拆分，直接按普通单任务分析（60KB=61440）。',
+        singleFileMax: '单个日志文件超过该字节数时独立成一片（150KB=153600），由子任务按时间窗分段检索。',
+      },
+      positiveWarning: '拆分阈值必须为正整数',
+    },
   },
 };
