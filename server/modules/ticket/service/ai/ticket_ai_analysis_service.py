@@ -5594,6 +5594,7 @@ class TicketAiAnalysisService:
         ticket: Ticket,
         response_dump: dict[str, Any],
         audit_execution_id: int | None,
+        slice_routed: bool = False,
     ) -> None:
         """
         使用迟到结果完成成功写回（消息、RCA、快照、任务与审计状态、token）。
@@ -5659,6 +5660,28 @@ class TicketAiAnalysisService:
                 error_message=failure_message,
             )
             db.commit()
+            return
+        # ---- 拆分链路恢复分流（补交恢复也要按角色轻量终态）----
+        # 规划轮/取证子任务/汇总任务的产物不是标准 result schema，不能走下方
+        # _persist_success_result 标准写回（会把 manifest 概要/ findings 当最终结论
+        # 覆盖主任务，前端表现为"成功但无分析结果"）。三种角色镜像主链路早期分流：
+        # planning → handle_planning_result（拆分派发 or 回落）、forensic → 轻量终态 +
+        # aggregate_parent_status、merge → 标准写回 + finalize_parent_on_merge_done。
+        # slice_routed=True 表示 merge 角色已在 _process_recovered_slice_result 分流过、
+        # 此处递归复用标准写回，不再二次进分支（merge 任务 parent_task_id 恒非空，
+        # 按角色判断会永远命中导致死循环）。
+        slice_role_recovered = None if slice_routed else cls._resolve_task_slice_role(task)
+        if slice_role_recovered in ("planning", "forensic", "merge"):
+            cls._process_recovered_slice_result(
+                db,
+                task,
+                ticket,
+                response_dump,
+                response_payload,
+                parsed_result,
+                slice_role_recovered,
+                audit_execution_id,
+            )
             return
         token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump)
         # 逐轮 LLM 明细（二期审计）：恢复链路透传同一 payload，缓存命中同样丢弃
@@ -5759,6 +5782,142 @@ class TicketAiAnalysisService:
         # 历史案例自动关联（阶段四）：结构化结论向量化（scope=analysis_conclusion），
         # 后续新工单分析时检索历史结论注入 similarAnalysis；后台独立会话失败只告警。
         TicketAiConclusionVectorService.submit_vectorize_conclusion(ticket.ticket_id, normalized)
+
+    @classmethod
+    def _process_recovered_slice_result(
+        cls,
+        db: Session,
+        task: TicketAiAnalysisTask,
+        ticket: Ticket,
+        response_dump: dict[str, Any],
+        response_payload: dict[str, Any],
+        parsed_result: dict[str, Any],
+        slice_role: str,
+        audit_execution_id: int | None,
+    ) -> None:
+        """
+        补交恢复链路的拆分角色分流（镜像主链路早期分流口径）。
+
+        规划轮/取证/汇总的补交产物不是标准 result schema，按角色走各自轻量终态：
+        - planning：manifest 写上下文 sliceManifest 段 → handle_planning_result
+          （拆分派发 or 回落单任务重新排队）；
+        - forensic：findings 直入 analysis_result → _after_slice_task_terminal 聚合；
+        - merge：标准链路写回 + finalize_parent_on_merge_done 回填主任务。
+        :param db: 数据库会话
+        :param task: 已解析出补交结果的任务行
+        :param ticket: 工单对象
+        :param response_dump: 迟到的 Agent 响应原始 dump
+        :param response_payload: extract 后的响应载荷
+        :param parsed_result: 已剥壳解析的产物 dict
+        :param slice_role: 拆分角色（planning/forensic/merge）
+        :param audit_execution_id: 审计记录ID
+        :return: 无
+        """
+        task_id = task.task_id
+        finished_at = datetime.now()
+        token_usage_payload = cls._extract_token_usage_payload(response_payload, response_dump)
+        slice_tokens = cls._normalize_token_usage(token_usage_payload) or {}
+        result_text = cls._dumps(response_payload)
+        slice_llm_turns = list(response_dump.get("llm_turns") or [])
+        from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
+
+        if slice_role == "planning":
+            # 规划轮恢复：与主链路成功分支同口径——manifest 写上下文、任务置 success、
+            # 随后立即分流规划（拆分派发 or 回落单任务重新排队）。
+            plan_ctx = task.analysis_context if isinstance(task.analysis_context, dict) else {}
+            plan_ctx["sliceManifest"] = parsed_result
+            cls._mark_task_status(
+                db,
+                task_id,
+                status=TicketAiAnalysisStatus.SUCCESS.value,
+                status_desc="日志清单就绪（规划轮，补交恢复）",
+                finished_at=finished_at,
+                analysis_result=parsed_result,
+                raw_output=(result_text or "")[:2000],
+                input_token_count=slice_tokens.get("input_token_count"),
+                output_token_count=slice_tokens.get("output_token_count"),
+                total_token_count=slice_tokens.get("total_token_count"),
+            )
+            TicketAiDao.update_task(db, task_id, {"analysis_context": plan_ctx})
+            db.commit()
+            if audit_execution_id:
+                cls._update_execution_record(
+                    db,
+                    audit_execution_id,
+                    status="success",
+                    response_payload={"slicePlanning": parsed_result},
+                    response_text=result_text,
+                    token_usage=token_usage_payload,
+                )
+                db.commit()
+            fresh_parent = TicketAiDao.get_task_by_id(db, task_id)
+            if fresh_parent is None:
+                logger.error(f"AI分析任务[{task_id}] 规划轮补交恢复后主任务行读取失败")
+                return
+            action = TicketAiSliceService.handle_planning_result(db, fresh_parent)
+            cls._log_task_step(task_id, "SLICE", "规划轮补交恢复并已分流", action=action)
+            if action == "fallback":
+                fb_ctx = (
+                    fresh_parent.analysis_context
+                    if isinstance(fresh_parent.analysis_context, dict)
+                    else {}
+                )
+                fb_ctx.pop("sliceRole", None)
+                fb_ctx.pop("sliceManifest", None)
+                TicketAiDao.update_task(db, task_id, {"analysis_context": fb_ctx})
+                db.commit()
+                cls.queue_task(task_id)
+            return
+        if slice_role == "forensic":
+            # 取证子任务恢复：findings 直入 analysis_result 供汇总任务读取，
+            # 随后走层级终态聚合（可能触发汇总任务创建派发）。
+            cls._mark_task_status(
+                db,
+                task_id,
+                status=TicketAiAnalysisStatus.SUCCESS.value,
+                status_desc=f"取证完成（slice{task.slice_no}，补交恢复）",
+                finished_at=finished_at,
+                analysis_result=parsed_result,
+                raw_output=(result_text or "")[:2000],
+                input_token_count=slice_tokens.get("input_token_count"),
+                output_token_count=slice_tokens.get("output_token_count"),
+                total_token_count=slice_tokens.get("total_token_count"),
+            )
+            db.commit()
+            if audit_execution_id:
+                cls._update_execution_record(
+                    db,
+                    audit_execution_id,
+                    status="success",
+                    response_payload={"sliceFindings": parsed_result},
+                    response_text=result_text,
+                    token_usage=token_usage_payload,
+                )
+                db.commit()
+            if slice_llm_turns:
+                TicketAiCallAuditService.write_llm_turn_records_sync(
+                    ticket_id=ticket.ticket_id,
+                    diagnosis_task_id=str(task_id),
+                    llm_turns=slice_llm_turns,
+                    model_name=str(cls._resolve_task_model_name(task) or ""),
+                )
+            cls._after_slice_task_terminal(db, task)
+            cls._log_task_step(task_id, "DONE", f"取证子任务 slice{task.slice_no} 补交恢复完成")
+            return
+        # merge 汇总任务恢复：产物即标准 result schema，走标准成功写回
+        # （消息、RCA、快照、token），再回填主任务。slice_routed=True 让递归
+        # 调用绕过角色分流分支（merge 任务 parent_task_id 恒非空，不绕会死循环）。
+        merge_ctx = task.analysis_context if isinstance(task.analysis_context, dict) else {}
+        merge_ctx.pop("sliceRole", None)
+        TicketAiDao.update_task(db, task_id, {"analysis_context": merge_ctx})
+        db.commit()
+        cls._process_recovered_success(
+            db, task, ticket, response_dump, audit_execution_id, slice_routed=True
+        )
+        fresh_task = TicketAiDao.get_task_by_id(db, task_id)
+        if fresh_task is not None:
+            TicketAiSliceService.finalize_parent_on_merge_done(db, fresh_task)
+        cls._log_task_step(task_id, "DONE", "汇总任务补交恢复完成并已回填主任务")
 
     @classmethod
     def _finalize_sync_publish_after_ai(

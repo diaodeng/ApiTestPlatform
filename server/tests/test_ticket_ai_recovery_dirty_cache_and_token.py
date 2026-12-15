@@ -219,6 +219,8 @@ def _run_recovered_success_with_chain(response_dump: dict, chain_has_token: bool
         mapping_id = 0
         version_id = None
         ticket_id = 2002
+        # 恢复链路现在会读 analysis_context 判拆分角色；传统单任务补 None 即可
+        analysis_context = None
 
     class FakeDB:
         def rollback(self):
