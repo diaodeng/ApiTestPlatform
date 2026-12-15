@@ -1762,7 +1762,9 @@ class TicketService:
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         if ticket.status == status_object.to_status:
-            return CrudResponseModel(is_success=False, message="目标状态与当前状态一致")
+            # 目标状态与当前状态一致时不再整体拒绝：表单中的非状态字段（根因、解决方案、
+            # 关闭结果等）仍需支持单独保存，只有全部字段都无实际变化才返回失败。
+            return cls._save_status_unchanged_fields(query_db, ticket, ticket_id, status_object, current_user)
 
         transition = TicketDao.get_transition_sync(query_db, ticket.status, status_object.to_status)
         if not transition:
@@ -1925,6 +1927,86 @@ class TicketService:
                 current_user=current_user,
             )
             return CrudResponseModel(is_success=True, message="状态流转成功")
+        except Exception:
+            query_db.rollback()
+            raise
+
+    @classmethod
+    def _save_status_unchanged_fields(
+        cls,
+        query_db: Session,
+        ticket,
+        ticket_id: int,
+        status_object: TicketStatusChangeModel,
+        current_user: CurrentUserModel,
+    ) -> CrudResponseModel:
+        """
+        目标状态与当前状态一致时，仅保存表单中的非状态字段。
+
+        实现过程：逐字段比对请求值与库内当前值，值有实际变化的字段才写入 update_data；
+        比对后无任何字段变化则返回失败（提示与当前状态一致），有变化则更新工单并写一条
+        TICKET_UPDATED 事件留痕，不产生状态历史、不触发流转通知/AI 分类等流转副作用。
+
+        :param query_db: 数据库会话
+        :param ticket: 工单 ORM 实体
+        :param ticket_id: 工单ID
+        :param status_object: 状态流转参数（此时 to_status 与库内一致）
+        :param current_user: 当前登录用户
+        :return: 操作结果
+        """
+        update_data: dict[str, Any] = {
+            "update_by": _user_name(current_user),
+            "update_time": datetime.now(),
+        }
+        # 字段名 → (请求值, 库内当前值)：有实际变化才落库
+        field_diff_map = {
+            "root_cause": (status_object.root_cause, ticket.root_cause),
+            "solution": (status_object.solution, ticket.solution),
+            "is_problem": (status_object.is_problem, ticket.is_problem),
+            "root_cause_type": (status_object.root_cause_type, ticket.root_cause_type),
+            "solution_type": (status_object.solution_type, ticket.solution_type),
+            "resolution_code": (status_object.resolution_code, ticket.resolution_code),
+            "resolution_name": (status_object.resolution_name, ticket.resolution_name),
+            "problem_pattern_code": (status_object.problem_pattern_code, ticket.problem_pattern_code),
+            "problem_pattern_name": (status_object.problem_pattern_name, ticket.problem_pattern_name),
+            "problem_pattern_verified": (status_object.problem_pattern_verified, ticket.problem_pattern_verified),
+            "planned_fix_version_id": (status_object.planned_fix_version_id, ticket.planned_fix_version_id),
+            "fixed_version_id": (status_object.fixed_version_id, ticket.fixed_version_id),
+            "released_version_id": (status_object.released_version_id, ticket.released_version_id),
+        }
+        changed_fields: list[str] = []
+        for field_name, (request_value, db_value) in field_diff_map.items():
+            if request_value is None or request_value == db_value:
+                continue
+            update_data[field_name] = request_value
+            changed_fields.append(field_name)
+        # 细分问题类型人工确认的特殊留痕口径与正常流转保持一致
+        if "problem_pattern_verified" in changed_fields and status_object.problem_pattern_verified:
+            update_data["problem_pattern_verified_by"] = _user_name(current_user)
+            update_data["problem_pattern_verified_at"] = update_data["update_time"]
+        if "problem_pattern_code" in changed_fields:
+            update_data["problem_pattern_source"] = "manual"
+        if not changed_fields:
+            return CrudResponseModel(is_success=False, message="目标状态与当前状态一致")
+        try:
+            TicketDao.update_ticket_sync(query_db, ticket_id, update_data)
+            TicketDao.add_event_sync(
+                query_db,
+                TicketEvent(
+                    ticket_id=ticket_id,
+                    event_type=TicketEventType.TICKET_UPDATED.value,
+                    operator_id=_user_id(current_user),
+                    operator_name=_user_name(current_user),
+                    content=status_object.comment,
+                    event_data={
+                        "status_unchanged_save": True,
+                        "changed_fields": changed_fields,
+                    },
+                    create_time=update_data["update_time"],
+                ),
+            )
+            query_db.commit()
+            return CrudResponseModel(is_success=True, message="修改成功")
         except Exception:
             query_db.rollback()
             raise

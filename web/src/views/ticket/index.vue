@@ -1699,7 +1699,7 @@
       </template>
     </el-dialog>
 
-    <el-dialog :title="$t('ticketMain.index.transitionTitle')" v-model="statusOpen" width="640px" append-to-body>
+    <el-dialog :title="$t('ticketMain.index.transitionTitle')" v-model="statusOpen" width="640px" append-to-body @closed="statusSubmitting = false">
       <el-form ref="statusRef" :model="statusForm" :rules="statusRules" label-width="100px">
         <el-form-item :label="$t('ticketMain.index.targetStatus')" prop="toStatus">
           <el-select v-model="statusForm.toStatus" :placeholder="$t('ticketMain.index.selectTargetStatus')">
@@ -1813,8 +1813,8 @@
         </el-form-item>
       </el-form>
       <template #footer>
-        <el-button type="primary" @click="submitStatus">{{ $t('ticketMain.common.ok') }}</el-button>
-        <el-button @click="statusOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
+        <el-button type="primary" :loading="statusSubmitting" @click="submitStatus">{{ $t('ticketMain.common.ok') }}</el-button>
+        <el-button :disabled="statusSubmitting" @click="statusOpen = false">{{ $t('ticketMain.common.cancel') }}</el-button>
       </template>
     </el-dialog>
 
@@ -2189,6 +2189,8 @@
   const formSubmitting = ref(false);
   const assignOpen = ref(false);
   const statusOpen = ref(false);
+  // 状态流转提交中标记：用于 OK 按钮 loading 与防重复提交
+  const statusSubmitting = ref(false);
   const importOpen = ref(false);
   const importing = ref(false);
   const detailOpen = ref(false);
@@ -3358,12 +3360,21 @@
 
   function submitStatus() {
     proxy.$refs.statusRef.validate((valid) => {
-      if (!valid) return;
-      changeTicketStatus(currentTicketId.value, statusForm.value).then(() => {
-        proxy.$modal.msgSuccess(t('ticketMain.index.msgTransitionSuccess'));
-        statusOpen.value = false;
-        getList();
-      });
+      if (!valid || statusSubmitting.value) return;
+      statusSubmitting.value = true;
+      changeTicketStatus(currentTicketId.value, statusForm.value)
+        .then((response) => {
+          // 成功提示使用后端返回的实际口径（状态流转成功/仅修改字段成功）
+          proxy.$modal.msgSuccess(response?.msg || t('ticketMain.index.msgTransitionSuccess'));
+          statusOpen.value = false;
+          getList();
+        })
+        .catch(() => {
+          // 失败提示已由请求拦截器统一弹出，这里只负责复位提交状态
+        })
+        .finally(() => {
+          statusSubmitting.value = false;
+        });
     });
   }
 

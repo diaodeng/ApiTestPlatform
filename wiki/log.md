@@ -8,6 +8,17 @@ updated: 2026-12-15
 
 # 操作日志
 
+## [2026-12-15] FIX | 状态流转弹窗状态一致整体拒绝改仅保存字段变更 + OK 按钮防重复提交
+
+- 现象：工单列表状态流转弹窗，目标状态与当前状态一致时报"目标状态与当前状态一致"且弹窗内其他字段（根因/解决方案等）的修改完全不落库；首次点击 OK 请求在途无任何视觉反馈，再点第二次命中状态一致守卫，体感"无反应"。
+- 根因：service `change_ticket_status` 方法入口处 `ticket.status == to_status` 直接返回失败，非状态字段保存路径被整体短路；前端 `submitStatus` 无 loading/防重，成功提示只有 .then 内一条，失败仅靠拦截器 601 warning。
+- 改法：
+  - 后端（ticket_service.py）：状态一致分支改走新增的 `_save_status_unchanged_fields`——逐字段比对请求值与库内值（13 个非状态字段），有实际变化才写 update_data，落库后写 TICKET_UPDATED 事件留痕（event_data 含 changed_fields 清单与 status_unchanged_save 标记）；全无变化才返回失败口径；该分支不产生状态历史/流转通知/AI 分类总结等流转副作用；细分问题类型 confirmed 的 verified_by/verified_at/source 联动口径与正常流转一致。
+  - 前端（ticket/index.vue）：statusSubmitting ref + OK 按钮 loading + 取消按钮 disabled + validate 前防重 + finally 复位 + 弹窗 @closed 兜底复位；成功提示改用后端返回 msg（区分"状态流转成功/修改成功"两种口径）。
+- 设计取舍：不改 TicketStatusChangeModel 契约（前端本来就传全部字段）；有变化字段提示"修改成功"复用 i18n 既有键；留痕事件用 TICKET_UPDATED 而非 STATUS_CHANGED，避免时间线统计把字段修改当状态变更。
+- 验证：ruff 清零；新增 test_ticket_status_unchanged_save.py 3 passed（有变化落库+事件/全无变化拒绝/细分确认联动留痕）；test_ticket_feishu_card_action_service.py 13 passed（该测试对 change_ticket_status 全打桩不受影响）；web 构建通过。
+- 部署欠账：服务端重启 + Web 重建 dist。
+
 ## [2026-12-15] FIX | AI 分析补救重试 resume 命令参数错位秒退（codex exec resume 不接受 -C）
 
 - 现象（阿里云 taskId 2082697938332672，execution 2082697938451456）：任务失败 `AI Worker 已正常退出，但结果无法解析或未通过 JSON Schema 校验`，diagnostics 只有首轮输出预览（自由文本"关键点已明确：16:57 重传…"），补救重试轮死因不可见。179 工作区取证：`worker.stderr.txt`（198B）实锤补救轮秒退 `error: unexpected argument '-C' found`；result.json/attempt1 均为 203B 自由文本（模型把过程叙述当终稿输出，1 turn 即收工，522万 input/7.8万 output tokens）；补救轮 stdout 0 字节、result 未被重写。
