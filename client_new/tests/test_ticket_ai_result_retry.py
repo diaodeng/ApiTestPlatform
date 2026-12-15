@@ -49,6 +49,80 @@ async def test_retry_returns_none_when_first_result_text_empty(tmp_path):
     assert outcome is None
 
 
+def test_build_repair_prompt_free_text_prescription():
+    """首结果是完全自由文本（非 JSON）时走"继续完成分析并输出 JSON"处方，
+    而非引号转义处方（文本里根本没有 JSON 值可转义；
+    INC-2082697938332672：模型把过程叙述当终稿输出）。"""
+    free_text = (
+        "关键点已明确：16:57 重传时后端返回 `code 2041`，但客户端把它误判为\"补发成功\"。"
+        "现在核实 44933 为何从 15:18 起 98 分钟未上传（是否重启导致队列丢失）。"
+    )
+    schema = {
+        "type": "object",
+        "properties": {"risk_items": {"type": "array", "items": {"type": "string"}}},
+        "required": ["risk_items"],
+    }
+    prompt = TicketAiAnalysisService._build_worker_repair_prompt(free_text, schema)
+    # 处方要求继续完成核实并输出 JSON，不提引号转义
+    assert "不是 JSON，而是一段过程叙述文字" in prompt
+    assert "继续完成你上一轮尚未完成的核实" in prompt
+    assert "符合 result.schema.json 的单一 JSON 对象" in prompt
+
+
+@pytest.mark.asyncio
+async def test_retry_failure_stashes_stderr_diag_for_outer_branch(tmp_path, monkeypatch):
+    """补救轮 rc≠0 时把 stderr 摘要暂存到类属性供外层失败分支并入诊断
+    （INC-2082697938332672：resume 子命令不接受 -C 秒退，死因被吞）。"""
+    kwargs = _base_kwargs(tmp_path)
+    workspace: Path = kwargs["workspace_dir"]
+    result_file: Path = kwargs["result_file"]
+    result_file.write_text('{"broken": true}', encoding="utf-8")
+
+    monkeypatch.setattr(
+        TicketAiAnalysisService,
+        "_copy_session_for_resume",
+        classmethod(lambda cls, workspace_dir, provider_type, source: (True, ["--resume"])),
+    )
+    monkeypatch.setattr(
+        TicketAiAnalysisService,
+        "_prepare_ai_home",
+        classmethod(
+            lambda cls, workspace_dir, provider_type, overrides=None, runtime_config=None,
+            mcp_config=None, worker_model=None: workspace_dir / ".ai_home"
+        ),
+    )
+    monkeypatch.setattr(
+        TicketAiAnalysisService,
+        "_load_worker_env",
+        classmethod(lambda cls, ai_home, provider_type, overrides=None: {}),
+    )
+
+    async def fake_run_worker_process(*args, **kwargs):
+        # 模拟补救轮秒退：rc=1，stderr 含真实死因
+        return SimpleNamespace(
+            returncode=1, stdout="", stderr="error: unexpected argument '-C' found"
+        )
+
+    monkeypatch.setattr(TicketAiAnalysisService, "_run_worker_process", staticmethod(fake_run_worker_process))
+
+    async def fake_check_canceled(event_sender, task_id):
+        return False
+
+    monkeypatch.setattr(TicketAiAnalysisService, "_check_task_canceled", staticmethod(fake_check_canceled))
+
+    TicketAiAnalysisService._last_repair_failure_diag = None
+    try:
+        outcome = await TicketAiAnalysisService._retry_worker_after_unparseable_result(**kwargs)
+        assert outcome is None
+        diag = TicketAiAnalysisService._last_repair_failure_diag
+        assert diag is not None
+        assert diag["code"] == "AI_WORKER_REPAIR_RETRY_FAILED"
+        assert "退出码 1" in diag["message"]
+        assert "unexpected argument '-C'" in diag["message"]
+    finally:
+        TicketAiAnalysisService._last_repair_failure_diag = None
+
+
 @pytest.mark.asyncio
 async def test_retry_preserves_first_attempt_files_and_returns_none_on_failed_retry(tmp_path, monkeypatch):
     """重试仍失败时返回 None，且首次现场被转存为 attempt1 文件。"""
@@ -186,9 +260,11 @@ async def test_retry_returns_none_when_provider_not_support_resume(tmp_path, mon
 
 @pytest.mark.asyncio
 async def test_codex_resume_uses_subcommand_position(tmp_path, monkeypatch):
-    """codex 0.149+ resume 为子命令形态：`resume <id>` 必须插在 exec 之后，
-    不能追加到命令尾部（旧版 --resume 旗标会报 unexpected argument 秒退，
-    工单 INC00002281389 补救重试失效的根因）。"""
+    """codex 0.149+ resume 为子命令形态，但只接受自己的 OPTIONS 子集：
+    `resume <id>` 必须追加到命令末尾、exec 层旗标（-C/--add-dir 等）保持在
+    resume 之前——resume 后跟 -C 会报 unexpected argument '-C' 秒退
+    （INC-2082697938332672 补救重试失效的根因；旧版 --resume 旗标秒退是
+    INC00002281389 的根因，两者都是命令形态错位）。"""
     kwargs = _base_kwargs(tmp_path)
     kwargs["provider_type"] = "codex"
     result_file: Path = kwargs["result_file"]
@@ -246,10 +322,11 @@ async def test_codex_resume_uses_subcommand_position(tmp_path, monkeypatch):
     outcome = await TicketAiAnalysisService._retry_worker_after_unparseable_result(**kwargs)
     assert outcome is not None and outcome["success"] is True
     command = captured["command"]
-    # resume 子命令紧跟 exec 之后，session_id 随后，其余参数保持相对顺序
-    assert command[0:3] == ["codex", "exec", "resume"]
-    assert command[3] == "abc-123"
-    assert command[4:6] == ["-C", "ws"]
+    # exec 层旗标（-C 等）必须保持在 resume 之前，resume <id> 追加到命令末尾
+    resume_idx = command.index("resume")
+    assert command[:3] == ["codex", "exec", "-C"]
+    assert command[resume_idx:] == ["resume", "abc-123"]
+    assert "-C" not in command[resume_idx:]
 
 
 def test_find_latest_codex_session_id_from_rollout_filename(tmp_path):
@@ -300,25 +377,26 @@ def test_find_latest_codex_session_id_missing_dir_returns_none(tmp_path):
 
 
 def test_build_repair_prompt_schema_violation_lists_fields():
-    """schema 违规场景：纠错指令应包含具体违规字段清单与数组修正要求。"""
+    """schema 违规场景：纠错指令应包含具体违规字段清单与数组修正要求。
+    注意口径：string→array 偏差会被 sanitize 清洗层自动救回（不进违规清单），
+    因此这里用清洗层救不回的缺失必填字段触发违规清单处方。"""
     schema = {
         "type": "object",
         "properties": {
             "risk_items": {"type": "array", "items": {"type": "string"}},
-            "next_steps": {"type": "array", "items": {"type": "string"}},
+            "conclusion": {"type": "string"},
         },
-        "required": ["risk_items", "next_steps"],
+        "required": ["risk_items", "conclusion"],
     }
-    # 模拟 INC00002281389 现场：两个字段都是 string
-    result_text = json.dumps(
-        {"risk_items": "1. 风险一 2. 风险二", "next_steps": "1. 步骤一 2. 步骤二"},
-        ensure_ascii=False,
-    )
+    # 缺失必填字段 conclusion：sanitize 不补字段，违规清单必然非空
+    result_text = json.dumps({"risk_items": ["1. 风险一", "2. 风险二"]}, ensure_ascii=False)
 
     prompt = TicketAiAnalysisService._build_worker_repair_prompt(result_text, schema)
 
-    # 指令包含违规清单和 array 修正处方
-    assert "risk_items" in prompt and "next_steps" in prompt
+    # 指令走违规清单处方：列出缺失字段并给出逐项修正要求
+    assert "未通过 result.schema.json 校验" in prompt
+    assert "$.conclusion: required 字段缺失" in prompt
+    assert "逐项修正上述违规" in prompt
     assert "array" in prompt
     assert "schema" in prompt
     # 不再是写死的双引号话术开头

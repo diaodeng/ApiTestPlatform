@@ -854,6 +854,13 @@ class TicketAiAnalysisService:
         "query_datastore",
     )
 
+    # 补救重试轮（resume 纠错）失败时的 stderr 尾部摘要：_retry_worker_after_unparseable_result
+    # 失败只返回 None，外层失败分支拿不到补救轮死因（生产曾因 resume 子命令不接受 -C
+    # 秒退而全程只报笼统文案，死因只在工作区 stderr 文件里）。这里用类属性暂存
+    # 最近一次补救轮失败摘要，外层组装 diagnostics 时消费后清空；并发安全可接受——
+    # Agent 侧任务由本机并发信号量串行化，单机同时只有一个补救轮在跑。
+    _last_repair_failure_diag: dict[str, Any] | None = None
+
     @classmethod
     def _write_claude_mcp_config(cls, workspace_dir: Path, mcp_config: dict[str, Any]) -> None:
         """
@@ -1463,6 +1470,7 @@ class TicketAiAnalysisService:
         # 以为这些是必须修正的项（INC00002334448 复盘教训）。
         violations: list[str] = []
         contract_text = ""
+        is_free_text_result = False
         if schema_payload and first_result_text.strip():
             candidate: Any = None
             try:
@@ -1475,6 +1483,13 @@ class TicketAiAnalysisService:
                 )
                 violations = cls._collect_json_schema_violations(candidate, schema_payload)[:10]
                 contract_text = TicketAiResultSchemaService.build_object_array_contract_text(schema_payload)
+            else:
+                # 首结果既不是合法 JSON、也提取不出 JSON 对象：典型的"模型把过程
+                # 叙述当终稿输出"（生产 INC-2082697938332672：agent_message 里说
+                # "现在核实 XX"，把中间结论直接写成最终输出）。这种病与引号转义
+                # 无关，纠错指令必须要求模型继续完成分析并按 schema 输出 JSON，
+                # 而不是教它转义引号（文本里根本没有 JSON 值可转义）。
+                is_free_text_result = True
 
         if violations:
             violation_lines = "\n".join(f"- {item}" for item in violations)
@@ -1496,9 +1511,21 @@ class TicketAiAnalysisService:
                 "字符串值内部的英文双引号必须写成反斜杠转义（\\\"）或改用中文引号；"
                 "不要输出任何其他说明文本。"
             )
+        if is_free_text_result:
+            # 首结果是完全的自由文本（非 JSON）：不能按引号转义开处方（无 JSON 可转义），
+            # 必须要求模型收尾输出合法 JSON。你上一轮把"过程叙述/中间结论"直接当成了
+            # 最终输出（如"关键点已明确……现在核实 XX"），任务因此被判失败。
+            return (
+                "你上一轮的最终输出不是 JSON，而是一段过程叙述文字（例如\"关键点已明确……现在"
+                "核实 XX\"），这类中间结论不会被视为任务结果。请继续完成你上一轮尚未完成的核实"
+                "与推理，得出最终结论后，把完整分析结果整理为符合 result.schema.json 的单一 "
+                "JSON 对象输出：先阅读当前任务目录下的 result.schema.json 逐字段核对名称与类型，"
+                "所有必填字段必须齐全；字符串值内部的英文双引号必须写成反斜杠转义（\\\"）或改用"
+                "中文引号；不要输出任何 JSON 以外的说明文本。"
+            )
         return (
-            "你上一轮的最终输出不是合法 JSON：字符串值内部出现了未转义的英文双引号，"
-            "导致解析失败。请重新输出完整分析结果：输出内容必须是符合 result.schema.json "
+            "你上一轮的最终输出 JSON 无法解析（通常是字符串值内部出现了未转义的英文双引号）。"
+            "请重新输出完整分析结果：输出内容必须是符合 result.schema.json "
             "的单一 JSON 对象，字符串值内部的英文双引号必须写成反斜杠转义（\\\"），"
             "或改用中文引号/单引号；不要输出任何其他说明文本。"
         )
@@ -1556,6 +1583,8 @@ class TicketAiAnalysisService:
         :return: 重试成功时返回成功响应 dict；重试失败或未执行时返回 None
         """
         try:
+            # 进入补救轮先清空上一次的失败摘要，避免把无关任务的旧诊断带进本次失败信息
+            cls._last_repair_failure_diag = None
             first_result_text = cls._resolve_worker_result_text(
                 provider_type=provider_type,
                 worker_config=cls._get_provider_worker_config(provider_type),
@@ -1603,18 +1632,17 @@ class TicketAiAnalysisService:
                 else None,
                 candidate_repo_paths=candidate_repo_paths,
             )
-            # resume 参数插入位置按 Provider 区分：codex 0.149+ 为子命令形态
-            # （resume <id> 必须紧跟 exec 之后），claude 为旗标形态（追加尾部）。
+            # resume 参数拼接位置按 Provider 区分：codex 0.149+ 的 resume 是
+            # `codex exec resume` 子命令，只接受自己的 OPTIONS 子集（-m/-o/
+            # --output-schema/--json/--skip-git-repo-check 等），不接受 -C、
+            # --add-dir 等 exec 层旗标（codex-cli 0.173.0 实测：resume 后跟
+            # -C 报 unexpected argument '-C' 秒退）。因此 exec 层旗标必须保持
+            # 在 resume 之前，resume <id> 追加到命令末尾；prompt 经 stdin 传入
+            # （resume 不带 PROMPT 位置参数时自动从 stdin 读取，实测确认）。
+            # claude 的 --resume 是旗标形态，追加尾部。
             resume_mode = str(worker_config.get("resume_command_mode") or "flag")
             if resume_mode == "subcommand":
-                # codex：命令形如 ["codex", "exec", ...其余参数...]，
-                # 把 "resume <session_id>" 插到 "exec" 之后，其余参数保持其后
-                # （codex CLI 允许 exec 的 OPTIONS 出现在子命令 resume 之后）。
-                if "exec" in repair_command:
-                    exec_idx = repair_command.index("exec")
-                    repair_command[exec_idx + 1 : exec_idx + 1] = resume_flags
-                else:
-                    repair_command.extend(resume_flags)
+                repair_command.extend(resume_flags)
             else:
                 repair_command.extend(resume_flags)
             # 结果文件已存在（首次的非法结果），resume 轮次会覆盖写出新结果。
@@ -1690,6 +1718,19 @@ class TicketAiAnalysisService:
                     f"AI分析任务[{req_data.get('taskId')}] 补救重试仍未获得有效结果: "
                     f"returncode={process.returncode}, parsed={'成功' if parsed_retry else '失败'}"
                 )
+                # 补救轮失败原因暂存到类属性，外层失败分支组装 diagnostics 时并入回传：
+                # 补救轮自身的命令行错误（如 codex exec resume 不接受 -C 秒退）只在本轮
+                # stderr 里，不透出则用户/服务端只看到笼统的"结果无法解析"文案。
+                repair_stderr_tail = cls._extract_stderr_tail(retry_stderr)
+                if process.returncode != 0 or repair_stderr_tail:
+                    cls._last_repair_failure_diag = {
+                        "code": "AI_WORKER_REPAIR_RETRY_FAILED",
+                        "severity": "warning",
+                        "message": (
+                            f"补救重试轮退出码 {process.returncode}"
+                            + (f"，stderr: {repair_stderr_tail}" if repair_stderr_tail else "")
+                        ),
+                    }
                 return None
             # 3. 重试成功：合并两轮 token 用量（两轮模型调用都真实发生）
             total_token_usage = cls._parse_failure_token_usage(
@@ -5043,6 +5084,38 @@ class TicketAiAnalysisService:
             cls._local_gate_semaphore.release()
         logger.info(f"AI分析Agent任务本机并发槽位已释放: active={active}")
 
+    @staticmethod
+    def _summarize_source_logs_manifest(manifest_path: Path) -> dict[str, Any] | None:
+        """
+        汇总 source_logs_manifest.json 为拆分规划所需的轻量清单概要。
+        :param manifest_path: manifest 文件路径
+        :return: {"files": [{"name": 文件名, "bytes": 字节数}], "extractDir": 解压目录}；
+            manifest 不存在返回 None
+        """
+        if not manifest_path.exists():
+            return None
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning(f"规划轮读取 manifest 失败: {exc}")
+            return None
+        extract_dir = str(manifest.get("extractDir") or "")
+        files: list[dict[str, Any]] = []
+        extracted = manifest.get("extractedFiles") or []
+        base = Path(extract_dir) if extract_dir else manifest_path.parent / "source_logs"
+        for name in extracted:
+            if not isinstance(name, str) or not name.strip():
+                continue
+            file_path = base / name
+            try:
+                size = file_path.stat().st_size if file_path.exists() else 0
+            except OSError:
+                size = 0
+            files.append({"name": name, "bytes": size})
+        if not files:
+            return None
+        return {"files": files, "extractDir": extract_dir}
+
     @classmethod
     async def handle_request(
         cls,
@@ -5569,6 +5642,50 @@ class TicketAiAnalysisService:
                 resolved_prompt += candidate_report.prompt_section(candidate_manifest)
                 prompt_file.write_text(resolved_prompt, encoding="utf-8")
 
+                # --- 拆分链路短路分支（阶段三）：规划轮与取证子任务不启动 codex ---
+                # slicePlan.sliceRole=planning：日志下载/解压/manifest 已由上方前置阶段
+                # 完成，直接把 manifest 概要写 slice_plan_result.json 回传，零模型调用；
+                # sliceRole=forensic：取证子任务仍走 codex（读下方 Worker 执行），但
+                # schema 换成 findings 结构的宽松校验。merge 角色与传统单任务走原链路。
+                slice_plan_payload = req_data.get("slicePlan") if isinstance(req_data.get("slicePlan"), dict) else None
+                slice_role = str((slice_plan_payload or {}).get("sliceRole") or "").strip()
+                if slice_role == "planning":
+                    manifest_summary = cls._summarize_source_logs_manifest(source_logs_manifest)
+                    if manifest_summary is None:
+                        return {
+                            "request_type": req_data.get("requestType"),
+                            "command": req_data.get("command"),
+                            "success": False,
+                            "status": "failed",
+                            "message": "规划轮未找到 source_logs_manifest.json（日志解压失败或非日志类任务）",
+                            "error_code": "AI_SLICE_PLANNING_MANIFEST_MISSING",
+                            "error_message": "规划轮未找到 source_logs_manifest.json（日志解压失败或非日志类任务）",
+                        }
+                    plan_result_file = workspace_dir / "slice_plan_result.json"
+                    plan_result_file.write_text(cls._dumps(manifest_summary), encoding="utf-8")
+                    await cls._emit_event(
+                        event_sender,
+                        "ai_analysis_finished",
+                        task_id,
+                        "规划轮完成（未消耗模型调用）",
+                        file_count=len(manifest_summary.get("files") or []),
+                    )
+                    return {
+                        "request_type": req_data.get("requestType"),
+                        "command": req_data.get("command"),
+                        "success": True,
+                        "status": "success",
+                        "message": "日志清单规划完成",
+                        "token_usage": None,
+                        "result": {
+                            "analysis_result": manifest_summary,
+                            "raw_output": "",
+                            "workspace_path": str(workspace_dir),
+                            "result_path": str(plan_result_file),
+                            "command_line": "slice-planning(no worker)",
+                        },
+                    }
+
                 # --- 按 Provider 类型构建命令和准备环境 ---
                 provider_type = cls._resolve_provider_type(context_payload)
                 worker_config = cls._get_provider_worker_config(provider_type)
@@ -5594,13 +5711,14 @@ class TicketAiAnalysisService:
                     candidate_repo_paths=candidate_report.readable_paths,
                 )
                 if resume_flags:
-                    # resume 参数插入位置按 Provider 区分：codex 0.149+ 为子命令
-                    # 形态（resume <id> 必须紧跟 exec 之后），claude 旗标追加尾部。
-                    if str(worker_config.get("resume_command_mode") or "flag") == "subcommand" and "exec" in command:
-                        exec_idx = command.index("exec")
-                        command[exec_idx + 1 : exec_idx + 1] = resume_flags
-                    else:
-                        command.extend(resume_flags)
+                    # resume 参数追加位置按 Provider 区分：codex 0.149+ 的 resume
+                    # 是 `codex exec resume` 子命令，只接受自己的 OPTIONS 子集，
+                    # 不接受 -C、--add-dir 等 exec 层旗标（codex-cli 0.173.0 实测：
+                    # resume 后跟 -C 报 unexpected argument '-C' 秒退），因此
+                    # exec 层旗标必须保持在 resume 之前，resume <id> 追加到命令
+                    # 末尾；prompt 经 stdin 传入（不带 PROMPT 位置参数时自动读
+                    # stdin，实测确认）。claude 的 --resume 是旗标，同样追加尾部。
+                    command.extend(resume_flags)
 
                 # MCP 自助取证配置：context.diagMcp 存在时 patch codex config.toml
                 # （仅 codex 执行器；claude 执行器暂不支持 MCP 托管块）
@@ -5711,7 +5829,9 @@ class TicketAiAnalysisService:
                         result_file=result_file,
                         raw_stdout=raw_stdout,
                         raw_stderr=raw_stderr,
-                        schema_payload=schema_payload,
+                        # 取证子任务产物是 findings 结构（非标准 result schema），
+                        # 跳过 schema 校验；服务端早期分流按 findings 结构直接入库。
+                        schema_payload=None if slice_role == "forensic" else schema_payload,
                     )
                     if process.returncode == 0
                     else None
@@ -5860,6 +5980,13 @@ class TicketAiAnalysisService:
                                 "message": text_preview,
                             }
                         )
+                    # 补救重试轮曾执行且失败时，把补救轮死因（如 resume 子命令参数
+                    # 错误秒退的 stderr）并入诊断，避免只看到首轮病因而不知道补救轮
+                    # 为何没有救回来；消费后即清空，防止污染下一个任务的失败信息。
+                    repair_failure_diag = cls._last_repair_failure_diag
+                    cls._last_repair_failure_diag = None
+                    if repair_failure_diag:
+                        failure_diagnostics.append(repair_failure_diag)
                     failure_payload = {
                         "error_code": "AI_WORKER_RESULT_INVALID",
                         "error_message": invalid_result_message,

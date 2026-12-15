@@ -8,6 +8,15 @@ updated: 2026-12-15
 
 # 操作日志
 
+## [2026-12-15] FIX | AI 分析补救重试 resume 命令参数错位秒退（codex exec resume 不接受 -C）
+
+- 现象（阿里云 taskId 2082697938332672，execution 2082697938451456）：任务失败 `AI Worker 已正常退出，但结果无法解析或未通过 JSON Schema 校验`，diagnostics 只有首轮输出预览（自由文本"关键点已明确：16:57 重传…"），补救重试轮死因不可见。179 工作区取证：`worker.stderr.txt`（198B）实锤补救轮秒退 `error: unexpected argument '-C' found`；result.json/attempt1 均为 203B 自由文本（模型把过程叙述当终稿输出，1 turn 即收工，522万 input/7.8万 output tokens）；补救轮 stdout 0 字节、result 未被重写。
+- 根因（双层）：①命令构建把 `resume <id>` 插到 `exec` 之后，首轮模板的 `-C <ws>`/`--add-dir` 等旗标全部落在 `resume` 子命令之后——codex-cli 0.173.0 的 `codex exec resume` 只接受自己的 OPTIONS 子集（-m/-o/--output-schema/--json/--skip-git-repo-check/-c 等），不接受 `-C`/`--add-dir`，遇 `-C` 即参数报错秒退 rc=1；旧注释"codex CLI 允许 exec 的 OPTIONS 出现在子命令 resume 之后"是错误假设（179 实测证伪）。同一错位也存在于主链路"复用会话重析"（resumeFromWorkspacePath）分支，即该功能在当前 codex 版本下同样必败。②补救轮 rc≠0 只 log warning 后 return None，外层失败分支只报首轮病因，补救轮死因被吞。
+- 改法（client_new/services/ticket_ai_analysis_service.py）：①两处（补救轮 `_retry_worker_after_unparseable_result` + 主链路）resume 拼接统一改为追加命令末尾——exec 层旗标保持在前，`resume <id>` 在最后；prompt 经 stdin 传入（resume 不带 PROMPT 位置参数时自动读 stdin，179 实测 `Reading prompt from stdin...` 确认）。②新增类属性 `_last_repair_failure_diag`：补救轮 rc≠0 或有 stderr 时暂存 `AI_WORKER_REPAIR_RETRY_FAILED` 摘要（退出码+stderr 尾部），外层失败分支组装 diagnostics 时并入并清空（Agent 本机并发信号量串行化，单机同时只有一个补救轮）。③纠错指令三分类：新增"首结果完全非 JSON（自由文本）"处方——要求模型继续完成上一轮未完成的核实并按 schema 输出 JSON，不再误开引号转义处方（自由文本无 JSON 值可转义）。
+- 测试：`test_ticket_ai_result_retry.py` 12/12 过——更新 `test_codex_resume_uses_subcommand_position` 断言到新命令形态（exec 旗标在前/resume 在末尾）、更新 `test_build_repair_prompt_schema_violation_lists_fields`（旧用例的 string→array 偏差已被 sanitize 清洗层自动救回，改用缺失必填字段触发违规清单处方，属存量过时断言）、新增自由文本处方与补救轮失败诊断暂存两用例。全量 515 passed（注：本地跑需 `--with pytest-asyncio`，缺插件时 async 用例全判失败，此前基线 31 failed 大半由此误判）。179 实测验证：`codex exec -C ws --add-dir repo --approve-for-me --skip-git-repo-check --json resume <id>`（带/不带 stdin 占位 `-`）参数解析均通过。
+- 教训：①「X 子命令必频紧跟主命令」类 CLI 约束不能凭注释假设，升级 codex 后必须实测子命令参数集（0.149 引入 exec resume 时与 0.173 的 OPTIONS 集已不同）；②失败分支 return None 前若已知死因，必须透出到诊断链，否则排查只能翻工作区文件；③模型"过程叙述当终稿"与"JSON 引号未转义"是两种病，纠错指令必须按病开方。
+- 部署欠账：Agent 重打包（179 机器 client_new）；部署后对 INC-2082697938332672 同工单重新发起分析即可（首轮推理链已在 attempt1 stdout 事件流，resume 纠错轮可续）。与同日拆分链路（阶段三）可同批打包。
+
 ## [2026-12-15] FEAT | 工单 AI 分析大日志拆分链路（阶段三：规划轮+N子任务并行取证+汇总合并）
 
 - 背景（承接 INC00002411957 定案）：codex CLI 任何版本/任何配置途径都不支持设置 Responses API 的 max_output_tokens（Mock E2E 实锤），网关默认截断线极小；阶段1 纯 prompt 分步指令被实测证伪（qwen 第二轮就 `Get-Content -Raw` 整吞 126KB context.json，prompt 对工具行为无约束力）。唯一出路=物理把子任务输入切小，用户拍板跳过 v3.1 直接上阶段三。
@@ -19,9 +28,6 @@ updated: 2026-12-15
 - 配置：4 个独立 sys_config 键（ticket.ai.slice.enabled/maxSlices/minBytesToSlice/singleFileMaxBytes，默认 false/4/60KB/150KB，maxSlices 收敛 2-6）；get/save 聚合接口 `/ticket/ai/analysis/slice-config`（VO TicketAiSliceConfigModel Pydantic 契约）；配置卡（摘要卡+设置弹窗+HelpTip）挂相似工单配置页底部，中英语言包补 sliceConfig 域。
 - 验证：新增 test_ticket_ai_slice_service.py 14 例全过（规划边界/大文件独立/小文件合并/片数收敛/三种 prompt 约束/契约键位/配置收敛/上下文继承剥离）；全量 2019 passed（唯一失败 test_ticket_feishu_event_dispatch_engine 主循环压力测试 stash 基线同败=存量环境依赖，与本次无关）；服务端 4 文件 + controller/VO ruff 全净；前端改动文件 acorn 语法全过；slice 服务规划逻辑输出与方案预期一致。
 - 部署欠账：服务端重启（fastapi+celery）+ Web 重建 dist + Agent 重打包 + DDL 两列执行 + sys_config 开关落库（灰度：开关默认关，拿 INC00002380675 验证后开）。真单回归点：规划轮状态"日志清单就绪"、子任务 slice 状态流转、汇总后主任务 analysis_result 与前端展示、取消级联、回落轮正常出结论。
-
-
-## [2026-12-15] FIX | SN/SG 拉取链路模块未命中守卫（库内定案模块防未命中覆写，00012148 同族根治）
 
 - 背景（承接 12-14 两案）：①工单 00012148 AI 归类 POS-促销后被 SG 同步轮覆写回队列原文 `CSSVDR Dmall Support`，群推送 `contains(module_name,'POS')` 路由不命中回退空全局（12-14 定案方案 B）；②12-09 上线的模块回填任务补出的模块存在被下一轮更新冲掉的结构风险（实测 0 条是"没触发"非"免疫"）。根因=`ticket_sync_payload_service.py` 映射未命中分支在 `moduleNameKeepRawOnMiss=true`（阿里云实测 true）时每轮清空 module_id 并写源原文，`has_incoming_module_value` 对 SG 恒为 true（module_name 恒带队列文本）。
 - 改法（镜像状态守卫 TicketSyncStatusGuardService 结构）：①新增 `ticket_sync_module_guard_service.py`（ModuleGuardDecision + evaluate_main_flow + build_audit_with_context，~120 行）；②payload 服务接线三处：函数前部判定（紧挨状态守卫）、未命中分支拦截改写（库内 module_id 非空时保留三字段）、尾部审计 `meta["moduleGuard"]`（无条件写含放行轮）；③作用域白名单 snow_pull/sg_pull，external_sync/bitable_pull/remote_pull 不受影响。
