@@ -9,6 +9,7 @@ drive/
 /storage/
 /server/storage/
 /client/storage/
+/client/src/storage/
 /client_new/storage/
 temp/
 build/
