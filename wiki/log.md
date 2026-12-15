@@ -38,7 +38,8 @@ updated: 2026-12-15
 - 并发语义：子任务逐个 queue_task（复用服务端总并发 BoundedSemaphore+Agent 本机信号量排队），真实并发=两层门控收敛，无新并发机制；取消主任务 cancel_slice_family 级联取消全部非终态层级任务；汇总失败保留子任务发现（error_message 提示可重试汇总）。
 - 配置：4 个独立 sys_config 键（ticket.ai.slice.enabled/maxSlices/minBytesToSlice/singleFileMaxBytes，默认 false/4/60KB/150KB，maxSlices 收敛 2-6）；get/save 聚合接口 `/ticket/ai/analysis/slice-config`（VO TicketAiSliceConfigModel Pydantic 契约）；配置卡（摘要卡+设置弹窗+HelpTip）挂相似工单配置页底部，中英语言包补 sliceConfig 域。
 - 验证：新增 test_ticket_ai_slice_service.py 14 例全过（规划边界/大文件独立/小文件合并/片数收敛/三种 prompt 约束/契约键位/配置收敛/上下文继承剥离）；全量 2019 passed（唯一失败 test_ticket_feishu_event_dispatch_engine 主循环压力测试 stash 基线同败=存量环境依赖，与本次无关）；服务端 4 文件 + controller/VO ruff 全净；前端改动文件 acorn 语法全过；slice 服务规划逻辑输出与方案预期一致。
-- 部署欠账：服务端重启（fastapi+celery）+ Web 重建 dist + Agent 重打包 + DDL 两列执行 + sys_config 开关落库（灰度：开关默认关，拿 INC00002380675 验证后开）。真单回归点：规划轮状态"日志清单就绪"、子任务 slice 状态流转、汇总后主任务 analysis_result 与前端展示、取消级联、回落轮正常出结论。
+- 灰度实测与两枚运行时教训（12-15 晚）：①**开关未落库=静默走旧链路**——代码部署+重启后重试任务仍报 max_output_tokens，根因是 sys_config 无 ticket.ai.slice.* 四键、is_slice_enabled 返回 false 直接回落传统链路；教训：默认关的设计，"开关落库"是部署清单里独立于重启的必要步骤。②**合并片 slice_target 撞 varchar(200)（1406 Data too long）**——规划轮成功拆 4 片（25 文件 manifest 实锤），第 4 片"其余文件"合并 16 个文件名 388 字符，`status_desc=f"子任务{no}待执行：{target}"` 超 varchar(200)，建子任务 INSERT 即炸、主任务悬在 running。修复=DB_SHORT_FIELD_LIMIT=190 + `_clip_db_text` 守卫应用到 create_slice_family 子任务 status_desc 与 _mark_row/_mark_parent 的 status_desc/error_message 全部写入点；补 3 单测（含 25 文件复现场景）共 17 例全过（606298f4）。教训：合并片 slice_target 是无上界字符串（文件数×文件名），入任何有限长字段前必须截断，不能只截 prompt。③热修补两连漏：第一次只 patch 了调用处漏插方法定义（AttributeError 隐患，靠 ast 断言抓回）、第二次漏 `_mark_row` 一处接线——教训：热修补后必须与本地提交逐字 diff，不能只验证"调用点存在"。
+- 部署欠账：服务端重启（fastapi+celery）+ Web 重建 dist + Agent 重打包 + DDL 两列执行 + sys_config 开关落库（灰度：开关默认关，拿 INC00002380675 验证后开）。真单回归点：规划轮状态"日志清单就绪"、子任务 slice 状态流转、汇总后主任务 analysis_result 与前端展示、取消级联、回落轮正常出结论。（12-15 晚状态：阿里云 DDL 已执行+开关已落库+截断守卫已热修补且与 606298f4 逐字一致+fastapi/celery 已重启健康检查 200；余项 dist 与 Agent 重打包待用户执行。）
 
 - 背景（承接 12-14 两案）：①工单 00012148 AI 归类 POS-促销后被 SG 同步轮覆写回队列原文 `CSSVDR Dmall Support`，群推送 `contains(module_name,'POS')` 路由不命中回退空全局（12-14 定案方案 B）；②12-09 上线的模块回填任务补出的模块存在被下一轮更新冲掉的结构风险（实测 0 条是"没触发"非"免疫"）。根因=`ticket_sync_payload_service.py` 映射未命中分支在 `moduleNameKeepRawOnMiss=true`（阿里云实测 true）时每轮清空 module_id 并写源原文，`has_incoming_module_value` 对 SG 恒为 true（module_name 恒带队列文本）。
 - 改法（镜像状态守卫 TicketSyncStatusGuardService 结构）：①新增 `ticket_sync_module_guard_service.py`（ModuleGuardDecision + evaluate_main_flow + build_audit_with_context，~120 行）；②payload 服务接线三处：函数前部判定（紧挨状态守卫）、未命中分支拦截改写（库内 module_id 非空时保留三字段）、尾部审计 `meta["moduleGuard"]`（无条件写含放行轮）；③作用域白名单 snow_pull/sg_pull，external_sync/bitable_pull/remote_pull 不受影响。
@@ -5399,3 +5400,13 @@ updated: 2026-12-15
 - 验证：test_tls_failure_monitor.py 6 passed（占位行字段/SNI 优先/阶段文案/空文本兜底/超长截断）+ mitm 域回归 41 passed + ruff 清零（helper_process 的 E402/F821/I001 为基线既有错误非本次引入）+ node --check mitm.js OK。
 - 关联定案（同会话分析结论，勿重查）：①loopback 抓不到=windows-redirector.exe 内核过滤串 `!loopback && ...` 显式排除（二进制实锤），A3 reverse 模式（占住原端口、默认全转发、mock 叠加可选）是替代路径，后端 mode 字符串原样透传理论可用，仅差前端下拉；②请求 mock 的"指定接口预设参数整体替换"现可用 modify_body 规则 `~u 接口|.*|@文件` 等价实现，功能化（请求侧 local_mock 对称规则）为二期候选。
 - 部署欠账：客户端重打包（helper 打包进 dist；纯客户端改动，无服务端/Agent 动作）。
+
+## 2026-12-15 Claude执行器误报Anthropic地区封锁403（OPENAI协议Provider缺ANTHROPIC_BASE_URL）
+
+- 现象：任务2082844362288128改claude执行器后必败，错误文案为Anthropic官方地区封锁页（unsupported region/VPN/proxy，HTTP 403），错误码AI_PROVIDER_ACCESS_DENIED。
+- 根因：该任务Provider=shuidi（openai_responses协议，base_url=ai-router.dmall.com/v1）；服务端_build_provider_env_overrides只在anthropic_messages协议才写ANTHROPIC_BASE_URL（ticket_ai_analysis_service.py:1613-1615），openai_*协议Provider走claude执行器时providerEnv快照只有OPENAI_BASE_URL（已从sys_ai_task_execution.request_payload实锤）。Agent侧_prepare_claude_env虽有OPENAI_BASE_URL兜底但只写工作区.env，而Claude Code不读工作区.env（dotenv约定非Claude机制），只认进程环境+settings.json；_load_worker_env进程环境合并无此兜底→进程缺ANTHROPIC_BASE_URL→直连api.anthropic.com被按地区拦截。
+- 勘误：错误文案极具迷惑性，"Request blocked...unsupported region"不是网关封了而是根本没走网关；shuidi key直curl ai-router /v1/messages实测200，网关完全支持该key+模型走Anthropic协议。
+- 改法：Agent侧_load_worker_env claude分支补兜底——ANTHROPIC_BASE_URL缺失时取OPENAI_BASE_URL（复用既有/v1归一化，Claude自行追加/v1/messages），与_prepare_claude_env同一口径；优先级ANTHROPIC显式>OPENAI兜底>不捏造。
+- 前提口径：该兜底生效要求网关同时暴露Anthropic协议/v1/messages接口（ai-router已支持）；若网关只支持openai协议则claude执行器对该Provider本就不可用。
+- 测试：新增test_ticket_ai_claude_env_fallback.py 5用例（兜底写入/显式优先/v1剥离/双缺不捏造/CONFIG_DIR不受影响）全过；auth_diagnostic+result_retry回归26 passed。⚠️client_new跑测试须uv run --with pytest --with pytest-asyncio。
+- 部署欠账：Agent重打包（纯client_new改动，无服务端/SQL/dist）。
