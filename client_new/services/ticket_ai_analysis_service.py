@@ -57,6 +57,14 @@ class TicketAiAnalysisService:
     # 超过该长度的 stdout/stderr 不再做通用 JSON 修复扫描（命中率极低且重型）。
     MAX_TOKEN_USAGE_TEXT_LENGTH = 200_000
 
+    # --- 整包日志下载重试（2026-12-15 实锤：_ssl.c:1059 握手超时一票否决整个任务）---
+    # 下载失败异常会冒泡到任务主 try 按 AI_WORKER_EXECUTION_ERROR 置败，而 CDN
+    # （cpos.rtacdn-os.com 等）的瞬时握手超时重试即可恢复，故对齐服务端日志拉取
+    # 下载链路（ticket_log_pull_service._DOWNLOAD_MAX_RETRIES=3）的可重试口径：
+    # 连接/超时/传输层错误 + HTTP 5xx 重试，4xx 不重试；退避 2/5/10 秒。
+    DOWNLOAD_MAX_RETRIES = 3
+    DOWNLOAD_RETRY_BACKOFF_SECONDS = (2.0, 5.0, 10.0)
+
     # --- Provider 运行时配置映射 ---
     # 每种 provider_type 对应一组 CLI 行为，新增 AI 工具时只需在此追加条目。
     PROVIDER_WORKER_MAP: dict[str, dict[str, Any]] = {
@@ -3353,13 +3361,37 @@ class TicketAiAnalysisService:
         stale_after = max(int(timeout_sec or cls.DEFAULT_TIMEOUT_SEC), 60) * 2
         return (datetime.now() - started_at).total_seconds() > stale_after
 
-    @staticmethod
-    def _download_archive_sync(url: str, target_path: Path) -> Path | None:
+    @classmethod
+    def _is_retryable_download_error(cls, exc: BaseException) -> bool:
         """
-        同步下载日志压缩包到本地工作区（实现体，由 _download_archive 在线程池中调用）。
+        判断整包日志下载异常是否可重试（与服务端日志拉取下载链路同口径）。
+        可重试：连接类错误（含 TLS 握手超时）、超时类、传输层错误、HTTP 5xx。
+        不重试：HTTP 4xx（地址/权限类问题重试无意义）及其他未知异常。
+        :param exc: 下载过程中捕获的异常
+        :return: 可重试返回 True
+        """
+        if isinstance(exc, httpx.HTTPStatusError):
+            status_code = getattr(getattr(exc, "response", None), "status_code", 0)
+            return 500 <= status_code < 600
+        if isinstance(exc, (httpx.ConnectError, httpx.TimeoutException, httpx.TransportError)):
+            return True
+        return False
+
+    @classmethod
+    def _download_archive_sync(cls, url: str, target_path: Path) -> Path | None:
+        """
+        同步下载日志压缩包到本地工作区（实现体，由 _download_archive 在线程池中调用），
+        网络类瞬时故障自动重试。
+
+        实现过程：
+        - 最多尝试 1 + DOWNLOAD_MAX_RETRIES 次，仅连接/超时/传输层错误与 HTTP 5xx
+          触发重试（TLS 握手超时即属此类，2026-12-15 任务 2082841035029504 实锤）；
+        - 每次重试前按退避序列休眠，最后一次失败抛出带 URL 与尝试次数的异常，
+          供上层置败消息透出真实失败环节（此前报错只有 _ssl.c:1059 无法定位）；
+        - 重试前删除上次尝试的半成品文件，避免残留损坏包被误当作完整归档。
         :param url: 压缩包下载地址
         :param target_path: 本地保存路径
-        :return: 保存后的路径，失败返回 None
+        :return: 保存后的路径，URL 为空返回 None
         """
         if not url.strip():
             return None
@@ -3369,24 +3401,52 @@ class TicketAiAnalysisService:
         url_suffix = Path(url.split("?")[0]).suffix.lower()
         if url_suffix and url_suffix != target_path.suffix.lower():
             target_path = target_path.with_suffix(url_suffix)
-        with httpx.stream("GET", url, timeout=httpx.Timeout(300.0, connect=10.0)) as response:
-            response.raise_for_status()
-            with target_path.open("wb") as file_obj:
-                for chunk in response.iter_bytes():
-                    if chunk:
-                        file_obj.write(chunk)
-        return target_path
+
+        attempts = cls.DOWNLOAD_MAX_RETRIES + 1
+        last_exc: BaseException | None = None
+        for attempt in range(1, attempts + 1):
+            try:
+                with httpx.stream("GET", url, timeout=httpx.Timeout(300.0, connect=10.0)) as response:
+                    response.raise_for_status()
+                    with target_path.open("wb") as file_obj:
+                        for chunk in response.iter_bytes():
+                            if chunk:
+                                file_obj.write(chunk)
+                return target_path
+            except Exception as exc:
+                last_exc = exc
+                attempt_left = attempts - attempt
+                if attempt_left <= 0 or not cls._is_retryable_download_error(exc):
+                    # 非可重试错误或重试耗尽：抛出带上下文的异常，消息注明失败环节与尝试次数
+                    raise RuntimeError(
+                        f"日志压缩包下载失败（第 {attempt}/{attempts} 次尝试，URL: {url}）：{exc}"
+                    ) from exc
+                # 清理本次半成品，防止下次尝试前残留损坏文件
+                try:
+                    target_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+                backoff = cls.DOWNLOAD_RETRY_BACKOFF_SECONDS[
+                    min(attempt - 1, len(cls.DOWNLOAD_RETRY_BACKOFF_SECONDS) - 1)
+                ]
+                logger.warning(
+                    f"整包日志下载失败将重试: attempt={attempt}/{attempts}, backoff={backoff}s, "
+                    f"url={url}, error={exc}"
+                )
+                time.sleep(backoff)
+        # 循环正常退出不可能到达（最后一次失败必 raise），兜底防逻辑漏洞
+        raise RuntimeError(f"日志压缩包下载失败（重试耗尽，URL: {url}）：{last_exc}")
 
     @staticmethod
     async def _download_archive(url: str, target_path: Path) -> Path | None:
         """
-        下载日志压缩包到本地工作区（异步门面）。
+        下载日志压缩包到本地工作区（异步门面），内部含网络瞬时故障自动重试。
 
-        同步 HTTP 流式下载最长可达 300 秒，必须放入线程池执行，
-        否则会阻塞 Agent 事件循环导致心跳停发、被服务端误判离线。
+        同步 HTTP 流式下载最长可达 300 秒（重试可再叠加退避耗时），必须放入
+        线程池执行，否则会阻塞 Agent 事件循环导致心跳停发、被服务端误判离线。
         :param url: 压缩包下载地址
         :param target_path: 本地保存路径
-        :return: 保存后的路径，失败返回 None
+        :return: 保存后的路径，URL 为空返回 None；下载失败抛 RuntimeError（由任务主 try 捕获置败）
         """
         return await asyncio.to_thread(TicketAiAnalysisService._download_archive_sync, url, target_path)
 

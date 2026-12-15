@@ -341,6 +341,12 @@ Claude Code 把所有非 2xx 的 `/v1/messages` 404 都报告成"模型不存在
 
 错误文案是 Anthropic 官方的地区/网络封锁提示（提示不支持地区、VPN、代理等），**并不代表真的连到了 Anthropic 被封**——恰恰相反，这是 Claude Code **没有使用配置的 AI 网关、直连了 Anthropic 官方端点**的表现：请求打到了官方边缘节点，被按来源地区拦截。常见于 Provider 协议是 OpenAI 风格（如 `openai_responses`/`openai_chat_completions`）但执行器选了 Claude Code 的组合：此前服务端只对 Anthropic 协议的 Provider 下发 `ANTHROPIC_BASE_URL`，Claude Code 拿不到端点就回退官方地址。2026-12-15 起 Agent 会把 `OPENAI_BASE_URL` 兜底映射为 `ANTHROPIC_BASE_URL`（含 `/v1` 归一化），Claude Code 对这类网关的支持要求网关同时暴露 Anthropic 协议的 `/v1/messages` 接口（多数聚合网关已支持）。出现此错误时先确认所选 Provider 的网关支持 `/v1/messages`，再重试任务。
 
+### 任务失败报 `_ssl.c:1059: The handshake operation timed out`（或下载类网络错误）
+
+2026-12-15 之前的版本，任务前置的「下载整包日志」环节一旦遇到网络瞬时故障（CDN 握手超时、连接中断、HTTP 5xx 等）会直接把整个任务置为失败，且报错只有一行 SSL 错误，看不出失败发生在下载阶段还是 AI 分析阶段。
+
+2026-12-15 起已改进：下载日志压缩包遇到网络类瞬时错误会自动重试最多 3 次（间隔 2/5/10 秒递增），多数抖动无需人工介入；重试后仍失败的任务，错误信息会明确注明「日志压缩包下载失败（第 N/M 次尝试，URL: …）」，便于区分下载问题与 AI 分析问题。注意两点：HTTP 404 等地址/权限类错误不会重试（重试无意义）；若报错仍含 `_ssl.c` 字样但已注明下载环节与尝试次数，说明是日志源 CDN 持续不可达，请稍后重试或检查网络到该 CDN 的连通性。
+
 ### 结果结构轻微偏差的自动清洗
 
 部分模型即使被输出 Schema 约束，仍可能做出两类轻微偏差：在结果中附加 Schema 之外的字段（如 `ticket_no`、`merchant_name`），或把 `evidence` 证据写成 `{source, content}` 对象数组而不是字符串数组。这类结果内容本身完好，只有结构不符合约定。

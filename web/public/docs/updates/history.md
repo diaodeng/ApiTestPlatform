@@ -5,6 +5,7 @@
 
 ## 2026-12-15
 
+- 修复工单 AI 分析整包日志下载被瞬时网络故障一票否决的问题：CDN 握手超时（`_ssl.c:1059: The handshake operation timed out`）等网络类错误现自动重试最多 3 次（退避 2/5/10 秒），失败报错也会注明下载环节与 URL（此前报错看不出是下载失败还是 Worker 失败）；HTTP 4xx 等确定性错误不重试。（部署：Agent 客户端重打包；无服务端/SQL/dist 动作）（说明：[工单深度 AI 分析](../ticket_ai_analysis.md)）
 - 修复 Claude 执行器误报 `Request blocked ... unsupported region`（HTTP 403）：Provider 协议为 OpenAI 风格时服务端不下发 `ANTHROPIC_BASE_URL`，Claude Code 缺端点直连 Anthropic 官方被地区拦截；Agent 侧现把 `OPENAI_BASE_URL` 兜底映射为 Claude 端点（含 `/v1` 归一化）。（部署：Agent 客户端重打包；无服务端/SQL/dist 动作）（说明：[工单深度 AI 分析](../ticket_ai_analysis.md)）
 - 工单状态流转体验优化：目标状态与当前状态一致时不再拒绝保存，改为仅保存弹窗内除状态外的字段变更并留时间线事件（全无变化才提示状态一致）；确定按钮新增 loading 防重复提交，成功提示按后端实际口径展示。（部署：服务端重启 + Web 重建 dist；无 SQL 无新任务）（说明：[工单状态流转](../ticket/ticket-status-transition.md)）
 

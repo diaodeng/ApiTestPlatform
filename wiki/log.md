@@ -8,6 +8,19 @@ updated: 2026-12-15
 
 # 操作日志
 
+## [2026-12-15] FIX | AI 分析整包日志下载瞬时网络故障自动重试（TLS 握手超时一票否决）
+
+- 现象（阿里云 taskId 2082841035029504，INC00002380675）：任务 21:24:48 下发后 10 秒整失败，error_message 仅 `_ssl.c:1059: The handshake operation timed out`，error_code=AI_WORKER_EXECUTION_ERROR；同工单后续轮次分别死于 max_output_tokens 截断与 Anthropic 403 区域拦截（另有定案），网络故障呈间歇性。
+- 根因：失败不在 AI Worker，而在前置「下载并解压整包日志」环节——Agent 侧 `_download_archive_sync`（client_new）对 `cpos.rtacdn-os.com` 的 CDN 压缩包 `httpx.stream` 下载 connect=10s，TLS 握手阶段即超时抛 `httpx.ConnectError`；该异常无捕获一路冒泡到任务主 try 按 AI_WORKER_EXECUTION_ERROR 置败，日志包下载一票否决整个分析任务；且报错文案完全看不出失败环节（TaskTimeoutExpired 与普通异常共用同一入口，误导排查方向）。事件时间线实锤：21:24:48 发出"下载并解压整包日志"事件 → 21:24:58 报错，恰为 connect 超时。
+- 改法（client_new/services/ticket_ai_analysis_service.py，单文件三处）：
+  - 新增类常量 `DOWNLOAD_MAX_RETRIES=3` + `DOWNLOAD_RETRY_BACKOFF_SECONDS=(2,5,10)`，口径对齐服务端日志拉取下载链路（ticket_log_pull_service._DOWNLOAD_MAX_RETRIES=3）；
+  - 新增 `_is_retryable_download_error`：httpx ConnectError/TimeoutException/TransportError + HTTP 5xx 可重试，4xx 与未知异常不重试；
+  - `_download_archive_sync` 改为最多 1+3 次尝试，退避 2/5/10 秒，重试前清理半成品文件；最终失败抛 RuntimeError（消息含 URL 与第 N/M 次尝试，`from exc` 保留原异常链）；`_download_archive` docstring 修正「失败返回 None」的失实描述（实际抛异常）。
+- 设计取舍：不给下载失败降级为「无日志继续分析」——缺证据的低质量分析宁可失败可重试；退避合计 ≤17s，对 3600s 任务预算无影响；不改 300s/10s 超时参数。
+- 测试：新增 `test_ticket_ai_log_download_retry.py` 9 用例（可重试判定/首次成功无重试/两败一成按退避序列/重试耗尽抛 RuntimeError 含 URL 与异常链且半成品清理/404 立即抛不重试/空 URL 返回 None）；相关既有测试 test_ticket_ai_failure_contract/failure_token_usage/result_retry 23 个全过，合计 32 passed；ruff 与基线持平（F/E9 类 0 错误）。
+- 教训：前置网络 IO 与 Worker 执行共用同一失败入口时，异常消息必须带环节上下文，否则"看起来像 Worker 挂了"的错误会误导排查；CDN 类瞬时故障（握手超时/5xx）是重试友好型故障，与服务端同类下载链路对齐口径即可低成本兜底。
+- 部署欠账：Agent 重打包（179 机器 client_new）。可与同日 resume 修复（0d1d6a63）、拆分链路（7c934aa5）同批打包。
+
 ## [2026-12-15] FIX | 状态流转弹窗状态一致整体拒绝改仅保存字段变更 + OK 按钮防重复提交
 
 - 现象：工单列表状态流转弹窗，目标状态与当前状态一致时报"目标状态与当前状态一致"且弹窗内其他字段（根因/解决方案等）的修改完全不落库；首次点击 OK 请求在途无任何视觉反馈，再点第二次命中状态一致守卫，体感"无反应"。
