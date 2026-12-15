@@ -5,6 +5,7 @@
 
 ## 2026-12-15
 
+- 修复 Claude 执行器误报 `Request blocked ... unsupported region`（HTTP 403）：Provider 协议为 OpenAI 风格时服务端不下发 `ANTHROPIC_BASE_URL`，Claude Code 缺端点直连 Anthropic 官方被地区拦截；Agent 侧现把 `OPENAI_BASE_URL` 兜底映射为 Claude 端点（含 `/v1` 归一化）。（部署：Agent 客户端重打包；无服务端/SQL/dist 动作）（说明：[工单深度 AI 分析](../ticket_ai_analysis.md)）
 - 工单状态流转体验优化：目标状态与当前状态一致时不再拒绝保存，改为仅保存弹窗内除状态外的字段变更并留时间线事件（全无变化才提示状态一致）；确定按钮新增 loading 防重复提交，成功提示按后端实际口径展示。（部署：服务端重启 + Web 重建 dist；无 SQL 无新任务）（说明：[工单状态流转](../ticket/ticket-status-transition.md)）
 
 - 修复工单 AI 分析结果解析失败后的自动补救重试必败问题：codex resume 子命令不接受 `-C` 等执行层参数（此前把会话 ID 插到 exec 后导致参数错位秒退 `unexpected argument '-C'`），改为 resume 追加命令末尾（179 实测验证）；同时纠错指令新增"模型输出过程叙述而非 JSON"的专用处方，补救重试自身失败时 stderr 死因并入任务诊断透出。（部署：Agent 客户端重打包；无服务端/SQL/dist 动作）（说明：[工单深度 AI 分析](../ticket_ai_analysis.md)）

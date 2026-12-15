@@ -1242,6 +1242,16 @@ class TicketAiAnalysisService:
             for key, value in (provider_env_overrides or {}).items():
                 if key and value not in (None, ""):
                     env_values[str(key)] = str(value)
+            # 端点兜底：服务端只在 anthropic_messages 协议才下发 ANTHROPIC_BASE_URL，
+            # openai_* 协议 Provider（如 shuidi）走 claude 执行器时快照里只有
+            # OPENAI_BASE_URL。Claude Code 不读工作区 .env（那是 dotenv 约定），
+            # 只认进程环境与 settings.json，缺这个变量会直连 api.anthropic.com，
+            # 被官方地区封锁伪装成 HTTP 403（unsupported region）。这里与
+            # _prepare_claude_env 保持同一兜底口径，把 OPENAI_BASE_URL 映射过去。
+            if not str(env_values.get("ANTHROPIC_BASE_URL") or "").strip():
+                fallback_base_url = str(env_values.get("OPENAI_BASE_URL") or "").strip().rstrip("/")
+                if fallback_base_url:
+                    env_values["ANTHROPIC_BASE_URL"] = fallback_base_url
             # BASE_URL 归一化：Claude Code 自行追加 /v1/messages，服务端下发的
             # OpenAI 风格地址（带 /v1）会拼出 /v1/v1/messages 而 404。
             claude_base_url = str(env_values.get("ANTHROPIC_BASE_URL") or "").strip().rstrip("/")
