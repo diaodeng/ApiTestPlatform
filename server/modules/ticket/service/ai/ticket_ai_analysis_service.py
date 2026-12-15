@@ -6352,6 +6352,20 @@ class TicketAiAnalysisService:
                 cls._log_task_step(task_id, "SLICE", "规划轮角色契约已组装（不跑取证）")
             except Exception as slice_exc:
                 logger.exception(f"AI分析任务[{task_id}] 规划轮契约组装失败: {slice_exc}")
+                # 本段在大 try（下方派发链）之外，raise 会穿透 _process_task 被
+                # _run_task 裸 except 吞掉且无置败写库（任务永远停 running，
+                # 12-15 任务2082869253299200 等四子任务实锤），必须先显式置败再抛。
+                db.rollback()
+                cls._mark_task_status(
+                    db,
+                    task_id,
+                    status=TicketAiAnalysisStatus.FAILED.value,
+                    status_desc="分析失败",
+                    error_code="AI_SLICE_CONTRACT_ASSEMBLE_ERROR",
+                    error_message=f"规划轮契约组装失败: {slice_exc}",
+                    finished_at=datetime.now(),
+                )
+                db.commit()
                 raise ValueError(f"规划轮契约组装失败: {slice_exc}") from slice_exc
         elif slice_task_role in ("forensic", "merge"):
             parent_id_int = int(getattr(task, "parent_task_id", 0) or 0)
@@ -6404,6 +6418,20 @@ class TicketAiAnalysisService:
             except Exception as slice_exc:
                 # 契约组装失败按普通失败处理（不静默回落：子任务缺契约会导致 Agent 误跑全量分析）
                 logger.exception(f"AI分析任务[{task_id}] 拆分契约组装失败: {slice_exc}")
+                # 本段在大 try（下方派发链）之外，raise 会穿透 _process_task 被
+                # _run_task 裸 except 吞掉且无置败写库（任务永远停 running，
+                # 12-15 四个取证子任务实锤），必须先显式置败再抛。
+                db.rollback()
+                cls._mark_task_status(
+                    db,
+                    task_id,
+                    status=TicketAiAnalysisStatus.FAILED.value,
+                    status_desc="分析失败",
+                    error_code="AI_SLICE_CONTRACT_ASSEMBLE_ERROR",
+                    error_message=f"拆分子任务契约组装失败: {slice_exc}",
+                    finished_at=datetime.now(),
+                )
+                db.commit()
                 raise ValueError(f"拆分子任务契约组装失败: {slice_exc}") from slice_exc
         try:
             request_payload = cls._build_agent_request_payload(
