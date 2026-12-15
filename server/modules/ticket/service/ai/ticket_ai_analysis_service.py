@@ -6359,6 +6359,7 @@ class TicketAiAnalysisService:
                 from modules.ticket.service.ai.ticket_ai_slice_service import (
                     SLICE_ROLE_FORENSIC,
                     SLICE_ROLE_MERGE,
+                    SlicePlanItem,
                     TicketAiSliceService,
                 )
 
@@ -6377,7 +6378,7 @@ class TicketAiAnalysisService:
                     # 片元数据在创建子任务时写入 analysis_context.sliceItem（handle_planning_result 落库）。
                     plan_ctx = task.analysis_context if isinstance(task.analysis_context, dict) else {}
                     slice_meta = plan_ctx.get("sliceItem") if isinstance(plan_ctx.get("sliceItem"), dict) else {}
-                    slice_item = TicketAiSliceService.SlicePlanItem(
+                    slice_item = SlicePlanItem(
                         slice_no=int(getattr(task, "slice_no", 0) or 0),
                         slice_target=str(slice_meta.get("sliceTarget") or task.prompt_text or ""),
                         slice_scope=str(slice_meta.get("sliceScope") or "file"),
