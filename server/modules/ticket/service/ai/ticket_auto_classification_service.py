@@ -12,8 +12,8 @@ from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketComment
 from modules.ticket.service.ai.ticket_image_recognition_service import TicketImageRecognitionService
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
+from modules.ticket.service.sync.ticket_assignment_replay_service import TicketAssignmentReplayService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from modules.ticket.service.sync.ticket_sync_payload_service import TicketSyncPayloadService
 from modules.ticket.util.sync_util import SyncUtil
 from utils.log_util import logger
@@ -443,7 +443,7 @@ class TicketAutoClassificationService:
         # 重放复写生效时按分派通知链路 @ 变更后的当前处理人（notifyOnAssign 开关控制，
         # 防重 digest/话题锚点复用既有实现；changed_roles=[currentAssignee] 只圈本角色）。
         try:
-            replay_result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            replay_result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config=config
             )
             if replay_result:
@@ -465,7 +465,7 @@ class TicketAutoClassificationService:
                     # 继承工单真实同步场景（snow_pull/external_sync 等）：补发建话题分支
                     # 按场景开关判定，AI 补模块本身不是独立同步场景
                     sync_scene=TicketSyncGroupPushService.resolve_sync_scene_from_meta(refreshed_meta),
-                    changed_roles=["currentAssignee"],
+                    changed_roles=replay_result.get("changedRoles") or [],
                 )
         except Exception as exc:
             logger.warning(f"AI分类后人员映射重放失败(不影响分类): ticket_id={ticket.ticket_id}, error={exc}")

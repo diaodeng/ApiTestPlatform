@@ -635,6 +635,9 @@ class TicketSgPullService:
             else {}
         )
         external_field_mapping.update(mapping_payload)
+        external_field_mapping["externalAssignmentGroup"] = str(mapping_payload.get("internalOwner") or "").strip()
+        external_field_mapping["externalAssignedTo"] = str(mapping_payload.get("currentAssigneeName") or "").strip()
+        external_field_mapping["customerExternalStatus"] = str(mapping_payload.get("ticketStatus") or "").strip()
         external_field_mapping["sgRecordId"] = ticket_data.ticket_id
         extra_data["external_field_mapping"] = external_field_mapping
         extra_data["sg_otrs_pull"] = {

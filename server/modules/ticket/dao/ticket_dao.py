@@ -765,6 +765,17 @@ class TicketDao:
         return db.query(Ticket).filter(Ticket.ticket_id == ticket_id, Ticket.del_flag == "0").first()
 
     @classmethod
+    def get_ticket_for_update_sync(cls, db: Session, ticket_id: int) -> Ticket | None:
+        """按主键锁定并刷新工单行，供短事务域内合并 JSON 更新使用。"""
+        return (
+            db.query(Ticket)
+            .filter(Ticket.ticket_id == ticket_id, Ticket.del_flag == "0")
+            .populate_existing()
+            .with_for_update()
+            .first()
+        )
+
+    @classmethod
     async def get_ticket_by_no(cls, db: AsyncSession, ticket_no: str) -> Ticket | None:
         """
         根据工单编号获取未删除工单。

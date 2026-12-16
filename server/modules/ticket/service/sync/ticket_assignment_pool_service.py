@@ -23,6 +23,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.service.sync.ticket_assignment_identity_service import TicketAssignmentIdentityService
 from modules.ticket.util.sync_util import SyncUtil
 from utils.log_util import logger
 
@@ -131,7 +132,7 @@ class TicketAssignmentPoolService:
         fallback = pool.get("fallback") if isinstance(pool.get("fallback"), dict) else {}
         if not fallback.get("userId") and not fallback.get("email"):
             return None
-        return TicketSyncFieldMappingBridge.resolve_person(db, fallback)
+        return TicketAssignmentIdentityService.resolve_person(db, fallback)
 
     @classmethod
     def _load_user(cls, db: Session, user_id: int) -> dict[str, Any] | None:
@@ -162,16 +163,3 @@ class TicketAssignmentPoolService:
             "email": str(user.email or "").strip(),
             "source": "pool_least_pending",
         }
-
-
-class TicketSyncFieldMappingBridge:
-    """人员解析桥（避免循环导入 field_mapping_service：方法内延迟导入转发）。"""
-
-    @staticmethod
-    def resolve_person(db: Session, person: dict[str, Any]) -> dict[str, Any] | None:
-        """转发 TicketSyncFieldMappingService.resolve_ticket_assignment_person（延迟导入防环）。"""
-        from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
-            TicketSyncFieldMappingService,
-        )
-
-        return TicketSyncFieldMappingService.resolve_ticket_assignment_person(db, person)

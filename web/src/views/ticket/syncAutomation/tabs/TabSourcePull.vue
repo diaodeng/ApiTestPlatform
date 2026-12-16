@@ -920,6 +920,7 @@
               </div>
             </div>
           </el-card>
+          <SnowPullAdvancedSettings :form="form.snowPull" :config-dialog-attrs="configDialogAttrs" :workflow-status-options="workflowStatusOptions" />
 
           <!-- ServiceNow 拉取设置弹窗：连接/窗口/冲突策略/评论同步/对账/回写收进弹窗维护；配置跟随页面底部"保存配置"一起保存 -->
           <el-dialog
@@ -2470,6 +2471,7 @@
   import { inject, ref } from 'vue';
   import i18n from '@/language/i18n';
 import BackendLogConfigCard from '../components/BackendLogConfigCard.vue';
+import SnowPullAdvancedSettings from '../components/SnowPullAdvancedSettings.vue';
 import HelpTip from '@/views/ticket/components/HelpTip.vue';
 
   // === 配置卡片收敛（摘要卡 + 设置弹窗）：本页签弹窗可见性状态 ===

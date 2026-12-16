@@ -24,7 +24,7 @@ class ServiceNowTableApiUtil:
         offset: int,
         headers: dict[str, str],
         fields: str,
-        display_value: bool,
+        display_value: bool | str,
     ) -> tuple[list[dict[str, Any]], bool]:
         """
         Table API 通用只读 GET 查询。
@@ -52,7 +52,11 @@ class ServiceNowTableApiUtil:
             "sysparm_limit": page_size,
             "sysparm_offset": offset,
             "sysparm_fields": fields,
-            "sysparm_display_value": "true" if display_value else "false",
+            "sysparm_display_value": (
+                str(display_value).lower()
+                if isinstance(display_value, str)
+                else ("true" if display_value else "false")
+            ),
         }
         response = httpx.get(
             url,

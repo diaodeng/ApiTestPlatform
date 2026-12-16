@@ -134,6 +134,30 @@
 
 - **注意**：增量查询按 `sys_updated_on` 时间窗进行，不要在 queryOverride 里用 state 排除条件做日常增量（否则工单关闭事件会漏拉）；全量补数时临时放宽某表 queryOverride 并开启 forceSync，跑完恢复。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。commentSync 启用时按 SN journal 底表（sys_journal_field）幂等同步工单备注（独立评论通道，不动工单版本；work_notes 默认不同步）。内部人工改过状态的工单，SN 状态文本未变化时同步会保留内部状态不复写（状态复写保护，详见[工单同步配置](ticket-sync-automation.md)）；SN 状态文本变化（如关闭/取消）仍会按映射正常覆盖。详见[工单同步配置](ticket-sync-automation.md)。
 
+### ServiceNow Resolution SLA 刷新
+
+- **调用方法**：`module_task.scheduler_maintenance.refresh_service_now_resolution_sla`
+- **功能**：独立读取已跟踪 SN incident/sc_task 关联的 Resolution SLA Business time left，更新扩展字段并定向回写已有飞书表格行的文本列。不会触发主工单入库、人员分派、内部状态、AI、附件或群通知。
+- **参数**：均可选，留空使用「工单同步配置 → ServiceNow 拉取 → Resolution SLA 刷新」配置；支持 `resolutionSla` 嵌套对象或平铺字段。
+
+| 参数 | 类型 | 说明 |
+| ---- | ---- | ---- |
+| enabled | 布尔 | 是否执行刷新；默认 false |
+| dryRun | 布尔 | 只查询并计算差异，不写数据库/飞书；默认 true |
+| batchSize | 数字 | task_sla 查询批量大小（1-200，默认 50） |
+| maxTickets | 数字 | 单轮工单上限（1-5000，默认 500） |
+| slaNameKeywords | 数组 | Resolution SLA 名称匹配词（默认 `["Resolution"]`） |
+| bitableField | 字符串 | 目标飞书文本列名（默认 `Resolution Business Time Left`） |
+
+- **参数示例**：
+
+```json
+{"enabled": true, "dryRun": true, "batchSize": 50, "maxTickets": 500}
+```
+
+- **注意**：先以演练模式核对任务摘要。只选择 Resolution SLA，不取 Response SLA；非零显示文本原样保存，零写文本 `0`。只有完整成功并确认无适用 SLA 时才清空旧值；权限、网络或解析失败保留上次成功值。目标飞书记录不存在时跳过，不创建空行。任务配置默认关闭，需单独登记调度。
+- **详细文档**：web/public/docs/ticket-sync-automation.md 的「SN Resolution SLA 剩余工作时间刷新」小节
+
 ### ServiceNow 工单对账
 
 - **调用方法**：`module_task.scheduler_maintenance.reconcile_service_now_ticket_sync`
@@ -150,6 +174,9 @@
 | minAgeMinutes | 数字 | 保护期（分钟），最近更新过的单跳过本轮 |
 | legacyEnabled | 布尔 | 无 SN 拉取标记的历史单是否参与 |
 | legacyFinalStatuses | 数组 | legacy 单仅当状态映射结果落在名单内才回刷（默认 closed） |
+| maxCandidates | 数字 | 每张表单轮候选上限（1-5000，默认500）；按最早lastCheckedAt轮转，避免固定前缀长期饿死后续工单 |
+| terminalStatuses | 数组 | 内部终态码列表（默认 closed/rejected）；命中后按终态复查间隔降频 |
+| terminalRecheckHours | 数字 | 终态候选重查间隔小时（1-720，默认24），用于发现SN侧重开 |
 
 - **参数示例**：
 

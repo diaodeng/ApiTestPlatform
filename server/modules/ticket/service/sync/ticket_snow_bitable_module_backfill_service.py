@@ -26,6 +26,7 @@ from typing import Any
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.sync.ticket_assignment_replay_service import TicketAssignmentReplayService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
@@ -233,7 +234,7 @@ class TicketSnowBitableModuleBackfillService:
             detail["result"] = "backfilled"
             # 回填成功后重放工单→人员映射规则（只补空处理人，配置开关控制）
             if backfill.get("replayAssignment"):
-                replay = TicketSyncFieldMappingService.replay_assignment_after_module_fill(db, ticket)
+                replay = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
                 if replay:
                     summary["replayed"] += 1
                     detail["replayed"] = True

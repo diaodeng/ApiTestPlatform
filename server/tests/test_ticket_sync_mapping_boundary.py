@@ -17,6 +17,7 @@ from modules.ticket.service.ai.ticket_embedding_service import TicketEmbeddingSe
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
+from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
 from modules.ticket.service.sync.ticket_batch_reclassification_service import TicketBatchReclassificationService
 from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitablePullService
 from modules.ticket.service.sync.ticket_external_bitable_email_service import TicketExternalBitableEmailService
@@ -1190,7 +1191,7 @@ class TicketSyncMappingBoundaryTests(unittest.TestCase):
                 ],
             ),
             patch.object(
-                TicketSyncFieldMappingService,
+                TicketAssignmentRuleService,
                 "resolve_ticket_assignment",
                 return_value={
                     "matchedRule": {"name": "POS一线", "condition": "module_name == 'POS'"},

@@ -13,8 +13,9 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from modules.ticket.service.sync.ticket_assignment_replay_service import TicketAssignmentReplayService
+from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
 
 
@@ -57,10 +58,10 @@ class TestResolveTicketAssignment:
             ]
         )["rules"]
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             side_effect=lambda db, slot: {"userId": 1, "name": "甲", "email": "a@x.com", "source": "system_user"},
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={"module_name": "支付"},
                 rules=rules,
@@ -78,7 +79,7 @@ class TestResolveTicketAssignment:
             ]
         )["rules"]
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             side_effect=lambda db, slot: {
                 "userId": None,
                 "name": "own",
@@ -86,7 +87,7 @@ class TestResolveTicketAssignment:
                 "source": "external_email",
             },
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={"module_name": "门店"},
                 rules=rules,
@@ -98,7 +99,7 @@ class TestResolveTicketAssignment:
         rules = _config(
             rules=[{"name": "r1", "condition": "module_name == '支付'", "currentAssignee": {"userId": 1}}]
         )["rules"]
-        result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+        result = TicketAssignmentRuleService.resolve_ticket_assignment(
             None, condition_fields={"module_name": "门店"}, rules=rules
         )
         assert result is None
@@ -175,10 +176,10 @@ class TestResolveTicketAssignment:
             ]
         )["rules"]
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             side_effect=lambda db, slot: {"userId": 3, "name": "熊杰", "email": "", "source": "system_user"},
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(), condition_fields=fields, rules=rules,
             )
         assert result is not None
@@ -277,7 +278,7 @@ class TestResolveTicketAssignmentPerson:
     def test_user_id_priority(self):
         db = MagicMock()
         db.query.return_value = _FakeQuery([self._user(user_id=12)])
-        person = TicketSyncFieldMappingService.resolve_ticket_assignment_person(
+        person = TicketAssignmentRuleService.resolve_ticket_assignment_person(
             db, {"userId": 12, "email": "ignored@x.com"}
         )
         assert person["userId"] == 12
@@ -288,7 +289,7 @@ class TestResolveTicketAssignmentPerson:
     def test_email_matches_system_user(self):
         db = MagicMock()
         db.query.return_value = _FakeQuery([self._user(user_id=7, email="own@x.com")])
-        person = TicketSyncFieldMappingService.resolve_ticket_assignment_person(db, {"email": "own@x.com"})
+        person = TicketAssignmentRuleService.resolve_ticket_assignment_person(db, {"email": "own@x.com"})
         assert person["userId"] == 7
         assert person["source"] == "email_matched_user"
 
@@ -296,15 +297,15 @@ class TestResolveTicketAssignmentPerson:
         """系统库未命中时按外部邮箱人处理：ID 置空、名称取邮箱前缀（用户确认口径）。"""
         db = MagicMock()
         db.query.return_value = _FakeQuery([])
-        person = TicketSyncFieldMappingService.resolve_ticket_assignment_person(db, {"email": "someone@x.com"})
+        person = TicketAssignmentRuleService.resolve_ticket_assignment_person(db, {"email": "someone@x.com"})
         assert person["userId"] is None
         assert person["name"] == "someone"
         assert person["email"] == "someone@x.com"
         assert person["source"] == "external_email"
 
     def test_empty_slot_returns_none(self):
-        assert TicketSyncFieldMappingService.resolve_ticket_assignment_person(None, None) is None
-        assert TicketSyncFieldMappingService.resolve_ticket_assignment_person(None, {"userId": 0, "email": ""}) is None
+        assert TicketAssignmentRuleService.resolve_ticket_assignment_person(None, None) is None
+        assert TicketAssignmentRuleService.resolve_ticket_assignment_person(None, {"userId": 0, "email": ""}) is None
 
 
 class TestNormalizeTicketAssignmentsConfig:
@@ -425,10 +426,10 @@ class TestPoolStickyKeep:
             return static if isinstance(slot, dict) and slot.get("userId") == 9 else picked
 
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             side_effect=_fake_resolve,
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_pool_current(),
@@ -448,10 +449,10 @@ class TestPoolStickyKeep:
         existing = self._existing_ticket(mark_rule="别的规则")
         picked = {"userId": 33, "name": "新选丙", "email": "", "source": "pool_least_pending"}
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             return_value=picked,
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_pool_current(),
@@ -467,10 +468,10 @@ class TestPoolStickyKeep:
         existing = self._existing_ticket(mark_rule="")
         picked = {"userId": 33, "name": "新选丙", "email": "", "source": "pool_least_pending"}
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             return_value=picked,
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_pool_current(),
@@ -484,10 +485,10 @@ class TestPoolStickyKeep:
         existing = self._existing_ticket(assignee_id=None, assignee_name="")
         picked = {"userId": 33, "name": "补位丁", "email": "", "source": "pool_least_pending"}
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             return_value=picked,
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_pool_current(),
@@ -500,10 +501,10 @@ class TestPoolStickyKeep:
         """新建单（existing_ticket=None）：永不粘，池正常选人。"""
         picked = {"userId": 33, "name": "首派戊", "email": "", "source": "pool_least_pending"}
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             return_value=picked,
         ):
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_pool_current(),
@@ -516,7 +517,7 @@ class TestPoolStickyKeep:
         """纯状态规则（R1 形态）：无人员槽位时粘性无关紧要，状态槽位照常返回。"""
         rules = _config(rules=[{"name": "R1只改状态", "condition": "", "status": "handle_one"}])["rules"]
         existing = self._existing_ticket(mark_rule="R1只改状态")
-        result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+        result = TicketAssignmentRuleService.resolve_ticket_assignment(
             MagicMock(),
             condition_fields={},
             rules=rules,
@@ -554,7 +555,7 @@ class TestPoolStickyKeep:
                 }
             ]
         )["rules"]
-        result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+        result = TicketAssignmentRuleService.resolve_ticket_assignment(
             MagicMock(),
             # 本次 SN 载荷未指派（current_assignee_name=''）+ 库内有人（fields 注入 id=12）
             condition_fields={**fields, "current_assignee_name": ""},
@@ -601,10 +602,10 @@ class TestPoolSharedSelection:
         """开关开启：resolve_person 只被调一次（首选槽位），其余槽位复用同一结果。"""
         picked = {"userId": 7, "name": "统一选人甲", "email": "", "source": "pool_least_pending"}
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             return_value=picked,
         ) as mock_resolve:
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_three_pool_slots(shared=True),
@@ -628,10 +629,10 @@ class TestPoolSharedSelection:
             {"userId": 9, "name": "选人丙", "email": "", "source": "pool_least_pending"},
         ])
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             side_effect=lambda db, slot: next(picks),
         ) as mock_resolve:
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_three_pool_slots(shared=False),
@@ -657,10 +658,10 @@ class TestPoolSharedSelection:
         )
         picked = {"userId": 7, "name": "统一选人甲", "email": "", "source": "pool_least_pending"}
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             return_value=picked,
         ) as mock_resolve:
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=self._rules_three_pool_slots(shared=True),
@@ -696,10 +697,10 @@ class TestPoolSharedSelection:
             return {"userId": 7, "name": "统一选人甲", "email": "", "source": "pool_least_pending"}
 
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketSyncFieldMappingService.resolve_ticket_assignment_person",
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
             side_effect=_fake_resolve,
         ) as mock_resolve:
-            result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
                 rules=rules,
@@ -1113,9 +1114,18 @@ class TestNotifyTicketAssignment:
 class TestReplayAssignmentAfterModuleFill:
     """AI 补模块后重放人员映射规则测试（2026-12-03 竞态修复；2026-12-13 完整重求值口径）。"""
 
+    @pytest.fixture(autouse=True)
+    def lock_current_ticket(self):
+        """隔离行锁访问，既有规则测试由工单工厂提供锁内实体。"""
+        with patch(
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.get_ticket_for_update_sync",
+            side_effect=lambda _db, _ticket_id: self.locked_ticket,
+        ):
+            yield
+
     def _ticket(self, *, assignee_id=None, assignee_name="andrew.wong", module_name="POS-销售回传", extra_data=None):
         """构建 AI 补模块后的工单桩：默认当前处理人是纯邮箱兜底人（id 空）。"""
-        return SimpleNamespace(
+        self.locked_ticket = SimpleNamespace(
             ticket_id=9,
             ticket_no="INC00002356902",
             module_name=module_name,
@@ -1132,6 +1142,28 @@ class TestReplayAssignmentAfterModuleFill:
             internal_owner_name="",
             extra_data=extra_data if extra_data is not None else {},
         )
+        return self.locked_ticket
+
+    def test_replay_rule_status_does_not_reset_and_no_match_deactivates(self):
+        """重放共用规则进入判定，持续命中不退态且规则退出解除状态留痕。"""
+        ticket = self._ticket(extra_data={"assignment_rule_mark": {"rule": "tracked"}})
+        db = MagicMock()
+        rule = {"name": "status", "condition": "", "status": "handle_one"}
+        config = {"ticketAssignments": {"enabled": True, "rules": [rule]}}
+        with patch(
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
+        ) as update:
+            first = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
+            assert first["statusApplied"] is True
+            ticket.extra_data = update.call_args.args[2]["extra_data"]
+            ticket.status = "processing"
+            same = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
+            assert same["statusApplied"] is False
+            assert "status" not in update.call_args.args[2]
+            rule["condition"] = "module_name == 'missing'"
+            absent = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
+            assert absent is None
+            assert update.call_args.args[2]["extra_data"]["rule_status_state"] == {"active": False}
 
     def _rules(self):
         """规则快照：POS 命中系统用户，兜底规则条件为空配纯邮箱。"""
@@ -1150,9 +1182,9 @@ class TestReplayAssignmentAfterModuleFill:
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = sys_user
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
             )
         assert result is not None
@@ -1169,7 +1201,7 @@ class TestReplayAssignmentAfterModuleFill:
     def test_replay_skips_real_external_assignee(self):
         """当前处理人 id 有值（真实外部人员）且无规则留痕 → 不覆盖（保守守卫不变）。"""
         ticket = self._ticket(assignee_id=7, assignee_name="external.person")
-        result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+        result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
             MagicMock(), ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
         )
         assert result is None
@@ -1189,9 +1221,9 @@ class TestReplayAssignmentAfterModuleFill:
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = sys_user
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
             )
         assert result is not None
@@ -1236,9 +1268,9 @@ class TestReplayAssignmentAfterModuleFill:
         db = MagicMock()
         db.query.return_value.filter.return_value.first.side_effect = _first_side_effect
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
             )
         assert result is not None
@@ -1271,9 +1303,9 @@ class TestReplayAssignmentAfterModuleFill:
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = None
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
             )
         # 命中规则且只有状态槽位：状态复写生效（人员槽位未配置不影响）
@@ -1291,14 +1323,14 @@ class TestReplayAssignmentAfterModuleFill:
     def test_replay_skips_when_no_module_name(self):
         """模块名仍为空（AI 未补出模块）→ 规则不命中返回 None。"""
         ticket = self._ticket(module_name="")
-        result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+        result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
             self._empty_db(), ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
         )
-        assert result is None
+        assert result is not None
 
     def test_replay_skips_when_feature_disabled(self):
         """ticketAssignments 未启用 → 直接返回 None。"""
-        result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+        result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
             MagicMock(), self._ticket(), config={"ticketAssignments": {"enabled": False, "rules": self._rules()}}
         )
         assert result is None
@@ -1307,14 +1339,17 @@ class TestReplayAssignmentAfterModuleFill:
         """模块不命中任何规则且兜底规则是纯邮箱人（userId 无值）→ 返回 None 不复写。"""
         ticket = self._ticket(module_name="其他模块")
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 self._empty_db(), ticket, config={"ticketAssignments": {"enabled": True, "rules": self._rules()}}
             )
-        # 兜底规则命中但纯邮箱人槽位：不覆盖外部原文口径
-        assert result is None
-        update_mock.assert_not_called()
+        # 人员规则最终决策支持纯邮箱人，内部ID明确为空并更新独立身份快照。
+        assert result is not None
+        assert result["changed"] is True
+        data = update_mock.call_args.args[2]
+        assert data["current_assignee_id"] is None
+        assert data["extra_data"]["assignment_identity"]["currentAssignee"]["email"] == "fallback@x.com"
 
     def test_replay_writes_resolved_email_to_efm_snapshot(self):
         """复写姓名时规则解析邮箱同步落盘 external_field_mapping 快照（根治回写错人）。
@@ -1345,9 +1380,9 @@ class TestReplayAssignmentAfterModuleFill:
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = sys_user
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
             )
         assert result is not None
@@ -1356,8 +1391,9 @@ class TestReplayAssignmentAfterModuleFill:
         assert result["appliedEmails"]["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
         data = update_mock.call_args.args[2]
         efm = data["extra_data"]["external_field_mapping"]
-        assert efm["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
-        assert efm["internalOwnerEmail"] == "jie.xiong@dmall.com"
+        assert efm["firstLineAssigneeEmail"] == "andrew.wong@rtasia.com.hk"
+        assert efm["internalOwnerEmail"] == "andrew.wong@rtasia.com.hk"
+        assert data["extra_data"]["assignment_identity"]["firstLine"]["email"] == "jie.xiong@dmall.com"
         # 原有其他快照键不丢
         assert data["extra_data"]["assignment_rule_mark"]["rule"] == "非港澳POS工单"
 
@@ -1384,18 +1420,19 @@ class TestReplayAssignmentAfterModuleFill:
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = sys_user
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
             )
         assert result is not None
         assert result["changed"] is True
         data = update_mock.call_args.args[2]
         # 工单三槽位字段无变化（不含姓名列），但 efm 快照邮箱已更新
-        assert "first_line_assignee_id" not in data
-        assert "first_line_assignee_name" not in data
-        assert data["extra_data"]["external_field_mapping"]["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
+        assert data["first_line_assignee_id"] == 3
+        assert data["first_line_assignee_name"] == "熊杰"
+        assert data["extra_data"]["external_field_mapping"]["firstLineAssigneeEmail"] == "andrew.wong@rtasia.com.hk"
+        assert data["extra_data"]["assignment_identity"]["firstLine"]["email"] == "jie.xiong@dmall.com"
 
     def test_replay_keeps_other_efm_keys_when_writing_email(self):
         """邮箱落盘只增量更新对应键，external_field_mapping 其他键原样保留。"""
@@ -1421,15 +1458,16 @@ class TestReplayAssignmentAfterModuleFill:
         db = MagicMock()
         db.query.return_value.filter.return_value.first.return_value = sys_user
         with patch(
-            "modules.ticket.service.sync.ticket_sync_field_mapping_service.TicketDao.update_ticket_sync"
+            "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update_mock:
-            result = TicketSyncFieldMappingService.replay_assignment_after_module_fill(
+            result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
             )
         assert result is not None
         data = update_mock.call_args.args[2]
         efm = data["extra_data"]["external_field_mapping"]
-        assert efm["firstLineAssigneeEmail"] == "jie.xiong@dmall.com"
+        assert efm["firstLineAssigneeEmail"] == "andrew.wong@rtasia.com.hk"
+        assert data["extra_data"]["assignment_identity"]["firstLine"]["email"] == "jie.xiong@dmall.com"
         # 未涉及的快照键不动
         assert efm["reporterEmail"] == "zechen.quah@dfiretailgroup.com"
         assert efm["internalOwner"] == "DFVDR JV Dmall Support"

@@ -24,6 +24,12 @@ from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
+from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
+from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
+from modules.ticket.service.sync.ticket_service_now_ack_recovery_service import (
+    AckWriteCandidate,
+    TicketServiceNowAckRecoveryService,
+)
 from modules.ticket.service.sync.ticket_service_now_ack_write_service import TicketServiceNowAckWriteService
 from modules.ticket.service.sync.ticket_service_now_attachment_sync_service import (
     TicketServiceNowAttachmentSyncService,
@@ -241,6 +247,13 @@ class TicketServiceNowPullService:
         for reason, count in (table_summary.get("skipReasons") or {}).items():
             summary["skipReasons"][reason] = int(summary["skipReasons"].get(reason) or 0) + int(count)
         summary.setdefault("failures", []).extend(table_summary.get("failures") or [])
+        # 接单是独立链路：总摘要保留各结果桶及逐单失败，不能只停留在表级摘要。
+        if isinstance(table_summary.get("ackWrite"), dict):
+            ack_total = summary.setdefault("ackWrite", TicketServiceNowAckWriteService.empty_summary(0))
+            for key, value in table_summary["ackWrite"].items():
+                if isinstance(value, int):
+                    ack_total[key] = int(ack_total.get(key) or 0) + value
+            ack_total.setdefault("failures", []).extend(table_summary["ackWrite"].get("failures") or [])
 
     @classmethod
     def _pull_single_table(
@@ -297,6 +310,13 @@ class TicketServiceNowPullService:
                         query=query,
                         page_size=page_size,
                         offset=offset,
+                        headers=request_headers,
+                    )
+                    records = TicketExternalGroupScopeService.confirm_records(
+                        records=records,
+                        query_override=table_config.get("queryOverride"),
+                        instance_url=instance_url,
+                        table=table,
                         headers=request_headers,
                     )
                     table_summary["recordCount"] += len(records)
@@ -475,14 +495,25 @@ class TicketServiceNowPullService:
                 summary["syncedCount"] += 1
                 # 接单回写候选：仅"新建且同步成功"的工单（存量单/快照未变/冲突跳过的单不触发）
                 if ack_write_candidates is not None and is_new_ticket:
-                    ack_write_candidates.append(
-                        {
-                            "sysId": sys_id,
-                            "ticketNo": sync_object.ticket_no,
-                            "record": record,
-                            "ticketId": int(existing_ticket.ticket_id) if existing_ticket else 0,
-                        }
+                    result_data = result.result if isinstance(result.result, dict) else {}
+                    ticket_id = SyncUtil.safe_int(result_data.get("ticketId"))
+                    if not ticket_id:
+                        raise ValueError("ack_candidate_missing_sync_ticket_id")
+                    candidate = {
+                        "sysId": sys_id,
+                        "ticketNo": sync_object.ticket_no,
+                        "record": record,
+                        "ticketId": ticket_id,
+                    }
+                    # 意图先落库再交给表尾 HTTP 段，后处理或进程中断后可独立恢复。
+                    TicketServiceNowAckRecoveryService.prepare_intent(
+                        db,
+                        candidate=AckWriteCandidate(ticket_id, sys_id, sync_object.ticket_no),
+                        instance_url=str(pull_config.get("instanceUrl") or "").rstrip("/"),
+                        table=table,
+                        ack_config=pull_config.get("ackWrite") or {},
                     )
+                    ack_write_candidates.append(candidate)
                 deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
                     sync_object.model_dump(),
                     deferred_current_user_payload,
@@ -912,6 +943,22 @@ class TicketServiceNowPullService:
         external_field_mapping.update(mapping_payload)
         external_field_mapping["snowRecordId"] = sys_id
         external_field_mapping["snowTable"] = table
+        raw_state = record.get("state")
+        external_field_mapping["externalStateCode"] = (
+            str(raw_state.get("value") or "").strip() if isinstance(raw_state, dict)
+            else str(raw_state or "").strip()
+        )
+        external_field_mapping["externalAssignmentGroup"] = str(display_values.get("assignment_group") or "").strip()
+        # 空字符串表示 SN 明确返回未指派，字段缺失才视为未知。
+        if "assigned_to" in record:
+            external_field_mapping["externalAssignedTo"] = str(display_values.get("assigned_to") or "").strip()
+        group_scope = record.get("externalGroupInScope")
+        if isinstance(group_scope, bool):
+            external_field_mapping["externalGroupInScope"] = group_scope
+        external_field_mapping["customerExternalStatus"] = TicketExternalFactsService.refresh_customer_status(
+            external_field_mapping,
+            (extra_data.get("external_field_mapping") or {}) if isinstance(extra_data, dict) else {},
+        ).get("customerExternalStatus", str(display_values.get("state") or "").strip())
         external_field_mapping["taskEffectiveNumber"] = str(display_values.get("task_effective_number") or "").strip()
         # number/task_effective_number 分歧只告警不切键（设计文档 3 节），等业务口径确认后配置切换
         task_effective_number = external_field_mapping["taskEffectiveNumber"]
@@ -1069,15 +1116,47 @@ class TicketServiceNowPullService:
         :param ack_write_candidates: 本轮新建且同步成功的工单候选。
         :param summary: 表级摘要（结果并入 summary["ackWrite"]）。
         """
-        TicketServiceNowAckWriteService.run_ack_write_for_records(
+        try:
+            TicketServiceNowAckWriteService.run_ack_write_for_records(
+                db,
+                pull_config=pull_config,
+                table=table,
+                instance_url=instance_url,
+                read_auth_headers=request_headers,
+                candidates=ack_write_candidates,
+                summary=summary,
+            )
+        except Exception as exc:
+            logger.error(f"ServiceNow 首次接单段失败，仍继续受控恢复: table={table}, error={exc}")
+            summary.setdefault("failures", []).append({"table": table, "reason": "ack_new_segment_failed"})
+        # 恢复段独立读取已持久化的首次意图；排除本轮新单，避免同轮重复 PATCH。
+        ack_config = pull_config.get("ackWrite") if isinstance(pull_config.get("ackWrite"), dict) else {}
+        recovery_candidates = TicketServiceNowAckRecoveryService.list_candidates(
             db,
-            pull_config=pull_config,
-            table=table,
             instance_url=instance_url,
-            read_auth_headers=request_headers,
-            candidates=ack_write_candidates,
-            summary=summary,
+            table=table,
+            ack_config=ack_config,
+            exclude_ids=[int(item.get("ticketId") or 0) for item in ack_write_candidates],
         )
+        if recovery_candidates:
+            recovery_summary: dict[str, Any] = {}
+            TicketServiceNowAckWriteService.run_ack_write_for_records(
+                db,
+                pull_config=pull_config,
+                table=table,
+                instance_url=instance_url,
+                read_auth_headers=request_headers,
+                candidates=recovery_candidates,
+                summary=recovery_summary,
+            )
+            current = summary.get("ackWrite") or TicketServiceNowAckWriteService.empty_summary(0)
+            recovered = recovery_summary.get("ackWrite") or {}
+            recovered["recoveryCandidateCount"] = len(recovery_candidates)
+            for key, value in recovered.items():
+                if isinstance(value, int):
+                    current[key] = int(current.get(key) or 0) + value
+            current.setdefault("failures", []).extend(recovered.get("failures") or [])
+            summary["ackWrite"] = current
 
     # 评论同步（二期，独立通道）：数据源为记录本体 comments/work_notes 字段
     # （sysparm_display_value=true 返回"时间戳 - 人 (类型)"聚合文本）。

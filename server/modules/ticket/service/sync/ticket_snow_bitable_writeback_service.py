@@ -28,6 +28,7 @@ from datetime import datetime
 from typing import Any
 
 from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.dao.ticket_feishu_group_member_dao import TicketFeishuGroupMemberDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.sync.ticket_bitable_attachment_writeback_service import (
     TicketBitableAttachmentWritebackService,
@@ -35,6 +36,7 @@ from modules.ticket.service.sync.ticket_bitable_attachment_writeback_service imp
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+from modules.ticket.util.ticket_assignment_identity_util import read_final_assignment_identity
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
 from utils.log_util import logger
 
@@ -292,6 +294,65 @@ class TicketSnowBitableWritebackService:
             logger.warning(f"SN回写失败(仅告警不重试): ticket_no={ticket.ticket_no}, error={exc}")
             summary["reason"] = f"writeback_failed: {exc}"
             return summary
+
+    @classmethod
+    async def writeback_existing_field_async(
+        cls,
+        *,
+        config: dict[str, Any],
+        ticket: Ticket,
+        bitable_field: str,
+        value: str | None,
+        dry_run: bool,
+    ) -> dict[str, Any]:
+        """只更新已存在记录的指定字段，不创建记录或触发附件、审计和通知链路。"""
+        snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
+        writeback = snow_pull.get("bitableWriteback") if isinstance(snow_pull.get("bitableWriteback"), dict) else {}
+        runtime_config = cls.resolve_writeback_runtime_config(config, writeback)
+        if not all(str(runtime_config.get(key) or "").strip() for key in ("appToken", "tableId")):
+            return {"skipped": True, "reason": "missing_bitable_target"}
+        if not bitable_field.strip():
+            return {"skipped": True, "reason": "missing_bitable_field"}
+        try:
+            fields = await TicketSyncNotifyService.query_bitable_fields_async(runtime_config)
+        except Exception as exc:
+            logger.warning(f"SN SLA 定向回写读取字段元数据失败，安全跳过: field={bitable_field}, error={exc}")
+            return {"skipped": True, "reason": "field_metadata_failed"}
+        field_meta = next(
+            (
+                item for item in fields
+                if isinstance(item, dict) and str(item.get("field_name") or "").strip() == bitable_field
+            ),
+            None,
+        )
+        if not field_meta:
+            return {"skipped": True, "reason": "target_field_missing"}
+        if str(field_meta.get("type")) != "1":
+            return {"skipped": True, "reason": "target_field_not_text"}
+        # 定向查询只定位记录；真查不到或查失败均不走通用回写的新增分支。
+        record_id, locate_note = await cls._locate_record_async(
+            runtime_config=runtime_config, writeback=writeback, ticket=ticket
+        )
+        if locate_note or not record_id:
+            return {"skipped": True, "reason": locate_note or "record_not_found"}
+        current_fields = await cls._read_record_fields_async(runtime_config, record_id)
+        # 飞书可能省略空列，列存在性和类型由上面的字段元数据确认。
+        current_value = current_fields.get(bitable_field)
+        target_value: Any = value
+        current_text = cls._scalar_text(current_value)
+        # None 代表明确清空；飞书文本列清空使用空字符串。
+        target_text = "" if target_value is None else str(target_value)
+        if current_text == target_text:
+            return {"skipped": False, "reason": "no_diff", "recordId": record_id}
+        if dry_run:
+            return {
+                "skipped": False, "dryRun": True, "reason": "dry_run",
+                "recordId": record_id, "wouldUpdate": {bitable_field: target_text},
+            }
+        await TicketSyncNotifyService.update_bitable_record_fields_async(
+            config=runtime_config, record_id=record_id, fields={bitable_field: target_text}
+        )
+        return {"skipped": False, "updated": True, "recordId": record_id}
 
     @classmethod
     def resolve_writeback_runtime_config(cls, config: dict[str, Any], writeback: dict[str, Any]) -> dict[str, Any]:
@@ -651,13 +712,37 @@ class TicketSnowBitableWritebackService:
         """
         人员字段转换（用户拍板：写 open_id）。
 
-        解析顺序：emailField 配置的内部邮箱字段 → query_feishu_user_by_email（带短 TTL 缓存）；
-        邮箱解析不到退回姓名匹配工单群成员缓存（同步 DAO 查询包线程池执行）；
-        两条路都失败返回 None（调用方跳过该字段）。
+        内部角色优先匹配最终身份快照，空邮箱同样阻止外部邮箱回退；SN/SG 不读旧外部人员邮箱。
+        邮箱解析不到时只按当前 ORM 姓名匹配群成员缓存，两条路失败均跳过。
+        其它来源且无最终身份快照时保持既有 emailField 兼容行为。
         """
         name = str(raw_value).strip()
+        role_identity = read_final_assignment_identity(ticket, mapping.get("ticketField", ""))
+        if role_identity:
+            name = role_identity.name
+        extra = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
+        external_meta = extra.get("external_sync") if isinstance(extra.get("external_sync"), dict) else {}
+        nested_source = external_meta.get("source") if isinstance(external_meta.get("source"), dict) else {}
+        sync_state = extra.get("sync_state") if isinstance(extra.get("sync_state"), dict) else {}
+        source_tokens = {
+            str(external_meta.get("sourceSystem") or ""), str(external_meta.get("system") or ""),
+            str(nested_source.get("system") or ""), str(sync_state.get("sync_scene") or ""),
+        }
+        is_sn_sg = (
+            isinstance(extra.get("service_now_pull"), dict) or isinstance(extra.get("sg_otrs_pull"), dict)
+            or bool(source_tokens & {"snow_pull", "sg_pull"})
+        )
+        identities = extra.get("assignment_identity")
+        has_role_snapshot = bool(role_identity and isinstance(identities, dict) and role_identity.role in identities)
+        if role_identity and not role_identity.name:
+            logger.info(f"SN回写内部人员跳过: role={role_identity.role}, reason=当前ORM姓名为空")
+            return None
+        # 内部角色 identity 命中后邮箱是最终事实，即使明确为空也不能被 emailField 抢占。
+        identity_email_authoritative = bool(role_identity and role_identity.snapshot_matches)
+        email = role_identity.email if identity_email_authoritative else ""
         email_field = str(mapping.get("emailField") or "").strip()
-        email = cls._read_ticket_field_text(ticket, email_field) if email_field else ""
+        if not identity_email_authoritative and not (role_identity and (is_sn_sg or has_role_snapshot)):
+            email = cls._read_ticket_field_text(ticket, email_field) if email_field else ""
         app_id = str(runtime_config.get("appId") or "").strip()
         app_secret = str(runtime_config.get("appSecret") or "").strip()
         if email:
@@ -675,9 +760,14 @@ class TicketSnowBitableWritebackService:
             if open_id:
                 return [{"id": open_id}]
         # 邮箱路失败：退回姓名匹配群成员缓存（同步 DAO + 纯函数匹配，executor 包装防阻塞事件循环）
-        open_id = await asyncio.get_running_loop().run_in_executor(
-            None, lambda: cls._match_open_id_by_name_sync(db, name=name)
-        )
+        if role_identity:
+            open_id = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: cls._match_open_id_by_name_unique_sync(db, name=name)
+            )
+        else:
+            open_id = await asyncio.get_running_loop().run_in_executor(
+                None, lambda: cls._match_open_id_by_name_sync(db, name=name)
+            )
         if open_id:
             return [{"id": open_id}]
         logger.warning(f"SN回写人员解析不到open_id跳过: name={name}, email={email or '-'}")
@@ -694,7 +784,6 @@ class TicketSnowBitableWritebackService:
             return ""
         try:
             # 局部导入避免顶层依赖初始化顺序；search_members 是同步 DAO，可安全用于同步会话
-            from modules.ticket.dao.ticket_feishu_group_member_dao import TicketFeishuGroupMemberDao
             from modules.ticket.service.sync.ticket_feishu_group_member_service import (
                 TicketFeishuGroupMemberService,
             )
@@ -704,6 +793,26 @@ class TicketSnowBitableWritebackService:
             return str((member or {}).get("openId") or "").strip()
         except Exception as exc:
             logger.warning(f"SN回写姓名匹配群成员缓存失败: name={name}, error={exc}")
+            return ""
+
+    @classmethod
+    def _match_open_id_by_name_unique_sync(cls, db, *, name: str) -> str:
+        """内部身份姓名回退仅接受唯一匹配，不从同名候选中猜测。"""
+        if not name or db is None:
+            return ""
+        try:
+
+            rows = TicketFeishuGroupMemberDao.search_members(db, keyword=name, limit=20)
+            exact = [row for row in rows if str(row.name or "").strip() == name]
+            candidates = exact or [row for row in rows if str(row.name or "").strip().startswith(name)]
+            open_ids = {str(row.open_id or "").strip() for row in candidates if str(row.open_id or "").strip()}
+            if len(open_ids) != 1 or len(rows) >= 20:
+                if len(open_ids) > 1 or len(rows) >= 20:
+                    logger.warning(f"SN回写内部人员姓名匹配不唯一跳过: name={name}, candidates={len(open_ids)}")
+                return ""
+            return next(iter(open_ids))
+        except Exception as exc:
+            logger.warning(f"SN回写内部人员姓名匹配失败: name={name}, error={exc}")
             return ""
 
     @classmethod

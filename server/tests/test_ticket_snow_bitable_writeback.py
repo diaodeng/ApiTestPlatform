@@ -222,24 +222,198 @@ class TestValueConverters:
                 )
             assert result == [{"id": "ou_abc123"}], f"键 {key} 应能取到 open_id"
 
+    @pytest.mark.parametrize("ticket_field", ["current_assignee_name", "currentAssigneeName", "currentAssignee"])
     @pytest.mark.asyncio
-    async def test_user_email_miss_falls_back_name_then_skip(self):
-        """人员：邮箱路返回无 ID 结构时退姓名匹配，姓名也失败返回 None 跳过。"""
+    async def test_internal_identity_email_wins_over_legacy_email_field(self, ticket_field):
+        """内部 identity 与当前 ORM ID/姓名匹配时，不被外部旧邮箱抢占。"""
+        ticket = _ticket(
+            current_assignee_id=7,
+            current_assignee_name="内部张三",
+            current_assignee_email="legacy@example.com",
+            extra_data={"assignment_identity": {"currentAssignee": {
+                "userId": 7, "name": "内部张三", "email": "final@example.com",
+            }}},
+        )
         with patch(
             "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
             ".query_feishu_user_by_email_async",
-            AsyncMock(return_value={"email": "x@example.com"}),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_match_open_id_by_name_sync", return_value="",
+            AsyncMock(return_value={"openId": "ou_final"}),
+        ) as query:
+            result = await TicketSnowBitableWritebackService._convert_user_async(
+                db=None,
+                runtime_config={"appId": "app_x", "appSecret": "s"},
+                ticket=ticket,
+                mapping={"ticketField": ticket_field, "emailField": "current_assignee_email"},
+                raw_value="外部旧姓名",
+            )
+        assert result == [{"id": "ou_final"}]
+        assert query.await_args.kwargs["email"] == "final@example.com"
+
+    @pytest.mark.asyncio
+    async def test_internal_identity_empty_email_does_not_use_legacy_email(self):
+        """匹配 identity 的明确空邮箱不得回退 ORM/外部旧邮箱，只按当前姓名兜底。"""
+        ticket = _ticket(
+            current_assignee_id=7,
+            current_assignee_name="内部张三",
+            current_assignee_email="legacy@example.com",
+            extra_data={"assignment_identity": {"currentAssignee": {
+                "userId": 7, "name": "内部张三", "email": "",
+            }}},
+        )
+        with patch.object(
+            TicketSnowBitableWritebackService, "_match_open_id_by_name_unique_sync", return_value="ou_name"
+        ) as match, patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".query_feishu_user_by_email_async",
+            AsyncMock(side_effect=AssertionError("明确空 identity 邮箱不得查询旧邮箱")),
         ):
             result = await TicketSnowBitableWritebackService._convert_user_async(
                 db=None,
                 runtime_config={"appId": "app_x", "appSecret": "s"},
-                ticket=_ticket(current_assignee_name="李四"),
-                mapping={"emailField": "current_assignee_email"},
-                raw_value="李四",
+                ticket=ticket,
+                mapping={"ticketField": "current_assignee_name", "emailField": "current_assignee_email"},
+                raw_value="外部旧姓名",
+            )
+        assert result == [{"id": "ou_name"}]
+        match.assert_called_once_with(None, name="内部张三")
+
+    @pytest.mark.parametrize("source", [
+        {"service_now_pull": {"table": "incident", "recordId": "a" * 32}},
+        {"sg_otrs_pull": {"recordId": "2"}},
+        {"external_sync": {"sourceSystem": "snow_pull"}},
+        {"external_sync": {"source": {"system": "sg_pull"}}},
+    ])
+    @pytest.mark.asyncio
+    async def test_sn_without_identity_does_not_use_external_legacy_email(self, source):
+        """SN/SG 无 identity 时禁止使用 external_field_mapping 旧邮箱，按当前 ORM 姓名匹配。"""
+        ticket = _ticket(
+            current_assignee_id=7,
+            current_assignee_name="内部张三",
+            current_assignee_email="legacy@example.com",
+            extra_data={**source, "external_field_mapping": {"currentAssigneeEmail": "external@example.com"}},
+        )
+        with patch.object(
+            TicketSnowBitableWritebackService, "_match_open_id_by_name_unique_sync", return_value="ou_name"
+        ) as match, patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".query_feishu_user_by_email_async",
+            AsyncMock(side_effect=AssertionError("SN 不能读取旧外部邮箱")),
+        ):
+            result = await TicketSnowBitableWritebackService._convert_user_async(
+                db=None,
+                runtime_config={"appId": "app_x", "appSecret": "s"},
+                ticket=ticket,
+                mapping={"ticketField": "current_assignee_name", "emailField": "currentAssigneeEmail"},
+                raw_value="外部旧姓名",
+            )
+        assert result == [{"id": "ou_name"}]
+        match.assert_called_once_with(None, name="内部张三")
+
+    @pytest.mark.asyncio
+    async def test_internal_empty_orm_slot_skips_without_external_fallback(self):
+        """当前内部槽位为空时，即使映射带旧邮箱也必须跳过。"""
+        ticket = _ticket(
+            current_assignee_id=None,
+            current_assignee_name="",
+            current_assignee_email="legacy@example.com",
+            extra_data={"assignment_identity": {"currentAssignee": {
+                "userId": 7, "name": "旧人", "email": "old@example.com",
+            }}},
+        )
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".query_feishu_user_by_email_async",
+            AsyncMock(side_effect=AssertionError("空内部槽位不得回退旧邮箱")),
+        ), patch.object(TicketSnowBitableWritebackService, "_match_open_id_by_name_sync") as match:
+            result = await TicketSnowBitableWritebackService._convert_user_async(
+                db=None,
+                runtime_config={"appId": "app_x", "appSecret": "s"},
+                ticket=ticket,
+                mapping={"ticketField": "current_assignee_name", "emailField": "current_assignee_email"},
+                raw_value="旧人",
             )
         assert result is None
+        match.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_other_source_without_identity_keeps_email_field_compatibility(self):
+        """非 SN/SG 且没有 identity 的历史来源继续使用 emailField。"""
+        ticket = _ticket(
+            current_assignee_id=7,
+            current_assignee_name="张三",
+            current_assignee_email="legacy@example.com",
+            extra_data={},
+        )
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".query_feishu_user_by_email_async",
+            AsyncMock(return_value={"openId": "ou_legacy"}),
+        ) as query:
+            result = await TicketSnowBitableWritebackService._convert_user_async(
+                db=None,
+                runtime_config={"appId": "app_x", "appSecret": "s"},
+                ticket=ticket,
+                mapping={"ticketField": "current_assignee_name", "emailField": "current_assignee_email"},
+                raw_value="张三",
+            )
+        assert result == [{"id": "ou_legacy"}]
+        assert query.await_args.kwargs["email"] == "legacy@example.com"
+
+
+    @pytest.mark.parametrize("role,id_col,name_col,field", [
+        ("firstLine", "first_line_assignee_id", "first_line_assignee_name", "first_line_assignee_name"),
+        ("firstLine", "first_line_assignee_id", "first_line_assignee_name", "firstLineAssigneeName"),
+        ("internalOwner", "internal_owner_id", "internal_owner_name", "internal_owner_name"),
+        ("internalOwner", "internal_owner_id", "internal_owner_name", "internalOwner"),
+        ("internalOwner", "internal_owner_id", "internal_owner_name", "internalOwnerName"),
+    ])
+    @pytest.mark.asyncio
+    async def test_other_internal_role_aliases_use_final_identity(self, role, id_col, name_col, field):
+        """一线与负责人别名采用同一身份校验，避免外部旧人覆盖。"""
+        ticket = _ticket(**{
+            id_col: 8, name_col: "内部人员",
+            "extra_data": {"assignment_identity": {role: {
+                "userId": "8", "name": "内部人员", "email": "final@example.com",
+            }}},
+        })
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".query_feishu_user_by_email_async", AsyncMock(return_value={"openId": "ou_final"}),
+        ) as query:
+            result = await TicketSnowBitableWritebackService._convert_user_async(
+                db=None, runtime_config={}, ticket=ticket,
+                mapping={"ticketField": field, "emailField": "current_assignee_email"}, raw_value="外部旧人",
+            )
+        assert result == [{"id": "ou_final"}]
+        assert query.await_args.kwargs["email"] == "final@example.com"
+
+    @pytest.mark.asyncio
+    async def test_user_email_miss_falls_back_name_then_skip(self):
+        """普通字段邮箱解析失败后姓名也未命中时跳过。"""
+        with patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+            ".query_feishu_user_by_email_async", AsyncMock(return_value={"email": "x@example.com"}),
+        ), patch.object(TicketSnowBitableWritebackService, "_match_open_id_by_name_sync", return_value=""):
+            result = await TicketSnowBitableWritebackService._convert_user_async(
+                db=None, runtime_config={}, ticket=_ticket(),
+                mapping={"emailField": "current_assignee_email"}, raw_value="李四",
+            )
+        assert result is None
+
+    def test_internal_name_multiple_users_is_not_guessed(self):
+        """群缓存同姓名对应不同 open_id 时不猜人，同人跨群重复可合并。"""
+        rows = [SimpleNamespace(name="张三", open_id="ou_a"), SimpleNamespace(name="张三", open_id="ou_b")]
+        with patch(
+            "modules.ticket.dao.ticket_feishu_group_member_dao.TicketFeishuGroupMemberDao.search_members",
+            return_value=rows,
+        ):
+            assert TicketSnowBitableWritebackService._match_open_id_by_name_unique_sync(object(), name="张三") == ""
+        rows[1].open_id = "ou_a"
+        with patch(
+            "modules.ticket.dao.ticket_feishu_group_member_dao.TicketFeishuGroupMemberDao.search_members",
+            return_value=rows,
+        ):
+            assert TicketSnowBitableWritebackService._match_open_id_by_name_unique_sync(object(), name="张三") == "ou_a"
 
 
 class TestMultiSelectWrap:
@@ -306,6 +480,11 @@ class TestReadTicketFieldValue:
         assert TicketSnowBitableWritebackService._read_ticket_field_value(
             ticket, "current_assignee_name"
         ) == "张三"
+
+    def test_ticket_status_read_still_uses_external_mapping_value(self):
+        """身份回写接线不改变 ticketStatus 的外部事实读取口径。"""
+        ticket = _ticket(extra_data={"external_field_mapping": {"ticketStatus": "Resolved"}})
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(ticket, "ticketStatus") == "Resolved"
 
     def test_extra_data_top_level_key(self):
         """非 ORM 字段回退 extra_data 顶层键。"""

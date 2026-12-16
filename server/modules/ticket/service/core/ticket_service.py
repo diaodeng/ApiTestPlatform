@@ -30,6 +30,7 @@ from modules.ticket.entity.do.ticket_do import (
     WorkflowTransition,
 )
 from modules.ticket.entity.vo.ticket_log_pull_vo import TicketLogPullCreateModel
+from modules.ticket.entity.vo.ticket_read_vo import TicketCustomerDisplayModel
 from modules.ticket.entity.vo.ticket_vo import (
     KnowledgeArticleModel,
     KnowledgeArticleQueryModel,
@@ -103,6 +104,34 @@ def _camelize(value):
     if isinstance(value, list):
         return [_camelize(item) for item in value]
     return value
+
+
+def _dump_ticket_update_fields(model: TicketUpdateModel) -> dict[str, Any]:
+    """按请求实际携带字段构建人工编辑 payload，保留显式 None 作为清空意图。"""
+    data = model.model_dump(by_alias=False, exclude_unset=True)
+    for role in ("current_assignee", "first_line_assignee", "internal_owner"):
+        id_key, name_key = f"{role}_id", f"{role}_name"
+        if id_key in data and not data[id_key]:
+            data[id_key] = None
+            data[name_key] = str(data.get(name_key) or "").strip()
+        elif name_key in data and id_key not in data:
+            # 仅传显示名视为外部身份，清除可能存在的旧本地 ID。
+            data[id_key] = None
+            data[name_key] = str(data[name_key] or "").strip()
+    return data
+
+
+def _normalize_ticket_update_assignee_pairs(query_db: Session, data: dict[str, Any]) -> None:
+    """人员 ID 显式变更时重建名称，避免 ID 与名称留存为不同人员。"""
+    for role in ("current_assignee", "first_line_assignee", "internal_owner"):
+        id_key, name_key = f"{role}_id", f"{role}_name"
+        if id_key not in data or not data[id_key]:
+            continue
+        user = TicketDao.get_user_by_id_sync(query_db, data[id_key])
+        data[name_key] = (
+            user.nick_name or user.user_name or ""
+            if user else str(data.get(name_key) or "").strip()
+        )
 
 
 def _normalize_int_list(value: Any) -> list[int]:
@@ -559,6 +588,26 @@ class TicketService:
             external_sync_meta.get("statusGuard") if isinstance(external_sync_meta.get("statusGuard"), dict) else {}
         )
         item["externalStatusText"] = str(external_mapping.get("ticketStatus") or "").strip()
+        # 客户侧状态和 Resolution SLA 只作为展示投影透出，不参与人工编辑或内部 status。
+        customer_status = (
+            external_mapping.get("customerExternalStatus")
+            if "customerExternalStatus" in external_mapping
+            else external_mapping.get("ticketStatus")
+        )
+        item["customerExternalStatus"] = str(customer_status or "").strip()
+        sla_meta = (extra_data or {}).get("service_now_sla")
+        if not isinstance(sla_meta, dict):
+            sla_meta = {}
+        # 新键显式为空表示已确认没有适用 SLA，不能再用存量值回填。
+        if "resolutionBusinessTimeLeft" in external_mapping:
+            sla_value = external_mapping["resolutionBusinessTimeLeft"]
+        else:
+            sla_value = (extra_data or {}).get("resolutionBusinessTimeLeft", sla_meta.get("businessTimeLeft"))
+        item["resolutionBusinessTimeLeft"] = "0" if sla_value == 0 else str(sla_value or "").strip()
+        item["resolutionSlaFetchedAt"] = str(
+            external_mapping.get("resolutionSlaFetchedAt") or sla_meta.get("refreshedAt") or ""
+        ).strip()
+        item.update(TicketCustomerDisplayModel.model_validate(item).model_dump(by_alias=True))
         item["externalStatusGuard"] = {
             "kept": bool(status_guard_audit.get("kept")),
             "reason": str(status_guard_audit.get("reason") or "").strip(),
@@ -1428,16 +1477,21 @@ class TicketService:
         if not ticket:
             return CrudResponseModel(is_success=False, message="工单不存在")
         try:
-            data = _dump_model(ticket_object)
+            # 编辑使用字段存在性语义：未传保留原值，显式 null 允许清空；不改变新增等路径的 dump。
+            data = _dump_ticket_update_fields(ticket_object)
+            _normalize_ticket_update_assignee_pairs(query_db, data)
             data.pop("ticket_id", None)
             data.pop("project_code", None)
             data.pop("project_name", None)
             data.pop("module_code", None)
             data.pop("issue_no", None)
             data.pop("issue_title", None)
-            auto_translate = _extract_ticket_manual_automation_config(data)
-            need_log_pull, log_pull_config = _extract_ticket_automation_config(data)
-            # 口径约定（2026-10-03 起）：description 只存原文，编辑时原样取字段
+            auto_translate_requested = "auto_translate" in data
+            log_pull_config_requested = "need_log_pull" in data or "log_pull_config" in data
+            auto_translate = _extract_ticket_manual_automation_config(data) if auto_translate_requested else False
+            need_log_pull, log_pull_config = (
+                _extract_ticket_automation_config(data) if log_pull_config_requested else (False, None)
+            )
             original_description = str(data.get("description") or ticket.description or "").strip()
             detected_version_key = cls._extract_version_key_from_text(
                 "\n".join([str(data.get("title") or ticket.title or "").strip(), original_description]).strip()
@@ -1450,14 +1504,15 @@ class TicketService:
                 if isinstance(extra_data.get("manual_automation"), dict)
                 else {}
             )
-            manual_automation["auto_translate"] = auto_translate
-            extra_data["manual_automation"] = manual_automation
+            if auto_translate_requested:
+                manual_automation["auto_translate"] = auto_translate
+                extra_data["manual_automation"] = manual_automation
             if log_pull_config:
                 extra_data["ticket_automation"] = {
                     "need_log_pull": need_log_pull or bool(log_pull_config),
                     "log_pull_config": log_pull_config,
                 }
-            elif "ticket_automation" in extra_data and not need_log_pull:
+            elif log_pull_config_requested and "ticket_automation" in extra_data and not need_log_pull:
                 extra_data.pop("ticket_automation", None)
             if auto_translate:
                 translated_description, translation_meta = TicketLightAiService.translate_ticket_description(
@@ -1481,11 +1536,21 @@ class TicketService:
                         extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
                     if translation_meta.get("prompt_code"):
                         extra_data["ai_translation_prompt_code"] = translation_meta.get("prompt_code")
-            data["extra_data"] = extra_data or None
+            if "extra_data" in data or auto_translate_requested or log_pull_config_requested:
+                data["extra_data"] = extra_data or None
             data.pop("auto_translate", None)
-            is_valid, message, relation_fields = cls._resolve_ticket_relation_fields(query_db, data)
-            if not is_valid:
-                return CrudResponseModel(is_success=False, message=message)
+            relation_fields = {}
+            if any(key in data for key in ("project_id", "module_id", "module_name")):
+                # 仅校验本次实际编辑的关联字段；未传部分用现值组合，不制造空模块覆盖。
+                relation_input = {
+                    "project_id": ticket.project_id,
+                    "module_id": ticket.module_id,
+                    "module_name": ticket.module_name,
+                    **data,
+                }
+                is_valid, message, relation_fields = cls._resolve_ticket_relation_fields(query_db, relation_input)
+                if not is_valid:
+                    return CrudResponseModel(is_success=False, message=message)
             ticket_no = str(data.get("ticket_no") or ticket.ticket_no or "").strip()
             if not ticket_no:
                 return CrudResponseModel(is_success=False, message="工单号不能为空")

@@ -32,6 +32,8 @@ const ticketColumnOptions = [
   { key: 'issueTitle', get label() { return gt('ticketPages.columns.issueTitle') } },
   { key: 'issueRelationType', get label() { return gt('ticketPages.columns.issueRelationType') } },
   { key: 'status', get label() { return gt('ticketPages.columns.status') } },
+  { key: 'customerExternalStatus', get label() { return gt('ticketPages.columns.customerExternalStatus') }, defaultHidden: true },
+  { key: 'resolutionBusinessTimeLeft', get label() { return gt('ticketPages.columns.resolutionBusinessTimeLeft') }, defaultHidden: true },
   { key: 'processStatus', get label() { return gt('ticketPages.columns.processStatus') } },
   { key: 'processingConclusionStatus', get label() { return gt('ticketPages.columns.processingConclusionStatus') } },
   { key: 'project', get label() { return gt('ticketPages.columns.project') } },

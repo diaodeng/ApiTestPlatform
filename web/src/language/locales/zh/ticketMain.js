@@ -50,6 +50,8 @@ export default {
       naturalLanguagePlaceholder: '如：支付超时且根因是下游接口',
       status: '状态',
       statusPlaceholder: '工单状态',
+      customerExternalStatus: '客户侧状态',
+      resolutionBusinessTimeLeft: 'Resolution SLA 剩余时间',
       externalTicketNo: '外部工单号',
       externalTicketNoPlaceholder: '请输入外部工单号',
       processStatus: '日志/AI进度',
@@ -294,6 +296,7 @@ export default {
     // 详情弹窗（TicketDetailView / TicketDetailWithList 共用口径）
     detail: {
       detailPrefix: '工单详情：',
+      resolutionSlaFetchedAt: 'SLA 最近刷新时间',
       noIssueBound: '当前工单未绑定问题实例',
       ruleVendorNoRequired: '请输入 vender_no',
       collapseMoreInfo: '收起更多信息',

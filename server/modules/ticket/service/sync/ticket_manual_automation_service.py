@@ -71,6 +71,19 @@ class TicketManualAutomationService:
         :param current_user: 当前操作用户。
         :return: 执行结果摘要。
         """
+        existing_ticket = TicketDao.get_ticket_by_no_sync(db, ticket_no)
+        existing_extra = getattr(existing_ticket, "extra_data", None)
+        if isinstance(existing_extra, dict):
+            meta = existing_extra.get("external_sync") or {}
+            sync_state = meta.get("sync_state") or {}
+            source = str(sync_state.get("sync_scene") or meta.get("sourceSystem") or meta.get("system") or "")
+            if (
+                source in {"snow_pull", "sg_pull"}
+                or "service_now_pull" in existing_extra
+                or "sg_otrs_pull" in existing_extra
+            ):
+                logger.warning(f"手动表格重放拒绝覆盖直连来源: ticket_no={ticket_no}, source={source}")
+                raise ValueError("该工单由外部直连维护，请选择数据库来源重放自动化")
         config, pull_config = cls.build_manual_bitable_config(db)
         ticket_no_field = cls.resolve_ticket_no_field(pull_config)
         filter_formula = cls.build_ticket_no_filter(ticket_no_field, ticket_no)

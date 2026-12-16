@@ -1,0 +1,272 @@
+"""人员规则解析与人员池粘性；不执行工单持久化。"""
+import hashlib
+import json
+from typing import Any
+
+from sqlalchemy.orm import Session
+
+from modules.ticket.service.sync.ticket_assignment_identity_service import TicketAssignmentIdentityService
+from modules.ticket.service.sync.ticket_assignment_pool_service import TicketAssignmentPoolService
+from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.util.sync_util import SyncUtil
+from utils.log_util import logger
+
+
+class TicketAssignmentRuleService:
+    """按规则语义确定三槽位。"""
+
+    # --- 工单→人员映射（ticketAssignments）解析 ---
+
+    @classmethod
+    def resolve_ticket_assignment(
+        cls,
+        db: Session,
+        *,
+        condition_fields: dict[str, Any],
+        rules: list[dict[str, Any]],
+        existing_ticket: Any | None = None,
+    ) -> dict[str, Any] | None:
+        """
+        工单→人员映射解析：按规则条件求值（首条命中即停），解析命中规则的三类人员槽位。
+
+        条件表达式与群推送推送条件/圈人规则同引擎（evaluate_ticket_condition）；
+        人员槽位支持系统人员库 userId 与纯邮箱两种来源（邮箱先反查人员库，未命中
+        按外部人员处理：ID 置空、名称取邮箱前缀、邮箱保留供飞书圈人）。
+
+        池槽位粘性守卫（2026-12-13 拍板口径）：库内留痕（extra_data.assignment_rule_mark.rule）
+        与本次命中规则同名且库内槽位有系统用户(id>0)时，池形态槽位保留库内人员现值、
+        不重新池选——池选人是负载分层随机的不确定结果，同规则反复命中反复选人会在
+        reopen/无关字段更新时换人；不同规则命中不粘（保留规则切换后的纠错重算语义）。
+        守卫在池选人执行前判定（粘住的槽位根本不触发池统计查询）；静态槽位不守卫
+        （解析幂等且管理员改配置需生效）；状态槽位不守卫（每次命中照常应用）。
+
+        :param db: 数据库会话。
+        :param condition_fields: 条件求值字段字典（由调用方按工单上下文构建）。
+        :param rules: ticketAssignments.rules 规则列表。
+        :param existing_ticket: 库内存量工单（更新场景由调用方传入，新建为 None）；
+            None 时粘性守卫天然不生效（首派正常池选）。
+        :return: 命中结果 {"matchedRule": {...}, "roles": {角色: {"userId","name","email","source"}},
+            "statusOverride": 状态槽位文本（可空）, "poolSelections": {角色: 池选人结果}（可空，审计用），
+            "sharedSelection": 是否发生统一选人复用（可空）, "sharedSlots": 复用槽位列表（可空），
+            "stickyKept": 是否发生粘性保留（可空）}；未命中返回 None。
+
+        统一选人（2026-12-14 新增，池槽位 sharedSelection 开关）：同一规则内多个池槽位
+        只做一次真实池选——首个触发池选的槽位为"首选槽位"，其选人结果直接复用到其余
+        池槽位（三槽位人员一致，如 POS 单当前处理人/一线/内部负责人都是同一人）；
+        关闭时各池槽位独立随机选人（原口径不变）。粘性保留优先于统一选人：粘住的槽位
+        用库内现值不算首选，其余池槽位仍会触发一次池选并作为共享源。
+        """
+        legacy_status = None
+        for rule in rules or []:
+            if not isinstance(rule, dict):
+                continue
+            condition = str(rule.get("condition") or "").strip()
+            try:
+                matched = bool(evaluate_ticket_condition(condition, condition_fields))
+            except SyntaxError as exc:
+                logger.warning(
+                    f"工单人员映射规则条件语法错误，规则按不命中处理: name={rule.get('name') or '-'}, error={exc}"
+                )
+                continue
+            except Exception as exc:
+                logger.error(
+                    f"工单人员映射规则条件求值异常，规则按不命中处理: name={rule.get('name') or '-'}, error={exc}"
+                )
+                continue
+            if not matched:
+                continue
+            # 旧纯状态规则独立求值，继续寻找首条有效人员规则。
+            if not any(
+                cls.is_configured_slot(rule.get(key))
+                for key in ("currentAssignee", "firstLine", "internalOwner")
+            ):
+                if legacy_status is None and str(rule.get("status") or "").strip():
+                    legacy_status = {
+                        "matchedRule": {
+                            "name": str(rule.get("name") or "").strip(),
+                            "condition": condition,
+                            "semanticKey": cls.semantic_key(rule),
+                        },
+                        "roles": {}, "statusOverride": str(rule["status"]).strip(),
+                    }
+                continue
+            roles: dict[str, dict[str, Any]] = {}
+            pool_selections: dict[str, dict[str, Any]] = {}
+            # 粘性槽位 = 库内留痕同名 + 库内有系统用户 + 规则实际配置了该池槽位。
+            # 纯状态规则（无人员槽位）粘性集合为空 → 人员零改动且不写 mark（保证
+            # "只改状态"的 R1 类规则不污染池规则留痕，同规则粘性判定不被打穿）
+            sticky_slots = cls._resolve_pool_sticky_slots(
+                existing_ticket,
+                str(rule.get("name") or "").strip(),
+                rule=rule,
+            )
+            # 统一选人（池槽位）：sharedSelection 开启时同一规则内多个池槽位只做一次
+            # 真实池选（首个触发池选的槽位结果复用到其余池槽位），保证三槽位人员一致；
+            # 粘性保留优先于统一选人（粘住的槽位不算"首选"，其余槽位仍可触发一次池选）
+            shared_selection_used: dict[str, dict[str, Any]] | None = None
+            pool_primary_slot = ""
+            for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+                # 池槽位粘性保留：命中规则与库内留痕同名且库内有系统用户 → 用库内现值
+                # 替代池选人（不触发池统计查询），审计记 stickyKept/stickySlots 便于排查
+                if role_key in sticky_slots:
+                    kept = dict(sticky_slots[role_key])
+                    kept["source"] = "pool_sticky_kept"
+                    roles[role_key] = kept
+                    logger.info(
+                        f"人员池粘性守卫保留库内现值: rule={rule.get('name') or '-'}, "
+                        f"slot={role_key}, keptUser={kept.get('userId')}({kept.get('name')})"
+                    )
+                    continue
+                # 规则未配置该槽位（或归一化补齐的占位空槽位 userId=0/email=''）：完全跳过
+                # （不解析不粘），保证纯状态规则不碰人员
+                raw_slot = rule.get(role_key)
+                if not isinstance(raw_slot, dict) or (
+                    not TicketSyncConfigService._is_assignment_pool_slot(raw_slot)
+                    and not (SyncUtil.safe_int(raw_slot.get("userId")) or str(raw_slot.get("email") or "").strip())
+                ):
+                    continue
+                # 统一选人：本槽位是池形态、共享开关开启且已有首选结果 → 直接复用（不再池选）
+                if (
+                    TicketSyncConfigService._is_assignment_pool_slot(raw_slot)
+                    and isinstance(shared_selection_used, dict)
+                ):
+                    roles[role_key] = dict(shared_selection_used[role_key])
+                    logger.info(
+                        f"人员池统一选人复用首槽位结果: rule={rule.get('name') or '-'}, "
+                        f"slot={role_key}, reusedUser={shared_selection_used[role_key].get('userId')}"
+                        f"({shared_selection_used[role_key].get('name')})"
+                    )
+                    continue
+                person = cls.resolve_ticket_assignment_person(db, raw_slot)
+                if person:
+                    roles[role_key] = person
+                    # 池槽位真实选人结果单独留档（与粘性保留区分，供审计还原真实派单依据）
+                    if TicketSyncConfigService._is_assignment_pool_slot(rule.get(role_key)):
+                        pool_selections[role_key] = person
+                        # 统一选人：首个真实池选结果登记为共享源（后续池槽位复用，不再独立选人）
+                        if shared_selection_used is None and bool((rule.get(role_key) or {}).get("sharedSelection")):
+                            shared_selection_used = {
+                                other: person
+                                for other in ("currentAssignee", "firstLine", "internalOwner")
+                                if TicketSyncConfigService._is_assignment_pool_slot(rule.get(other) or {})
+                            }
+                            pool_primary_slot = role_key
+            # 状态槽位（可选）：命中规则且配置了 status 时由调用方覆盖状态映射结果；
+            # 不做枚举硬校验，允许扩展状态码（与 statusMappings 透传口径一致）
+            status_override = str(rule.get("status") or "").strip()
+            if not roles and not status_override:
+                return None
+            result = {
+                "matchedRule": {
+                    "name": str(rule.get("name") or "").strip(),
+                    "condition": condition,
+                    "semanticKey": cls.semantic_key(rule),
+                },
+                "roles": roles,
+                "statusOverride": status_override,
+            }
+            if legacy_status:
+                result["statusOverride"] = legacy_status["statusOverride"]
+                result["legacyStatusRule"] = legacy_status["matchedRule"]
+            if pool_selections:
+                result["poolSelections"] = pool_selections
+            if shared_selection_used:
+                result["sharedSelection"] = True
+                result["sharedSlots"] = [key for key in shared_selection_used if key != pool_primary_slot]
+            if sticky_slots:
+                result["stickyKept"] = True
+                result["stickySlots"] = list(sticky_slots.keys())
+            return result
+        return legacy_status
+
+    @classmethod
+    def _resolve_pool_sticky_slots(
+        cls,
+        existing_ticket: Any,
+        matched_rule_name: str,
+        *,
+        rule: dict[str, Any] | None = None,
+    ) -> dict[str, dict[str, Any]]:
+        """
+        解析本次命中规则下的池槽位粘性保留集合（同规则粘性口径，主链路/replay 共用）。
+
+        粘性槽位三条件取交集：① 库内留痕规则名与本次命中同名；② 库内该槽位有系统
+        用户(id>0 且名称非空)；③ 规则实际配置了该槽位且为池形态（纯状态规则/静态
+        槽位规则粘性集合为空，人员零改动且不写 mark）。
+
+        :param existing_ticket: 库内存量工单（None 返回空 → 不粘）。
+        :param matched_rule_name: 本次命中的规则名。
+        :param rule: 本次命中的规则配置（用于限定只有规则配置的池槽位才参与粘性）。
+        :return: {角色键: {"userId","name"}} 需要粘性保留的池槽位集合（空字典=不粘）。
+        """
+        if existing_ticket is None:
+            return {}
+        extra_data = getattr(existing_ticket, "extra_data", None)
+        rule_mark = extra_data.get("assignment_rule_mark") if isinstance(extra_data, dict) else None
+        marked_rule = str((rule_mark or {}).get("rule") or "").strip() if isinstance(rule_mark, dict) else ""
+        # 留痕规则名与本次命中不同（或无留痕）→ 不粘：池正常重选（规则切换的纠错语义）
+        marked_semantic = str((rule_mark or {}).get("semanticKey") or "")
+        if marked_semantic:
+            if marked_semantic != cls.semantic_key(rule or {}):
+                return {}
+        elif not marked_rule or marked_rule != matched_rule_name:
+            return {}
+        slot_columns = {
+            "currentAssignee": ("current_assignee_id", "current_assignee_name"),
+            "firstLine": ("first_line_assignee_id", "first_line_assignee_name"),
+            "internalOwner": ("internal_owner_id", "internal_owner_name"),
+        }
+        sticky: dict[str, dict[str, Any]] = {}
+        for role_key, (id_col, name_col) in slot_columns.items():
+            # 条件③：规则必须配置了该槽位且为池形态（静态槽位不守卫；未配置槽位不粘）
+            if not TicketSyncConfigService._is_assignment_pool_slot((rule or {}).get(role_key)):
+                continue
+            # 条件②：库内无人（id=0 或名称空）不粘——池正常选人补位
+            # （人工清空处理人=显式要求重新分配）
+            person_id = SyncUtil.safe_int(getattr(existing_ticket, id_col, None)) or 0
+            person_name = str(getattr(existing_ticket, name_col, "") or "").strip()
+            if person_id <= 0 or not person_name:
+                continue
+            identity = (extra_data.get("assignment_identity") or {}).get(role_key) or {}
+            sticky[role_key] = {"userId": person_id, "name": person_name, "email": str(identity.get("email") or "")}
+
+        return sticky
+
+    @classmethod
+    def resolve_ticket_assignment_person(cls, db: Session, person: Any) -> dict[str, Any] | None:
+        """
+        解析单个人员槽位：userId 优先（系统人员库），否则邮箱（先反查人员库，未命中按外部邮箱人）。
+
+        槽位双形态（2026-12-09 负载均衡改造）：{"mode":"pool",...} 池形态走人员池
+        负载均衡选人（统计在手非终态工单数分层随机，cap/兜底人口径见池服务）；
+        {"userId","email"} 静态形态走原有单人选人。两种形态输出结构一致，
+        下游（入库链路/replay/分派通知）零改动。
+
+        :param db: 数据库会话。
+        :param person: 人员槽位配置（池形态或 {"userId": 数字, "email": 文本}）。
+        :return: {"userId", "name", "email", "source"}；槽位为空返回 None。
+        """
+        if not isinstance(person, dict):
+            return None
+        # 池形态：委托人员池负载均衡服务选人
+        if TicketSyncConfigService._is_assignment_pool_slot(person):
+            return TicketAssignmentPoolService.pick_from_pool(db, pool=person)
+        return TicketAssignmentIdentityService.resolve_person(db, person)
+
+    @staticmethod
+    def is_configured_slot(slot: Any) -> bool:
+        """识别真实人员配置，归一化的空占位不是清空指令。"""
+        return isinstance(slot, dict) and bool(
+            TicketSyncConfigService._is_assignment_pool_slot(slot)
+            or SyncUtil.safe_int(slot.get("userId")) or str(slot.get("email") or "").strip()
+        )
+
+    @staticmethod
+    def semantic_key(rule: dict[str, Any]) -> str:
+        """只摘要规则行为，显示名和稳定标识改动均不引发人员池重派。"""
+        semantic = {
+            key: rule.get(key)
+            for key in ("condition", "status", "currentAssignee", "firstLine", "internalOwner")
+        }
+        return hashlib.sha256(json.dumps(semantic, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

@@ -21,6 +21,7 @@ from module_hrm.utils.parser import parse_string
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
+from modules.ticket.util.ticket_assignment_identity_util import read_final_assignment_identity
 from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
 from utils.log_util import logger
 from utils.message_util import MessageHandler
@@ -1553,7 +1554,7 @@ class TicketSyncNotifyService:
         person_name: str,
     ) -> str:
         """
-        解析工单人员邮箱，优先使用工单原始载荷邮箱，其次按姓名查系统用户邮箱。
+        解析最终内部人员邮箱；报告人独立读取原始报告人信息。
 
         :param db: 数据库会话。
         :param ticket: 工单对象。
@@ -1561,6 +1562,21 @@ class TicketSyncNotifyService:
         :param person_name: 人员名称。
         :return: 归一化邮箱，未命中返回空字符串。
         """
+        identity = read_final_assignment_identity(ticket, person_role)
+        if identity is not None:
+            # 只认当前内部身份；缺邮箱只按当前 ID 补查，不借用来源快照中的旧人邮箱。
+            email = cls._normalize_email(identity.email)
+            source = "assignment_identity"
+            if not email and identity.user_id:
+                user = cls._resolve_target_user(db, identity.user_id, None)
+                email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+                source = "sys_user_by_current_id"
+            logger.info(
+                f"群推送内部人员邮箱解析: ticket_no={ticket.ticket_no}, role={identity.role}, "
+                f"source={source}, identity_matches={identity.snapshot_matches}, "
+                f"resolved={bool(email)}, email={cls._mask_email_for_log(email)}"
+            )
+            return email
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         raw_payload = extra_data.get("raw_payload") if isinstance(extra_data.get("raw_payload"), dict) else {}
         external_mapping = (
@@ -1570,20 +1586,9 @@ class TicketSyncNotifyService:
         )
         role = str(person_role or "").strip().lower()
         candidate_keys: list[str]
-        if role in {"reporter", "first_line", "first_line_assignee"}:
-            candidate_keys = [
-                "reporterEmail",
-                "reporter_email",
-                "firstLineAssigneeEmail",
-                "first_line_assignee_email",
-                "reporterMail",
-                "reporter_mail",
-                "reporterName",
-                "reporter_name",
-                "firstLineAssigneeName",
-                "first_line_assignee_name",
-                "reporter",
-            ]
+        if role == "reporter":
+            candidate_keys = ["reporterEmail", "reporter_email", "reporterMail", "reporter_mail",
+                              "reporterName", "reporter_name", "reporter"]
         elif role in {"internal_owner", "internalOwner"}:
             candidate_keys = [
                 "internalOwnerEmail",
@@ -1675,7 +1680,7 @@ class TicketSyncNotifyService:
         if reporter_name:
             mention_candidates.append({"role": "reporter", "name": reporter_name})
         first_line_name = str(getattr(ticket, "first_line_assignee_name", "") or "").strip()
-        if first_line_name and first_line_name != reporter_name:
+        if first_line_name:
             mention_candidates.append({"role": "first_line", "name": first_line_name})
         assignee_name = str(ticket.current_assignee_name or "").strip()
         if assignee_name:
@@ -1903,8 +1908,7 @@ class TicketSyncNotifyService:
                 assignee_open_id = open_id
             elif role == "internal_owner" and not internal_owner_open_id:
                 internal_owner_open_id = open_id
-        if not first_line_open_id:
-            first_line_open_id = reporter_open_id
+        # 一线和报告人是独立角色，未解析出一线身份时保持空，不借用报告人。
         if not assignee_open_id:
             assignee_open_id = internal_owner_open_id
         reporter_at = cls._build_feishu_at_tags([reporter_open_id]) if reporter_open_id else ""
@@ -6390,7 +6394,22 @@ class TicketSyncNotifyService:
         person_role: str,
         person_name: str,
     ) -> str:
-        """解析工单人员邮箱（异步主方法：原始载荷提取为纯内存，兜底用户查询走 async）。"""
+        """解析最终内部人员邮箱；按当前 ID 的补查使用异步查询，报告人保持独立。"""
+        identity = read_final_assignment_identity(ticket, person_role)
+        if identity is not None:
+            # 与同步链路一致：快照失配或缺邮箱时只按当前 ID 查询，不回退外部旧人员。
+            email = cls._normalize_email(identity.email)
+            source = "assignment_identity"
+            if not email and identity.user_id:
+                user = await cls._resolve_target_user_async(db, identity.user_id, None)
+                email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+                source = "sys_user_by_current_id"
+            logger.info(
+                f"群推送内部人员邮箱解析: ticket_no={ticket.ticket_no}, role={identity.role}, "
+                f"source={source}, identity_matches={identity.snapshot_matches}, "
+                f"resolved={bool(email)}, email={cls._mask_email_for_log(email)}"
+            )
+            return email
         extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
         raw_payload = extra_data.get("raw_payload") if isinstance(extra_data.get("raw_payload"), dict) else {}
         external_mapping = (
@@ -6400,20 +6419,9 @@ class TicketSyncNotifyService:
         )
         role = str(person_role or "").strip().lower()
         candidate_keys: list[str]
-        if role in {"reporter", "first_line", "first_line_assignee"}:
-            candidate_keys = [
-                "reporterEmail",
-                "reporter_email",
-                "firstLineAssigneeEmail",
-                "first_line_assignee_email",
-                "reporterMail",
-                "reporter_mail",
-                "reporterName",
-                "reporter_name",
-                "firstLineAssigneeName",
-                "first_line_assignee_name",
-                "reporter",
-            ]
+        if role == "reporter":
+            candidate_keys = ["reporterEmail", "reporter_email", "reporterMail", "reporter_mail",
+                              "reporterName", "reporter_name", "reporter"]
         elif role in {"internal_owner", "internalOwner"}:
             candidate_keys = [
                 "internalOwnerEmail",
@@ -6496,7 +6504,7 @@ class TicketSyncNotifyService:
         if reporter_name:
             mention_candidates.append({"role": "reporter", "name": reporter_name})
         first_line_name = str(getattr(ticket, "first_line_assignee_name", "") or "").strip()
-        if first_line_name and first_line_name != reporter_name:
+        if first_line_name:
             mention_candidates.append({"role": "first_line", "name": first_line_name})
         assignee_name = str(ticket.current_assignee_name or "").strip()
         if assignee_name:

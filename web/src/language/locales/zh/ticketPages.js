@@ -109,6 +109,8 @@ export default {
       issueTitle: '问题标题',
       issueRelationType: '问题关联类型',
       status: '状态',
+      customerExternalStatus: '客户侧状态',
+      resolutionBusinessTimeLeft: 'Resolution SLA 剩余时间',
       processStatus: '处理进度',
       processingConclusionStatus: '处理结论',
       project: '项目',

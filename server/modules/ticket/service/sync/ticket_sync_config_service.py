@@ -539,7 +539,11 @@ class TicketSyncConfigService:
             },
             # 接单回写段：对本轮新建且同步成功的工单把 assigned_to 写回 SN 表示已接单（默认关）
             "ackWrite": cls.default_service_now_ack_write_config(),
-            # 对账段：按工单号反查 SN 真实状态，回刷"已离开拉取过滤范围"的失联工单
+            # Resolution SLA 独立刷新段：定时查询 task_sla 并定向回写指定列，默认关闭。
+            "resolutionSla": cls.default_service_now_resolution_sla_config(),
+            # SN 分组未指派状态事件配置，独立于人员规则求值，默认关闭。
+            "statusEvents": cls.default_service_now_status_events_config(),
+            # 对账段：按工单号反查 SN 真实状态，回刷“已离开拉取过滤范围”的失联工单
             # （queryOverride 过滤掉的单拉取链路永远看不到，靠对账闭环到终态）。详见对账子服务。
             "reconcile": cls.default_service_now_reconcile_config(),
             # 回写段：SN 同步变更反向回写飞书多维表格（查到更新/查不到新增），默认关
@@ -572,7 +576,75 @@ class TicketSyncConfigService:
             "assignToIsDisplayValue": False,
             # 可重试错误（网络异常/5xx/429）的当轮立即重试次数（0=不重试，上限 5）
             "retryAttempts": 2,
+            # 仅恢复已经持久化的首次接单意图，不扫描全部历史空单。
+            "recoveryEnabled": True,
+            "recoveryBatchSize": 50,
+            "recoveryMaxAttempts": 5,
+            "recoveryIntervalSeconds": 300,
         }
+
+    @classmethod
+    def default_service_now_resolution_sla_config(cls) -> dict[str, Any]:
+        """构建 ServiceNow Resolution SLA 独立刷新默认配置。"""
+        return {
+            "enabled": False,
+            "dryRun": True,
+            "batchSize": 50,
+            "maxTickets": 500,
+            "slaNameKeywords": ["Resolution"],
+            "bitableField": "Resolution Business Time Left",
+        }
+
+    @classmethod
+    def default_service_now_status_events_config(cls) -> dict[str, Any]:
+        """构建 ServiceNow 外部事实状态事件默认配置。"""
+        return {
+            "enabled": False,
+            "status": "handle_one",
+            "groupNameKeywords": [],
+            "tables": ["incident", "sc_task"],
+            "excludeStates": ["Resolved", "Closed", "Canceled"],
+        }
+
+    @classmethod
+    def normalize_service_now_resolution_sla_config(cls, value: Any) -> dict[str, Any]:
+        """归一化 Resolution SLA 刷新配置，保留文本列和可控批量上限。"""
+        source = value if isinstance(value, dict) else {}
+        merged = {**cls.default_service_now_resolution_sla_config(), **source}
+        merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
+        merged["dryRun"] = SyncUtil.to_bool(merged.get("dryRun"), True)
+        merged["batchSize"] = min(max(SyncUtil.safe_int(merged.get("batchSize")) or 50, 1), 200)
+        merged["maxTickets"] = min(max(SyncUtil.safe_int(merged.get("maxTickets")) or 500, 1), 5000)
+        keywords = merged.get("slaNameKeywords") if isinstance(merged.get("slaNameKeywords"), list) else []
+        merged["slaNameKeywords"] = list(dict.fromkeys(
+            str(item or "").strip() for item in keywords if str(item or "").strip()
+        )) or ["Resolution"]
+        merged["bitableField"] = (
+            str(merged.get("bitableField") or "Resolution Business Time Left").strip()
+            or "Resolution Business Time Left"
+        )
+        return merged
+
+    @classmethod
+    def normalize_service_now_status_events_config(cls, value: Any) -> dict[str, Any]:
+        """归一化 SN 分组未指派状态事件配置。"""
+        source = value if isinstance(value, dict) else {}
+        merged = {**cls.default_service_now_status_events_config(), **source}
+        merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
+        merged["status"] = str(merged.get("status") or "handle_one").strip() or "handle_one"
+        keywords = merged.get("groupNameKeywords") if isinstance(merged.get("groupNameKeywords"), list) else []
+        merged["groupNameKeywords"] = list(dict.fromkeys(
+            str(item or "").strip() for item in keywords if str(item or "").strip()
+        ))
+        tables = merged.get("tables") if isinstance(merged.get("tables"), list) else []
+        merged["tables"] = list(dict.fromkeys(
+            str(item or "").strip() for item in tables if str(item or "").strip()
+        )) or ["incident", "sc_task"]
+        states = merged.get("excludeStates") if isinstance(merged.get("excludeStates"), list) else []
+        merged["excludeStates"] = list(dict.fromkeys(
+            str(item or "").strip() for item in states if str(item or "").strip()
+        )) or ["Resolved", "Closed", "Canceled"]
+        return merged
 
     @classmethod
     def default_service_now_reconcile_config(cls) -> dict[str, Any]:
@@ -614,6 +686,10 @@ class TicketSyncConfigService:
             # legacy 来源单仅当状态映射结果落在该名单内才回刷（默认只认终态，
             # 防止 SN 粗粒度状态覆盖多维表格维护的业务细粒度中间态）
             "legacyFinalStatuses": ["closed"],
+            # 跟踪单公平轮转，终态降低复查频率以发现外部重开。
+            "maxCandidates": 500,
+            "terminalStatuses": ["closed", "rejected"],
+            "terminalRecheckHours": 24,
         }
 
     @classmethod
@@ -633,7 +709,15 @@ class TicketSyncConfigService:
         merged["assignToIsDisplayValue"] = SyncUtil.to_bool(merged.get("assignToIsDisplayValue"), False)
         # 可重试次数：缺省/负数回退 2，上限 5（负数视为非法输入而非 0）
         retry_attempts = SyncUtil.safe_int(merged.get("retryAttempts"))
-        merged["retryAttempts"] = min(max(retry_attempts if retry_attempts is not None and retry_attempts >= 0 else 2, 0), 5)
+        merged["retryAttempts"] = min(
+            max(retry_attempts if retry_attempts is not None and retry_attempts >= 0 else 2, 0), 5
+        )
+        merged["recoveryEnabled"] = SyncUtil.to_bool(merged.get("recoveryEnabled"), True)
+        merged["recoveryBatchSize"] = min(max(SyncUtil.safe_int(merged.get("recoveryBatchSize")) or 50, 1), 200)
+        merged["recoveryMaxAttempts"] = min(max(SyncUtil.safe_int(merged.get("recoveryMaxAttempts")) or 5, 1), 20)
+        merged["recoveryIntervalSeconds"] = min(
+            max(SyncUtil.safe_int(merged.get("recoveryIntervalSeconds")) or 300, 60), 86400
+        )
         return merged
 
     @classmethod
@@ -667,6 +751,14 @@ class TicketSyncConfigService:
             if status_code and status_code not in legacy_statuses:
                 legacy_statuses.append(status_code)
         merged["legacyFinalStatuses"] = legacy_statuses
+        merged["maxCandidates"] = min(max(SyncUtil.safe_int(merged.get("maxCandidates")) or 500, 1), 5000)
+        merged["terminalRecheckHours"] = min(
+            max(SyncUtil.safe_int(merged.get("terminalRecheckHours")) or 24, 1), 720
+        )
+        terminal = merged.get("terminalStatuses") if isinstance(merged.get("terminalStatuses"), list) else []
+        merged["terminalStatuses"] = list(dict.fromkeys(
+            str(item or "").strip() for item in terminal if str(item or "").strip()
+        )) or ["closed", "rejected"]
         return merged
 
     @classmethod
@@ -1985,6 +2077,10 @@ class TicketSyncConfigService:
         }
         # 接单回写段归一化（新建工单把 assigned_to 写回 SN 表示已接单，默认关）
         config["ackWrite"] = cls.normalize_service_now_ack_write_config(config.get("ackWrite"))
+        # Resolution SLA 独立刷新段，不依赖 snowPull.enabled。
+        config["resolutionSla"] = cls.normalize_service_now_resolution_sla_config(config.get("resolutionSla"))
+        # 分组未指派状态事件独立于人员规则首条匹配。
+        config["statusEvents"] = cls.normalize_service_now_status_events_config(config.get("statusEvents"))
         # 对账段归一化（双轨：snowPull 来源全量回刷 / legacy 来源仅终态回刷）
         config["reconcile"] = cls.normalize_service_now_reconcile_config(config.get("reconcile"))
         # 回写段归一化（SN 同步变更反向回写多维表格，默认关）

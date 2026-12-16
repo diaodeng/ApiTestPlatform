@@ -48,6 +48,8 @@ export default {
       naturalLanguagePlaceholder: 'e.g. payment timeout with root cause in downstream API',
       status: 'Status',
       statusPlaceholder: 'Ticket status',
+      customerExternalStatus: 'Customer Status',
+      resolutionBusinessTimeLeft: 'Resolution SLA Time Left',
       externalTicketNo: 'External Ticket No.',
       externalTicketNoPlaceholder: 'Enter external ticket No.',
       processStatus: 'Log/AI Progress',
@@ -292,6 +294,7 @@ export default {
     // Detail dialog (TicketDetailView / TicketDetailWithList shared)
     detail: {
       detailPrefix: 'Ticket Detail: ',
+      resolutionSlaFetchedAt: 'SLA Last Refreshed',
       noIssueBound: 'This ticket has no bound issue',
       ruleVendorNoRequired: 'Enter vender_no',
       collapseMoreInfo: 'Collapse More Info',

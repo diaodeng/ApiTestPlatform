@@ -18,6 +18,8 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.enums.ticket_enums import TicketStatus
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
+from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
+from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
     ModuleMappingResult,
     TicketSyncFieldMappingService,
@@ -30,6 +32,7 @@ from modules.ticket.util.ticket_common_util import user_id as _user_id
 from modules.ticket.util.ticket_common_util import user_name as _user_name
 from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pair
 from modules.ticket.util.ticket_store_resolution_util import TicketStoreResolutionUtil
+from utils.log_util import logger
 
 
 class TicketSyncPayloadService:
@@ -291,9 +294,36 @@ class TicketSyncPayloadService:
             incoming_extra_data = dict(sync_object.extra_data)
             incoming_extra_data.pop(cls.META_KEY, None)
             incoming_extra_data.pop("externalSync", None)
+            if sync_scene in {"snow_pull", "sg_pull"}:
+                # 拉取快照没有 ACK 的写入权，只更新来源已知的快照键。
+                if isinstance(incoming_extra_data.get("service_now_pull"), dict):
+                    snow_snapshot = dict(source_extra.get("service_now_pull") or {})
+                    snapshot_keys = {
+                        "recordId", "table", "snapshotHash", "sourceSystem", "pulledAt", "sysUpdatedOn",
+                    }
+                    snow_snapshot.update({
+                        key: value
+                        for key, value in incoming_extra_data["service_now_pull"].items()
+                        if key in snapshot_keys
+                    })
+                    incoming_extra_data["service_now_pull"] = snow_snapshot
+                previous_mapping = source_extra.get("external_field_mapping") or {}
+                current_mapping = incoming_extra_data.get("external_field_mapping") or {}
+                mapping = dict(current_mapping)
+                # SLA 任务独立维护的字段保留显式 None，来源快照不得覆写。
+                for key in ("resolutionBusinessTimeLeft", "resolutionSlaFetchedAt"):
+                    if key in previous_mapping:
+                        mapping[key] = previous_mapping[key]
+                incoming_extra_data["external_field_mapping"] = mapping
             extra_data.update(incoming_extra_data)
         if isinstance(sync_object.raw_payload, dict):
             extra_data["raw_payload"] = sync_object.raw_payload
+        if sync_scene in {"snow_pull", "sg_pull"}:
+            previous_mapping = source_extra.get("external_field_mapping") or {}
+            mapping = extra_data.get("external_field_mapping") or {}
+            extra_data["external_field_mapping"] = TicketExternalFactsService.refresh_customer_status(
+                mapping, previous_mapping
+            )
         if str(getattr(sync_object, "step_reason", "") or "").strip():
             extra_data["step_reason"] = str(sync_object.step_reason or "").strip()
 
@@ -569,9 +599,31 @@ class TicketSyncPayloadService:
         if status_guard_decision.keep_internal:
             merge_detected.pop("status", None)
         payload = cls.merge_external_text_fields(payload, merge_detected, sync_object)
+        # 只允许规则结果更新 SN/SG 内部人员，空槽位不从来源字段回填。
+        if sync_scene in {"snow_pull", "sg_pull"}:
+            assignment = (detected or {}).get("ticketAssignmentResult") or {}
+            identities = dict(source_extra.get("assignment_identity") or {})
+            for role, id_col, name_col in (
+                ("currentAssignee", "current_assignee_id", "current_assignee_name"),
+                ("firstLine", "first_line_assignee_id", "first_line_assignee_name"),
+                ("internalOwner", "internal_owner_id", "internal_owner_name"),
+            ):
+                person = (assignment.get("roles") or {}).get(role)
+                if isinstance(person, dict):
+                    payload[id_col] = SyncUtil.safe_int(person.get("userId")) or None
+                    payload[name_col] = str(person.get("name") or "").strip()
+                    identities[role] = {
+                        "userId": payload[id_col],
+                        "name": payload[name_col],
+                        "email": str(person.get("email") or ""),
+                    }
+                else:
+                    payload[id_col] = getattr(ticket, id_col, None)
+                    payload[name_col] = str(getattr(ticket, name_col, "") or "")
+            extra_data["assignment_identity"] = identities
+
         if status_guard_decision.keep_internal and ticket is not None:
-            # 拦截后回填：payload 初值与 merge 兜底都取了本次入参状态（sync_object.status 顶层别名），
-            # 必须显式回填为库内现值；回填后 from==to，apply_status_time_fields 不会推进任何时间字段。
+            # 普通状态同步被守卫拦截时保留库内值，但新进入/语义变化的规则状态可覆盖。
             payload["status"] = str(ticket.status or "").strip()
         if is_remote_pull and resolved_assignee_name and not resolved_assignee_id:
             payload["current_assignee_id"] = None
@@ -608,6 +660,36 @@ class TicketSyncPayloadService:
         payload["processed_at"] = sync_object.processed_at or (ticket.processed_at if ticket else None)
         payload["released_at"] = sync_object.released_at or (ticket.released_at if ticket else None)
         payload["verified_at"] = sync_object.verified_at or (ticket.verified_at if ticket else None)
+        # 规则状态与外部原文守卫独立：新语义进入可突破旧原文未变化的守卫，
+        # 持续命中不覆盖本轮真实外部状态映射；状态留痕不复用人员 assignment_rule_mark。
+        assignment_result = (detected or {}).get("ticketAssignmentResult")
+        rule_status = TicketAssignmentDecisionService.resolve_rule_status(
+            assignment_result, source_extra.get("rule_status_state")
+        )
+        extra_data["rule_status_state"] = rule_status.state
+        if rule_status.apply:
+            payload["status"] = rule_status.status
+        if isinstance(assignment_result, dict):
+            assignment_result["statusApplied"] = rule_status.apply
+        logger.info(
+            f"规则状态进入判定: ticket_no={sync_object.ticket_no}, apply={rule_status.apply}, "
+            f"active={rule_status.state['active']}, status={rule_status.status or '-'}"
+        )
+        event = (detected or {}).get("statusEvent")
+        previous_event = source_extra.get("statusEvent") or {}
+        if isinstance(event, dict):
+            entered = not previous_event.get("active") or previous_event.get("fingerprint") != event.get("fingerprint")
+            if entered:
+                payload["status"] = event["status"]
+            elif ticket is not None and not rule_status.apply:
+                payload["status"] = ticket.status
+            extra_data["statusEvent"] = {**event, "active": True, "entered": entered}
+            logger.info(
+                f"外部状态事件判定: ticket_no={sync_object.ticket_no}, "
+                f"entered={entered}, status={payload['status']}"
+            )
+        elif (detected or {}).get("statusEventObserved"):
+            extra_data["statusEvent"] = {"active": False}
         if ticket:
             TicketProcessingMetricService.apply_status_time_fields(
                 ticket=ticket,

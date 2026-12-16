@@ -110,6 +110,8 @@ class TicketSnowWritebackOptionService:
         {"value": "snowTable", "label": "SN 表名（snowTable）"},
         {"value": "sysUpdatedOn", "label": "SN 最后更新时间（sysUpdatedOn）"},
         {"value": "ticketStatus", "label": "SN 原始状态值（ticketStatus）"},
+        {"value": "customerExternalStatus", "label": "客户工单状态（customerExternalStatus）"},
+        {"value": "resolutionBusinessTimeLeft", "label": "Resolution Business Time Left（resolutionBusinessTimeLeft）"},
     ]
 
     # 飞书字段类型 → 写入类型建议（与回写子服务支持的 valueType 枚举对齐；

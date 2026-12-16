@@ -30,6 +30,8 @@ from modules.ticket.service.log_pull.ticket_log_pull_automation_decision_service
 )
 from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
+from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
+from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_store_cascade_service import TicketStoreCascadeService
 from modules.ticket.service.sync.ticket_sync_automation_input_service import TicketSyncAutomationInputService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
@@ -527,17 +529,26 @@ class TicketSyncAutomationService:
             first_line_assignee_name = str(getattr(sync_object, "first_line_assignee_name", "") or "").strip()
         if not internal_owner_name:
             internal_owner_name = str(getattr(sync_object, "internal_owner_name", "") or "").strip()
-        # 工单→人员映射（ticketAssignments）：外部未携带人员信号的角色按规则补位（外部带人→外部赢，规则不覆盖）。
-        # 命中判定以"角色名称为空"为准：外部有名但解析失败时保留外部名、ID 置空的防串人口径优先，规则不回填 ID。
+        # SN/SG 人员仅留外部事实，未配置规则的槽位保留存量值，新单为空。
+        facts_only = str(getattr(getattr(sync_object, "source", None), "system", "") or "") in {"snow_pull", "sg_pull"}
+        if facts_only:
+            assignee_id = getattr(existing_ticket, "current_assignee_id", None)
+            assignee_name = str(getattr(existing_ticket, "current_assignee_name", "") or "")
+            first_line_assignee_id = getattr(existing_ticket, "first_line_assignee_id", None)
+            first_line_assignee_name = str(getattr(existing_ticket, "first_line_assignee_name", "") or "")
+            internal_owner_id = getattr(existing_ticket, "internal_owner_id", None)
+            internal_owner_name = str(getattr(existing_ticket, "internal_owner_name", "") or "")
         assignment_result = None
         assignment_emails: dict[str, str] = {}
         assignment_applied = False
         assignment_config = (
             config.get("ticketAssignments") if isinstance(config.get("ticketAssignments"), dict) else {}
         )
-        if assignment_config.get("enabled") and assignment_config.get("rules"):
-            assignment_result = TicketSyncFieldMappingService.resolve_ticket_assignment(
+        assignment_config = dict(assignment_config)
+        assignment_config["statusEvents"] = (config.get("snowPull") or {}).get("statusEvents", {})
+        decision = TicketAssignmentDecisionService.decide(
                 db,
+                assignment_config=assignment_config,
                 condition_fields=cls._build_assignment_condition_fields(
                     sync_object,
                     {
@@ -554,25 +565,16 @@ class TicketSyncAutomationService:
                     snapshot_keys=mapping_payload,
                     existing_ticket=existing_ticket,
                 ),
-                rules=assignment_config.get("rules") or [],
-                # 库内存量工单：供解析器执行池槽位粘性守卫（同规则命中保留库内人员现值，
-                # 不重新池选；异规则命中才重算）。新建为 None 时守卫天然不生效。
+                # 存量实体用于人员池粘性保留。
                 existing_ticket=existing_ticket,
             )
+        assignment_result = decision.assignment
+        status_event = decision.status_event
         if assignment_result:
             roles = assignment_result.get("roles") or {}
-            # 状态槽位覆盖（可选）：命中规则且配置了 status 时按配置值设置，
-            # 优先于 statusMappings 映射结果；未配置走原映射逻辑（不写死状态枚举）。
-            # 条件求值发生在覆盖之前，条件里引用的 status 仍是映射后值，无顺序问题。
-            status_override = str(assignment_result.get("statusOverride") or "").strip()
-            if status_override:
-                status_code = status_override
-                assignment_result["statusApplied"] = True
-                matched_name = assignment_result.get("matchedRule", {}).get("name") or "-"
-                logger.info(
-                    f"工单人员映射规则状态槽位生效: rule={matched_name}, status={status_override}"
-                )
-            # 三槽位复写语义（与状态槽位 statusOverride 一致）：规则命中即覆盖外部映射值。
+            # 状态槽位保留为候选，由 payload 和重放共用进入判定后再应用；
+            # 不修改状态映射结果，避免持续命中用旧规则覆盖外部 Closed 等真实状态变化。
+            # 三槽位复写语义：规则命中即覆盖实际配置的人员槽位。
             # 优先级链=字段映射默认值 → 规则复写；规则条件求值时引用的仍是复写前的内部字段值。
             current_person = roles.get("currentAssignee")
             if current_person:
@@ -601,9 +603,6 @@ class TicketSyncAutomationService:
                     f"工单人员映射规则命中并复写: rule={assignment_result.get('matchedRule', {}).get('name') or '-'}, "
                     f"roles={list(roles.keys())}, emails={list(assignment_emails.keys())}"
                 )
-            else:
-                # 规则命中但三个角色槽位均未配置人员
-                assignment_result = None
         # 版本文本仅在同步输入边界用于解析版本中心ID，不写入工单扩展字段。
         version_key = (
             normalize_ticket_version_key(sync_object.detected_version_key)
@@ -663,6 +662,11 @@ class TicketSyncAutomationService:
             "ticketFieldRuleResult": field_rule_result,
             # 工单→人员映射审计：命中规则/角色人员/邮箱，供分派通知与排查；未命中为 None
             "ticketAssignmentResult": assignment_result,
+            "statusEvent": status_event,
+            "statusEventObserved": (
+                TicketExternalFactsService.from_mapping(mapping_payload).assigned_to is not None
+                and TicketExternalFactsService.from_mapping(mapping_payload).group_in_scope is not None
+            ),
         }
 
     @classmethod
@@ -849,6 +853,9 @@ class TicketSyncAutomationService:
         source_system = str(source_snapshot.get("system") or "").strip()
         if source_system and "sourceSystem" not in fields:
             fields["sourceSystem"] = source_system
+        if isinstance(snapshot_keys, dict):
+            external_facts = TicketExternalFactsService.from_mapping(snapshot_keys, source_system)
+            fields.update(external_facts.condition_fields())
         # 库内存量工单键：internal_ 前缀避免与本次载荷字段混淆；仅更新场景（有存量工单）注入，
         # 新建场景（None）不注入，保证"库内有人"条件在首派时判定为 False（键缺失同样返回 False）
         if existing_ticket is not None:

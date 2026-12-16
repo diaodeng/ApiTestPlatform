@@ -16,11 +16,10 @@ from sqlalchemy.orm import sessionmaker
 from config.database import Base
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.sync.ticket_assignment_identity_service import TicketAssignmentIdentityService
 from modules.ticket.service.sync.ticket_assignment_pool_service import TicketAssignmentPoolService
+from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
-    TicketSyncFieldMappingService,
-)
 
 
 def _pool(**overrides) -> dict:
@@ -211,7 +210,7 @@ class TestPickFromPool:
             TicketDao, "count_pending_by_assignees",
             return_value={1: 3, 2: 3, 3: 3},
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_ticket_assignment_person",
+            TicketAssignmentIdentityService, "resolve_person",
             return_value=_person(9),
         ):
             person = TicketAssignmentPoolService.pick_from_pool(None, pool=pool)
@@ -271,7 +270,7 @@ class TestResolvePersonPoolBranch:
         ), patch.object(
             TicketAssignmentPoolService, "_load_user", return_value=_person(7),
         ):
-            person = TicketSyncFieldMappingService.resolve_ticket_assignment_person(None, pool)
+            person = TicketAssignmentRuleService.resolve_ticket_assignment_person(None, pool)
         assert person == _person(7)
 
     def test_static_slot_unchanged_path(self):
@@ -279,4 +278,4 @@ class TestResolvePersonPoolBranch:
 
         slot = {"userId": 0, "email": ""}
         # 空 userId + 空邮箱 → None（原口径）
-        assert TicketSyncFieldMappingService.resolve_ticket_assignment_person(None, slot) is None
+        assert TicketAssignmentRuleService.resolve_ticket_assignment_person(None, slot) is None

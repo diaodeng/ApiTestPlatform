@@ -21,6 +21,7 @@ from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitabl
 from modules.ticket.service.sync.ticket_remote_sync_service import TicketRemoteSyncService
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_service_now_reconcile_service import TicketServiceNowReconcileService
+from modules.ticket.service.sync.ticket_service_now_sla_service import TicketServiceNowSlaService
 from modules.ticket.service.sync.ticket_sg_pull_service import TicketSgPullService
 from modules.ticket.service.sync.ticket_snow_bitable_module_backfill_service import (
     TicketSnowBitableModuleBackfillService,
@@ -680,6 +681,9 @@ def _build_service_now_reconcile_config_override(kwargs: dict[str, Any]) -> dict
         "minAgeMinutes": ("minAgeMinutes", "min_age_minutes"),
         "legacyEnabled": ("legacyEnabled", "legacy_enabled"),
         "legacyFinalStatuses": ("legacyFinalStatuses", "legacy_final_statuses"),
+        "maxCandidates": ("maxCandidates", "max_candidates"),
+        "terminalStatuses": ("terminalStatuses", "terminal_statuses"),
+        "terminalRecheckHours": ("terminalRecheckHours", "terminal_recheck_hours"),
     }
     override: dict[str, Any] = {}
     for target_key, aliases in field_aliases.items():
@@ -688,6 +692,63 @@ def _build_service_now_reconcile_config_override(kwargs: dict[str, Any]) -> dict
                 override[target_key] = source_config.get(alias)
                 break
     return {"reconcile": override} if override else {}
+
+
+@register_job("module_task.scheduler_maintenance.refresh_service_now_resolution_sla")
+def refresh_service_now_resolution_sla(*args, **kwargs):
+    """
+    ServiceNow Resolution SLA 剩余业务时间独立刷新任务。
+
+    分批查询已跟踪 SN 工单关联的 task_sla，只保存 Resolution SLA 显示字符串，
+    零值保存为字符串 0，并定向回写既有表格记录，不触发人员、状态、AI 或群通知。
+
+    **参数：**
+
+    | 参数 | 类型 | 必填 | 默认值 | 说明 |
+    | ---- | ---- | ---- | ---- | ---- |
+    | enabled | 布尔 | 否 | 配置中心，默认 false | 本次刷新是否启用 |
+    | dryRun | 布尔 | 否 | 配置中心，默认 true | 演练只读取与统计，不写库或表格 |
+    | batchSize | 数字 | 否 | 50 | taskIN 查询批量，范围 1-200 |
+    | maxTickets | 数字 | 否 | 500 | 每轮最多处理工单数，范围 1-5000 |
+    | slaNameKeywords | 数组 | 否 | ["Resolution"] | Resolution SLA 名称匹配词 |
+    | bitableField | 字符串 | 否 | Resolution Business Time Left | 目标文本列，记录不存在不新建 |
+    | resolutionSla / snowPull.resolutionSla | 对象 | 否 | 空 | 可用嵌套对象覆盖同名参数 |
+    | _task_id | 数字 | 否 | 系统注入 | 停止控制标识，无需填写 |
+
+    **参数示例：**
+
+    ```json
+    {"enabled": true, "dryRun": true, "batchSize": 50, "maxTickets": 500}
+    ```
+
+    **注意事项：**
+    - 配置位于 snowPull.resolutionSla，任务与主工单拉取独立调度，建议先演练。
+    - 查询失败保留上次成功值，确认无适用 SLA 时才清空；目标表使用既有回写配置。
+    - 支持停止请求；不新增表格空壳记录，不修改 SN 的任何字段。
+
+    详细文档：web/public/docs/job_tasks.md 的「ServiceNow Resolution SLA 刷新」小节
+    """
+    started_at = time.time()
+    task_id = int(kwargs.pop("_task_id", 0) or 0)
+
+    def check_stop() -> bool:
+        """每批刷新前返回停止标记，服务退出后由任务层上报手动终止。"""
+        return bool(task_id and is_task_stop_requested(task_id))
+
+    if check_stop():
+        raise TaskStopRequestedError("任务已手动终止")
+    logger.info("ServiceNow Resolution SLA 独立刷新任务开始执行")
+    with SessionLocal() as db:
+        result = TicketServiceNowSlaService.run_refresh_services(
+            db, overrides=kwargs, stop_checker=check_stop
+        )
+    if result.get("stopped"):
+        raise TaskStopRequestedError("任务已手动终止")
+    logger.info(
+        f"ServiceNow Resolution SLA 刷新任务完成: result={result}, "
+        f"elapsed={time.time() - started_at:.2f}s"
+    )
+    return result
 
 
 @register_job("module_task.scheduler_maintenance.reconcile_service_now_ticket_sync")
@@ -715,6 +776,9 @@ def reconcile_service_now_ticket_sync(
     | minAgeMinutes | 数字 | 否 | 30 | 保护期（分钟），最近更新过的单跳过本轮 |
     | legacyEnabled | 布尔 | 否 | true | legacy 来源单（无 service_now_pull 标记）是否参与 |
     | legacyFinalStatuses | 数组 | 否 | ["closed"] | legacy 单仅当状态映射结果落在名单内才回刷 |
+    | maxCandidates / max_candidates | 数字 | 否 | 500 | 每表候选上限（1-5000），按上次检查最早优先 |
+    | terminalStatuses / terminal_statuses | 数组 | 否 | ["closed", "rejected"] | 降频复查的内部终态码 |
+    | terminalRecheckHours / terminal_recheck_hours | 数字 | 否 | 24 | 终态重查间隔小时数（1-720） |
 
     **参数示例：**
 

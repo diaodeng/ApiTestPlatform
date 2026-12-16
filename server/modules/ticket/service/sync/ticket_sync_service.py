@@ -183,21 +183,25 @@ class TicketSyncService:
             payload["classification_source"] = "external_mapping"
             payload["classification_rule_id"] = external_classification_match.rule_id
             payload["classification_updated_at"] = datetime.now()
-        # 工单→人员映射补位产生的邮箱写入人员快照：供圈人规则/群推送 @ 按工单字段取邮箱；
-        # 同时写入规则留痕（assignment_rule_mark）：标记当前人员是规则兜底写入（非外部真实指派），
-        # 供 AI 补模块后重放守卫放宽识别（2026-12-13 固化治理）
+        # 内部身份与外部人员快照分开：规则结果不能覆写来源系统的原始邮箱。
         assignment_result = (detected or {}).get("ticketAssignmentResult") if isinstance(detected, dict) else None
         if assignment_result:
             assignment_extra = (
                 dict(payload.get("extra_data")) if isinstance(payload.get("extra_data"), dict) else {}
             )
-            applied_emails = assignment_result.get("appliedEmails") or {}
-            if applied_emails:
-                assignment_efm = dict(assignment_extra.get("external_field_mapping") or {})
-                assignment_efm.update(applied_emails)
-                assignment_extra["external_field_mapping"] = assignment_efm
+            identities = dict(assignment_extra.get("assignment_identity") or {})
+            for role, person in (assignment_result.get("roles") or {}).items():
+                if isinstance(person, dict):
+                    identities[role] = {
+                        "userId": person.get("userId"),
+                        "name": str(person.get("name") or "").strip(),
+                        "email": str(person.get("email") or "").strip(),
+                    }
+            assignment_extra["assignment_identity"] = identities
+            rule = assignment_result.get("matchedRule") or {}
             assignment_extra["assignment_rule_mark"] = {
-                "rule": str((assignment_result.get("matchedRule") or {}).get("name") or "").strip(),
+                "rule": str(rule.get("name") or "").strip(),
+                "semanticKey": str(rule.get("semanticKey") or "").strip(),
                 "appliedAt": SyncUtil.now_iso(),
             }
             payload["extra_data"] = assignment_extra

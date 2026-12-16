@@ -38,6 +38,10 @@ class TicketManualAutomationServiceTests(unittest.TestCase):
         }
 
         with (
+            patch(
+                "modules.ticket.service.sync.ticket_manual_automation_service.TicketDao.get_ticket_by_no_sync",
+                return_value=None,
+            ),
             patch.object(
                 TicketManualAutomationService,
                 "build_manual_bitable_config",

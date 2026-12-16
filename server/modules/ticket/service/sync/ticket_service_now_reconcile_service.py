@@ -10,14 +10,16 @@ snowPull 日常增量按 queryOverride 过滤 + sys_updated_on 窗口拉取，�
 - snowPull 来源单（extra_data 含 service_now_pull 标记）：走完整入库管线
   （build sync object → 快照/冲突去重 → sync_external_ticket → 延后后处理），状态映射、
   人员规则（含状态槽位）全复用既有链路；
-- legacy 来源单（多维表格等历史链路入库，无 service_now_pull 标记）：仅终态回刷——
-  SN 标准状态只有 6 档，无法表达业务细粒度状态，为防"客户验收 Pending"这类
-  wait_verify 状态被 SN 的 Resolved 打粗成 wait_user，只有状态映射结果落在
-  legacyFinalStatuses（默认 closed）时才直接改状态（不动其他字段）；
-- 反查不到（SN 侧被删等极端场景）：置 reconcile.missingStatus（默认 wait_user）。
+- legacy 来源单（多维表格等历史链路入库，无 service_now_pull 标记）：持续刷新外部事实与客户状态，
+  内部状态仍只允许 legacyFinalStatuses（默认 closed）终态回刷，避免打粗业务细粒度状态；
+- 反查不到（SN 侧被删等极端场景）：置 reconcile.missingStatus（默认 wait_user），
+  保留上次有效外部事实，不能据此推导 transfered。
+
+候选按已跟踪 SN 标记与配置状态有界收集，并按 lastCheckedAt 轮转、对终态降频。
 
 写库动作支持 dryRun 演练模式（只记录将对账出的动作，不写库），上线先演练观察差集。
 """
+import asyncio
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -27,8 +29,12 @@ from sqlalchemy.orm import Session
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.dao.ticket_service_now_reconcile_dao import TicketServiceNowReconcileDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
+from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
+from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
+from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from modules.ticket.service.sync.ticket_sync_status_guard_service import TicketSyncStatusGuardService
@@ -172,6 +178,7 @@ class TicketServiceNowReconcileService:
                     fallback_user=fallback_user,
                     deferred_current_user_payload=deferred_current_user_payload,
                     summary=summary,
+                    config=config,
                 )
                 cls._merge_summary(summary, table_summary)
             except Exception as exc:
@@ -222,6 +229,7 @@ class TicketServiceNowReconcileService:
         fallback_user: CurrentUserModel,
         deferred_current_user_payload: dict[str, Any],
         summary: dict[str, Any],
+        config: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         """
         对账单张 SN 表：收集候选单 → 分批 numberIN 反查 → 按来源双轨回刷。
@@ -254,65 +262,235 @@ class TicketServiceNowReconcileService:
             candidate_statuses=candidate_statuses,
             min_age_minutes=int(reconcile_config.get("minAgeMinutes") or 0),
             legacy_enabled=bool(reconcile_config.get("legacyEnabled")),
+            reconcile_config=reconcile_config,
         )
         table_summary["probedCount"] = len(candidates)
+        # 候选是轻量值快照，HTTP 前结束读事务，不在外部请求期间持有数据库事务。
+        db.rollback()
         if not candidates:
             return table_summary
         logger.info(f"ServiceNow 对账候选收集完成: table={table}, candidates={len(candidates)}")
 
         # 分批 numberIN 反查（刻意不带 queryOverride/窗口：对账语义就是"无视过滤条件的真实状态"）
-        records_by_no = cls._probe_service_now_records(
-            table=table,
-            candidate_nos=[item["ticketNo"] for item in candidates],
-            batch_size=batch_size,
-            instance_url=instance_url,
-            request_headers=request_headers,
-        )
+        try:
+            records_by_no = cls._probe_service_now_records(
+                table=table,
+                candidate_nos=[item["ticketNo"] for item in candidates],
+                batch_size=batch_size,
+                instance_url=instance_url,
+                request_headers=request_headers,
+            )
+        except Exception as exc:
+            # 网络失败只记录未知及尝试时间，绝不把整批工单判为 missing。
+            if not bool(reconcile_config.get("dryRun")):
+                for candidate in candidates:
+                    cls._stamp_checked(db, candidate, error=str(exc))
+            raise
 
+        dry_run = bool(reconcile_config.get("dryRun"))
+        writeback_config = {**(config or {}), "snowPull": pull_config}
         for candidate in candidates:
             ticket_no = candidate["ticketNo"]
             record = records_by_no.get(ticket_no)
+            committed = False
+            error = ""
+            counters_before = {
+                key: table_summary[key]
+                for key in ("syncedCount", "missingSetCount", "legacyClosedCount")
+            }
+            samples_before = len(table_summary["samples"])
             try:
+                if record is not None:
+                    record = cls._attach_external_group_scope(
+                        record, ticket_no=ticket_no, table_config={**table_config, "table": table},
+                        instance_url=instance_url, request_headers=request_headers, batch_size=batch_size,
+                    )
                 if record is None:
-                    # 反查不到：SN 侧已删除等极端场景，置配置的兜底状态
                     cls._apply_missing_status(
-                        db,
-                        candidate=candidate,
-                        reconcile_config=reconcile_config,
-                        dry_run=bool(reconcile_config.get("dryRun")),
-                        summary=table_summary,
+                        db, candidate=candidate, reconcile_config=reconcile_config,
+                        dry_run=dry_run, summary=table_summary,
                     )
                 elif candidate["source"] == "snow_pull":
-                    # snowPull 来源单：走完整入库管线（状态映射/人员规则/快照去重/后处理全复用）
-                    TicketServiceNowPullService.sync_single_record(
-                        db,
-                        record=record,
-                        table=table,
-                        pull_config=pull_config,
-                        table_config=table_config,
-                        automation_model=None,
-                        required_fields=required_fields,
-                        fallback_user=fallback_user,
-                        deferred_current_user_payload=deferred_current_user_payload,
-                        force_sync=False,
-                        summary=table_summary,
-                    )
+                    # 演练不进入会提交、派发后处理或外部回写的同步管线，只记录同步意图。
+                    if dry_run:
+                        table_summary["syncedCount"] += 1
+                        table_summary["samples"].append(
+                            {"ticketNo": ticket_no, "source": candidate["source"], "action": "snow_pull_sync"}
+                        )
+                    else:
+                        failures_before = table_summary["failedCount"]
+                        TicketServiceNowPullService.sync_single_record(
+                            db, record=record, table=table, pull_config=pull_config,
+                            table_config=table_config, automation_model=None, required_fields=required_fields,
+                            fallback_user=fallback_user, deferred_current_user_payload=deferred_current_user_payload,
+                            force_sync=False, summary=table_summary, request_headers=request_headers,
+                        )
+                        # 完整管线会捕获异常并写摘要，调用方仍必须结束失败事务。
+                        if table_summary["failedCount"] > failures_before:
+                            error = str(table_summary["failures"][-1].get("reason") or "snow_sync_failed")
+                            db.rollback()
+                            continue
                 else:
-                    # legacy 来源单（多维表格等）：仅终态回刷，防 SN 标准状态打粗业务细粒度状态
                     cls._apply_legacy_final_status(
-                        db,
-                        candidate=candidate,
-                        record=record,
-                        reconcile_config=reconcile_config,
-                        status_mappings=status_mappings,
-                        dry_run=bool(reconcile_config.get("dryRun")),
-                        summary=table_summary,
+                        db, candidate=candidate, record=record, reconcile_config=reconcile_config,
+                        status_mappings=status_mappings, dry_run=dry_run, summary=table_summary,
                     )
+                if not dry_run:
+                    snapshot = cls._persist_probe(db, candidate=candidate, record=record, table=table)
+                    db.commit()
+                    committed = True
+                    if record is None or candidate["source"] == "legacy":
+                        # direct 分支只回写客户状态；失败不回滚已成功提交的本地变更。
+                        try:
+                            cls._writeback_customer_status(ticket=snapshot, config=writeback_config)
+                        except Exception as writeback_exc:
+                            table_summary["failedCount"] += 1
+                            table_summary["failures"].append(
+                                {"ticketNo": ticket_no, "reason": f"customer_status_writeback_failed: {writeback_exc}"}
+                            )
+                            logger.warning(f"SN对账客户状态回写失败: ticket_no={ticket_no}, error={writeback_exc}")
             except Exception as exc:
+                db.rollback()
+                error = str(exc)
+                if not committed:
+                    table_summary.update(counters_before)
+                    del table_summary["samples"][samples_before:]
                 logger.exception(f"ServiceNow 对账单条处理失败: table={table}, ticket_no={ticket_no}, error={exc}")
                 table_summary["failedCount"] += 1
-                table_summary["failures"].append({"ticketNo": ticket_no, "table": table, "reason": str(exc)})
+                table_summary["failures"].append({"ticketNo": ticket_no, "table": table, "reason": error})
+            finally:
+                if not dry_run and not committed:
+                    try:
+                        cls._stamp_checked(db, candidate, error=error)
+                    except Exception as stamp_exc:
+                        db.rollback()
+                        logger.warning(f"ServiceNow 对账探查时间留痕失败: ticket_no={ticket_no}, error={stamp_exc}")
         return table_summary
+
+    @classmethod
+    def _attach_external_group_scope(
+        cls,
+        record: dict[str, Any],
+        *,
+        ticket_no: str,
+        table_config: dict[str, Any],
+        instance_url: str,
+        request_headers: dict[str, str],
+        batch_size: int,
+    ) -> dict[str, Any]:
+        """沿用当前表 queryOverride 的组子句核验范围，无法核验时保持未知。"""
+        clauses = TicketExternalGroupScopeService.extract_group_clauses(table_config.get("queryOverride"))
+        result = dict(record)
+        if not clauses:
+            result["externalGroupInScope"] = None
+            return result
+        sys_id = str(record.get("sys_id") or "").strip()
+        if not sys_id:
+            result["externalGroupInScope"] = None
+            return result
+        for clause in clauses:
+            try:
+                rows, _ = TicketServiceNowPullService.request_service_now_records(
+                    instance_url=instance_url,
+                    table=str(table_config.get("table") or "incident"),
+                    query=f"sys_id={sys_id}^{clause}",
+                    page_size=min(max(batch_size, 1), 200),
+                    offset=0,
+                    headers=request_headers,
+                )
+            except Exception as exc:
+                logger.warning(f"SN对账分组核验失败，范围保持未知: ticket_no={ticket_no}, error={exc}")
+                result["externalGroupInScope"] = None
+                return result
+            if any(str(item.get("sys_id") or "").strip() == sys_id for item in rows):
+                result["externalGroupInScope"] = True
+                return result
+        result["externalGroupInScope"] = False
+        return result
+
+    @classmethod
+    def _persist_probe(
+        cls, db: Session, *, candidate: dict[str, Any], record: dict[str, Any] | None, table: str,
+    ) -> Ticket:
+        """短事务合并本次事实与对账审计，返回脱离会话的回写快照；missing 保留有效事实。"""
+        ticket = TicketServiceNowReconcileDao.get_latest_for_update(db, candidate["ticketId"])
+        if ticket is None:
+            raise LookupError("对账工单已不存在")
+        extra = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}
+        previous = extra.get("external_field_mapping")
+        previous = dict(previous) if isinstance(previous, dict) else {}
+        mapping = dict(previous)
+        if record is not None:
+            mapping.update({"snowTable": table, "snowRecordId": TicketExternalFactsService.text(record.get("sys_id"))})
+            for source, target in (("state", "ticketStatus"), ("assignment_group", "externalAssignmentGroup"),
+                                   ("assigned_to", "externalAssignedTo")):
+                if source in record:
+                    mapping[target] = TicketExternalFactsService.text(record[source])
+            mapping["externalGroupInScope"] = record.get("externalGroupInScope")
+            mapping = TicketExternalFactsService.refresh_customer_status(mapping, previous)
+        elif "ticketStatus" in mapping and "customerExternalStatus" not in mapping:
+            # 查无记录不能证明转组；仅按上次原文补齐客户状态，不拿旧范围值推导 transfered。
+            mapping["customerExternalStatus"] = previous["ticketStatus"]
+        if mapping:
+            extra["external_field_mapping"] = mapping
+        audit = dict(extra.get("snowReconcile")) if isinstance(extra.get("snowReconcile"), dict) else {}
+        audit.update({
+            "lastCheckedAt": datetime.now().isoformat(timespec="microseconds"),
+            "lastProbeFound": record is not None,
+            "lastError": "",
+        })
+        if record is not None and "state" in record:
+            audit["lastSnState"] = TicketExternalFactsService.text(record["state"])
+        extra["snowReconcile"] = audit
+        TicketDao.update_ticket_sync(db, ticket.ticket_id, {"extra_data": extra})
+        # 普通瞬态 ORM 快照只用于回写定位，避免 commit 后 ORM 懒加载重新开启事务跨 HTTP。
+        snapshot = Ticket(**{column.name: getattr(ticket, column.name) for column in Ticket.__table__.columns})
+        snapshot.extra_data = extra
+        return snapshot
+
+    @classmethod
+    def _writeback_customer_status(cls, *, ticket: Ticket, config: dict[str, Any]) -> dict[str, Any]:
+        """提交后只更新客户状态映射列，禁止新增记录、通知或附件处理。"""
+        pull_config = config.get("snowPull") or {}
+        writeback = pull_config.get("bitableWriteback") or {}
+        if not writeback.get("enabled"):
+            return {"skipped": True, "reason": "disabled"}
+        field = cls._customer_status_bitable_field(pull_config)
+        mapping = (ticket.extra_data or {}).get("external_field_mapping") or {}
+        if not field or "customerExternalStatus" not in mapping:
+            return {"skipped": True, "reason": "customer_status_unavailable"}
+        return asyncio.run(TicketSnowBitableWritebackService.writeback_existing_field_async(
+            config=config, ticket=ticket, bitable_field=field,
+            value=mapping["customerExternalStatus"], dry_run=bool(writeback.get("dryRun", True)),
+        ))
+
+    @classmethod
+    def _customer_status_bitable_field(cls, pull_config: dict[str, Any]) -> str:
+        """从已有 SN 回写字段配置中定位客户状态列，不新增公共配置语义。"""
+        writeback = pull_config.get("bitableWriteback") if isinstance(pull_config.get("bitableWriteback"), dict) else {}
+        for item in writeback.get("fieldMappings") or []:
+            if not isinstance(item, dict):
+                continue
+            target = str(item.get("ticketField") or item.get("internalField") or "").strip()
+            normalized = target.replace(".", "_").casefold()
+            if normalized in {"customerexternalstatus", "external_field_mapping_customerexternalstatus"}:
+                return str(item.get("bitableField") or "").strip()
+        return ""
+
+    @classmethod
+    def _stamp_checked(cls, db: Session, candidate: dict[str, Any], error: str = "") -> None:
+        """并发安全地只更新 snowReconcile.lastCheckedAt，避免整块 JSON 覆盖其它域。"""
+        ticket = TicketServiceNowReconcileDao.get_latest_for_update(db, candidate["ticketId"])
+        if ticket is None:
+            return
+        extra = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}
+        audit = dict(extra.get("snowReconcile")) if isinstance(extra.get("snowReconcile"), dict) else {}
+        audit["lastCheckedAt"] = datetime.now().isoformat(timespec="microseconds")
+        audit["lastError"] = error
+        audit["lastProbeFound"] = None
+        extra["snowReconcile"] = audit
+        TicketDao.update_ticket_sync(db, ticket.ticket_id, {"extra_data": extra})
+        db.commit()
 
     @classmethod
     def _collect_reconcile_candidates(
@@ -323,46 +501,26 @@ class TicketServiceNowReconcileService:
         candidate_statuses: list[str],
         min_age_minutes: int,
         legacy_enabled: bool,
+        reconcile_config: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """
-        收集对账候选工单（内部库，只查轻量列，不拉 extra_data 大字段）。
-
-        双轨来源判定：extra_data 含 service_now_pull 标记 → snow_pull 来源；
-        否则（多维表格等历史链路）→ legacy 来源。
-
-        :return: [{"ticketId", "ticketNo", "status", "source"}]。
-        """
+        """收集有界候选，已跟踪 SN 跨内部状态对账，legacy 只参与配置的活动/终态。"""
+        settings = reconcile_config or {}
+        terminal_statuses = settings.get("terminalStatuses", ["closed", "rejected"])
+        terminal_statuses = terminal_statuses if isinstance(terminal_statuses, list) else ["closed", "rejected"]
+        statuses = list(dict.fromkeys([*candidate_statuses, *terminal_statuses]))
+        max_candidates = min(max(SyncUtil.safe_int(settings.get("maxCandidates")) or 500, 1), 5000)
+        terminal_hours = min(max(SyncUtil.safe_int(settings.get("terminalRecheckHours")) or 24, 1), 720)
         cutoff = datetime.now() - timedelta(minutes=min_age_minutes) if min_age_minutes > 0 else None
-        # 基础过滤：未删除 + 候选状态白名单 + 工单号前缀（判定 SN 表归属）+ 保护期
-        base_filters = [
-            Ticket.del_flag == "0",
-            Ticket.status.in_(candidate_statuses),
-            Ticket.ticket_no.like(f"{prefix}%"),
-        ]
-        if cutoff is not None:
-            base_filters.append(Ticket.update_time < cutoff)
-        like_snow_pull = Ticket.extra_data.like("%service_now_pull%")
-
-        snow_pull_rows = (
-            db.query(Ticket.ticket_id, Ticket.ticket_no, Ticket.status)
-            .filter(*base_filters, like_snow_pull)
-            .all()
+        rows = TicketServiceNowReconcileDao.list_candidates(
+            db, prefix=prefix, statuses=statuses, cutoff=cutoff, legacy_enabled=legacy_enabled,
+            limit=max_candidates, terminal_statuses=terminal_statuses,
+            terminal_cutoff=(datetime.now() - timedelta(hours=terminal_hours)).isoformat(timespec="seconds"),
         )
-        candidates: list[dict[str, Any]] = [
-            {"ticketId": row.ticket_id, "ticketNo": row.ticket_no, "status": row.status, "source": "snow_pull"}
-            for row in snow_pull_rows
+        return [
+            {"ticketId": row.ticket_id, "ticketNo": row.ticket_no, "status": row.status,
+             "source": "snow_pull" if row.tracked else "legacy"}
+            for row in rows
         ]
-        if legacy_enabled:
-            legacy_rows = (
-                db.query(Ticket.ticket_id, Ticket.ticket_no, Ticket.status)
-                .filter(*base_filters, ~like_snow_pull)
-                .all()
-            )
-            candidates.extend(
-                {"ticketId": row.ticket_id, "ticketNo": row.ticket_no, "status": row.status, "source": "legacy"}
-                for row in legacy_rows
-            )
-        return candidates
 
     @classmethod
     def _probe_service_now_records(
@@ -415,6 +573,11 @@ class TicketServiceNowReconcileService:
         """
         反查不到工单的处理：置配置的兜底状态（missingStatus，留空则跳过）。
         """
+        if not dry_run:
+            latest = TicketServiceNowReconcileDao.get_latest_for_update(db, candidate["ticketId"])
+            if latest is None:
+                raise LookupError("对账工单已不存在")
+            candidate = {**candidate, "status": latest.status}
         missing_status = str(reconcile_config.get("missingStatus") or "").strip()
         if not missing_status:
             prior = int(summary["skipReasons"].get("missing_status_empty") or 0)
@@ -441,6 +604,7 @@ class TicketServiceNowReconcileService:
         cls._apply_direct_status_update(
             db, candidate=candidate, new_status=missing_status, reason=reason, sn_state_text=""
         )
+        # 状态与事实由表级编排在同一短事务提交，失败时逐单回滚。
         summary["missingSetCount"] += 1
         summary["samples"].append(
             {
@@ -470,8 +634,13 @@ class TicketServiceNowReconcileService:
         不走完整入库管线的原因：SN 标准状态只有 6 档，完整管线会把多维表格维护的
         业务细粒度状态（如 wait_verify 客户验收挂起）打粗；终态回刷只动 status 一个字段。
         """
+        if not dry_run:
+            latest = TicketServiceNowReconcileDao.get_latest_for_update(db, candidate["ticketId"])
+            if latest is None:
+                raise LookupError("对账工单已不存在")
+            candidate = {**candidate, "status": latest.status}
         legacy_final_statuses = reconcile_config.get("legacyFinalStatuses") or []
-        state_text = str(record.get("state") or "").strip()
+        state_text = TicketExternalFactsService.text(record.get("state"))
         resolved_status = TicketSyncFieldMappingService.resolve_status_by_external_value(
             status_text=state_text,
             status_mappings=status_mappings,
@@ -560,10 +729,9 @@ class TicketServiceNowReconcileService:
             供下次守卫比较（SN 状态文本变更守卫的判定依据）。
         :param status_guard_kept: 本次守卫是否拦截（missing 置态场景恒为 False）。
         """
-        ticket = TicketDao.get_ticket_by_id_sync(db, candidate["ticketId"])
+        ticket = TicketServiceNowReconcileDao.get_latest_for_update(db, candidate["ticketId"])
         if ticket is None:
-            logger.warning(f"SN对账直改状态失败: 工单不存在 ticket_id={candidate['ticketId']}")
-            return
+            raise LookupError(f"SN对账工单不存在: ticket_id={candidate['ticketId']}")
         previous_status = str(ticket.status or "").strip()
         now = datetime.now()
         extra_data = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}

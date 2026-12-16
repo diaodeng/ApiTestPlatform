@@ -111,6 +111,8 @@ export default {
       issueTitle: 'Issue Title',
       issueRelationType: 'Issue Relation Type',
       status: 'Status',
+      customerExternalStatus: 'Customer Status',
+      resolutionBusinessTimeLeft: 'Resolution SLA Time Left',
       processStatus: 'Process Status',
       processingConclusionStatus: 'Processing Conclusion',
       project: 'Project',

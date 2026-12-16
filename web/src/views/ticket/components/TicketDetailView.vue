@@ -17,6 +17,12 @@
           >
             SN: {{ detail.externalStatusText }}
           </el-tag>
+          <el-tag v-if="detail.customerExternalStatus" size="small" type="success" effect="plain">
+            {{ $t('ticketMain.index.customerExternalStatus') }}: {{ detail.customerExternalStatus }}
+          </el-tag>
+          <el-tag v-if="detail.resolutionBusinessTimeLeft !== '' && detail.resolutionBusinessTimeLeft != null" size="small" type="warning" effect="plain">
+            {{ $t('ticketMain.index.resolutionBusinessTimeLeft') }}: {{ detail.resolutionBusinessTimeLeft }}
+          </el-tag>
         </div>
       </div>
       <div class="detail-actions">
@@ -41,6 +47,10 @@
         </el-descriptions-item>
         <el-descriptions-item :label="$t('ticketMain.index.ticketType')">{{ formatIssueType(detail) }}</el-descriptions-item>
         <el-descriptions-item :label="$t('ticketMain.index.isProblem')">{{ formatProblemFlag(detail.isProblem) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.status')">{{ formatTicketStatus(detail.status) }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.customerExternalStatus')">{{ detail.customerExternalStatus || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.index.resolutionBusinessTimeLeft')">{{ detail.resolutionBusinessTimeLeft === 0 ? 0 : detail.resolutionBusinessTimeLeft || '-' }}</el-descriptions-item>
+        <el-descriptions-item :label="$t('ticketMain.detail.resolutionSlaFetchedAt')">{{ detail.resolutionSlaFetchedAt || '-' }}</el-descriptions-item>
         <el-descriptions-item :label="$t('ticketMain.index.currentAssignee')">{{ detail.currentAssigneeName || '-' }}</el-descriptions-item>
         <el-descriptions-item :label="$t('ticketMain.detail.firstLineLabel')">{{ detail.firstLineAssigneeName || '-' }}</el-descriptions-item>
         <el-descriptions-item :label="$t('ticketMain.index.internalOwner')">{{ detail.internalOwnerName || '-' }}</el-descriptions-item>
@@ -55,6 +65,11 @@
       </template>
     </el-dialog>
 
+    <el-descriptions v-if="!isMobile" :column="3" border class="detail-section">
+      <el-descriptions-item :label="$t('ticketMain.index.customerExternalStatus')">{{ detail.customerExternalStatus || '-' }}</el-descriptions-item>
+      <el-descriptions-item :label="$t('ticketMain.index.resolutionBusinessTimeLeft')">{{ detail.resolutionBusinessTimeLeft === 0 ? 0 : detail.resolutionBusinessTimeLeft || '-' }}</el-descriptions-item>
+      <el-descriptions-item :label="$t('ticketMain.detail.resolutionSlaFetchedAt')">{{ detail.resolutionSlaFetchedAt || '-' }}</el-descriptions-item>
+    </el-descriptions>
     <section class="detail-section">
       <TicketDescriptionBlock
         :key="detail.ticketId"

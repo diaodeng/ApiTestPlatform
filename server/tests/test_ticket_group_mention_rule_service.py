@@ -105,7 +105,11 @@ class MentionRuleNormalizeTests(unittest.TestCase):
         """strict 模式下合法条件与空条件都应正常保留。"""
         rules = TicketGroupMentionRuleService.normalize_rules(
             [
-                {"name": "合法", "condition": "internal_priority == 'P1'", "targets": [{"type": "fixed", "value": ["a@x.com"]}]},
+                {
+                    "name": "合法",
+                    "condition": "internal_priority == 'P1'",
+                    "targets": [{"type": "fixed", "value": ["a@x.com"]}],
+                },
                 {"name": "兜底", "condition": "", "targets": [{"type": "field", "value": ["internal_owner_name"]}]},
             ],
             strict=True,
@@ -115,7 +119,8 @@ class MentionRuleNormalizeTests(unittest.TestCase):
     def test_normalize_rules_strict_allows_non_syntax_eval_errors(self):
         """strict 模式下非语法类异常（如未知字段求值）应放行，运行期再兜底。"""
         rules = TicketGroupMentionRuleService.normalize_rules(
-            [{"name": "t", "condition": "not_a_real_field == 'x'", "targets": [{"type": "fixed", "value": ["a@x.com"]}]}],
+            [{"name": "t", "condition": "not_a_real_field == 'x'",
+              "targets": [{"type": "fixed", "value": ["a@x.com"]}]}],
             strict=True,
         )
         self.assertEqual(len(rules), 1)
@@ -227,7 +232,13 @@ class MentionRuleResolveTests(unittest.TestCase):
         db = MagicMock()
         user = SimpleNamespace(email="Owner@X.com ")
         db.query.return_value.filter.return_value.first.return_value = user
-        ticket = _make_ticket(internal_owner_name="王五")
+        ticket = _make_ticket(
+            internal_owner_id=7,
+            internal_owner_name="王五",
+            extra_data={"assignment_identity": {"internalOwner": {
+                "userId": 7, "name": "王五", "email": "Owner@X.com "
+            }}},
+        )
         result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(db, ticket=ticket, rules=rules)
         self.assertTrue(result["hit"])
         self.assertEqual(result["emails"], ["owner@x.com"])
@@ -260,8 +271,8 @@ class MentionRuleResolveTests(unittest.TestCase):
         self.assertTrue(result["hit"])
         self.assertEqual(result["emails"], ["boss@x.com"])
 
-    def test_field_value_falls_back_to_mapping_snapshot(self):
-        """工单属性无值时从 external_field_mapping 快照取值。"""
+    def test_field_value_does_not_fall_back_to_old_external_mapping(self):
+        """内部槽位为空时不得从 external_field_mapping 使用历史人员姓名或邮箱。"""
         rules = TicketGroupMentionRuleService.normalize_rules(
             [{"condition": "", "targets": [{"type": "field", "value": ["internal_owner_name"]}]}]
         )
@@ -273,7 +284,8 @@ class MentionRuleResolveTests(unittest.TestCase):
             extra_data={"external_field_mapping": {"internal_owner_name": "王五"}},
         )
         result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(db, ticket=ticket, rules=rules)
-        self.assertEqual(result["emails"], ["owner@x.com"])
+        self.assertEqual(result["emails"], [])
+        db.query.assert_not_called()
 
     def test_name_value_resolves_via_sys_user(self):
         """fixed 写姓名时经系统用户表解析邮箱；查不到时保留姓名。"""
@@ -320,12 +332,16 @@ class MentionRuleResolveTests(unittest.TestCase):
         self.assertEqual(result["emails"], ["a@x.com"])
 
     def test_field_value_is_email_direct(self):
-        """字段值本身是邮箱时直接使用，不查用户表。"""
+        """纯邮箱人员使用与 ORM 名称一致的最终身份邮箱，不查用户表。"""
         rules = TicketGroupMentionRuleService.normalize_rules(
             [{"condition": "", "targets": [{"type": "field", "value": ["internal_owner_name"]}]}]
         )
         result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(
-            _db_without_users(), ticket=_make_ticket(internal_owner_name="direct@x.com"), rules=rules
+            _db_without_users(), ticket=_make_ticket(internal_owner_name="direct@x.com", extra_data={
+                "assignment_identity": {"internalOwner": {
+                    "userId": None, "name": "direct@x.com", "email": "direct@x.com"
+                }}
+            }), rules=rules
         )
         self.assertEqual(result["emails"], ["direct@x.com"])
 
@@ -341,8 +357,8 @@ class MentionRuleResolveTests(unittest.TestCase):
         self.assertFalse(preview["hit"])
         self.assertTrue(preview["fallbackToLegacy"])
 
-    def test_field_name_resolves_via_raw_payload_person_object(self):
-        """字段值是人名且 sys_user 查不到时，应从工单表格 raw_payload 人员对象提取邮箱。"""
+    def test_internal_field_does_not_fall_back_to_raw_payload_person_object(self):
+        """内部人员字段在无有效最终身份时不读取原始来源人员邮箱。"""
         rules = TicketGroupMentionRuleService.normalize_rules(
             [{"condition": "", "targets": [{"type": "field", "value": ["current_assignee_name"]}]}]
         )
@@ -360,8 +376,8 @@ class MentionRuleResolveTests(unittest.TestCase):
         result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(
             _db_without_users(), ticket=ticket, rules=rules
         )
-        self.assertEqual(result["emails"], ["lang.gong@dmall.com"])
-        self.assertEqual(result["names"], [])
+        self.assertEqual(result["emails"], [])
+        self.assertEqual(result["names"], ["龚浪"])
 
     def test_fixed_name_resolves_via_raw_payload_person_object(self):
         """fixed 写姓名且 sys_user 查不到时，同样应从表格 raw_payload 人员对象提取邮箱。"""
@@ -384,12 +400,13 @@ class MentionRuleResolveTests(unittest.TestCase):
         # 邮箱归一化为小写。
         self.assertEqual(result["emails"], ["lang.gong@dmall.com"])
 
-    def test_name_resolution_prefers_raw_payload_over_sys_user(self):
-        """raw_payload 命中时优先用表格邮箱，不再查 sys_user。"""
+    def test_internal_identity_prefers_current_user_id_over_raw_payload(self):
+        """无有效最终身份时按 ORM 当前 ID 查用户，不读取同名来源邮箱。"""
         rules = TicketGroupMentionRuleService.normalize_rules(
             [{"condition": "", "targets": [{"type": "field", "value": ["current_assignee_name"]}]}]
         )
         ticket = _make_ticket(
+            current_assignee_id=7,
             current_assignee_name="龚浪",
             extra_data={
                 "external_field_mapping": {},
@@ -403,7 +420,8 @@ class MentionRuleResolveTests(unittest.TestCase):
         result = TicketGroupMentionRuleService.resolve_rule_receivers_from_ticket(
             db, ticket=ticket, rules=rules
         )
-        self.assertEqual(result["emails"], ["from.bitable@x.com"])
+        self.assertEqual(result["emails"], ["from.sysuser@x.com"])
+        self.assertEqual(result["names"], [])
 
 
 class MentionVariableSplitTests(unittest.TestCase):
@@ -427,7 +445,7 @@ class MentionVariableSplitTests(unittest.TestCase):
         self.assertEqual(variables["mention_at"], '<at user_id="ou_gonglang"></at>')
         # 单角色变量来自四角色，不受规则影响。
         self.assertEqual(variables["report_at"], '<at user_id="ou_andrew"></at>')
-        self.assertEqual(variables["first_line_at"], '<at user_id="ou_andrew"></at>')
+        self.assertEqual(variables["first_line_at"], "")
         self.assertEqual(variables["assignee_at"], '<at user_id="ou_gonglang"></at>')
         self.assertEqual(variables["internal_owner_at"], '<at user_id="ou_panda"></at>')
         self.assertEqual(variables["mention_rule_name"], "其他")

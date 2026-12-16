@@ -69,6 +69,16 @@ class TicketSnapshotsPageQueryModel(_TicketLimitQueryModel):
     limit: int = Field(default=10, description="返回最近快照数量，默认10，最大100")
 
 
+class TicketCustomerDisplayModel(BaseModel):
+    """列表和详情共用的客户侧只读展示契约，不进入人工编辑模型。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+
+    customer_external_status: str = Field(default="", description="客户外部状态原文或派生状态")
+    resolution_business_time_left: str = Field(default="", description="Resolution SLA 剩余业务时间，保留零值")
+    resolution_sla_fetched_at: str = Field(default="", description="Resolution SLA 最近成功刷新时间")
+
+
 class TicketSimilarItemModel(BaseModel):
     """相似工单摘要白名单模型，禁止透出完整工单描述和扩展数据。"""
 

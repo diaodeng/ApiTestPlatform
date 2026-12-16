@@ -19,11 +19,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
+from module_admin.entity.do.user_do import SysUser
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
+from modules.ticket.util.ticket_assignment_identity_util import read_final_assignment_identity
 from utils.log_util import logger
 
 # 圈人目标类型：fixed=固定人员（邮箱或姓名）；field=工单人员字段（取值为人名或邮箱）。
@@ -552,6 +555,21 @@ class TicketGroupMentionRuleService:
                 if not value:
                     continue
                 if target_type == TARGET_TYPE_FIELD:
+                    identity = read_final_assignment_identity(ticket, value)
+                    if identity is not None:
+                        # 内部角色只消费最终身份；缺失邮箱时仅按 ORM 当前 ID 补查。
+                        email = cls._normalize_email(identity.email)
+                        if not email and identity.user_id:
+                            user = db.query(SysUser).filter(
+                                SysUser.user_id == identity.user_id,
+                                SysUser.del_flag == "0", SysUser.status == "0",
+                            ).first()
+                            email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+                        cls._append_internal_identity_result(
+                            emails, names, details, value=value, name=identity.name, email=email,
+                            snapshot_matches=identity.snapshot_matches,
+                        )
+                        continue
                     field_value = cls._read_ticket_field_value(ticket, value)
                     detail = {
                         "type": "field",
@@ -634,6 +652,21 @@ class TicketGroupMentionRuleService:
                 if not value:
                     continue
                 if target_type == TARGET_TYPE_FIELD:
+                    identity = read_final_assignment_identity(ticket, value)
+                    if identity is not None:
+                        # 异步链路与同步链路使用同一最终身份校验，不读取外部旧邮箱。
+                        email = cls._normalize_email(identity.email)
+                        if not email and identity.user_id:
+                            user = (await db.execute(select(SysUser).where(
+                                SysUser.user_id == identity.user_id,
+                                SysUser.del_flag == "0", SysUser.status == "0",
+                            ))).scalars().first()
+                            email = cls._normalize_email(getattr(user, "email", "")) if user else ""
+                        cls._append_internal_identity_result(
+                            emails, names, details, value=value, name=identity.name, email=email,
+                            snapshot_matches=identity.snapshot_matches,
+                        )
+                        continue
                     field_value = cls._read_ticket_field_value(ticket, value)
                     detail = {
                         "type": "field",
@@ -698,6 +731,26 @@ class TicketGroupMentionRuleService:
         return emails, names, details
 
     # ---------------- 工具方法 ----------------
+
+    @staticmethod
+    def _append_internal_identity_result(
+        emails: list[str], names: list[str], details: list[dict[str, Any]], *, value: str,
+        name: str, email: str, snapshot_matches: bool,
+    ) -> None:
+        """记录内部角色解析结果；缺邮箱仍可展示当前姓名，不借用来源人员邮箱。"""
+        if email and email not in emails:
+            emails.append(email)
+        if not email and name and name not in names:
+            names.append(name)
+        details.append({
+            "type": "field", "value": value, "fieldRaw": name or None,
+            "name": name, "resolved": email or None, "source": "internal_assignment",
+            "identityMatches": snapshot_matches,
+            "reason": "" if email else "内部身份未解析到邮箱",
+        })
+        logger.info(
+            f"圈人内部角色解析: field={value}, identity_matches={snapshot_matches}, resolved={bool(email)}"
+        )
 
     @classmethod
     def _read_ticket_field_value(cls, ticket: Ticket, field_name: str) -> Any:

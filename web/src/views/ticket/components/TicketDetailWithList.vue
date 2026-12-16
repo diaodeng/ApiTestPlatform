@@ -1708,6 +1708,9 @@
             </el-link>
             <span v-else>-</span>
           </el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.customerExternalStatus')">{{ detail.customerExternalStatus || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.index.resolutionBusinessTimeLeft')">{{ detail.resolutionBusinessTimeLeft === 0 ? 0 : detail.resolutionBusinessTimeLeft || '-' }}</el-descriptions-item>
+          <el-descriptions-item :label="$t('ticketMain.detail.resolutionSlaFetchedAt')">{{ detail.resolutionSlaFetchedAt || '-' }}</el-descriptions-item>
           <el-descriptions-item :label="$t('ticketMain.index.firstLineAssignee')">{{
             detail.firstLineAssigneeName || '-'
           }}</el-descriptions-item>

@@ -646,6 +646,24 @@
           </template>
         </el-table-column>
         <el-table-column
+          v-if="colKey === 'customerExternalStatus'"
+          :label="$t('ticketMain.index.customerExternalStatus')"
+          prop="customerExternalStatus"
+          min-width="170"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ row.customerExternalStatus || '-' }}</template>
+        </el-table-column>
+        <el-table-column
+          v-if="colKey === 'resolutionBusinessTimeLeft'"
+          :label="$t('ticketMain.index.resolutionBusinessTimeLeft')"
+          prop="resolutionBusinessTimeLeft"
+          min-width="210"
+          show-overflow-tooltip
+        >
+          <template #default="{ row }">{{ row.resolutionBusinessTimeLeft === 0 ? 0 : row.resolutionBusinessTimeLeft || '-' }}</template>
+        </el-table-column>
+        <el-table-column
           v-if="colKey === 'processStatus'"
           :label="$t('ticketMain.index.processStatus')"
           prop="processStatus"

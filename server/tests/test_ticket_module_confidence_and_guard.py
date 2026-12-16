@@ -102,13 +102,13 @@ class ModuleConfidenceThresholdTests(unittest.TestCase):
             return_value=ticket,
         ), patch(
             "modules.ticket.service.ai.ticket_auto_classification_service"
-            ".TicketSyncFieldMappingService"
-        ) as mock_field_mapping, patch(
+            ".TicketAssignmentReplayService"
+        ) as mock_replay, patch(
             "modules.ticket.service.ai.ticket_image_recognition_service"
             ".TicketImageRecognitionService.resolve_ticket_image_info_sync",
             return_value="",
         ):
-            mock_field_mapping.replay_assignment_after_module_fill.return_value = None
+            mock_replay.replay_assignment_after_module_fill.return_value = None
             _, summary = TicketAutoClassificationService._execute_classification(
                 db,
                 ticket=ticket,

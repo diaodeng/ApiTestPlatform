@@ -330,6 +330,14 @@ export function useSyncConfig(proxy) {
       // 附件同步段：SN 附件上传飞书位表附件列（与后端 default_service_now_pull_config.attachmentSync 同构）
       attachmentSync: { enabled: false, bitableField: '(IT)工单附件' },
       // 接单回写段：新建工单把 assigned_to 写回 SN 表示已接单（与后端 default_service_now_ack_write_config 同构）
+      // 独立 SLA 刷新及未指派状态事件：默认、回显、保存均显式保留完整键。
+      resolutionSla: {
+        enabled: false, dryRun: true, batchSize: 50, maxTickets: 500,
+        slaNameKeywords: ['Resolution'], bitableField: 'Resolution Business Time Left',
+      },
+      statusEvents: {
+        enabled: false, status: 'handle_one', groupNameKeywords: [], tables: ['incident', 'sc_task'],
+      },
       ackWrite: {
         enabled: false,
         dryRun: true,
@@ -337,6 +345,10 @@ export function useSyncConfig(proxy) {
         assignTo: '',
         assignToIsDisplayValue: false,
         retryAttempts: 2,
+        recoveryEnabled: true,
+        recoveryBatchSize: 50,
+        recoveryMaxAttempts: 5,
+        recoveryIntervalSeconds: 300,
       },
       // 对账段：按工单号反查 SN 真实状态回刷失联工单（与后端 default_service_now_reconcile_config 同构）
       reconcile: {
@@ -348,6 +360,9 @@ export function useSyncConfig(proxy) {
         ],
         missingStatus: 'wait_user',
         batchSize: 50,
+        terminalStatuses: ['closed', 'rejected'],
+        maxCandidates: 500,
+        terminalRecheckHours: 24,
         minAgeMinutes: 30,
         legacyEnabled: true,
         legacyFinalStatuses: ['closed'],
@@ -952,6 +967,23 @@ export function useSyncConfig(proxy) {
         enabled: Boolean(snowPull.attachmentSync?.enabled),
         bitableField: String(snowPull.attachmentSync?.bitableField || '(IT)工单附件'),
       },
+      resolutionSla: {
+        enabled: Boolean(snowPull.resolutionSla?.enabled),
+        dryRun: snowPull.resolutionSla?.dryRun !== false,
+        batchSize: Number(snowPull.resolutionSla?.batchSize ?? 50),
+        maxTickets: Number(snowPull.resolutionSla?.maxTickets ?? 500),
+        slaNameKeywords: Array.isArray(snowPull.resolutionSla?.slaNameKeywords)
+          ? [...snowPull.resolutionSla.slaNameKeywords] : ['Resolution'],
+        bitableField: String(snowPull.resolutionSla?.bitableField ?? 'Resolution Business Time Left'),
+      },
+      statusEvents: {
+        enabled: Boolean(snowPull.statusEvents?.enabled),
+        status: String(snowPull.statusEvents?.status ?? 'handle_one'),
+        groupNameKeywords: Array.isArray(snowPull.statusEvents?.groupNameKeywords)
+          ? [...snowPull.statusEvents.groupNameKeywords] : [],
+        tables: Array.isArray(snowPull.statusEvents?.tables)
+          ? [...snowPull.statusEvents.tables] : ['incident', 'sc_task'],
+      },
       // 接单回写段回填：与后端 normalize_service_now_ack_write_config 同构
       ackWrite: {
         enabled: Boolean(snowPull.ackWrite?.enabled),
@@ -960,6 +992,10 @@ export function useSyncConfig(proxy) {
         assignTo: String(snowPull.ackWrite?.assignTo || ''),
         assignToIsDisplayValue: Boolean(snowPull.ackWrite?.assignToIsDisplayValue),
         retryAttempts: Number(snowPull.ackWrite?.retryAttempts ?? 2),
+        recoveryEnabled: snowPull.ackWrite?.recoveryEnabled !== false,
+        recoveryBatchSize: Number(snowPull.ackWrite?.recoveryBatchSize ?? 50),
+        recoveryMaxAttempts: Number(snowPull.ackWrite?.recoveryMaxAttempts ?? 5),
+        recoveryIntervalSeconds: Number(snowPull.ackWrite?.recoveryIntervalSeconds ?? 300),
       },
       // 对账段回填：候选状态/终态名单是字符串码列表（支持扩展状态码，不在基础枚举内）
       reconcile: {
@@ -970,6 +1006,10 @@ export function useSyncConfig(proxy) {
           : [],
         missingStatus: String(snowPull.reconcile?.missingStatus || '').trim(),
         batchSize: Number(snowPull.reconcile?.batchSize || 50),
+        terminalStatuses: Array.isArray(snowPull.reconcile?.terminalStatuses)
+          ? [...snowPull.reconcile.terminalStatuses] : ['closed', 'rejected'],
+        maxCandidates: Number(snowPull.reconcile?.maxCandidates ?? 500),
+        terminalRecheckHours: Number(snowPull.reconcile?.terminalRecheckHours ?? 24),
         minAgeMinutes: Number(snowPull.reconcile?.minAgeMinutes ?? 30),
         legacyEnabled: snowPull.reconcile?.legacyEnabled !== false,
         legacyFinalStatuses: Array.isArray(snowPull.reconcile?.legacyFinalStatuses)
@@ -1965,6 +2005,25 @@ export function useSyncConfig(proxy) {
           enabled: Boolean(payload.snowPull?.attachmentSync?.enabled),
           bitableField: String(payload.snowPull?.attachmentSync?.bitableField || '').trim() || '(IT)工单附件',
         },
+        resolutionSla: {
+          enabled: Boolean(payload.snowPull?.resolutionSla?.enabled),
+          dryRun: payload.snowPull?.resolutionSla?.dryRun !== false,
+          batchSize: Math.min(Math.max(Number(payload.snowPull?.resolutionSla?.batchSize ?? 50), 1), 200),
+          maxTickets: Math.min(Math.max(Number(payload.snowPull?.resolutionSla?.maxTickets ?? 500), 1), 5000),
+          slaNameKeywords: Array.isArray(payload.snowPull?.resolutionSla?.slaNameKeywords)
+            ? [...new Set(payload.snowPull.resolutionSla.slaNameKeywords.map(item => String(item).trim()).filter(Boolean))]
+            : ['Resolution'],
+          bitableField: String(payload.snowPull?.resolutionSla?.bitableField ?? '').trim() || 'Resolution Business Time Left',
+        },
+        statusEvents: {
+          enabled: Boolean(payload.snowPull?.statusEvents?.enabled),
+          status: String(payload.snowPull?.statusEvents?.status ?? 'handle_one').trim(),
+          groupNameKeywords: Array.isArray(payload.snowPull?.statusEvents?.groupNameKeywords)
+            ? [...new Set(payload.snowPull.statusEvents.groupNameKeywords.map(item => String(item).trim()).filter(Boolean))] : [],
+          tables: Array.isArray(payload.snowPull?.statusEvents?.tables)
+            ? [...new Set(payload.snowPull.statusEvents.tables.filter(item => ['incident', 'sc_task'].includes(item)))]
+            : ['incident', 'sc_task'],
+        },
         // 接单回写段归一化：重试次数夹取 0~5（与后端 normalize_service_now_ack_write_config 同口径）
         ackWrite: {
           enabled: Boolean(payload.snowPull?.ackWrite?.enabled),
@@ -1973,6 +2032,10 @@ export function useSyncConfig(proxy) {
           assignTo: String(payload.snowPull?.ackWrite?.assignTo || '').trim(),
           assignToIsDisplayValue: Boolean(payload.snowPull?.ackWrite?.assignToIsDisplayValue),
           retryAttempts: Math.min(Math.max(Number(payload.snowPull?.ackWrite?.retryAttempts ?? 2), 0), 5),
+          recoveryEnabled: payload.snowPull?.ackWrite?.recoveryEnabled !== false,
+          recoveryBatchSize: Math.min(Math.max(Number(payload.snowPull?.ackWrite?.recoveryBatchSize ?? 50), 1), 200),
+          recoveryMaxAttempts: Math.min(Math.max(Number(payload.snowPull?.ackWrite?.recoveryMaxAttempts ?? 5), 1), 20),
+          recoveryIntervalSeconds: Math.min(Math.max(Number(payload.snowPull?.ackWrite?.recoveryIntervalSeconds ?? 300), 60), 86400),
         },
         // 对账段归一化：候选/终态状态码去重、数值夹取（与后端 normalize_service_now_reconcile_config 同口径）
         reconcile: {
@@ -1983,6 +2046,11 @@ export function useSyncConfig(proxy) {
             : [],
           missingStatus: String(payload.snowPull?.reconcile?.missingStatus || '').trim(),
           batchSize: Math.min(Math.max(Number(payload.snowPull?.reconcile?.batchSize || 50), 1), 200),
+          terminalStatuses: Array.isArray(payload.snowPull?.reconcile?.terminalStatuses)
+            ? [...new Set(payload.snowPull.reconcile.terminalStatuses.map(item => String(item).trim()).filter(Boolean))]
+            : ['closed', 'rejected'],
+          maxCandidates: Number(payload.snowPull?.reconcile?.maxCandidates ?? 500),
+          terminalRecheckHours: Number(payload.snowPull?.reconcile?.terminalRecheckHours ?? 24),
           minAgeMinutes: Math.min(Math.max(Number(payload.snowPull?.reconcile?.minAgeMinutes ?? 30), 0), 1440),
           legacyEnabled: payload.snowPull?.reconcile?.legacyEnabled !== false,
           legacyFinalStatuses: Array.isArray(payload.snowPull?.reconcile?.legacyFinalStatuses)
