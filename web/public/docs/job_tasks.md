@@ -168,7 +168,7 @@
 | 参数 | 类型 | 说明 |
 | ---- | ---- | ---- |
 | enabled | 布尔 | 是否启用本任务链路 |
-| dryRun | 布尔 | 演练模式：只抓取与判定不写库（默认开） |
+| dryRun | 布尔 | 演练模式：只抓取并判定候选，不写库、不下载附件字节、不上传素材（默认开） |
 | host | 字符串 | OTRS 域名覆盖（默认 helpdesk.css1983.com） |
 | credentialBindingId | 字符串 | OTRS 账密凭证绑定 ID 覆盖（basic_auth 投影） |
 | timeoutSec | 数字 | 单请求超时（秒，5-120） |
@@ -191,7 +191,7 @@
 {"enabled": true, "dryRun": false, "maxTickets": 50, "forceSync": false}
 ```
 
-- **注意**：上线先保持 dryRun=true 跑一轮，核对任务日志 dryRunCandidates（工单号/是否新单/附件数）与模块/状态映射解析结果后再关演练。工单号幂等（00007955 与 7955 视为同一单）+ 快照哈希去重（含附件清单签名，OTRS 侧附件增删会自动重入库补附件），重跑不重复建单；存量单属多维表格拉取来源时默认让位跳过（skipReasons 计 `sg_conflict_bitable_owner`）。回写多维表格在「工单同步配置 → SG 工单拉取 → 回写」段配置（复用 SN 回写模式，默认关，写入类型支持附件列）。需先在「凭证管理」创建 basic_auth 凭证绑定（OTRS 客服账密），并在配置页绑定后才能运行。
+- **注意**：上线先保持 dryRun=true 跑一轮，核对 dryRunCandidates（工单号/是否新单/附件数）及模块/状态映射后再关闭演练；演练模式不会下载附件或上传附件素材。工单号幂等 + 快照哈希去重（含附件清单签名，OTRS 侧附件增删会触发重入库），重跑不重复建单；来源冲突策略默认让位跳过。附件回写入口见[工单同步配置](ticket-sync-automation.md)「SG 工单拉取」小节，附件映射行不要求填写 `ticketField`，目标列必须是附件列；回写演练只计算差异和附件计划，不读取附件字节、不上传素材。
 - **存量补附件**（2026-12-14 起）：对全部开放单跑 `{"maxTickets": 500, "disableTimeWindow": true}` 一轮（附件签名纳入哈希使全部单哈希变化自动重入库补附件）；单张单补附件跑 `{"forceSync": true, "maxTickets": 1}`（需配合窗口参数让目标单进窗，或直接 disableTimeWindow）；已关闭单不在拉取范围无法补。
 
 ### ServiceNow 空模块工单回填

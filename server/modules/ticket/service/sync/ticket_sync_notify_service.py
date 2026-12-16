@@ -361,12 +361,12 @@ class TicketSyncNotifyService:
         content_type: str = "application/octet-stream",
     ) -> str:
         """
-        上传附件到飞书多维表格并返回 file_token（drive/v1/medias/upload）。
+        上传附件到飞书多维表格并返回 file_token（drive/v1/medias/upload_all）。
 
-        实现过程：multipart 表单携带 file_name/parent_type=bitable_file/
-        parent_node=app_token/size 与文件二进制；成功响应 data.file_token 即
-        多维表格附件列可引用的 token（图片等小文件走该接口，与原 sg 提取脚本
-        upload_image 语义一致）。
+        实现过程：先校验凭证与文件大小（非空且不超过 20 MiB），再获取租户令牌；
+        multipart 表单携带 file_name/parent_type=bitable_file/parent_node=app_token/
+        size 与文件二进制。成功响应 data.file_token 用于现有 v1 records 附件列，
+        不使用 IM 文件上传返回的 file_key。
 
         :param app_id: 飞书应用 app_id。
         :param app_secret: 飞书应用 app_secret。
@@ -375,7 +375,7 @@ class TicketSyncNotifyService:
         :param filename: 上传文件名。
         :param content_type: 文件 MIME 类型。
         :return: 飞书 file_token。
-        :raises RuntimeError: 凭证缺失、接口失败或响应缺少 file_token。
+        :raises RuntimeError: 凭证缺失、文件为空/超限、接口失败或响应缺少 file_token。
         """
         normalized_app_id = str(app_id or "").strip()
         normalized_secret = str(app_secret or "").strip()
@@ -386,8 +386,15 @@ class TicketSyncNotifyService:
             raise RuntimeError("多维表格 appToken 未配置，无法上传附件")
         if not file_bytes:
             raise RuntimeError("附件内容为空，已跳过上传")
+        # 在获取令牌前拒绝超限文件，校验失败不产生任何外部请求。
+        max_attachment_bytes = 20 * 1024 * 1024
+        if len(file_bytes) > max_attachment_bytes:
+            raise RuntimeError(
+                f"附件大小超出限制：{len(file_bytes)} 字节，单次上传上限为 "
+                f"{max_attachment_bytes} 字节（20 MiB）"
+            )
         token = cls._get_tenant_access_token(normalized_app_id, normalized_secret)
-        url = f"{cls.FEISHU_BASE_URL}/drive/v1/medias/upload"
+        url = f"{cls.FEISHU_BASE_URL}/drive/v1/medias/upload_all"
         headers = {"Authorization": f"Bearer {token}"}
         try:
             response = httpx.post(
@@ -400,6 +407,7 @@ class TicketSyncNotifyService:
                     "size": str(len(file_bytes)),
                 },
                 files={"file": (str(filename or "attachment"), file_bytes, content_type or "application/octet-stream")},
+                timeout=httpx.Timeout(60.0, connect=10.0),
             )
         except Exception as exc:
             raise RuntimeError(f"多维表格附件上传请求异常: {exc}") from exc
@@ -4831,7 +4839,9 @@ class TicketSyncNotifyService:
         )
         data = response_data.get("data") if isinstance(response_data.get("data"), dict) else {}
         record = data.get("record") if isinstance(data.get("record"), dict) else data
-        fields = record.get("fields") if isinstance(record.get("fields"), dict) else {}
+        fields = record.get("fields")
+        if not isinstance(fields, dict):
+            raise RuntimeError("多维表格记录响应缺少有效 fields，停止覆盖写入")
         return fields
 
     @classmethod

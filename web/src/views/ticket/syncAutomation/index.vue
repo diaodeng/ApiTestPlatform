@@ -2028,6 +2028,8 @@
         const fields = Array.isArray(response.data?.fields) ? response.data.fields : [];
         snowWritebackFieldOptions.value = fields;
         snowWritebackFieldNameSet.value = new Set(fields.map((item) => item.name));
+        // 手输列名后再加载元数据时，也补齐新行的类型建议。
+        form.snowPull.bitableWriteback.fieldMappings.forEach((row) => applyWritebackValueTypeSuggestion(row, 'snowPull'));
         snowWritebackFieldsLoaded.value = true;
         proxy.$modal.msgSuccess(
           fields.length
@@ -2081,6 +2083,10 @@
           });
         });
         snowWritebackTicketFieldMap.value = valueMap;
+        // 内部字段元数据异步到达后重算新行，目标列的非文本类型仍优先。
+        for (const sourceKey of ['snowPull', 'sgPull']) {
+          form[sourceKey].bitableWriteback.fieldMappings.forEach((row) => applyWritebackValueTypeSuggestion(row, sourceKey));
+        }
         snowWritebackTicketFieldsLoaded.value = true;
       })
       .catch((error) => {
@@ -2092,29 +2098,33 @@
   }
 
   /**
-   * 回写映射行内部字段变更：按字段元数据建议写入类型（时间列→日期），仅写空值不覆盖用户已选。
+   * 新行按目标列元数据建议类型；文本列再参考内部时间字段，已保存或手选的类型保持原值。
    */
-  function handleSnowWritebackTicketFieldChange(row, fieldName) {
-    const meta = snowWritebackTicketFieldMap.value?.[fieldName];
-    if (!meta) {
-      return;
-    }
-    if (meta.isDatetime && !row.valueType) {
-      row.valueType = 'date';
-    }
+  function applyWritebackValueTypeSuggestion(row, sourceKey) {
+    if (!row.valueTypeAuto && row.valueType) return;
+    const options = sourceKey === 'sgPull' ? sgWritebackFieldOptions.value : snowWritebackFieldOptions.value;
+    const targetMeta = options.find((item) => item.name === row.bitableField);
+    const sourceMeta = snowWritebackTicketFieldMap.value?.[row.ticketField];
+    // 附件、人员、单选和日期列以目标类型为准；未知列或文本列可参考内部字段。
+    const suggestion = targetMeta?.valueTypeSuggestion;
+    row.valueType = suggestion && suggestion !== 'text'
+      ? suggestion
+      : sourceMeta?.isDatetime ? 'date' : 'text';
   }
 
   /**
-   * 回写映射行表格列名变更：按飞书字段类型建议写入类型，仅写空值不覆盖用户已选。
+   * SN/SG 回写映射行内部字段变更：附件不消费内部字段，其余类型复用同一建议规则。
+   */
+  function handleSnowWritebackTicketFieldChange(row, fieldName, sourceKey = 'snowPull') {
+    if (row.valueType === 'attachment') return;
+    applyWritebackValueTypeSuggestion(row, sourceKey);
+  }
+
+  /**
+   * SN 回写目标列变更：允许默认文本类型联动，保留用户手选类型。
    */
   function handleSnowWritebackBitableFieldChange(row, fieldName) {
-    const meta = snowWritebackFieldOptions.value.find((item) => item.name === fieldName);
-    if (!meta?.valueTypeSuggestion) {
-      return;
-    }
-    if (!row.valueType) {
-      row.valueType = meta.valueTypeSuggestion;
-    }
+    applyWritebackValueTypeSuggestion(row, 'snowPull');
   }
 
   /**
@@ -2158,6 +2168,7 @@
       .then((response) => {
         const fields = Array.isArray(response.data?.fields) ? response.data.fields : [];
         sgWritebackFieldOptions.value = fields;
+        form.sgPull.bitableWriteback.fieldMappings.forEach((row) => applyWritebackValueTypeSuggestion(row, 'sgPull'));
         sgWritebackFieldsLoaded.value = true;
         proxy.$modal.msgSuccess(
           fields.length
@@ -2189,16 +2200,10 @@
   }
 
   /**
-   * SG 回写映射行表格列名变更：按飞书字段类型建议写入类型，仅写空值不覆盖用户已选。
+   * SG 回写目标列变更：与 SN 共用建议规则，手选类型不再随字段变化。
    */
   function handleSgWritebackBitableFieldChange(row, fieldName) {
-    const meta = sgWritebackFieldOptions.value.find((item) => item.name === fieldName);
-    if (!meta?.valueTypeSuggestion) {
-      return;
-    }
-    if (!row.valueType) {
-      row.valueType = meta.valueTypeSuggestion;
-    }
+    applyWritebackValueTypeSuggestion(row, 'sgPull');
   }
 
   /**

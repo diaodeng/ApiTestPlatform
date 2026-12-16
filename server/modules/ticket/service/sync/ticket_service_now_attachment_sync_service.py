@@ -46,8 +46,8 @@ class TicketServiceNowAttachmentSyncService:
     )
     # extra_data 留痕键（快照 + 已上传清单）
     EXTRA_ATTACHMENT_KEY = "service_now_attachments"
-    # 单附件大小上限（字节，30MB）：upload_bitable_attachment 内存上传防大文件撑爆
-    MAX_ATTACHMENT_BYTES = 30 * 1024 * 1024
+    # 单附件大小上限（字节，20 MiB），与公共多维表格上传上限一致。
+    MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
 
     @classmethod
     def sync_table_attachments(
@@ -339,7 +339,7 @@ class TicketServiceNowAttachmentSyncService:
     async def _upload_attachment_async(
         cls, *, app_id: str, app_secret: str, app_token: str, content: bytes, name: str, content_type: str
     ) -> str:
-        """上传飞书附件列（drive/v1/medias/upload 同步接口包线程池，防阻塞事件循环）。"""
+        """上传飞书附件列（drive/v1/medias/upload_all 同步接口包线程池，防阻塞事件循环）。"""
         if run_in_threadpool is not None:
             return await run_in_threadpool(
                 TicketSyncNotifyService.upload_bitable_attachment,

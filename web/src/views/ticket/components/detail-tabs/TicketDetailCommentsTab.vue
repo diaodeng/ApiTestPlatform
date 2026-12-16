@@ -192,8 +192,13 @@
   function allAttachmentPreviewImages() {
     const urls = [];
     for (const group of ticketAttachmentGroups.value) {
+      // SG 条目没有 fileToken，混合预览时必须按来源生成专用地址。
+      if (isSgAttachmentGroup(group)) {
+        urls.push(...allSgPreviewImages(group));
+        continue;
+      }
       for (const file of group.files) {
-        if (isImageFile(file)) urls.push(ticketAttachmentSrc(file));
+        if (file.fileToken && isImageFile(file)) urls.push(ticketAttachmentSrc(file));
       }
     }
     return urls;
@@ -698,8 +703,8 @@
               v-if="isSgImageFile(file)"
               class="attachment-file-image"
               :src="sgAttachmentSrc(fileIdx)"
-              :preview-src-list="allSgPreviewImages(group)"
-              :initial-index="Math.max(allSgPreviewImages(group).indexOf(sgAttachmentSrc(fileIdx)), 0)"
+              :preview-src-list="allAttachmentPreviewImages()"
+              :initial-index="Math.max(allAttachmentPreviewImages().indexOf(sgAttachmentSrc(fileIdx)), 0)"
               preview-teleported
               fit="cover"
               :alt="file.name"

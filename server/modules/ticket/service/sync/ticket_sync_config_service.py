@@ -734,7 +734,7 @@ class TicketSyncConfigService:
             "bitableField": str(raw_lookup.get("bitableField") or "工单编号").strip(),
             "ticketField": str(raw_lookup.get("ticketField") or "ticket_no").strip(),
         }
-        # 字段映射归一化：只保留表格列名与内部字段名齐全的行，valueType 限定枚举
+        # 字段映射归一化：普通映射需内部字段，附件映射只需目标附件列；valueType 限定枚举
         # attachment：SG 拉取附件写入飞书附件列（现取现传 + 按文件名幂等追加）
         raw_mappings = merged.get("fieldMappings") if isinstance(merged.get("fieldMappings"), list) else []
         normalized_mappings: list[dict[str, Any]] = []
@@ -744,9 +744,13 @@ class TicketSyncConfigService:
                 continue
             bitable_field = str(item.get("bitableField") or "").strip()
             ticket_field = str(item.get("ticketField") or "").strip()
-            if not bitable_field or not ticket_field:
-                continue
             value_type = str(item.get("valueType") or "text").strip().lower()
+            value_type = value_type if value_type in value_types else "text"
+            if not bitable_field or (value_type != "attachment" and not ticket_field):
+                continue
+            # 附件来源固定为 SG 已保存附件，内部字段不参与转换。
+            if value_type == "attachment":
+                ticket_field = ""
             raw_value_map = item.get("valueMap") if isinstance(item.get("valueMap"), dict) else {}
             value_map = {
                 str(key).strip(): str(val).strip()

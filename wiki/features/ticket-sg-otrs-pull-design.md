@@ -70,16 +70,21 @@ TicketSgPullService.run_sg_pull_services（service/sync/ticket_sg_pull_service.p
 - **详情阶段（只采元信息，无字节下载）**：`TicketSgOtrsDetailService` 两源采集——① 正文内嵌图（article HTML `<img src>`，`AgentTicketAttachment;Subaction=HTMLView` 链接）；② 详情页附件区（`AgentTicketZoom` HTML 的 `AttachmentData Hidden` 块内 `<a href=AgentTicketAttachment;TicketID=..;ArticleID=..;FileID=N>文件名</a>`，xlsx/log/word 等真附件只出现在这里）。两源按 `(articleId, fileId)` 去重合并（`merge_attachment_files`，attachment 文件名优先）。VO 为 `SgOtrsTicketFile`（`SgOtrsTicketImage` 已改名，新增 article_id/source/size 字段）。
 - **哈希阶段**：`_collect_attachment_meta` 产出签名（articleId/fileId/source/filename）参与快照哈希，不写入 `TicketExternalSyncUpsertModel`。
 - **finalize 阶段（确认入库后才执行）**：`_finalize_attachments` 带 cookie 下载字节（`call_with_retry` 退避）→ 文件名兜底链（页面已知名 → Content-Disposition filename*/filename → MIME 推断扩展名）→ 按策略处理。**重构前缺陷**：附件解析发生在 skip 判定之前且凭证传参 bug（`resolve_feishu_auth` 直接收总配置，只读平铺键不读 `feishuAuth` 嵌套段）导致每轮重复下载+恒判"凭证未配置"静默丢图（实锤 00012172 三图全丢）；重构后下载/上传只在真正入库时发生一次。
-- **存储策略**（sgPull.attachmentMode）：内嵌图 `auto` 先匿名直连测试（URL 含 index.pl 直接判不可直连省请求；200 + image 类型 + 图片后缀才通过）→ 直连存 `{"name","url","contentType","size"}`；真附件（URL 必须带 cookie）不测试直接走飞书；`always_upload` 一律传飞书。飞书形态 `upload_feishu_file_async`（im/v1/files，feishuAuth 凭证，file_type 按 `normalize_feishu_file_type` 归一支持 pdf/doc/xls/ppt/mp4/stream 全类型）存 `{"name","mediaKey","size","contentType"}`。单文件 >30MB 跳过告警（飞书上限）。
+- **存储策略**（sgPull.attachmentMode）：内嵌图 `auto` 先匿名直连测试（URL 含 index.pl 直接判不可直连省请求；200 + image 类型 + 图片后缀才通过）→ 直连存 `{"name","url","contentType","size"}`；真附件（URL 必须带 cookie）不测试直接走飞书；`always_upload` 一律传飞书。飞书形态 `upload_feishu_file_async`（im/v1/files，feishuAuth 凭证，file_type 按 `normalize_feishu_file_type` 归一支持 pdf/doc/xls/ppt/mp4/stream 全类型）存 `{"name","mediaKey","size","contentType"}`。单文件 >30 MiB 跳过告警（SG 保存到飞书 IM 的限制；回写多维表格素材另限 20 MiB）。
 - **落库形态**：`extra_data.sg_otrs_attachments = {"attachments": [...]}`（旧键 `otrsImages` 已废弃，无存量兼容负担）。
 - **查看链路**：`collect_ticket_extra_attachments` 扩展输出 `sg_otrs_attachments` 分组；新端点 `GET /ticket/{id}/sg-attachments/{index}`（`ticket:ticket:query` 权限）——mediaKey 形态流式代理（`get_uploaded_file_async` 回源字节 + Content-Disposition 命名；im 文件无临时链接不能 302），url 形态 302 跳转；前端详情页附件区 SG 分组特判渲染（`isSgImageFile` 按持久化 contentType/后缀判断，图片 el-image 预览、文件 a 下载），分组标签 i18n 键 `ticketMain.comments.sgAttachmentGroup`。
 
-### 6.2 回写附件列（valueType=attachment）
+### 6.2 回写附件列（valueType=attachment；2026-12-16 修订）
 
-- **配置**：`normalize_service_now_bitable_writeback_config` valueType 枚举加 `attachment`；类型建议 `FEISHU_TYPE_TO_VALUE_TYPE` 补 `Attachment: attachment`（飞书附件列 type=17，字段预览按 ui_type 优先匹配）；任务参数补 `attachmentMode/attachment_mode` 别名。
-- **转换**（`_convert_attachment_async`）：读 `extra_data.sg_otrs_attachments.attachments` → 列类型守卫（元数据非附件列告警返回 None 防误配写坏列）→ 读目标记录现值 token（`FeishuBitableUtil.extract_attachment_tokens`）按文件名复用（幂等不重复上传）→ 新文件现取现传（mediaKey 走 `get_uploaded_file_async`、url 走 httpx，`upload_bitable_attachment` drive/v1/medias/upload 换 file_token，同步接口包 `run_in_threadpool` 防阻塞事件循环）→ 返回现值+新 token 合并 `[{"file_token": ...}]`（飞书附件列 PUT 是整列覆盖，带全现值才能实现追加语义）。
-- **diff 防环**：`_bitable_value_equal` 补附件分支——`_attachment_token_set` 提取 token 集合比较（写入形态 `[{"file_token"}]` vs 现值形态 `[{"file_token","name","size","type"}]` 结构不同，标量归一 json dump 恒不等会破坏幂等）；空列表视为附件空集合。
-- **mediaKey≠file_token**：im 文件键（im/v1/files 上传产物）与多维表格附件 token（drive/v1/medias/upload 产物）不通用，回写必须现取字节重传 `upload_bitable_attachment`。
+- **配置契约**：附件映射行指定目标 `bitableField`、`valueType="attachment"` 即可，`ticketField` 不再必填；附件来源固定取 `extra_data.sg_otrs_attachments.attachments`，不是从任意标量内部字段取值。前后端配置加载、归一化与保存必须一致保留附件行；其他写入类型仍需内部字段。
+- **本轮现值合并**：先定位本轮实际目标记录，再读取该记录附件列现值；不能只依赖工单历史缓存的记录 ID。按文件名复用已有附件，保留该列全部原 token（包括人工添加的文件），仅补传新增文件，合并去重后写入 `[{"file_token": ...}]`。目标列不是附件类型、现值读取失败或无法完整解析原附件时停止该列回写并记原因，禁止把失败当空列覆盖。
+- **上传协议**：`upload_bitable_attachment` 使用 `POST /open-apis/drive/v1/medias/upload_all`，multipart 参数为 `file_name`、`parent_type=bitable_file`、`parent_node=app_token`、`size`、`file`；取响应 `data.file_token` 写入附件列，使用既有回写配置 `appToken` 作为素材父节点。同步上传调用用 `run_in_threadpool` 包装。
+- **两种存储限制**：多维表格单次素材上传限制 **20 MiB（20 × 1024 × 1024 字节）**；SG 原附件保存到飞书 IM 文件资源的限制另为 **30 MiB（30 × 1024 × 1024 字节）**。超过 20 MiB、不超过 30 MiB 的文件可能已在工单详情可查看，但仍不能回写附件列，日志必须区分保存与回写环节。
+- **mediaKey≠file_token**：`im/v1/files` 产物 `mediaKey`/`file_key` 不能直接写入多维表格附件列；必须用来源应用凭证回源字节，再用目标表应用凭证上传素材取得 `file_token`。共享读取由 `TicketSgAttachmentReadService` 承接，附件转换计划与执行由 `TicketBitableAttachmentWritebackService` 承接，不反向依赖回写主服务。
+- **异步会话修复约束**：异步附件查看与配置读取入口使用 `AsyncSession` 和对应异步 DAO/service 并逐层 `await`；同步调度会话与异步数据库调用必须隔离，不把同步 `Session` 传给异步配置查询，也不在线程池中跨线程共享会话。共享附件读取服务只接收已加载配置与附件实体，不管理数据库会话，避免同步查询结果被 `await` 或遗漏 `await` 导致查看/回写失败。
+- **演练边界**：SG 拉取 `dryRun=true` 只抓页面、采元信息与判定，不下载附件、不上传；回写 `bitableWriteback.dryRun=true` 可读目标列现值并生成待补传计划，但不得调用附件字节读取/下载或素材上传，也不更新/新增目标记录。关闭回写演练不会越过拉取演练的限制。
+- **diff 防环**：附件比较按 token 集合处理，忽略飞书现值额外返回的 name/size/type；无新增附件或全上传失败时不写附件列，原附件保持不变。
+- **页面入口与保存**：工单管理 → 工单同步配置 → 来源与拉取 → SG提取 → SG工单拉取设置 → 回写多维表格 → 回写字段映射；添加附件映射后返回页面，点击底部「保存配置」，重新打开确认该行与 `attachment` 类型仍保留。
 
 ### 6.3 回写主链路（不变）
 

@@ -1002,6 +1002,7 @@ export function useSyncConfig(proxy) {
                 bitableField: String(item?.bitableField || '').trim(),
                 ticketField: String(item?.ticketField || '').trim(),
                 valueType: String(item?.valueType || 'text'),
+                valueTypeAuto: false,
                 valueMap: valueMapEntries,
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
@@ -1094,6 +1095,7 @@ export function useSyncConfig(proxy) {
                 bitableField: String(item?.bitableField || '').trim(),
                 ticketField: String(item?.ticketField || '').trim(),
                 valueType: String(item?.valueType || 'text'),
+                valueTypeAuto: false,
                 valueMap: valueMapEntries,
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
@@ -2024,7 +2026,8 @@ export function useSyncConfig(proxy) {
                     emailField: String(item?.emailField || '').trim(),
                   }
                 })
-                .filter((item) => item.bitableField && item.ticketField)
+                // 附件从专用附件来源取值，不要求配置内部字段。
+                .filter((item) => item.bitableField && (item.valueType === 'attachment' || item.ticketField))
             : [],
         },
         // 模块回填段归一化：数值夹取与后端 normalize_service_now_bitable_module_backfill_config 同口径
@@ -2107,7 +2110,8 @@ export function useSyncConfig(proxy) {
                     emailField: String(item?.emailField || '').trim(),
                   }
                 })
-                .filter((item) => item.bitableField && item.ticketField)
+                // 附件从专用附件来源取值，不要求配置内部字段。
+                .filter((item) => item.bitableField && (item.valueType === 'attachment' || item.ticketField))
             : [],
         },
         // SG 模块回填段归一化：数值夹取与后端 normalize_service_now_bitable_module_backfill_config 同口径
@@ -2686,7 +2690,9 @@ export function useSyncConfig(proxy) {
     form.snowPull.bitableWriteback.fieldMappings.push({
       bitableField: '',
       ticketField: '',
-      valueType: 'text',
+      valueType: '',
+      // 新行允许字段元数据联动；用户手选后关闭自动建议，此标记不参与保存。
+      valueTypeAuto: true,
       valueMap: [],
       valueMapText: '',
       emailField: '',
@@ -2706,7 +2712,9 @@ export function useSyncConfig(proxy) {
     form.sgPull.bitableWriteback.fieldMappings.push({
       bitableField: '',
       ticketField: '',
-      valueType: 'text',
+      valueType: '',
+      // 新行允许字段元数据联动；用户手选后关闭自动建议，此标记不参与保存。
+      valueTypeAuto: true,
       valueMap: [],
       valueMapText: '',
       emailField: '',

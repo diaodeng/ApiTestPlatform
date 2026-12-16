@@ -40,12 +40,17 @@ from modules.ticket.service.ai.ticket_similarity_case_service import TicketSimil
 from modules.ticket.service.ai.ticket_suggested_reply_service import TicketSuggestedReplyService
 from modules.ticket.service.attachment.ticket_attachment_url_service import TicketAttachmentUrlService
 from modules.ticket.service.attachment.ticket_comment_media_url_service import TicketCommentMediaUrlService
+from modules.ticket.service.attachment.ticket_sg_attachment_read_service import (
+    SgStoredAttachment,
+    TicketSgAttachmentReadService,
+)
 from modules.ticket.service.collaboration.ticket_comment_file_service import TicketCommentFileService
 from modules.ticket.service.collaboration.ticket_comment_image_service import TicketCommentImageService
 from modules.ticket.service.core.ticket_import_service import TicketImportService
 from modules.ticket.service.core.ticket_read_service import TicketReadService
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.export.ticket_export_service import TicketExportService
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
@@ -416,28 +421,19 @@ async def get_ticket_sg_attachment(
         if index < 0 or index >= len(sg_items):
             return ResponseUtil.failure(msg="附件不存在或已变更，请刷新后重试")
         item = sg_items[index]
-        media_key = str(item.get("mediaKey") or "").strip()
-        if media_key:
-            # feishuAuth 凭证（嵌套段 + 总配置平铺，resolve_feishu_auth 只读平铺键）
-            from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-            from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
-
-            sync_config = await run_in_threadpool(TicketSyncConfigService.load_sync_config_sync, query_db)
-            feishu_auth_config = {**dict(sync_config.get("feishuAuth") or {}), **dict(sync_config or {})}
-            app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(feishu_auth_config)
-            if not app_id or not app_secret:
-                return ResponseUtil.failure(msg="飞书凭证未配置，附件暂不可查看")
-            content, content_type = await TicketCommentMediaUrlService.get_uploaded_file_async(
-                app_id=app_id, app_secret=app_secret, file_key=media_key
+        attachment = SgStoredAttachment.from_json(item)
+        if attachment.media_key:
+            sync_config = await TicketSyncConfigService.load_sync_config(query_db)
+            content, content_type = await TicketSgAttachmentReadService.fetch_bytes(attachment, sync_config)
+            filename = quote(attachment.name)
+            headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{filename}"}
+            return Response(
+                content=content,
+                media_type=content_type or "application/octet-stream",
+                headers=headers,
             )
-            if content is None:
-                return ResponseUtil.failure(msg="附件读取失败，请稍后重试")
-            filename = str(item.get("name") or "attachment")
-            headers = {"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename)}"}
-            return Response(content=content, media_type=content_type or "application/octet-stream", headers=headers)
-        direct_url = str(item.get("url") or "").strip()
-        if direct_url:
-            return RedirectResponse(url=direct_url, status_code=302)
+        if attachment.url:
+            return RedirectResponse(url=attachment.url, status_code=302)
         return ResponseUtil.failure(msg="附件形态不支持查看")
     except Exception as e:
         logger.exception(e)

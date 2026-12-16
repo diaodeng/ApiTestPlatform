@@ -137,15 +137,20 @@ class SyncSingleTicketTests(unittest.TestCase):
         self.assertEqual(summary["reused"], 1)
 
     def test_oversize_skipped(self):
-        """超 30MB 附件应跳过并计 skippedOversize，不下载不上传。"""
+        """超 20 MiB 附件应跳过并计 skippedOversize，不下载不上传。"""
         ticket = _snow_owned_ticket()
-        oversize = {**ATTACHMENT_META, "sys_id": "att_big", "size_bytes": 31 * 1024 * 1024}
+        oversize = {**ATTACHMENT_META, "sys_id": "att_big", "size_bytes": 21 * 1024 * 1024}
         summary = {"queriedTickets": 1, "attachmentCount": 1, "uploaded": 0, "reused": 0,
                    "skipped": 0, "skippedOversize": 0, "failed": 0}
+        def close_metadata_coroutine(coro):
+            """超限用例不执行外呼，显式关闭被替换执行器接收的协程。"""
+            coro.close()
+            return {}
+
         with patch.object(
             TicketServiceNowAttachmentSyncService, "_locate_record_id", return_value=("rec_1", "")
         ), patch.object(
-            TicketServiceNowAttachmentSyncService, "_run_coroutine_sync", return_value={}
+            TicketServiceNowAttachmentSyncService, "_run_coroutine_sync", side_effect=close_metadata_coroutine
         ), patch.object(
             TicketServiceNowAttachmentSyncService, "_download_attachment_bytes"
         ) as download_mock:

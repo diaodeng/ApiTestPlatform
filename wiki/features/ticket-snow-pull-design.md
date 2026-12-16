@@ -346,7 +346,7 @@ SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接�
 
 - 子服务 `ticket_service_now_attachment_sync_service.py`（`TicketServiceNowAttachmentSyncService`）：挂载点在 `_pull_single_table` 评论同步段之后（try/except 隔离同级段）；对窗口内 processed_records（snow_pull 门控）执行"sys_attachment 批查元数据 → 与 extra_data.uploadedSysIds 差集 → 定位飞书记录 → 现取现传 → 现值 token 合并 PUT → 留痕立即 commit"；
 - 配置 `snowPull.attachmentSync`：`enabled`（默认关）+ `bitableField`（目标附件列名，默认 `(IT)工单附件`，可配；列类型守卫 type=17 误配告警跳过）；目标表/凭证/记录定位复用 `bitableWriteback` 段（`resolve_writeback_runtime_config` + `_locate_record_async`），不新增独立目标表配置；
-- 幂等口径：**按附件 sys_id 不按文件名**（实测同名 4 文件场景，文件名去重会丢 3 个）；飞书侧现值 token 合并实现追加语义（附件列 PUT 整列覆盖必须带全现值）；单附件 >30MB 跳过计 skippedOversize；
+- 幂等口径：**按附件 sys_id 不按文件名**，同名但不同 sys_id 的附件分别保留；按本轮实际定位记录读取附件列现值，合并全部原 token 后追加写入，现值读取失败不得按空列覆盖。**2026-12-16 校正**：多维表格素材上传使用 `POST /open-apis/drive/v1/medias/upload_all`（`parent_type=bitable_file`、`parent_node=app_token`，复用既有回写配置），单文件限制 **20 MiB（20 × 1024 × 1024 字节）**，不是 SG 附件保存到飞书 IM 使用的 **30 MiB**。超限结合 `skippedOversize`、`failed` 与日志判断具体拦截环节。异步链路的配置读取须匹配 `AsyncSession` 与异步 DAO，不能混用同步会话或遗漏 `await`；共享素材上传为同步调用，异步外层通过线程池执行上传。
 - 循环导入收口：Table API 通用 GET 下沉 `modules/ticket/util/ticket_service_now_table_api_util.py`（`ServiceNowTableApiUtil.request_list`），拉取服务原方法改薄委托（保测试桩位置），附件子服务引 util 不引拉取服务；
 - 留痕：`extra_data.service_now_attachments` = {attachments 快照, uploadedSysIds, lastSyncedAt}；非 ORM 对象（测试替身）跳过 flag_modified。
 

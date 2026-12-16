@@ -3,10 +3,20 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-15
+updated: 2026-12-16
 ---
 
 # 操作日志
+
+## [2026-12-16] FIX | SG/SN 附件查看、素材上传、附件映射与回写演练修复
+
+- 根因：SG 附件已保存到飞书 IM，但详情接口把 `AsyncSession` 交给同步配置读取器，阿里云报 `AsyncSession has no attribute query`；公共附件上传路径写成错误的 `/drive/v1/medias/upload`；回写首次反查已有记录时未可靠使用本轮附件现值，演练仍可能下载上传附件；附件映射又被要求填写无关内部字段。
+- 后端修复：新增 SG 附件读取子服务，详情查看使用异步配置读取；回写附件转换下沉独立子服务，读取源文件凭证与目标上传凭证分开；素材接口改为 `POST /open-apis/drive/v1/medias/upload_all`、`parent_type=bitable_file`、复用现有 appToken，执行前校验 20 MiB 上限；SN 附件同步上限与官方接口同步为 20 MiB，SG 保存到 IM 的 30 MiB 限制不变。
+- 写入护栏：以本轮定位到的目标记录附件现值合并 token；现值读取失败、缺字段、解析不全或目标列非附件时停止写入；演练不下载附件字节、不上传素材；目标记录不存在且禁止新增或命中重复新增守卫时，在附件处理前退出。
+- 配置与展示：附件映射可留空 `ticketField`，前后端保存均保留；前端附件类型由目标列元数据建议，混合图片预览按 SG/多维表格来源分别取地址。
+- 文档：同步既有 SG/SN 设计、同步配置/任务说明与 history 摘要，说明配置入口、保存步骤、附件大小限制与演练边界；不新增文档，不记录真实单号、表 token、凭证或业务映射。
+- 验证：附件、回写、配置、任务契约等 8 组相关测试 136 项通过；前端 `npm run build:prod` 成功；i18n 编译 0 失败；全站静态键检查另有 17 个既有缺键，均来自未修改的 AI 拆分配置组件；Ruff 对新增服务及核心控制器/回写服务通过；`git diff --check` 通过。未执行生产上传、配置变更、补跑或部署。
+- 教训：上传路径、父节点标识和容量必须按具体素材接口文档核对；“演练不写记录”仍不足以保证无副作用，必须把字节读取和素材上传也放到演练门之后；整列覆盖的附件字段要用本轮可靠现值生成完整写入值。
 
 ## [2026-12-15] FIX | AI 分析整包日志下载瞬时网络故障自动重试（TLS 握手超时一票否决）
 
@@ -486,7 +496,7 @@ updated: 2026-12-15
   2. 会话子服务 `ticket_sg_otrs_session_service.py`：表单登录（ChallengeToken 随机化，服务端不校验）+ GCLB 固定值同款、cookie 进程内缓存 + 互斥双重检查重登、失效三口径探测（登录页 title/session invalid/DataTable 缺失）、is_transient_error/call_with_retry 重试原语（退避=delay×attempt，全链路共用）。
   3. 列表子服务 `ticket_sg_otrs_open_pull_service.py`：dashboard 0130-TicketOpen 分页（following_start_hit 防跳页漏页 + RemoveFilters=1）+ AgentTicketSearch CSV 补 In Progress + ticket_no 去重；行 href 解析真实 TicketID（原脚本详情侧只用"显示号-1"推算，存在错单风险，现 href 优先、n-1 仅兜底）。
   4. 详情子服务 `ticket_sg_otrs_detail_service.py`：Ticket Information label/value（[...] 截断取 title、Email 提取）、customer widget、article ID 四级优先发现、正文清洗（隐藏元素/块级断行/邮件头与签名特例）、图片 FileID 下载（base64 JSON 落盘改内存 bytes 语义等价）。
-  5. 写入子服务 `ticket_sg_otrs_bitable_write_service.py`：全表工单号查重（不用视图过滤防 Site '-' 空商家行被视图隐藏重复补录——原脚本踩过的坑）、字段裁剪（可选列跳过/核心列中止）、单选选项补建（保留颜色+透传 property 其余键）、附件上传；notify 服务新增公开 `get_tenant_access_token` 与 `upload_bitable_attachment`（drive/v1/medias/upload parent_type=bitable_file）。
+  5. 写入子服务 `ticket_sg_otrs_bitable_write_service.py`：全表工单号查重（不用视图过滤防 Site '-' 空商家行被视图隐藏重复补录——原脚本踩过的坑）、字段裁剪（可选列跳过/核心列中止）、单选选项补建（保留颜色+透传 property 其余键）、附件上传；notify 服务新增公开 `get_tenant_access_token` 与 `upload_bitable_attachment`（早期版本使用 `drive/v1/medias/upload`，后续改为官方素材接口 `drive/v1/medias/upload_all`，`parent_type=bitable_file`）。
   6. 主编排 `ticket_sg_otrs_sync_service.py`：compare→dryRun 拦截→限量截断（truncated_by_max_tickets）→逐单提取-映射-写入；掉登录自动重登重试一次；POS 模块选项建记录前 ensure。
   7. 字段映射纯函数 `util/ticket_sg_otrs_field_util.py` + 数据模型 `entity/vo/ticket_sg_otrs_vo.py`（dataclass，dict 仅飞书响应边界）；凭证解析新增公开方法 `CredentialResolveService.resolve_basic_auth_credentials_sync`（basic_auth 投影+域名白名单，避免跨类调私有方法）。
 - 前端：来源与拉取页签新增"SG 提取"二级分组（摘要卡+设置弹窗形态：连接/限量/目标表/POS 路由）；useSyncConfig.js 默认值/回填/保存载荷三处同构（与后端 normalize 口径一致）。

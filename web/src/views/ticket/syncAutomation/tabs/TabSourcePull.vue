@@ -1559,7 +1559,11 @@
                       </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.source.internalField')" min-width="200">
                         <template #default="scope">
+                          <span v-if="scope.row.valueType === 'attachment'" class="mapping-desc">
+                            {{ $t('ticketSyncPanels.source.attachmentInternalFieldUnused') }}
+                          </span>
                           <el-select
+                            v-else
                             v-model="scope.row.ticketField"
                             filterable
                             allow-create
@@ -1588,7 +1592,11 @@
                       </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.source.valueType')" width="130">
                         <template #default="scope">
-                          <el-select v-model="scope.row.valueType" style="width: 100%">
+                          <el-select
+                            v-model="scope.row.valueType"
+                            style="width: 100%"
+                            @change="scope.row.valueTypeAuto = false"
+                          >
                             <el-option :label="$t('ticketSyncPanels.source.text')" value="text" />
                             <el-option :label="$t('ticketSyncPanels.source.singleSelect')" value="single_select" />
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />
@@ -2238,7 +2246,11 @@
                       </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.source.internalField')" min-width="200">
                         <template #default="scope">
+                          <span v-if="scope.row.valueType === 'attachment'" class="mapping-desc">
+                            {{ $t('ticketSyncPanels.source.attachmentInternalFieldUnused') }}
+                          </span>
                           <el-select
+                            v-else
                             v-model="scope.row.ticketField"
                             filterable
                             allow-create
@@ -2248,7 +2260,7 @@
                             :disabled="!form.sgPull.bitableWriteback.enabled"
                             :loading="snowWritebackTicketFieldsLoading"
                             @visible-change="handleSnowWritebackTicketFieldSelectVisibleChange"
-                            @change="handleSnowWritebackTicketFieldChange(scope.row, $event)"
+                            @change="handleSnowWritebackTicketFieldChange(scope.row, $event, 'sgPull')"
                           >
                             <el-option-group
                               v-for="group in snowWritebackTicketFieldGroups"
@@ -2267,7 +2279,11 @@
                       </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.source.valueType')" width="130">
                         <template #default="scope">
-                          <el-select v-model="scope.row.valueType" style="width: 100%">
+                          <el-select
+                            v-model="scope.row.valueType"
+                            style="width: 100%"
+                            @change="scope.row.valueTypeAuto = false"
+                          >
                             <el-option :label="$t('ticketSyncPanels.source.text')" value="text" />
                             <el-option :label="$t('ticketSyncPanels.source.singleSelect')" value="single_select" />
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />

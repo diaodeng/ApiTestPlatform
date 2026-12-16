@@ -10,10 +10,18 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
+import pytest
 
 from modules.ticket.entity.vo.ticket_sg_otrs_vo import SgOtrsTicketFile
 from modules.ticket.service.attachment.ticket_attachment_url_service import (
     TicketAttachmentUrlService,
+)
+from modules.ticket.service.attachment.ticket_sg_attachment_read_service import (
+    SgStoredAttachment,
+    TicketSgAttachmentReadService,
+)
+from modules.ticket.service.sync.ticket_bitable_attachment_writeback_service import (
+    TicketBitableAttachmentWritebackService,
 )
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import (
     TicketSgOtrsDetailService,
@@ -22,6 +30,7 @@ from modules.ticket.service.sync.ticket_sg_pull_service import TicketSgPullServi
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import (
     TicketSnowBitableWritebackService,
 )
+from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 
 
 def _inline_file(file_id: str, article_id: str = "139719") -> SgOtrsTicketFile:
@@ -220,10 +229,11 @@ class TestAttachmentValueEqual:
         )
 
 
-class TestConvertAttachmentAsync:
-    """回写附件列转换测试。"""
+class TestAttachmentWritebackConversion:
+    """通过附件子服务公开入口验证计划、上传与共享读取。"""
 
     def _ticket_with_sg_attachments(self, items: list[dict]) -> SimpleNamespace:
+        """构造仅包含附件转换所需字段的工单替身。"""
         return SimpleNamespace(
             ticket_id=1,
             ticket_no="00012172",
@@ -231,90 +241,101 @@ class TestConvertAttachmentAsync:
         )
 
     def _field_meta(self, ui_type: str = "Attachment", ftype: str = "17") -> dict:
+        """构造目标附件列元数据。"""
         return {"附件": {"type": ftype, "type_name": "", "ui_type": ui_type}}
 
     async def test_no_sg_attachments_returns_none(self):
-        """无 SG 附件返回 None（软失败留痕）。"""
-        ticket = SimpleNamespace(ticket_id=1, ticket_no="1", extra_data={})
-        result = await TicketSnowBitableWritebackService._convert_attachment_async(
-            db=None, runtime_config={"appId": "a", "appSecret": "s", "appToken": "t"},
-            ticket=ticket, bitable_field="附件", field_meta={},
-        )
+        """无来源附件时计划为空，转换不下载、不上传且不覆盖目标列。"""
+        ticket = self._ticket_with_sg_attachments([])
+        plan = TicketBitableAttachmentWritebackService.build_plan(ticket, "附件", self._field_meta(), None)
+        with (
+            patch.object(TicketSgAttachmentReadService, "fetch_bytes", new_callable=AsyncMock) as fetch,
+            patch.object(TicketSyncNotifyService, "upload_bitable_attachment") as upload,
+        ):
+            result = await TicketBitableAttachmentWritebackService.convert(
+                ticket=ticket, bitable_field="附件", plan=plan, sync_config={}, runtime_config={},
+            )
+        assert plan.existing_tokens == []
+        assert plan.pending == []
         assert result is None
+        fetch.assert_not_awaited()
+        upload.assert_not_called()
 
-    async def test_wrong_column_type_guarded(self):
-        """目标列不是附件列（type=17）时告警返回 None，防误配写坏列。"""
+    def test_wrong_column_type_guarded(self):
+        """目标不是附件列时计划构建明确报错，阻止后续上传与写入。"""
         ticket = self._ticket_with_sg_attachments([{"name": "a.png", "mediaKey": "k1"}])
         meta = {"附件": {"type": "1", "type_name": "Text", "ui_type": "Text"}}
-        result = await TicketSnowBitableWritebackService._convert_attachment_async(
-            db=None, runtime_config={"appId": "a", "appSecret": "s", "appToken": "t"},
-            ticket=ticket, bitable_field="附件", field_meta=meta,
-        )
-        assert result is None
+        with pytest.raises(ValueError, match="目标不是附件列"):
+            TicketBitableAttachmentWritebackService.build_plan(ticket, "附件", meta, [])
 
     async def test_existing_file_reused_by_name(self):
-        """现值已有同名文件：token 复用不重复上传，返回现值 token 列表。"""
+        """已有同名文件时计划保留 token，转换返回 None 避免无差异覆盖。"""
         ticket = self._ticket_with_sg_attachments([{"name": "a.png", "mediaKey": "k1"}])
-        current_fields = {"附件": [{"file_token": "tok_old", "name": "a.png", "size": 1, "type": "png/png"}]}
+        current_value = [{"file_token": "tok_old", "name": "a.png", "size": 1, "type": "image/png"}]
+        plan = TicketBitableAttachmentWritebackService.build_plan(
+            ticket, "附件", self._field_meta(), current_value,
+        )
         with (
-            patch.object(
-                TicketSnowBitableWritebackService, "_read_cached_record_id", return_value="rec_1"
-            ),
-            patch.object(
-                TicketSnowBitableWritebackService,
-                "_read_record_fields_async",
-                new=AsyncMock(return_value=current_fields),
-            ),
+            patch.object(TicketSgAttachmentReadService, "fetch_bytes", new_callable=AsyncMock) as fetch,
+            patch.object(TicketSyncNotifyService, "upload_bitable_attachment") as upload,
         ):
-            result = await TicketSnowBitableWritebackService._convert_attachment_async(
-                db=None, runtime_config={"appId": "a", "appSecret": "s", "appToken": "t"},
-                ticket=ticket, bitable_field="附件", field_meta=self._field_meta(),
+            result = await TicketBitableAttachmentWritebackService.convert(
+                ticket=ticket, bitable_field="附件", plan=plan, sync_config={}, runtime_config={},
             )
-        assert result == [{"file_token": "tok_old"}]
+        assert plan.existing_tokens == ["tok_old"]
+        assert plan.pending == []
+        assert result is None
+        fetch.assert_not_awaited()
+        upload.assert_not_called()
 
     async def test_new_file_uploaded_and_merged(self):
-        """新文件现取现传：现值 token + 新 token 合并返回（整列覆盖实现追加语义）。"""
+        """真实转换执行线程池上传，合并现值 token 且仅下载新增文件。"""
         ticket = self._ticket_with_sg_attachments(
             [{"name": "a.png", "mediaKey": "k1"}, {"name": "new.xlsx", "mediaKey": "k2"}]
         )
-        current_fields = {"附件": [{"file_token": "tok_old", "name": "a.png", "size": 1, "type": "png/png"}]}
+        current_value = [{"file_token": "tok_old", "name": "a.png", "size": 1, "type": "image/png"}]
+        plan = TicketBitableAttachmentWritebackService.build_plan(
+            ticket, "附件", self._field_meta(), current_value,
+        )
+        sync_config = {"feishuAuth": {"appId": "source_app", "appSecret": "source_secret"}}
+        runtime_config = {"appId": "target_app", "appSecret": "target_secret", "appToken": "target_token"}
         with (
             patch.object(
-                TicketSnowBitableWritebackService, "_read_cached_record_id", return_value="rec_1"
-            ),
-            patch.object(
-                TicketSnowBitableWritebackService,
-                "_read_record_fields_async",
-                new=AsyncMock(return_value=current_fields),
-            ),
-            patch.object(
-                TicketSnowBitableWritebackService,
-                "_fetch_attachment_bytes_async",
+                TicketSgAttachmentReadService, "fetch_bytes",
                 new=AsyncMock(return_value=(b"data", "application/vnd.ms-excel")),
-            ),
-            patch("modules.ticket.service.sync.ticket_snow_bitable_writeback_service.run_in_threadpool") as mock_pool,
+            ) as fetch,
+            patch.object(TicketSyncNotifyService, "upload_bitable_attachment", return_value="tok_new") as upload,
         ):
-            mock_pool.return_value = "tok_new"
-            result = await TicketSnowBitableWritebackService._convert_attachment_async(
-                db=None, runtime_config={"appId": "a", "appSecret": "s", "appToken": "t"},
-                ticket=ticket, bitable_field="附件", field_meta=self._field_meta(),
+            result = await TicketBitableAttachmentWritebackService.convert(
+                ticket=ticket, bitable_field="附件", plan=plan,
+                sync_config=sync_config, runtime_config=runtime_config,
             )
         assert result == [{"file_token": "tok_old"}, {"file_token": "tok_new"}]
+        fetch.assert_awaited_once_with(SgStoredAttachment(name="new.xlsx", media_key="k2"), sync_config)
+        upload.assert_called_once_with(
+            app_id="target_app", app_secret="target_secret", app_token="target_token",
+            file_bytes=b"data", filename="new.xlsx", content_type="application/vnd.ms-excel",
+        )
 
     async def test_url_form_downloaded(self):
-        """url 形态走 httpx 下载（无 feishu 凭证依赖）。"""
-        response = httpx.Response(200, content=b"img-bytes", headers={"Content-Type": "image/png; charset=x"})
+        """共享读取入口支持直连 URL，并去除 Content-Type 的参数部分。"""
+        request = httpx.Request("GET", "https://example.com/b.png")
+        response = httpx.Response(
+            200, request=request, content=b"img-bytes", headers={"Content-Type": "image/png; charset=x"},
+        )
+        client = MagicMock()
+        client.get = AsyncMock(return_value=response)
         with patch(
-            "modules.ticket.service.sync.ticket_snow_bitable_writeback_service.httpx.AsyncClient"
+            "modules.ticket.service.attachment.ticket_sg_attachment_read_service.httpx.AsyncClient"
         ) as mock_client:
-            mock_client.return_value.__aenter__ = AsyncMock(return_value=MagicMock())
-            mock_client.return_value.__aenter__.return_value.get = AsyncMock(return_value=response)
+            mock_client.return_value.__aenter__ = AsyncMock(return_value=client)
             mock_client.return_value.__aexit__ = AsyncMock(return_value=False)
-            content, content_type = await TicketSnowBitableWritebackService._fetch_attachment_bytes_async(
-                None, {"name": "b.png", "url": "https://x/b.png"}
+            content, content_type = await TicketSgAttachmentReadService.fetch_bytes(
+                SgStoredAttachment(name="b.png", url="https://example.com/b.png"), {},
             )
         assert content == b"img-bytes"
         assert content_type == "image/png"
+        client.get.assert_awaited_once_with("https://example.com/b.png")
 
 
 class TestDispositionFilename:
