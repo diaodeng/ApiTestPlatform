@@ -601,6 +601,39 @@ class TicketAiSliceService:
             db.commit()
             return {"action": "merge_exists"}
 
+        # 5.5) 全部成功片的线索数为 0 → 拆分取证已无意义（汇总注入 0 条线索 +
+        # 禁止重扫，只会输出一句话臆测规避终态，INC00002380675 定案）。
+        # 回落单任务分析：清掉主任务层级契约标记重新排队，复用规划轮 fallback
+        # 口径（工作区/日志缓存保留，单任务带完整上下文可自救重扫）。
+        total_findings = 0
+        for row in success_rows:
+            result = row.analysis_result if isinstance(row.analysis_result, dict) else {}
+            for seg in result.get("slices") or []:
+                if isinstance(seg, dict) and isinstance(seg.get("findings"), list):
+                    total_findings += len(seg.get("findings") or [])
+        if total_findings <= 0:
+            logger.info(
+                f"AI拆分任务[{parent.task_id}] 各成功片线索数均为 0，"
+                f"不创建汇总任务，回落单任务分析"
+            )
+            fb_ctx = (
+                parent.analysis_context
+                if isinstance(parent.analysis_context, dict)
+                else {}
+            )
+            fb_ctx.pop("sliceRole", None)
+            fb_ctx.pop("sliceManifest", None)
+            cls._mark_parent(
+                db,
+                parent,
+                TicketAiAnalysisStatus.CREATED.value,
+                "取证线索数为 0，回落单任务分析",
+            )
+            TicketAiDao.update_task(db, parent.task_id, {"analysis_context": fb_ctx})
+            db.commit()
+            TicketAiAnalysisService.queue_task(parent.task_id)
+            return {"action": "fallback"}
+
         # 6) 创建汇总任务（真实 codex 执行，复用主执行链）
         merge_task = TicketAiAnalysisTask(
             task_id=snowIdWorker.get_id(),
@@ -923,5 +956,10 @@ class TicketAiSliceService:
             "2. 输出按平台标准 result schema（{workspace_path}/result.json），"
             "字段语义与单任务分析完全一致。\n"
             "3. 结论要标注证据来源（第几片、哪个文件哪几行），无法定论的写入"
-            "开放问题而非臆测。"
+            "开放问题而非臆测。\n"
+            "4. 若各片线索数均为 0（无任何可用日志证据）：如实将 root_cause 置为"
+            "\"现有取证线索不足，无法归因\"，needs_human_review 置 true，并在"
+            "diagnostic_plan 中列出建议的补充取证方向；禁止编造结论、禁止只输出"
+            "一句话摘要式的敷衍终态，result schema 其余字段（symptom、"
+            "investigation_steps、next_steps 等）也须基于工单上下文认真填写。"
         )

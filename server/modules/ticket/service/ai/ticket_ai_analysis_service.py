@@ -6634,6 +6634,19 @@ class TicketAiAnalysisService:
                     cls._log_task_step(task_id, "FAIL", failure_message, error_code=error_code)
                     db.commit()
                     raise ValueError(failure_message)
+                # 取证子任务守卫：analysis_result 必须携带 slices 线索结构
+                # （Agent 端读盘回传 findings.json 全文）。旧版只回一行 ack 时
+                # 汇总组装器按 slices 键取数永远 0 条线索（INC00002380675 定案），
+                # 无结构直接置败走重试，不放行进汇总。
+                if (
+                    slice_task_role_early == "forensic"
+                    and not isinstance(parsed_slice_result.get("slices"), list)
+                ):
+                    error_code = "AI_SLICE_FINDINGS_INVALID"
+                    failure_message = "取证子任务产物缺少 slices 线索结构（findings.json 未回传）"
+                    cls._log_task_step(task_id, "FAIL", failure_message, error_code=error_code)
+                    db.commit()
+                    raise ValueError(failure_message)
                 finished_at = datetime.now()
                 slice_tokens = cls._normalize_token_usage(token_usage_payload) or {}
                 if slice_task_role_early == "planning":

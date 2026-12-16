@@ -5426,3 +5426,19 @@ updated: 2026-12-15
 - 前提口径：该兜底生效要求网关同时暴露Anthropic协议/v1/messages接口（ai-router已支持）；若网关只支持openai协议则claude执行器对该Provider本就不可用。
 - 测试：新增test_ticket_ai_claude_env_fallback.py 5用例（兜底写入/显式优先/v1剥离/双缺不捏造/CONFIG_DIR不受影响）全过；auth_diagnostic+result_retry回归26 passed。⚠️client_new跑测试须uv run --with pytest --with pytest-asyncio。
 - 部署欠账：Agent重打包（纯client_new改动，无服务端/SQL/dist）。
+
+## 2026-12-16 拆分链路汇总0线索结构缺陷修复（取证findings读盘回传+双守卫+fallback）
+
+- 现象：INC00002380675三轮拆分分析，glm轮汇总只输出一句话"暂无法归因"（948字），qwen轮26893字完整结论；slice报findingCount=9/14但汇总prompt注入"各片共0条线索"。
+- 根因（结构性，两轮同病）：取证prompt要求模型"发现即落盘、回复只回一行ack（{"status":"ok","findingCount":N}）"，服务端把ack原样存analysis_result；而汇总组装器_build_slice_merge_prompt_from_children只从result["slices"]键取线索——ack无slices键→永远0条线索。findings.json全文留在Agent工作区，无任何回传通道。qwen轮结论好是模型违规重扫工作区（96万input token实锤），不是链路正确。
+- 另实锤：07:47轮结论"工单正文仅为占位符截图、无评论"是汇总模型幻觉（42条评论全在prompt时间线里），非数据丢失。
+- 方案拍板（用户确认）：否决"提示词让模型回显findings"（耗输出token+截断风险），采纳"Agent代码读盘回传"（零token、字节一致、对齐规划轮manifest先例）；"汇总agent自读各片落盘"评估后不推荐（工作区隔离错位+模型行为方差+服务端库内仍是ack治标不治本）。
+- 改法（A'+B+C三层）：
+  - A'（client_new）：forensic分支worker成功后由Agent代码_load_forensic_findings_for_result读workspace findings.json替换ack作为analysis_result回传；文件缺失/JSON损坏/无slices结构→按失败回传（error_code=AI_SLICE_FINDINGS_MISSING），不装成功。
+  - B（server）：取证写回前守卫——parsed_slice_result无slices列表→AI_SLICE_FINDINGS_INVALID置败走重试，防旧版Agent或其他路径漏传。
+  - C①（server）：aggregate_parent_status全成功片findings总数为0→不创建汇总任务，清层级契约标记fallback回落单任务重跑（复用规划轮fallback口径，工作区/日志缓存保留）。
+  - C②（server提示词）：build_merge_prompt补第4条——0线索时root_cause如实置"现有取证线索不足"、needs_human_review=true、diagnostic_plan列补证方向，禁止编造结论禁止一句话敷衍终态。
+- token口径澄清：模型最终消息（result.json）耗输出token；Agent代码组装payload不耗——"回传不收token限制"仅对后者成立，正是选读盘方案依据。
+- 测试：server test_ticket_ai_slice_service.py新增AggregateFallbackTests 3用例+merge_prompt 0线索断言，21 passed；client_new新增test_ticket_ai_forensic_findings.py 4用例全过；client_new全量502 passed/31 failed（stash对比基线35 failed，无新增失败且顺带修复4个）；server三文件ruff清零。⚠️client_new venv此前后无pytest，本次uv pip install pytest（9.2.0）。
+- 坑：aggregate_parent_status作用域变量是parent不是parent_task（复制handle_planning_result代码段时残留）；_mark_parent走DAO不回写内存对象，mock测试断言须查update_task调用参数。
+- 部署欠账：Agent重打包（client_new）+服务端重启（server），两处需同批生效——旧Agent+新服务端会把全部取证判失败（守卫B拦截ack），新Agent+旧服务端则恢复取证正常但无C①兜底。

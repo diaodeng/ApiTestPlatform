@@ -5186,6 +5186,33 @@ class TicketAiAnalysisService:
             return None
         return {"files": files, "extractDir": extract_dir}
 
+    @staticmethod
+    def _load_forensic_findings_for_result(workspace_dir: Path) -> dict[str, Any] | None:
+        """
+        读取取证子任务落盘的 findings.json 作为回传 analysis_result。
+
+        取证 prompt 要求模型"发现即落盘、回复只回 ack"，真实线索全文在工作区
+        findings.json（{"slices": [{"sliceNo", "target", "findings": [...]}]}）。
+        由 Agent 代码读盘组装回传（零模型 token、内容与落盘一致），服务端汇总
+        组装器按 result["slices"] 键取数才能拿到各片线索。
+        :param workspace_dir: 取证任务工作区目录
+        :return: findings.json 解析后的 dict；文件缺失或 JSON 不可解析返回 None
+            （调用方按取证失败处理，不装成功）
+        """
+        findings_file = workspace_dir / "findings.json"
+        if not findings_file.exists():
+            return None
+        try:
+            findings = json.loads(findings_file.read_text(encoding="utf-8"))
+        except Exception as exc:
+            logger.warning(f"取证轮读取 findings.json 失败: {exc}")
+            return None
+        if not isinstance(findings, dict) or not isinstance(findings.get("slices"), list):
+            # 结构不符合取证契约（如模型误写其他内容），视为不可用
+            logger.warning("取证轮 findings.json 结构不符合 slices 契约")
+            return None
+        return findings
+
     @classmethod
     async def handle_request(
         cls,
@@ -6166,6 +6193,56 @@ class TicketAiAnalysisService:
                         cls._extract_json_from_text(raw_stdout) if raw_stdout.strip() else None,
                         cls._extract_json_from_text(raw_stderr) if raw_stderr.strip() else None,
                     )
+                # 取证子任务（sliceRole=forensic）：模型回复只是一行 ack（findings.json
+                # 摘要），真实线索全文留在工作区 findings.json。此处由 Agent 代码读盘
+                # 组装回传（零模型 token、字节级一致，对齐规划轮 manifest 先例），
+                # 替代 ack 成为 analysis_result——否则服务端汇总组装器按 slices 键
+                # 取数永远得到 0 条线索（INC00002380675 定案缺陷）。
+                if slice_role == "forensic":
+                    findings_outcome = cls._load_forensic_findings_for_result(workspace_dir)
+                    if findings_outcome is None:
+                        # findings.json 缺失或不可解析 = 取证未真正完成，按失败回传
+                        # （不装成功），服务端走失败重试链路。
+                        failure_message = (
+                            "取证子任务未产出可解析的 findings.json"
+                            "（模型未落盘或文件损坏）"
+                        )
+                        logger.warning(f"AI分析Agent任务[{task_id}] {failure_message}")
+                        await cls._emit_event(
+                            event_sender,
+                            "ai_analysis_error",
+                            task_id,
+                            failure_message,
+                            error_code="AI_SLICE_FINDINGS_MISSING",
+                        )
+                        TicketAiObservabilityService.report_task_span(
+                            provider_env_overrides,
+                            task_id=task_id,
+                            ticket_id=ticket_id,
+                            model_name=selected_worker_model or None,
+                            system_name=provider_type,
+                            prompt_text=resolved_prompt,
+                            result_text=None,
+                            token_usage=token_usage_payload,
+                            user_id=submitted_by_name,
+                            start_ns=task_started_ns,
+                            latency_ms=worker_elapsed * 1000,
+                            success=False,
+                            error_code="AI_SLICE_FINDINGS_MISSING",
+                            error_message=failure_message,
+                        )
+                        return {
+                            "request_type": req_data.get("requestType"),
+                            "command": req_data.get("command"),
+                            "success": False,
+                            "status": "failed",
+                            "message": failure_message,
+                            "error_code": "AI_SLICE_FINDINGS_MISSING",
+                            "error_message": failure_message,
+                            "token_usage": token_usage_payload,
+                        }
+                    # 用落盘 findings 全文替换 ack，作为 analysis_result 回传
+                    normalized_result = findings_outcome
                 await cls._emit_event(
                     event_sender,
                     "ai_analysis_finished",
