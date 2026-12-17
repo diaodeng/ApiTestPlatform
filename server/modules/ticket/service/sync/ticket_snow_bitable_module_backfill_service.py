@@ -86,6 +86,9 @@ class TicketSnowBitableModuleBackfillService:
         执行一轮模块回填（异步主方法）。
 
         实现过程：
+        0. 候选前置门卫：先用 SQL COUNT 粗查系统内本场景来源且 module_id 为空的工单数
+           （snow_pull=INC/SCTASK 号段前缀；sg_pull=sourceSystem=sg_pull），为零直接跳过，
+           避免每轮无谓全量分页扫表（大表一轮 200+ 次飞书请求）；
         1. 按场景读全局同步配置的回填段（snow_pull=snowPull.bitableModuleBackfill；
            sg_pull=sgPull.bitableModuleBackfill，复用 SN 回填模式）并合并任务参数覆盖；
            enabled=false 直接跳过；
@@ -153,6 +156,15 @@ class TicketSnowBitableModuleBackfillService:
         if missing_keys:
             summary["reason"] = f"config_missing:{','.join(missing_keys)}"
             logger.warning(f"{scene}场景模块回填配置缺失跳过: {summary['reason']}")
+            return summary
+
+        # 第零步（候选前置门卫）：先查系统内本场景来源且 module_id 为空的工单数。
+        # 为零说明当前没有任何待回填对象，直接跳过，避免每轮无谓全量分页扫表
+        # （大表一轮 200+ 次飞书请求；实测 12-16 阿里云 SN 表 13974 行/轮）。
+        empty_count = cls._count_empty_module_tickets(db, scene=scene)
+        if empty_count <= 0:
+            summary["reason"] = "no_empty_module_tickets_preflight"
+            logger.info(f"{scene}场景模块回填候选前置检查：系统内无空模块工单，跳过本轮扫表")
             return summary
 
         # 第一步：分页扫表构建 工单号 → 模块文本 映射（只保留模块列非空的行）
@@ -342,6 +354,35 @@ class TicketSnowBitableModuleBackfillService:
             # 单选等结构：{"text": "xxx"} 兜底
             return str(raw.get("text") or "").strip()
         return str(raw).strip()
+
+    @classmethod
+    def _count_empty_module_tickets(cls, db: Session, *, scene: str = "snow_pull") -> int:
+        """
+        候选前置门卫：统计系统内本场景来源且 module_id 为空的工单数（不带工单号过滤的粗查计数）。
+
+        口径与 _query_empty_module_tickets 的来源判定完全一致（SN 直连=INC/SCTASK 号段前缀；
+        SG 提取单=extra_data.external_sync.sourceSystem=sg_pull），只做存在性判断不做逐单处理。
+        用 SQL COUNT 完成毫秒级判定，供主流程在扫表前决定是否跳过本轮飞书全量扫描。
+
+        :param db: 同步数据库会话。
+        :param scene: 回填场景（snow_pull=SN 直连单；sg_pull=SG 提取单）。
+        :return: 空模块候选工单数。
+        """
+        from sqlalchemy import func, or_
+
+        filters = [
+            Ticket.del_flag == "0",
+            Ticket.module_id.is_(None),
+        ]
+        if scene == "sg_pull":
+            # SG 提取单判定与 _query_empty_module_tickets 同口径（来源标识在 extra_data）
+            filters.append(
+                Ticket.extra_data["external_sync"]["sourceSystem"].as_string() == "sg_pull"
+            )
+        else:
+            # SN 直连单判定：INC/SCTASK 号段前缀（bitablePull skipNumberPrefixes 同号段口径）
+            filters.append(or_(Ticket.ticket_no.like("INC%"), Ticket.ticket_no.like("SCTASK%")))
+        return int(db.query(func.count(Ticket.ticket_id)).filter(*filters).scalar() or 0)
 
     @classmethod
     def _query_empty_module_tickets(

@@ -184,6 +184,8 @@ class TestBackfillGuards:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=3,
+        ), patch.object(
             TicketSyncNotifyService, "query_bitable_records",
             side_effect=RuntimeError("api down"),
         ):
@@ -200,11 +202,56 @@ class TestBackfillGuards:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=3,
+        ), patch.object(
             TicketSyncNotifyService, "query_bitable_records", return_value=records,
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
         assert summary["moduleRows"] == 0
         assert summary["reason"] == "no_module_rows"
+
+    @pytest.mark.asyncio
+    async def test_preflight_zero_skips_before_scan(self):
+        """候选前置门卫：系统内无空模块工单时，扫表不应被调用（不外呼飞书）。"""
+        config = _backfill_config()
+        scan_called = {"called": False}
+
+        def _scan_probe(*args, **kwargs):
+            scan_called["called"] = True
+            return []
+
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value=_sync_config(config),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=0,
+        ), patch.object(
+            TicketSyncNotifyService, "query_bitable_records", side_effect=_scan_probe,
+        ):
+            summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
+        assert summary["skipped"] is True
+        assert summary["reason"] == "no_empty_module_tickets_preflight"
+        assert scan_called["called"] is False
+
+    @pytest.mark.asyncio
+    async def test_preflight_positive_proceeds_to_scan(self):
+        """候选前置门卫：存在空模块候选时正常进入扫表链路。"""
+        config = _backfill_config()
+        records = [{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500001", "系统模块": "POS-客户端"}}]
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value=_sync_config(config),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+        ), patch.object(
+            TicketSyncNotifyService, "query_bitable_records", return_value=records,
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets", return_value=[],
+        ):
+            summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
+        assert summary["skipped"] is False
+        assert summary["matchedTickets"] == 0
+        assert summary["reason"] == "no_empty_module_tickets"
 
     @pytest.mark.asyncio
     async def test_no_matched_tickets(self):
@@ -214,6 +261,8 @@ class TestBackfillGuards:
         with patch.object(
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=3,
         ), patch.object(
             TicketSyncNotifyService, "query_bitable_records", return_value=records,
         ), patch.object(
@@ -347,6 +396,8 @@ class TestModuleResolveAndBackfill:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=5,
+        ), patch.object(
             TicketSyncNotifyService, "query_bitable_records", return_value=records,
         ), patch.object(
             TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
@@ -368,6 +419,8 @@ class TestModuleResolveAndBackfill:
         with patch.object(
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
         ), patch.object(
             TicketSyncNotifyService, "query_bitable_records",
             return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500005", "系统模块": "POS-客户端"}}],
