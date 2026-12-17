@@ -5516,3 +5516,13 @@ updated: 2026-12-17
 - 行为变化：贴单号中间/尾部片段搜不到了（换来索引 range scan）；占位文案「请输入外部工单号」本身中性无需改。
 - 验证：SQLAlchemy 编译确认生成 `LIKE 'INC0000123%'`；test_ticket_list_stat_filter + test_ticket_list_submit_time 5 passed；ruff 清零。
 - 部署欠账：仅服务端重启（纯 DAO 一行改动，无 SQL/dist/Agent）。
+
+## 2026-12-17 SN Table API 固定关闭分页头修复超长查询 400
+
+- 现象：手动不限时间拉取 SN 工单，评论段正常（109 单 queried），附件段报 400 "Pagination not supported"（sys_attachment 查询）。
+- 根因：SN 构建响应分页 Link 头时要求完整 URL+offset 不超长度上限，查询串过长直接 400。前一条提交 8837c685 已把评论/附件批查按 100 sys_id 分块，但同样块大小下附件段 query 前缀（table_sys_idIN +6 字符）与 fields（8 字段 ~90 字符）比评论段长几十字符，刚好骑在 SN 上限上，附件段超线评论段没超——100 分块仍是边界值踩线。
+- 修法（方案 A，根治）：ServiceNowTableApiUtil.request_list（ticket_service_now_table_api_util.py）固定加 sysparm_suppress_pagination_header=true。分页本就由调用方 offset 自管、has_more 按返回条数近似判断，从不消费 SN Link 头，加参数零副作用；且一次性覆盖主拉取/评论/附件三条链路，整类错误消灭。官方报错信息里自己给的指定解法。
+- 否决方案 B（分块 100→50）：治标，边界值问题会复发，请求数翻倍。
+- 验证：ruff 清零；test_ticket_service_now_attachment_sync/pull/sla 103 passed（测试均 monkeypatch request_list 整体打桩，不断言 params，无需改测试）。
+- 部署欠账：仅服务端重启（纯 util 一处改动，无 SQL/dist/Agent）。
+- 附注：日志中 "SN分组范围查询返回不完整，保留未知" WARNING 是分组范围确认链路的既有兜底日志，与本次 400 无关。

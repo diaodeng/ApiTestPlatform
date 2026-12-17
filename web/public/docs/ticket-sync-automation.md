@@ -529,7 +529,7 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 
 机制说明：
 
-- **数据源**：`GET /api/now/table/sys_attachment` 按 `table_sys_idIN<本批工单sys_id>` 批量查附件元数据；命中附件用 `GET /api/now/attachment/{附件sys_id}/file` 下载二进制（与工单拉取共用凭证绑定，现有权限即可，无需额外授权）。
+- **数据源**：`GET /api/now/table/sys_attachment` 按 `table_sys_idIN<本批工单sys_id>` 批量查附件元数据；命中附件用 `GET /api/now/attachment/{附件sys_id}/file` 下载二进制（与工单拉取共用凭证绑定，现有权限即可，无需额外授权）。元数据批查按 100 个工单 sys_id 一块分多次查询，且 SN 查询统一携带 `sysparm_suppress_pagination_header=true` 关闭分页响应头——SN 构建分页头时要求完整 URL 不超长度上限，超长查询会报 400 "Pagination not supported"，关闭后不再受此限制。
 - **上传目标**：复用「回写多维表格（bitableWriteback）」段的目标表/凭证/记录定位配置（record_id 缓存优先、field_match 按工单号反查），不单独维护目标表；记录定位不到时留痕跳过，不会新建行。
 - **幂等追加**：按附件 sys_id 幂等（`extra_data.service_now_attachments.uploadedSysIds` 留痕），同一附件只上传一次；飞书侧现值 token 合并实现"只增不改"追加语义（附件列是整列覆盖写，自动带上已有附件 token）。注意是**按 sys_id 不按文件名**——SN 侧同名文件（同一图重复上传多次）每个都会保留，不会丢失。
 - **超限与素材父节点（2026-12-17 校正）**：多维表格素材上传接口 `drive/v1/medias/upload_all` 单文件上限为 **20 MiB（20 × 1024 × 1024 字节）**，超限文件无法写入附件列，不影响其他附件；请结合 `skippedOversize`、`failed` 与日志判断失败环节。SG 附件保存到飞书 IM 的限制另为 **30 MiB（30 × 1024 × 1024 字节）**，因此大于 20 MiB、但不超过 30 MiB 的文件可能已能在 SG 工单详情查看，仍无法回写多维表格附件列。多维表格记录 API 可接受的应用别名用于读取 records，不代表该别名可直接作为素材 `parent_node`；上传前会用同一应用凭证查询应用信息，并使用返回的 canonical `app_token` 作为素材父节点。

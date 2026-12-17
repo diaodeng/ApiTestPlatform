@@ -5,6 +5,7 @@
 
 ## 2026-12-17
 
+- ServiceNow 拉取查询统一关闭分页响应头，修复不限时间全量拉取时附件批查因查询过长报 400 "Pagination not supported" 导致附件同步失败的问题；部署需重启后端，无 SQL。（说明：[工单同步配置](../ticket-sync-automation.md)）
 - ServiceNow 附件回写留痕落库改为行锁重读短事务并自动重试，修复上传成功后因并发写同一工单报 1020 导致留痕丢失且拖垮同轮其他工单的问题；部署需重启后端，无 SQL。
 - ServiceNow 按表基础条件叠加 UTC 更新时间窗，新增操作页临时手动拉取与任务级时间窗覆盖，并明确 SLA 候选、关联、轮转及保值规则；部署需重启后端并重新构建 Web，无 SQL。（说明：[工单同步配置](../ticket-sync-automation.md)、[定时任务](../job_tasks.md)）
 
