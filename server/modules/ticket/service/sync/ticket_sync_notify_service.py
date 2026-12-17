@@ -20,6 +20,7 @@ from module_hrm.entity.vo.push_vo import PushModel
 from module_hrm.utils.parser import parse_string
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
+from modules.ticket.service.sync.ticket_bitable_parent_service import TicketBitableParentService
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.util.ticket_assignment_identity_util import read_final_assignment_identity
 from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
@@ -364,10 +365,10 @@ class TicketSyncNotifyService:
         """
         上传附件到飞书多维表格并返回 file_token（drive/v1/medias/upload_all）。
 
-        实现过程：先校验凭证与文件大小（非空且不超过 20 MiB），再获取租户令牌；
-        multipart 表单携带 file_name/parent_type=bitable_file/parent_node=app_token/
-        size 与文件二进制。成功响应 data.file_token 用于现有 v1 records 附件列，
-        不使用 IM 文件上传返回的 file_key。
+        实现过程：先校验凭证与文件大小（非空且不超过 20 MiB），再获取租户令牌，
+        用多维表格信息接口把兼容 appToken 解析为规范 app_token；multipart 表单携带
+        file_name/parent_type=bitable_file/parent_node=规范 app_token/size 与文件二进制。
+        成功响应 data.file_token 用于现有 v1 records 附件列，不使用 IM 文件键。
 
         :param app_id: 飞书应用 app_id。
         :param app_secret: 飞书应用 app_secret。
@@ -395,6 +396,11 @@ class TicketSyncNotifyService:
                 f"{max_attachment_bytes} 字节（20 MiB）"
             )
         token = cls._get_tenant_access_token(normalized_app_id, normalized_secret)
+        parent_node = TicketBitableParentService.resolve_parent_node(
+            normalized_app_token, token, cls.FEISHU_BASE_URL
+        )
+        if parent_node != normalized_app_token:
+            logger.info("多维表格附件上传使用接口返回的规范父节点，记录读写仍沿用配置标识")
         url = f"{cls.FEISHU_BASE_URL}/drive/v1/medias/upload_all"
         headers = {"Authorization": f"Bearer {token}"}
         try:
@@ -404,7 +410,7 @@ class TicketSyncNotifyService:
                 data={
                     "file_name": str(filename or "attachment"),
                     "parent_type": "bitable_file",
-                    "parent_node": normalized_app_token,
+                    "parent_node": parent_node,
                     "size": str(len(file_bytes)),
                 },
                 files={"file": (str(filename or "attachment"), file_bytes, content_type or "application/octet-stream")},

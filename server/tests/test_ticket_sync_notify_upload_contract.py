@@ -4,11 +4,22 @@ from unittest.mock import patch
 
 import httpx
 
+from modules.ticket.service.sync.ticket_bitable_parent_service import TicketBitableParentService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 
 
 class UploadBitableAttachmentContractTests(unittest.TestCase):
     """验证附件上传协议、大小校验与错误响应处理。"""
+
+    def setUp(self):
+        """默认返回规范父节点，供上传协议用例复用。"""
+        self.parent_node_patcher = patch.object(
+            TicketBitableParentService,
+            "resolve_parent_node",
+            return_value="canonical-app-token",
+        )
+        self.parent_node_mock = self.parent_node_patcher.start()
+        self.addCleanup(self.parent_node_patcher.stop)
 
     def test_upload_uses_upload_all_multipart_contract_and_bearer_token(self):
         """上传应使用 upload_all、bitable_file 参数、租户令牌及合理超时。"""
@@ -19,6 +30,13 @@ class UploadBitableAttachmentContractTests(unittest.TestCase):
             "modules.ticket.service.sync.ticket_sync_notify_service.httpx.post",
             return_value=response,
         ) as post_mock:
+            def resolve_parent_after_token(*args):
+                """父节点查询必须位于获取令牌之后、上传请求之前。"""
+                token_mock.assert_called_once_with("app-id", "app-secret")
+                post_mock.assert_not_called()
+                return "canonical-app-token"
+
+            self.parent_node_mock.side_effect = resolve_parent_after_token
             result = TicketSyncNotifyService.upload_bitable_attachment(
                 app_id=" app-id ",
                 app_secret=" app-secret ",
@@ -30,6 +48,9 @@ class UploadBitableAttachmentContractTests(unittest.TestCase):
 
         self.assertEqual(result, "file-token")
         token_mock.assert_called_once_with("app-id", "app-secret")
+        self.parent_node_mock.assert_called_once_with(
+            "app-token", "tenant-token", "https://open.feishu.cn/open-apis"
+        )
         args, kwargs = post_mock.call_args
         self.assertEqual(
             args[0], "https://open.feishu.cn/open-apis/drive/v1/medias/upload_all"
@@ -40,7 +61,7 @@ class UploadBitableAttachmentContractTests(unittest.TestCase):
             {
                 "file_name": "report.bin",
                 "parent_type": "bitable_file",
-                "parent_node": "app-token",
+                "parent_node": "canonical-app-token",
                 "size": str(len(b"file-content")),
             },
         )
@@ -66,6 +87,7 @@ class UploadBitableAttachmentContractTests(unittest.TestCase):
                 )
 
         token_mock.assert_not_called()
+        self.parent_node_mock.assert_not_called()
         post_mock.assert_not_called()
 
     def test_maximum_size_file_is_allowed(self):
@@ -105,6 +127,30 @@ class UploadBitableAttachmentContractTests(unittest.TestCase):
                 )
 
         token_mock.assert_not_called()
+        self.parent_node_mock.assert_not_called()
+        post_mock.assert_not_called()
+
+    def test_resolver_failure_prevents_upload_post(self):
+        """父节点解析失败时不得发送素材上传请求。"""
+        self.parent_node_mock.side_effect = RuntimeError("parent lookup failed")
+        with patch.object(
+            TicketSyncNotifyService, "_get_tenant_access_token", return_value="tenant-token"
+        ) as token_mock, patch(
+            "modules.ticket.service.sync.ticket_sync_notify_service.httpx.post"
+        ) as post_mock:
+            with self.assertRaisesRegex(RuntimeError, "parent lookup failed"):
+                TicketSyncNotifyService.upload_bitable_attachment(
+                    app_id="id",
+                    app_secret="secret",
+                    app_token="app",
+                    file_bytes=b"content",
+                    filename="file.bin",
+                )
+
+        token_mock.assert_called_once_with("id", "secret")
+        self.parent_node_mock.assert_called_once_with(
+            "app", "tenant-token", "https://open.feishu.cn/open-apis"
+        )
         post_mock.assert_not_called()
 
     def test_http_error_response_raises_runtime_error(self):

@@ -74,11 +74,12 @@ TicketSgPullService.run_sg_pull_services（service/sync/ticket_sg_pull_service.p
 - **落库形态**：`extra_data.sg_otrs_attachments = {"attachments": [...]}`（旧键 `otrsImages` 已废弃，无存量兼容负担）。
 - **查看链路**：`collect_ticket_extra_attachments` 扩展输出 `sg_otrs_attachments` 分组；新端点 `GET /ticket/{id}/sg-attachments/{index}`（`ticket:ticket:query` 权限）——mediaKey 形态流式代理（`get_uploaded_file_async` 回源字节 + Content-Disposition 命名；im 文件无临时链接不能 302），url 形态 302 跳转；前端详情页附件区 SG 分组特判渲染（`isSgImageFile` 按持久化 contentType/后缀判断，图片 el-image 预览、文件 a 下载），分组标签 i18n 键 `ticketMain.comments.sgAttachmentGroup`。
 
-### 6.2 回写附件列（valueType=attachment；2026-12-16 修订）
+### 6.2 回写附件列（valueType=attachment；2026-12-17 修订）
 
 - **配置契约**：附件映射行指定目标 `bitableField`、`valueType="attachment"` 即可，`ticketField` 不再必填；附件来源固定取 `extra_data.sg_otrs_attachments.attachments`，不是从任意标量内部字段取值。前后端配置加载、归一化与保存必须一致保留附件行；其他写入类型仍需内部字段。
 - **本轮现值合并**：先定位本轮实际目标记录，再读取该记录附件列现值；不能只依赖工单历史缓存的记录 ID。按文件名复用已有附件，保留该列全部原 token（包括人工添加的文件），仅补传新增文件，合并去重后写入 `[{"file_token": ...}]`。目标列不是附件类型、现值读取失败或无法完整解析原附件时停止该列回写并记原因，禁止把失败当空列覆盖。
-- **上传协议**：`upload_bitable_attachment` 使用 `POST /open-apis/drive/v1/medias/upload_all`，multipart 参数为 `file_name`、`parent_type=bitable_file`、`parent_node=app_token`、`size`、`file`；取响应 `data.file_token` 写入附件列，使用既有回写配置 `appToken` 作为素材父节点。同步上传调用用 `run_in_threadpool` 包装。
+- **上传协议**：公共 `upload_bitable_attachment` 经独立 parent service 使用当前回写应用凭证调用应用信息接口，解析实际 canonical `app_token` 后再调用 `POST /open-apis/drive/v1/medias/upload_all`；multipart 参数为 `file_name`、`parent_type=bitable_file`、`parent_node=<canonical app_token>`、`size`、`file`，取响应 `data.file_token` 写入附件列。保留回写配置中的 `appToken`，无需新增配置；该值作为应用/目标表的既有配置使用，不能假定它可直接作为素材父节点。记录 API 可接受的兼容别名不代表素材 API 接受该别名作为 `parent_node`。应用信息查询失败时停止上传，不得盲传配置值。同步上传调用用 `run_in_threadpool` 包装。
+- **父节点实测（2026-12-17）**：同一租户、同一应用凭证调用 `GET /open-apis/bitable/v1/apps/{configured_alias}`，响应 `data.app.app_token` 与配置别名不同；旧别名仍能读取 v1 records，但作为素材 `parent_node` 返回 `1061044`，使用返回的 canonical token 上传成功。解析职责独立于 SG 附件转换，SN/SG 共用公共上传入口；日志应区分应用信息解析与素材上传失败，便于定位停止原因。
 - **两种存储限制**：多维表格单次素材上传限制 **20 MiB（20 × 1024 × 1024 字节）**；SG 原附件保存到飞书 IM 文件资源的限制另为 **30 MiB（30 × 1024 × 1024 字节）**。超过 20 MiB、不超过 30 MiB 的文件可能已在工单详情可查看，但仍不能回写附件列，日志必须区分保存与回写环节。
 - **mediaKey≠file_token**：`im/v1/files` 产物 `mediaKey`/`file_key` 不能直接写入多维表格附件列；必须用来源应用凭证回源字节，再用目标表应用凭证上传素材取得 `file_token`。共享读取由 `TicketSgAttachmentReadService` 承接，附件转换计划与执行由 `TicketBitableAttachmentWritebackService` 承接，不反向依赖回写主服务。
 - **异步会话修复约束**：异步附件查看与配置读取入口使用 `AsyncSession` 和对应异步 DAO/service 并逐层 `await`；同步调度会话与异步数据库调用必须隔离，不把同步 `Session` 传给异步配置查询，也不在线程池中跨线程共享会话。共享附件读取服务只接收已加载配置与附件实体，不管理数据库会话，避免同步查询结果被 `await` 或遗漏 `await` 导致查看/回写失败。
