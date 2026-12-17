@@ -4,6 +4,7 @@
   - 模板内容从 index.vue 原样搬运，标识符经 inject 后按名解构，行为与拆分前一致
 -->
 <template>
+          <ServiceNowManualPull />
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
@@ -380,6 +381,7 @@
 
 <script setup name="TicketSyncOperations">
   import { inject } from 'vue';
+import ServiceNowManualPull from '../components/ServiceNowManualPull.vue';
 import HelpTip from '@/views/ticket/components/HelpTip.vue';
 
   // 共享上下文注入：解构出的 ref/computed/函数与父组件同一实例，跨页签共享状态不变
@@ -569,4 +571,5 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     logPullConfigLoaded,
     openLogPullDialog,
   } = inject('syncAutomationCtx');
+
 </script>

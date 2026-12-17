@@ -62,12 +62,13 @@ sequenceDiagram
 
 ## 4. 变更检测
 
-### 4.1 增量窗口（关键约束：不能用 state 过滤做增量）
+### 4.1 查询范围与更新时间窗
 
-- 增量查询条件：`sysparm_query=sys_updated_on>=<本次窗口起点>^ORDERBYDESCsys_updated_on`，窗口起点 = 当前时间 − (调度周期 × 2~3 重叠倍数)，重复拉到的靠哈希去重，零成本；
-- **禁止用 `stateNOT IN6,7,8` 做增量过滤**：工单关闭（state→6/7/8）那一跳之后将不再命中过滤条件，内部系统永远感知不到关闭；
-- state 过滤允许出现在**用户自定义查询条件**里，但仅限全量补数场景（见 4.3）；
-- 首次同步与日常同步完全同口径：都按 `sys_updated_on` 窗口正常拉取，**无特殊首次回填模式**；需要全量/历史覆盖时由使用者手动把窗口起点或查询条件在配置里改大/改条件后跑（`forceSync` 开关绕过哈希跳过），用完恢复。
+- 每张表的 `tables[].queryOverride` 表示该表的 ServiceNow 基础待处理条件，可包含按表维护的分组条件与该表适用的外部终态过滤；`incident` 与 `sc_task` 必须分别配置，不能把一张表的状态数字直接套到另一张表。不要在 git 管理文档中记录真实业务组、项目或字段映射值。
+- 主拉取在基础条件之外追加 UTC 更新时间窗：窗口长度 = `windowMinutes × windowOverlapMultiplier`。例如配置 `120×1` 时窗口为 120 分钟，重叠窗口内重复拉取的记录由快照哈希去重。
+- `queryOverride` 不再定义为“无条件替换时间窗”。调度任务可用 `overrideApplyWindow` / `override_apply_window` 控制本次覆盖条件是否叠加自动时间窗；Web 手动 SN 拉取也可按次选择是否叠加。默认自动拉取仍沿用配置的窗口行为。
+- 外部终态过滤属于表级基础查询条件；需要让已进入终态的外部记录变化可被内部感知时，使用不带更新时间窗的按号对账链路。对账查询按工单号读取真实状态，不复用基础条件过滤。
+- 首次同步与日常同步使用同一时间窗口径；历史补数时按本次任务放宽查询范围并按需开启 `forceSync`，完成后恢复参数。
 
 ### 4.2 快照哈希
 
@@ -88,7 +89,7 @@ sequenceDiagram
 ### 4.3 全量补数
 
 - `forceSync` 参数（任务 kwargs，参照 bitablePull 5.1.8）：绕过快照哈希跳过逻辑，重新执行入库与延后后处理；不改变查询范围，历史记录须靠查询条件本身能查到；
-- 全量历史拉取 = 使用者手动改 `queryOverride`/`windowMinutes` 配置临时放宽 → 触发 → 恢复配置。
+- 全量历史拉取可通过本次 `tables[].queryOverride` 临时放宽基础条件，并用 `overrideApplyWindow=false`（别名 `override_apply_window`）不叠加自动时间窗；若仍需限定更新时间，可显式写在本次条件中。参数仅作用于本次执行，不保存到同步配置。`forceSync` 只控制哈希跳过，不代替范围设置。
 
 ## 5. 拉取形态与字段映射
 
@@ -169,7 +170,10 @@ sequenceDiagram
 ```
 
 - `fieldMappings` 留空走内置默认（5.2 节），提供时覆盖（键 = ServiceNow 字段名，值 = 外部同步字段名或嵌套路径）；
-- `queryOverride` 非空时替换默认的 sys_updated_on 窗口条件（全量补数/自定义过滤入口，**配置项里不能持久保留 state 排除条件用于日常增量**）；
+- `queryOverride` 为每张表的 ServiceNow 基础待处理条件，包含该表适用的分组条件与外部终态过滤；两张表使用各自条件，不能跨表套用状态数字。主拉取在基础条件上追加 UTC 更新时间窗，窗口长度为 `windowMinutes × windowOverlapMultiplier`，例如 `120×1` 为 120 分钟。
+- 调度任务接受 `overrideApplyWindow` / `override_apply_window`，控制本次 `tables[].queryOverride` 是否叠加自动时间窗；不提供时按常规自动拉取窗口策略执行。临时任务覆盖只影响本次运行，不写回保存配置。
+- Web 手动 SN 拉取入口在「工单同步配置 → 操作」页签：选择表后可使用保存的表条件或填写本次多行条件，并选择是否叠加自动时间窗；本次条件不保存。
+- 分组过滤条件不应记录真实业务组值或字段到 git 管理文档；只有确认存在对应的表级适用终态时才配置终态过滤，incident/sc_task 的状态词汇与值不可互换。
 - 凭证经 `credentialBindingId` 绑定系统凭证管理（账密不落配置明文）；
 - 场景开关：`场景×步骤开关总表` 新增 `snow_pull` 场景行（现有 4 场景变 5 场景），翻译/识别/AI/群推送等步骤开关复用既有读取逻辑。
 
@@ -237,7 +241,7 @@ queryOverride 过滤（按组 + `stateNOT IN6,7,8`）+ 增量窗口意味着：�
 
 ### 13.2 双轨回刷设计
 
-对账任务（`reconcile_service_now_ticket_sync`）按工单号 `numberIN` 分批反查（刻意不带 queryOverride/窗口），候选 = 内部"候选状态白名单"内、前缀匹配（INC/SCTASK）、过保护期（minAgeMinutes）的 SN 来源工单：
+对账任务（`reconcile_service_now_ticket_sync`）按工单号 `numberIN` 分批反查，不带 `queryOverride`、分组/状态过滤或更新时间窗；已跟踪 SN 单跨内部状态参与，不受 `candidateStatuses` 限制，legacy 才按该内部状态名单筛选，前缀与保护期等限制仍生效。应核对 legacy 的 `candidateStatuses` 是否覆盖 resolved 后续仍需观察的内部状态；此处仅提醒配置检查，不直接修改线上名单：
 
 | 来源 | 判定 | 回刷策略 |
 |---|---|---|
@@ -354,6 +358,14 @@ SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接�
 ### 16.3 验证与部署
 
 60 个单测过（解析 util 11 + SN 拉取 39 + 附件同步 10）+ ruff 新文件零问题（config service 存量超长行非本次引入）+ 前端 vite build 过 + i18n zh/en 键齐全。前端 SN 拉取卡片摘要行第 4 开关 + 设置弹窗附件两配置项；`useSyncConfig.js` 默认/回显/保存 payload 三处 attachmentSync 键同步。部署 = 服务端重启（fastapi+celery）+ dist 重建；存量补数 = 任务参数 `{"maxTickets":500,"disableTimeWindow":true}`。
+
+## 17. Resolution SLA 候选范围与刷新保留策略
+
+- SLA 任务按每张 SN 表保存的 `tables[].queryOverride` 基础条件查询候选，不叠加主拉取的 `sys_updated_on` 时间窗，也不与内部非终态工单集合做并集；实际范围完全由该表配置决定，任务不会自动删除或改写 `assigned_to` 条件。若基础条件不限定 `assigned_to`，则在其他已配置条件（如分组与外部终态过滤）范围内覆盖组内全员；若有限定则按该条件收敛。
+- 候选 SN 记录关联本地工单时优先按 `sys_id` 匹配；没有可用 sys_id 关联时，允许按精确 `ticketNo` 兜底，包括历史 legacy 来源，但不改写或重新声明其来源。关联冲突或找不到平台工单的候选跳过。
+- `maxTickets` 上限按 `lastAttempt` 最早优先轮转，避免固定排序导致候选长期饥饿。
+- 工单关闭、退出基础条件或当前不在候选范围时保留已有 SLA 值；只有确认查询成功且不存在适用 Resolution SLA 时才清空。网络、权限、解析等失败保留成功值并记录失败；`dryRun` 只计算候选和差异，不清空、不写库或回写。
+- 对账候选的 `candidateStatuses` 仅用于 legacy 历史单；已跟踪 SN 来源单跨内部状态参与，不因该名单缺少 resolved 对应内部状态而漏查。需核对 legacy 名单是否覆盖 resolved 后续状态变化所需的观察范围；此提示不代表改动线上配置。
 
 ## 参见
 

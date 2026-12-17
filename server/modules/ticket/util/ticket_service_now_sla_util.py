@@ -17,6 +17,28 @@ class TrackedSlaTicket:
 
 
 @dataclass(frozen=True)
+class ServiceNowSlaRecord:
+    """SN 当前业务范围内的轻量工单事实，不携带内部流转状态。"""
+
+    table: str
+    sys_id: str
+    ticket_no: str
+    status_text: str
+
+
+@dataclass(frozen=True)
+class SlaCandidateSelection:
+    """完整扫描后的候选与统计；上限只约束本轮实际刷新数量。"""
+
+    tickets: list[TrackedSlaTicket]
+    scanned_count: int = 0
+    terminal_count: int = 0
+    unmatched_count: int = 0
+    conflict_count: int = 0
+    matched_count: int = 0
+
+
+@dataclass(frozen=True)
 class ResolutionSla:
     """完整可读的 task_sla 事实，显示时间保持外部原文。"""
 
@@ -28,6 +50,43 @@ class ResolutionSla:
     start_time: str
     updated_time: str
     business_time_left: str
+
+
+def snow_source_identity(extra_data: dict[str, Any]) -> tuple[str, ...]:
+    """提取三种已存在来源结构的标识；仅比较身份，不比较其它域的并发变化。"""
+    meta = extra_data.get("service_now_pull") or {}
+    external = extra_data.get("external_sync") or {}
+    source = external.get("source") or {}
+    return tuple(
+        str(value or "")
+        for value in (
+            meta.get("table"),
+            meta.get("recordId"),
+            external.get("sourceSystem"),
+            external.get("sourceRecordId"),
+            source.get("system"),
+            source.get("recordId"),
+        )
+    )
+
+
+def snow_source_references(extra_data: dict[str, Any]) -> set[tuple[str, str]]:
+    """兼容新旧 SN 来源路径；历史多维表格的记录 ID 不作为 SN sys_id。"""
+    table, record_id, system, legacy_id, nested_system, nested_id = snow_source_identity(extra_data)
+    refs: set[tuple[str, str]] = set()
+    if record_id:
+        refs.add((table, record_id))
+    if system == "snow_pull" and legacy_id:
+        refs.add(("", legacy_id))
+    if nested_system == "snow_pull" and nested_id:
+        refs.add(("", nested_id))
+    return refs
+
+
+def validate_sla_identity(tracked: TrackedSlaTicket, ticket_no: str, extra_data: dict[str, Any]) -> None:
+    """锁定后确认工单身份未变化；允许 legacy 同号关联，但不放宽并发来源校验。"""
+    if ticket_no != tracked.ticket_no or snow_source_identity(extra_data) != snow_source_identity(tracked.extra_data):
+        raise ValueError("工单编号或来源已变化，拒绝写入过期 SLA")
 
 
 def read_sla_scalar(value: Any, *, display: bool = False) -> str:

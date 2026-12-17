@@ -1,7 +1,6 @@
 """独立刷新 ServiceNow Resolution SLA 并定向回写客户表格字段。"""
 
 import asyncio
-import re
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime
@@ -11,7 +10,7 @@ from sqlalchemy.orm import Session
 
 from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.ticket.dao.ticket_service_now_sla_dao import TicketServiceNowSlaDao
-from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.sync.ticket_service_now_sla_candidate_service import TicketServiceNowSlaCandidateService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
@@ -20,6 +19,7 @@ from modules.ticket.util.ticket_service_now_sla_util import (
     TrackedSlaTicket,
     parse_resolution_sla,
     select_resolution_sla,
+    validate_sla_identity,
 )
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 from utils.log_util import logger
@@ -56,6 +56,12 @@ class TicketServiceNowSlaService:
             "skipped": False,
             "dryRun": True,
             "ticketCount": 0,
+            "scannedCount": 0,
+            "terminalSkippedCount": 0,
+            "matchedCount": 0,
+            "unmatchedCount": 0,
+            "conflictCount": 0,
+            "deferredCount": 0,
             "refreshedCount": 0,
             "noSlaCount": 0,
             "failedCount": 0,
@@ -97,27 +103,32 @@ class TicketServiceNowSlaService:
             headers.update(CredentialResolveService.resolve_http_headers_sync(db, binding_id, target_url=instance_url))
             max_tickets = max(1, min(int(sla_config.get("maxTickets", 500)), 5000))
             batch_size = max(1, min(int(sla_config.get("batchSize", 50)), 200))
-            tickets = TicketServiceNowSlaDao.list_tracked_tickets(db, limit=max_tickets)
-            targets: list[TrackedSlaTicket] = []
-            summary["ticketCount"] = len(tickets)
-            for ticket in tickets:
-                try:
-                    targets.append(cls._to_tracked_ticket(ticket))
-                except Exception as exc:
-                    invalid_target = TrackedSlaTicket(
-                        ticket_id=int(getattr(ticket, "ticket_id", 0) or 0),
-                        ticket_no=str(getattr(ticket, "ticket_no", "") or ""),
-                        table="", sys_id="", extra_data=(
-                            dict(ticket.extra_data) if isinstance(getattr(ticket, "extra_data", None), dict) else {}
-                        ),
-                    )
-                    cls._record_failure(
-                        db, invalid_target, exc, summary, phase="tracked_ticket_invalid"
-                    )
-            # 网络阶段仅使用 dataclass 快照，先结束候选查询/凭证解析事务。
+            # 凭证/配置读取事务先结束，再完整扫描 SN 当前业务集合。
             db.rollback()
+            try:
+                selection = TicketServiceNowSlaCandidateService.collect_candidates(
+                    db,
+                    snow_config=snow,
+                    instance_url=instance_url,
+                    headers=headers,
+                    max_tickets=max_tickets,
+                    stop_checker=stop_checker,
+                )
+            except InterruptedError:
+                summary["stopped"] = True
+                return summary
+            targets = selection.tickets
+            summary.update(
+                ticketCount=len(targets),
+                scannedCount=selection.scanned_count,
+                terminalSkippedCount=selection.terminal_count,
+                matchedCount=selection.matched_count,
+                unmatchedCount=selection.unmatched_count,
+                conflictCount=selection.conflict_count,
+                deferredCount=max(0, selection.matched_count - len(targets)),
+            )
             logger.info(
-                f"SN SLA 刷新开始: tickets={len(tickets)}, valid={len(targets)}, "
+                f"SN SLA 刷新开始: scanned={selection.scanned_count}, selected={len(targets)}, "
                 f"batchSize={batch_size}, dryRun={summary['dryRun']}"
             )
             for offset in range(0, len(targets), batch_size):
@@ -177,23 +188,6 @@ class TicketServiceNowSlaService:
             return summary
 
     @classmethod
-    def _to_tracked_ticket(cls, ticket: Ticket) -> TrackedSlaTicket:
-        """提取可离开 ORM 会话的追踪值，拒绝非法来源表和可注入查询的外部 ID。"""
-        extra = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        meta = extra.get("service_now_pull") if isinstance(extra.get("service_now_pull"), dict) else {}
-        table = str(meta.get("table") or "").strip()
-        sys_id = str(meta.get("recordId") or "").strip()
-        if table not in {"incident", "sc_task"} or not re.fullmatch(r"[0-9a-fA-F]{32}", sys_id):
-            raise ValueError(f"SN 跟踪元数据无效: ticket_no={ticket.ticket_no}")
-        return TrackedSlaTicket(
-            ticket_id=int(ticket.ticket_id),
-            ticket_no=str(ticket.ticket_no or ""),
-            table=table,
-            sys_id=sys_id,
-            extra_data=dict(extra),
-        )
-
-    @classmethod
     def _fetch_task_slas(
         cls,
         instance_url: str,
@@ -242,9 +236,7 @@ class TicketServiceNowSlaService:
             if ticket is None:
                 raise LookupError("跟踪工单已不存在")
             extra = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}
-            current_meta = extra.get("service_now_pull") or {}
-            if current_meta.get("recordId") != tracked.sys_id or current_meta.get("table") != tracked.table:
-                raise ValueError("跟踪工单来源已变化，拒绝写入过期 SLA")
+            validate_sla_identity(tracked, str(ticket.ticket_no), extra)
         current = extra.get("service_now_sla") if isinstance(extra.get("service_now_sla"), dict) else {}
         refreshed_at = datetime.now().isoformat(timespec="microseconds")
         extra["service_now_sla"] = {
@@ -293,6 +285,7 @@ class TicketServiceNowSlaService:
                 db.rollback()
                 return
             extra = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}
+            validate_sla_identity(tracked, str(ticket.ticket_no), extra)
             current = extra.get("service_now_sla") if isinstance(extra.get("service_now_sla"), dict) else {}
             extra["service_now_sla"] = {
                 **current,

@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.util.ticket_service_now_query_util import ServiceNowQueryUtil
 from modules.ticket.util.ticket_snow_comment_text_util import parse_comment_aggregate_text
 
 
@@ -354,34 +355,33 @@ class TestBuildServiceNowQuery:
     """编码查询构建测试。"""
 
     def test_default_query_uses_updated_on_window(self):
-        query = TicketServiceNowPullService.build_service_now_query(_pull_config(), _table_config())
+        query = ServiceNowQueryUtil.build_queries(_pull_config(), _table_config())[0]
         assert query.startswith("sys_updated_on>=")
         assert query.endswith("^ORDERBYDESCsys_updated_on")
 
     def test_query_override_replaces_window(self):
         """叠加关闭时 queryOverride 应整体替换默认窗口（全量补数入口）。"""
         table_config = _table_config(queryOverride=["sys_created_on>=2026-01-01 00:00:00"])
-        query = TicketServiceNowPullService.build_service_now_query(
-            _pull_config(overrideApplyWindow=False), table_config)
+        query = ServiceNowQueryUtil.build_queries(_pull_config(overrideApplyWindow=False), table_config)[0]
         assert query == "sys_created_on>=2026-01-01 00:00:00"
 
     def test_multiple_queries_supported(self):
         """queryOverride 列表应返回多条查询（括号语义拆分拉取），跨查询去重由调用方负责。"""
-        table_config = _table_config(queryOverride=[
-            "assignment_group.nameLIKEDFVDR JV Dmall^assigned_toISEMPTY",
-            "assignment_group.nameLIKEDFVDR JV Dmall^assigned_to.nameLIKERTA Support",
-        ])
-        queries = TicketServiceNowPullService.build_service_now_queries(
-            _pull_config(overrideApplyWindow=False), table_config)
+        table_config = _table_config(
+            queryOverride=[
+                "assignment_group.nameLIKEDFVDR JV Dmall^assigned_toISEMPTY",
+                "assignment_group.nameLIKEDFVDR JV Dmall^assigned_to.nameLIKERTA Support",
+            ]
+        )
+        queries = ServiceNowQueryUtil.build_queries(_pull_config(overrideApplyWindow=False), table_config)
         assert len(queries) == 2
         assert queries[0].endswith("assigned_toISEMPTY")
         assert queries[1].endswith("assigned_to.nameLIKERTA Support")
 
     def test_build_service_now_query_returns_first(self):
-        """兼容入口 build_service_now_query 返回第一条查询。"""
+        """共享工具支持按顺序读取多条查询。"""
         table_config = _table_config(queryOverride=["q1", "q2"])
-        query = TicketServiceNowPullService.build_service_now_query(
-            _pull_config(overrideApplyWindow=False), table_config)
+        query = ServiceNowQueryUtil.build_queries(_pull_config(overrideApplyWindow=False), table_config)[0]
         assert query == "q1"
 
 
@@ -685,20 +685,23 @@ class TestWindowAndOverrideCompose:
 
     def test_override_appends_utc_window(self):
         """叠加开启时每条查询应剥离自带 ORDERBY 并追加 UTC 窗口条件与统一排序。"""
-        table_config = _table_config(queryOverride=[
-            "assignment_group.nameLIKEDFVDR JV Dmall^assigned_toISEMPTY^stateNOT IN6,7,8^ORDERBYDESCnumber",
-            "assignment_group.nameLIKEDFVDR JV Dmall^assigned_to.nameLIKERTA Support^stateNOT IN6,7,8",
-        ])
+        table_config = _table_config(
+            queryOverride=[
+                "assignment_group.nameLIKEDFVDR JV Dmall^assigned_toISEMPTY^stateNOT IN6,7,8^ORDERBYDESCnumber",
+                "assignment_group.nameLIKEDFVDR JV Dmall^assigned_to.nameLIKERTA Support^stateNOT IN6,7,8",
+            ]
+        )
         config = _pull_config(overrideApplyWindow=True, windowMinutes=30, windowOverlapMultiplier=3)
-        queries = TicketServiceNowPullService.build_service_now_queries(config, table_config)
+        queries = ServiceNowQueryUtil.build_queries(config, table_config)
         assert len(queries) == 2
         for query in queries:
             assert "ORDERBYDESCnumber" not in query  # 自带排序被剥离
-            assert "^sys_updated_on>=" in query      # 窗口条件已追加（AND）
+            assert "^sys_updated_on>=" in query  # 窗口条件已追加（AND）
             assert query.endswith("^ORDERBYDESCsys_updated_on")  # 统一排序
         # 窗口起点应为 UTC（与本地时间差 8 小时——CST 环境）
         import re as _re
         from datetime import datetime, timedelta
+
         m = _re.search(r"sys_updated_on>=(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)", queries[0])
         start = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
         expected_utc = datetime.utcnow().replace(microsecond=0) - timedelta(minutes=90)
@@ -706,21 +709,23 @@ class TestWindowAndOverrideCompose:
 
     def test_override_kept_as_is_when_window_disabled(self):
         """叠加关闭时查询应原样使用（全量补数语义）。"""
-        table_config = _table_config(queryOverride=[
-            "assignment_group.nameLIKEDFVDR JV Dmall^ORDERBYDESCnumber",
-        ])
+        table_config = _table_config(
+            queryOverride=[
+                "assignment_group.nameLIKEDFVDR JV Dmall^ORDERBYDESCnumber",
+            ]
+        )
         config = _pull_config(overrideApplyWindow=False)
-        queries = TicketServiceNowPullService.build_service_now_queries(config, table_config)
+        queries = ServiceNowQueryUtil.build_queries(config, table_config)
         assert queries == ["assignment_group.nameLIKEDFVDR JV Dmall^ORDERBYDESCnumber"]
 
     def test_default_window_uses_utc(self):
         """默认窗口起点应为 UTC（本地 CST 与 UTC 差 8 小时）。"""
         config = _pull_config()
-        from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService as Svc
-        start = Svc._resolve_window_start(config)
+        start = ServiceNowQueryUtil.resolve_window_start(config)
         from datetime import datetime as dt
         from datetime import timedelta as td
         from datetime import timezone as tz
+
         now_utc = dt.now(tz.utc).replace(tzinfo=None, microsecond=0)
         expected = now_utc - td(minutes=90)  # 30 分钟窗口 × 3 倍重叠
         assert abs((start - expected).total_seconds()) < 120

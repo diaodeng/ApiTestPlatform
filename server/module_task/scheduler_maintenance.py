@@ -441,6 +441,7 @@ def _build_service_now_pull_config_override(kwargs: dict[str, Any]) -> dict[str,
         "tables": ("tables", "tableConfigs", "table_configs"),
         "commentSync": ("commentSync", "comment_sync"),
         "forceSync": ("forceSync", "force_sync"),
+        "overrideApplyWindow": ("overrideApplyWindow", "override_apply_window"),
         "automation": ("automation",),
     }
     override: dict[str, Any] = {}
@@ -468,19 +469,23 @@ def pull_service_now_ticket_sync(
 
     | 参数 | 类型 | 必填 | 默认值 | 说明 |
     | ---- | ---- | ---- | ---- | ---- |
+    | snowPull / snow_pull | 对象 | 否 | 无 | 嵌套覆盖对象；同名平铺参数优先 |
     | enabled | 布尔 | 否 | 配置中心 | 是否启用本任务链路 |
-    | instanceUrl | 字符串 | 否 | 配置中心 | ServiceNow 实例地址覆盖 |
-    | credentialBindingId | 字符串 | 否 | 配置中心 | Basic 认证凭证绑定 ID 覆盖 |
-    | windowMinutes | 数字 | 否 | 30 | 增量窗口基数（分钟），实际窗口=该值×重叠倍数 |
-    | windowOverlapMultiplier | 数字 | 否 | 3 | 窗口重叠倍数，覆盖调度间隔与时钟偏差 |
-    | pageSize | 数字 | 否 | 200 | 单页条数 |
-    | conflictPolicy | 字符串 | 否 | skip | 来源冲突策略：skip 遇多维表格来源单跳过 / overwrite 覆盖 |
-    | tables | 对象 | 否 | 配置中心 | 表配置列表覆盖（table/enabled/queryOverride/fieldMappings） |
-    | commentSync | 对象 | 否 | 配置中心 | 评论同步覆盖（{enabled, includeWorkNotes}，SN journal 独立通道） |
-    | forceSync | 布尔 | 否 | false | 跳过快照增量判断强制同步（全量补数用，需配合 queryOverride 扩大范围） |
+    | instanceUrl / instance_url / instance | 字符串 | 否 | 配置中心 | ServiceNow 实例地址覆盖 |
+    | credentialBindingId / credential_binding_id | 字符串 | 否 | 配置中心 | Basic 认证绑定 ID 覆盖 |
+    | windowMinutes / window_minutes | 数字 | 否 | 30 | 窗口基数（分钟），实际窗口=该值×重叠倍数 |
+    | windowOverlapMultiplier / window_overlap_multiplier | 数字 | 否 | 3 | 窗口重叠倍数 |
+    | pageSize / page_size | 数字 | 否 | 200 | 单页条数 |
+    | conflictPolicy / conflict_policy | 字符串 | 否 | skip | 来源冲突策略：skip / overwrite |
+    | priorityMappings / priority_mappings | 对象 | 否 | 配置中心 | 优先级映射覆盖 |
+    | tables / tableConfigs / table_configs | 数组 | 否 | 配置中心 | 按表逐字段覆盖，保留未提供的原配置 |
+    | commentSync / comment_sync | 对象 | 否 | 配置中心 | 评论覆盖（enabled、includeWorkNotes） |
+    | forceSync / force_sync | 布尔 | 否 | false | 强制同步，不改变查询范围 |
+    | overrideApplyWindow / override_apply_window | 布尔 | 否 | true | 是否追加更新时间窗 |
+    | credentialBinding | 字符串 | 否 | 配置中心 | credentialBindingId 的别名 |
     | automation | 对象 | 否 | 无 | 同步后自动化配置覆盖 |
 
-    平铺写法支持驼峰与下划线（如 instanceUrl / instance_url）。
+    平铺写法支持驼峰与下划线（如 instanceUrl / instance_url、overrideApplyWindow / override_apply_window）。
 
     **参数示例：**
 
@@ -490,8 +495,9 @@ def pull_service_now_ticket_sync(
 
     **注意事项：**
     - 全局配置已在「工单同步配置」维护时，任务参数建议留空。
-    - 增量查询按 sys_updated_on 时间窗进行（禁止用 state 排除条件做日常增量，否则关闭事件会漏拉）。
-    - 需要全量/历史补数时：临时把某表的 queryOverride 改为宽松条件（如 sys_created_on>=...）并开启 forceSync，跑完恢复。
+    - 日常按每表待处理条件叠加 UTC 更新时间窗；终态变化由独立对账任务按号反查闭环。
+    - 单次历史拉取可传 tables[].queryOverride 和 overrideApplyWindow=false，不修改已保存配置。
+    - false 时完全按覆盖条件执行；无覆盖查询仍使用默认窗口。查询有自带相对时间时注意避免重复叠加。
     - 拉取结果（recordCount/syncedCount/skippedCount/failedCount）见任务日志；
       skipReasons 含 snapshot_not_changed（快照未变化跳过）与 snow_conflict_bitable_owner（多维表格来源冲突跳过）。
     - commentSync 启用时任务摘要额外输出 commentSync（queriedTickets/journalCount/created/updated/skipped）。
@@ -518,8 +524,7 @@ def pull_service_now_ticket_sync(
         f"failed={result.get('failedCount')} override_keys={list(override.keys())}"
     )
     logger.info(
-        f"任务module_task.scheduler_maintenance.pull_service_now_ticket_sync执行耗时："
-        f"{time.time() - start_time}"
+        f"任务module_task.scheduler_maintenance.pull_service_now_ticket_sync执行耗时：{time.time() - start_time}"
     )
     return result
 
@@ -699,8 +704,9 @@ def refresh_service_now_resolution_sla(*args, **kwargs):
     """
     ServiceNow Resolution SLA 剩余业务时间独立刷新任务。
 
-    分批查询已跟踪 SN 工单关联的 task_sla，只保存 Resolution SLA 显示字符串，
-    零值保存为字符串 0，并定向回写既有表格记录，不触发人员、状态、AI 或群通知。
+    按每张 SN 表配置的基础业务条件分页查询当前待处理全集，过滤外部终态后关联已有平台工单，
+    分批查询 task_sla，仅保存 Resolution SLA 显示字符串并定向回写既有表格记录；不叠加主拉取更新时间窗，
+    不触发人员、内部状态、AI 或群通知。
 
     **参数：**
 
@@ -709,7 +715,7 @@ def refresh_service_now_resolution_sla(*args, **kwargs):
     | enabled | 布尔 | 否 | 配置中心，默认 false | 本次刷新是否启用 |
     | dryRun | 布尔 | 否 | 配置中心，默认 true | 演练只读取与统计，不写库或表格 |
     | batchSize | 数字 | 否 | 50 | taskIN 查询批量，范围 1-200 |
-    | maxTickets | 数字 | 否 | 500 | 每轮最多处理工单数，范围 1-5000 |
+    | maxTickets | 数字 | 否 | 500 | 完整扫描、关联和公平排序后的刷新上限，范围 1-5000 |
     | slaNameKeywords | 数组 | 否 | ["Resolution"] | Resolution SLA 名称匹配词 |
     | bitableField | 字符串 | 否 | Resolution Business Time Left | 目标文本列，记录不存在不新建 |
     | resolutionSla / snowPull.resolutionSla | 对象 | 否 | 空 | 可用嵌套对象覆盖同名参数 |
@@ -722,9 +728,10 @@ def refresh_service_now_resolution_sla(*args, **kwargs):
     ```
 
     **注意事项：**
-    - 配置位于 snowPull.resolutionSla，任务与主工单拉取独立调度，建议先演练。
-    - 查询失败保留上次成功值，确认无适用 SLA 时才清空；目标表使用既有回写配置。
-    - 支持停止请求；不新增表格空壳记录，不修改 SN 的任何字段。
+    - 配置位于 snowPull.resolutionSla，候选范围使用 snowPull.tables[].queryOverride，范围由其业务条件决定。
+    - 不叠加主拉取时间窗或修改 assigned_to 条件；缺少业务查询条件时拒绝扫全实例。
+    - maxTickets 在全量扫描、关联和按上次尝试时间排序后限制本轮刷新数；失败或终态不清空上次成功值。
+    - 查询成功且确认没有适用 SLA 时才清空；目标表无既有记录时跳过，不新建空壳。
 
     详细文档：web/public/docs/job_tasks.md 的「ServiceNow Resolution SLA 刷新」小节
     """
@@ -739,15 +746,10 @@ def refresh_service_now_resolution_sla(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     logger.info("ServiceNow Resolution SLA 独立刷新任务开始执行")
     with SessionLocal() as db:
-        result = TicketServiceNowSlaService.run_refresh_services(
-            db, overrides=kwargs, stop_checker=check_stop
-        )
+        result = TicketServiceNowSlaService.run_refresh_services(db, overrides=kwargs, stop_checker=check_stop)
     if result.get("stopped"):
         raise TaskStopRequestedError("任务已手动终止")
-    logger.info(
-        f"ServiceNow Resolution SLA 刷新任务完成: result={result}, "
-        f"elapsed={time.time() - started_at:.2f}s"
-    )
+    logger.info(f"ServiceNow Resolution SLA 刷新任务完成: result={result}, elapsed={time.time() - started_at:.2f}s")
     return result
 
 

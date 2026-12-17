@@ -98,7 +98,11 @@ SN incident确认转出当前过滤分组，且不是Resolved/Closed/Canceled时
 
 独立注册任务 `module_task.scheduler_maintenance.refresh_service_now_resolution_sla`，入口 `TicketServiceNowSlaService.run_refresh_services`；独立开关，不要求主拉取开启。
 
-批量查询已跟踪工单的 `task_sla`，完整分页后选择Resolution SLA，排除Response与取消记录，按活动态/时间/ID确定顺序。非零原文、零字符串；确认无适用SLA才清空，权限/结构/网络失败保留成功值。单个无效跟踪记录单独留痕，不阻塞其它工单；按尝试时间轮转。
+刷新先按 SN 每张表的 `tables[].queryOverride` 基础待处理条件分页查询当前待处理全集，包含该表的分组与外部终态过滤；不套主拉取的 UTC 更新时间窗，也不与内部非终态集合并集。incident/sc_task 分别使用自己的状态语义，不能把 incident 的状态数字套到 sc_task；真实业务映射不得写入 git。
+
+SN 候选按 sys_id 优先关联已有本地工单，精确 ticketNo 兜底可关联 legacy 单但来源保持不变；关联冲突、无平台单的候选跳过。按 `lastAttempt` 最早优先公平轮转，再应用 `maxTickets` 上限。
+
+对选中的候选批量查询 `task_sla`，完整分页后选择 Resolution SLA，排除 Response 与取消记录，按活动态/时间/ID确定顺序。非零原文、零字符串；关闭、退出基础范围或不再成为候选均保留已有值，只有明确查询成功且无适用 SLA 才清空。权限/结构/网络失败保留成功值；单个无效候选单独留痕，不阻塞其它工单。`dryRun` 只查询与计算，不落库、不回写或清空。
 
 只调用 `writeback_existing_field_async` 更新已有行的指定文本列，支持显式清空；不建空壳行、不处理附件/人员/AI/群/链接消息。SN主同步保留独立SLA映射键，包括显式None。
 

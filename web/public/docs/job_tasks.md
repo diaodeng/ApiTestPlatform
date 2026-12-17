@@ -121,7 +121,8 @@
 | windowOverlapMultiplier | 数字 | 窗口重叠倍数（默认 3） |
 | pageSize | 数字 | 单页条数 |
 | conflictPolicy | 字符串 | 来源冲突策略：skip / overwrite |
-| tables | 对象 | 表配置列表覆盖（table/enabled/queryOverride/fieldMappings） |
+| tables | 对象数组 | 表配置列表覆盖；可含 `table`/`enabled`/`queryOverride`/`fieldMappings`，其中 `queryOverride` 是所选表的基础待处理条件，不是默认的时间窗替换项 |
+| overrideApplyWindow / override_apply_window | 布尔 | 本次是否在 `tables[].queryOverride` 基础条件上叠加自动 UTC 更新时间窗；临时任务覆盖，不保存到同步配置 |
 | commentSync | 对象 | 评论同步覆盖：`{"enabled": true, "includeWorkNotes": false}` |
 | forceSync | 布尔 | 跳过快照增量判断强制同步 |
 | automation | 对象 | 同步后自动化配置覆盖 |
@@ -132,12 +133,12 @@
 {"enabled": true, "windowMinutes": 30, "pageSize": 200, "forceSync": false}
 ```
 
-- **注意**：增量查询按 `sys_updated_on` 时间窗进行，不要在 queryOverride 里用 state 排除条件做日常增量（否则工单关闭事件会漏拉）；全量补数时临时放宽某表 queryOverride 并开启 forceSync，跑完恢复。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。commentSync 启用时按 SN journal 底表（sys_journal_field）幂等同步工单备注（独立评论通道，不动工单版本；work_notes 默认不同步）。内部人工改过状态的工单，SN 状态文本未变化时同步会保留内部状态不复写（状态复写保护，详见[工单同步配置](ticket-sync-automation.md)）；SN 状态文本变化（如关闭/取消）仍会按映射正常覆盖。详见[工单同步配置](ticket-sync-automation.md)。
+- **注意**：每张表的 `queryOverride` 是该表基础待处理条件，主拉取按 `windowMinutes × windowOverlapMultiplier` 在条件上叠加 UTC 更新时间窗（例如 `120×1` 为 120 分钟）；表间状态值不可互换。`overrideApplyWindow` 可控制本次覆盖条件是否叠加自动时间窗，未提供时沿用自动拉取窗口行为。全量补数时可临时放宽 `tables[].queryOverride` 并传 `overrideApplyWindow: false`，跑完恢复任务参数。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。评论同步启用时读取 ServiceNow 工单本体备注字段（`comments`/可选 `work_notes`）幂等同步，不动工单版本；`work_notes` 默认不同步。内部人工改过状态的工单，SN 状态文本未变化时同步会保留内部状态不复写（状态复写保护，详见[工单同步配置](ticket-sync-automation.md)）；SN 状态文本变化（如关闭/取消）仍会按映射正常覆盖。详见[工单同步配置](ticket-sync-automation.md)。
 
 ### ServiceNow Resolution SLA 刷新
 
 - **调用方法**：`module_task.scheduler_maintenance.refresh_service_now_resolution_sla`
-- **功能**：独立读取已跟踪 SN incident/sc_task 关联的 Resolution SLA Business time left，更新扩展字段并定向回写已有飞书表格行的文本列。不会触发主工单入库、人员分派、内部状态、AI、附件或群通知。
+- **功能**：独立按 SN 各表基础待处理条件分页查询当前待处理全集，关联已有本地工单后读取 Resolution SLA Business time left，更新扩展字段并定向回写已有飞书表格行的文本列；不套主拉取更新时间窗，不与内部非终态集合并集，外部终态仍按表条件过滤。不会触发主工单入库、人员分派、内部状态、AI、附件或群通知。
 - **参数**：均可选，留空使用「工单同步配置 → ServiceNow 拉取 → Resolution SLA 刷新」配置；支持 `resolutionSla` 嵌套对象或平铺字段。
 
 | 参数 | 类型 | 说明 |
@@ -155,7 +156,7 @@
 {"enabled": true, "dryRun": true, "batchSize": 50, "maxTickets": 500}
 ```
 
-- **注意**：先以演练模式核对任务摘要。只选择 Resolution SLA，不取 Response SLA；非零显示文本原样保存，零写文本 `0`。只有完整成功并确认无适用 SLA 时才清空旧值；权限、网络或解析失败保留上次成功值。目标飞书记录不存在时跳过，不创建空行。任务配置默认关闭，需单独登记调度。
+- **注意**：先以演练模式核对任务摘要。SN 候选以 sys_id 优先关联本地工单，精确 ticketNo 兜底可包含 legacy 单且不改来源；冲突或无平台单时跳过，按 `lastAttempt` 最早优先轮转再应用 `maxTickets`。只选择 Resolution SLA，不取 Response SLA；非零显示文本原样保存，零写文本 `0`。关闭、退出基础范围或不在本轮候选时保留旧值；只有完整成功并确认无适用 SLA 时才清空，权限、网络或解析失败保留上次成功值。dryRun 仅查询与计算，不写库、不回写或清空。目标飞书记录不存在时跳过，不创建空行。任务配置默认关闭，需单独登记调度。
 - **详细文档**：web/public/docs/ticket-sync-automation.md 的「SN Resolution SLA 剩余工作时间刷新」小节
 
 ### ServiceNow 工单对账
@@ -168,7 +169,7 @@
 | ---- | ---- | ---- |
 | enabled | 布尔 | 是否启用对账 |
 | dryRun | 布尔 | 演练模式：只记录将对账出的动作不写库（默认开） |
-| candidateStatuses | 数组 | 参与对账的内部状态白名单（支持扩展状态码） |
+| candidateStatuses | 数组 | 仅筛选无 SN 拉取标记的 legacy 历史单的内部状态；已跟踪 SN 来源单跨内部状态参与对账，不受此名单限制 |
 | missingStatus | 字符串 | SN 反查不到工单时置入的状态，留空跳过 |
 | batchSize | 数字 | numberIN 单批工单号数（1-200，默认 50） |
 | minAgeMinutes | 数字 | 保护期（分钟），最近更新过的单跳过本轮 |

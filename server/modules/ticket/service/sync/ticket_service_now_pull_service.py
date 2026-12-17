@@ -13,7 +13,7 @@
 
 import hashlib
 import json
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -42,6 +42,7 @@ from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_person_alias_util import complete_assignee_alias_pair
 from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pair
+from modules.ticket.util.ticket_service_now_query_util import ServiceNowQueryUtil
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 from modules.ticket.util.ticket_snow_comment_text_util import parse_comment_aggregate_text
 from utils.log_util import logger
@@ -136,6 +137,16 @@ class TicketServiceNowPullService:
             )
             if isinstance(nested_override, dict) and isinstance(nested_override.get("automation"), dict):
                 task_automation_override = dict(nested_override["automation"])
+            # 表级查询覆盖逐字段合并，防止一次性 queryOverride 丢失已配置字段映射。
+            if isinstance(nested_override, dict) and isinstance(nested_override.get("tables"), list):
+                table_configs = {row["table"]: dict(row) for row in pull_config.get("tables") or []}
+                for table_override in nested_override["tables"]:
+                    if not isinstance(table_override, dict):
+                        continue
+                    table_name = str(table_override.get("table") or "").strip()
+                    if table_name:
+                        table_configs[table_name] = {**table_configs.get(table_name, {}), **table_override}
+                nested_override = {**nested_override, "tables": list(table_configs.values())}
             pull_config = TicketSyncConfigService.merge_non_empty_runtime_override(pull_config, nested_override)
         pull_config = TicketSyncConfigService.normalize_service_now_pull_config(pull_config)
 
@@ -162,14 +173,9 @@ class TicketServiceNowPullService:
         force_sync = SyncUtil.to_bool(pull_config.get("forceSync"), False)
         # 必填字段优先级：模型"SN必填"开关（snowRequired）派生 > 模型"默认必填"（required）派生 >
         # 内置兜底。未配置任何 SN 必填字段时回落现有链（行为不变）。
-        required_fields = (
-            TicketSyncConfigService.derive_snow_required_fields_from_external_field_model(
-                config.get("externalFieldModel")
-            )
-            or TicketSyncConfigService.derive_required_fields_from_external_field_model(
-                config.get("externalFieldModel")
-            )
-        )
+        required_fields = TicketSyncConfigService.derive_snow_required_fields_from_external_field_model(
+            config.get("externalFieldModel")
+        ) or TicketSyncConfigService.derive_required_fields_from_external_field_model(config.get("externalFieldModel"))
         summary = {
             "triggerSource": trigger_source,
             "skipped": False,
@@ -204,8 +210,7 @@ class TicketServiceNowPullService:
             )
         except Exception as exc:
             logger.error(
-                f"ServiceNow 拉取凭证绑定解析失败: "
-                f"binding_id={pull_config.get('credentialBindingId')}, error={exc}"
+                f"ServiceNow 拉取凭证绑定解析失败: binding_id={pull_config.get('credentialBindingId')}, error={exc}"
             )
             summary["failedCount"] += 1
             summary["failures"].append({"reason": "credential_resolve_failed", "detail": str(exc)})
@@ -284,7 +289,7 @@ class TicketServiceNowPullService:
             "skipReasons": {},
             "failures": [],
         }
-        queries = cls.build_service_now_queries(pull_config, table_config)
+        queries = ServiceNowQueryUtil.build_queries(pull_config, table_config)
         page_size = int(pull_config.get("pageSize") or 200)
         # 本轮窗口内处理的记录清单（sys_id, ticket_no），供评论同步段按批查询 journal
         processed_records: list[tuple[str, str]] = []
@@ -569,76 +574,6 @@ class TicketServiceNowPullService:
         TicketDao.update_ticket_sync(db, existing_ticket.ticket_id, {"ticket_no": ticket_no})
         note = f"sys_id={sys_id} 工单号从 {old_no} 变更为 {ticket_no}，已按同一工单更新"
         return existing_ticket, note
-
-    @classmethod
-    def build_service_now_query(cls, pull_config: dict[str, Any], table_config: dict[str, Any]) -> str:
-        """
-        构建 ServiceNow 编码查询（单条；多条查询入口见 build_service_now_queries）。
-
-        :param pull_config: 归一化后的 snowPull 配置。
-        :param table_config: 单表配置。
-        :return: 编码查询字符串。
-        """
-        return cls.build_service_now_queries(pull_config, table_config)[0]
-
-    @classmethod
-    def build_service_now_queries(cls, pull_config: dict[str, Any], table_config: dict[str, Any]) -> list[str]:
-        """
-        构建 ServiceNow 编码查询列表（支持多条查询遍历拉取，跨查询按 sys_id 去重）。
-
-        默认按 sys_updated_on 时间窗增量（禁止用 state 排除条件做日常增量，否则工单关闭
-        那一跳后将永远拉不到）；queryOverride 支持字符串（历史单条）或列表（多条）。
-
-        overrideApplyWindow=true（默认）时，过滤条件与增量窗口**同时生效**：
-        每条查询剥离自带 ORDERBY 后追加 sys_updated_on 窗口条件（AND 语义，SN 平铺
-        编码查询从左到右求值），排序统一按 sys_updated_on 倒序；
-        false 时查询原样使用（全量补数/自定义全范围拉取）。
-
-        :param pull_config: 归一化后的 snowPull 配置。
-        :param table_config: 单表配置。
-        :return: 编码查询字符串列表（至少一条）。
-        """
-        raw_override = table_config.get("queryOverride")
-        if isinstance(raw_override, list):
-            overrides = [str(item or "").strip() for item in raw_override]
-        else:
-            overrides = [str(raw_override or "").strip()]
-        overrides = [item for item in overrides if item]
-        window_start = cls._resolve_window_start(pull_config)
-        default_query = f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}^ORDERBYDESCsys_updated_on"
-        if not overrides:
-            return [default_query]
-        # 窗口叠加开关：false 时过滤条件整体替换窗口（维持历史全量拉取语义）
-        if not SyncUtil.to_bool(pull_config.get("overrideApplyWindow"), True):
-            return overrides
-        window_clause = f"sys_updated_on>={window_start.strftime('%Y-%m-%d %H:%M:%S')}"
-        result: list[str] = []
-        for item in overrides:
-            # 剥离 override 自带的 ORDERBY 段（窗口条件必须排在排序之前，否则被解析为排序）
-            base = item
-            orderby_index = base.find("^ORDERBY")
-            if orderby_index != -1:
-                base = base[:orderby_index]
-            result.append(f"{base}^{window_clause}^ORDERBYDESCsys_updated_on")
-        return result
-
-    @classmethod
-    def _resolve_window_start(cls, pull_config: dict[str, Any]) -> datetime:
-        """
-        计算增量窗口起点（当前 UTC 时间 − 配置窗口 × 重叠倍数）。
-
-        ⚠️ 必须用 UTC：SN API 返回与比较的 sys_updated_on 均为 UTC，
-        用服务器本地时间会造成时区偏差（CST 环境偏移 8 小时）导致漏拉。
-        工单增量与评论增量共用同一窗口起点；重叠倍数覆盖调度间隔边界与时钟偏差，
-        重复拉到的靠快照哈希/评论幂等键去重。
-
-        :param pull_config: 归一化后的 snowPull 配置。
-        :return: 窗口起点时间（UTC，naive）。
-        """
-        window_minutes = int(pull_config.get("windowMinutes") or 30)
-        multiplier = int(pull_config.get("windowOverlapMultiplier") or 3)
-        now_utc = datetime.now(timezone.utc).replace(tzinfo=None)
-        return now_utc - timedelta(minutes=window_minutes * multiplier)
 
     @classmethod
     def request_service_now_records(

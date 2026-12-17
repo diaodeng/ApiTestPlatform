@@ -8,12 +8,18 @@ import httpx
 import pytest
 
 from modules.ticket.dao.ticket_service_now_sla_dao import TicketServiceNowSlaDao
+from modules.ticket.service.sync.ticket_service_now_sla_candidate_service import TicketServiceNowSlaCandidateService
 from modules.ticket.service.sync.ticket_service_now_sla_service import TicketServiceNowSlaService as Service
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import (
     TicketSnowBitableWritebackService as Writeback,
 )
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
-from modules.ticket.util.ticket_service_now_sla_util import parse_resolution_sla, select_resolution_sla
+from modules.ticket.util.ticket_service_now_sla_util import (
+    SlaCandidateSelection,
+    TrackedSlaTicket,
+    parse_resolution_sla,
+    select_resolution_sla,
+)
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 
 SYS_ID = "a" * 32
@@ -68,7 +74,10 @@ def environment(monkeypatch):
         "manualLocks": {"owner": False},
     }
     ticket = SimpleNamespace(ticket_id=7, ticket_no="INC0001", extra_data=old_extra)
-    latest = SimpleNamespace(extra_data={**old_extra, "manualLocks": {"owner": True}, "otherDomain": {"new": True}})
+    latest = SimpleNamespace(
+        ticket_no="INC0001",
+        extra_data={**old_extra, "manualLocks": {"owner": True}, "otherDomain": {"new": True}},
+    )
     config = {
         "snowPull": {
             "enabled": False,
@@ -86,7 +95,25 @@ def environment(monkeypatch):
     monkeypatch.setattr(f"{SERVICE_MODULE}.TicketSyncConfigService.load_sync_config_sync", lambda db: config)
     monkeypatch.setattr(f"{SERVICE_MODULE}.CredentialResolveService.resolve_http_headers_sync", credentials)
     candidates = MagicMock(return_value=[ticket])
-    monkeypatch.setattr(TicketServiceNowSlaDao, "list_tracked_tickets", candidates)
+
+    def collect_candidates(db, *, snow_config, instance_url, headers, max_tickets, stop_checker=None):
+        """隔离候选扫描，只覆盖 task_sla 阶段，不访问 ServiceNow。"""
+        rows = candidates(db, limit=max_tickets)
+        targets = []
+        for item in rows:
+            meta = item.extra_data.get("service_now_pull") or {}
+            targets.append(
+                TrackedSlaTicket(
+                    ticket_id=item.ticket_id,
+                    ticket_no=item.ticket_no,
+                    table=meta.get("table", "incident"),
+                    sys_id=meta.get("recordId", SYS_ID),
+                    extra_data=dict(item.extra_data),
+                )
+            )
+        return SlaCandidateSelection(tickets=targets, scanned_count=len(targets), matched_count=len(targets))
+
+    monkeypatch.setattr(TicketServiceNowSlaCandidateService, "collect_candidates", collect_candidates)
     lock = MagicMock(return_value=latest)
     monkeypatch.setattr(TicketServiceNowSlaDao, "get_latest_for_update", lock)
     monkeypatch.setattr(ServiceNowTableApiUtil, "request_list", query)
@@ -143,52 +170,22 @@ def test_max_tickets_is_capped_at_public_limit(environment):
     assert env.candidates.call_args.kwargs["limit"] == 5000
 
 
-def test_invalid_tracked_ticket_is_recorded_and_valid_ticket_continues(environment):
-    """单条非法 sys_id 留失败尝试时间并轮转，不能中止同批有效工单。"""
+@pytest.mark.parametrize("dry_run", [True, False])
+def test_candidate_scan_failure_never_writes_business_data(environment, monkeypatch, dry_run):
+    """候选扫描不完整时整轮终止，不把缺失的外部集合当作无 SLA 清空。"""
     env = environment
-    invalid = SimpleNamespace(
-        ticket_id=9,
-        ticket_no="INC-BAD",
-        extra_data={"service_now_pull": {"table": "incident", "recordId": "bad"}},
+    monkeypatch.setattr(
+        TicketServiceNowSlaCandidateService,
+        "collect_candidates",
+        MagicMock(side_effect=ValueError("SN status ACL missing")),
     )
-    invalid_latest = SimpleNamespace(extra_data={
-        "service_now_pull": {"table": "incident", "recordId": "bad"},
-        "service_now_sla": {"businessTimeLeft": "keep"},
-        "external_field_mapping": {"resolutionBusinessTimeLeft": "keep"},
-    })
-    env.candidates.return_value = [invalid, env.ticket]
-    env.lock.side_effect = lambda db, ticket_id: invalid_latest if ticket_id == 9 else env.latest
-
-    result = Service.run_refresh_services(env.db)
-
-    assert result["ticketCount"] == 2
+    result = Service.run_refresh_services(env.db, overrides={"dryRun": dry_run})
     assert result["failedCount"] == 1
-    assert result["refreshedCount"] == 1
-    assert result["failures"][0]["reason"] == "tracked_ticket_invalid"
-    assert invalid_latest.extra_data["service_now_sla"]["businessTimeLeft"] == "keep"
-    assert invalid_latest.extra_data["service_now_sla"]["lastAttemptAt"]
-    assert invalid_latest.extra_data["service_now_sla"]["errorPhase"] == "tracked_ticket_invalid"
-    assert env.query.call_count == 1
-    assert env.writeback.await_count == 1
-
-
-def test_invalid_tracked_ticket_dry_run_counts_without_persisting(environment):
-    """演练记录非法候选，但不更新失败留痕或轮转字段。"""
-    env = environment
-    invalid = SimpleNamespace(
-        ticket_id=9,
-        ticket_no="INC-BAD",
-        extra_data={"service_now_pull": {"table": "incident", "recordId": "bad"}},
-    )
-    env.candidates.return_value = [invalid, env.ticket]
-    env.lock.side_effect = AssertionError("dryRun不可落库留痕")
-
-    result = Service.run_refresh_services(env.db, overrides={"dryRun": True})
-
-    assert result["failedCount"] == 1
-    assert result["refreshedCount"] == 1
-    assert "service_now_sla" not in invalid.extra_data
-    assert env.query.call_count == 1
+    assert result["refreshedCount"] == 0
+    assert result["failures"][0]["reason"] == "refresh_setup_failed"
+    env.db.commit.assert_not_called()
+    env.query.assert_not_called()
+    env.writeback.assert_not_awaited()
 
 
 def test_default_disabled_does_not_query_or_resolve_credentials(environment):
@@ -212,6 +209,30 @@ def test_refresh_merges_latest_json_and_uses_read_credential(environment):
     env.db.commit.assert_called_once()
     assert env.writeback.await_args.kwargs["value"] == "0"
     assert env.writeback.await_args.kwargs["ticket"].ticket_id == 7
+
+
+def test_legacy_ticket_sla_updates_without_changing_original_source(environment):
+    """已关联的历史同号单可更新 SLA，但不补写 snow_pull 来源或触发状态流转。"""
+    env = environment
+    legacy_source = {"source": {"system": "bitable_pull", "recordId": "rec-legacy"}}
+    for item in (env.ticket, env.latest):
+        item.extra_data = {"external_sync": legacy_source, "manualLocks": {"owner": True}}
+    result = Service.run_refresh_services(env.db)
+    assert result["refreshedCount"] == 1
+    assert env.latest.extra_data["external_sync"] == legacy_source
+    assert "service_now_pull" not in env.latest.extra_data
+    assert env.latest.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"] == "0"
+
+
+def test_concurrent_source_change_does_not_modify_new_sources_sla(environment):
+    """网络期间来源被改绑后，不保存成功值或失败留痕到新来源。"""
+    env = environment
+    env.latest.extra_data["service_now_pull"] = {"table": "incident", "recordId": OTHER_SYS_ID}
+    result = Service.run_refresh_services(env.db)
+    assert result["failedCount"] == 1
+    assert env.latest.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"] == "old time"
+    env.db.commit.assert_not_called()
+    env.writeback.assert_not_awaited()
 
 
 def test_query_runs_outside_db_transaction(environment):

@@ -11,6 +11,10 @@ from context.request_context import get_current_trace_id
 from module_admin.aspect.interface_auth import CheckUserInterfaceAuth
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_admin.service.login_service import LoginService
+from modules.ticket.entity.vo.ticket_service_now_manual_pull_vo import (
+    ServiceNowManualPullApiResponseModel,
+    ServiceNowManualPullRequestModel,
+)
 from modules.ticket.entity.vo.ticket_vo import (
     TicketBatchReclassifyRequestModel,
     TicketCustomStatisticsRunModel,
@@ -37,6 +41,7 @@ from modules.ticket.service.sync.ticket_bitable_pull_service import TicketBitabl
 from modules.ticket.service.sync.ticket_bitable_record_comment_service import TicketBitableRecordCommentService
 from modules.ticket.service.sync.ticket_external_sync_request_service import TicketExternalSyncRequestService
 from modules.ticket.service.sync.ticket_manual_automation_service import TicketManualAutomationService
+from modules.ticket.service.sync.ticket_service_now_manual_pull_service import TicketServiceNowManualPullService
 from modules.ticket.service.sync.ticket_snow_writeback_option_service import TicketSnowWritebackOptionService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_delivery_service import TicketSyncDeliveryService
@@ -48,6 +53,7 @@ from utils.log_util import logger
 from utils.response_util import ResponseUtil
 
 ticketSyncController = APIRouter(prefix="/ticket", dependencies=[Depends(LoginService.get_current_user)])
+
 
 @ticketSyncController.post("/sync/external", dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:external"))])
 async def sync_external_ticket(
@@ -72,9 +78,7 @@ async def sync_external_ticket(
         payload = await TicketExternalSyncRequestService.load_external_sync_payload(request)
         sync_config = await run_in_threadpool(TicketSyncConfigService.load_sync_config, query_db)
         external_sync_required_fields = (
-            sync_config.get("externalSyncRequiredFields")
-            if isinstance(sync_config, dict)
-            else None
+            sync_config.get("externalSyncRequiredFields") if isinstance(sync_config, dict) else None
         )
         payload = TicketExternalSyncRequestService.normalize_external_sync_payload(
             payload,
@@ -324,6 +328,32 @@ async def run_bitable_record_comment_pull(
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
+
+
+@ticketSyncController.post(
+    "/sync/automation/service-now/run",
+    response_model=ServiceNowManualPullApiResponseModel,
+    dependencies=[Depends(CheckUserInterfaceAuth("ticket:sync:config:edit"))],
+)
+async def run_manual_service_now_pull(
+    request: Request,
+    query_object: ServiceNowManualPullRequestModel,
+    current_user: CurrentUserModel = Depends(LoginService.get_current_user),
+):
+    """按本次勾选表和查询条件执行 ServiceNow 手动拉取。"""
+    try:
+        result = await run_in_threadpool(
+            TicketServiceNowManualPullService.run,
+            query_object,
+            current_user,
+        )
+        return ServiceNowManualPullApiResponseModel(code=200, msg="ServiceNow 手动拉取完成", data=result, success=True)
+    except ValueError as exc:
+        logger.warning(f"ServiceNow 手动拉取参数校验失败: {exc}")
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        logger.exception(f"ServiceNow 手动拉取失败: {exc}")
+        return ResponseUtil.error(msg=str(exc))
 
 
 @ticketSyncController.post(
@@ -804,4 +834,3 @@ async def get_sync_auto_category_stats(
     except Exception as e:
         logger.exception(e)
         return ResponseUtil.error(msg=str(e))
-

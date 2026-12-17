@@ -485,13 +485,15 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 | 分页大小 | Table API 单页条数 | 200 |
 | 来源冲突策略 | 存量单由多维表格拉取维护时：skip=跳过并记日志（默认，防交叉覆盖）/ overwrite=以 SN 数据为准 | skip |
 | 强制同步 | 跳过快照去重强制重入库（全量补数用） | 关 |
-| 表配置（incident/sc_task） | 每张表独立"拉取/停用"开关 + 查询覆盖 + 字段映射（映射表收在每张表的「字段映射设置」弹窗中） | incident 开、sc_task 停 |
+| 表配置（incident/sc_task） | 每张表独立启停、ServiceNow 基础待处理条件及字段映射（字段映射收在每张表的「字段映射设置」弹窗中）；基础条件可按表定义分组与该表适用的外部终态过滤 | incident 开、sc_task 停 |
 
 要点与注意事项：
 
-- **任务登记**：拉取功能需配合「定时任务」页登记的任务执行：任务注册键 `module_task.scheduler_maintenance.pull_service_now_ticket_sync`（下拉可搜"ServiceNow 工单拉取"），调度周期建议 5~15 分钟。
-- **增量不用 state 过滤**：默认按 `sys_updated_on` 时间窗增量，保证工单关闭（state 变为 Resolved/Closed/Cancelled）那一跳也能被拉到。查询覆盖（queryOverride）非空时整体替换默认窗口条件，仅用于全量补数/自定义过滤，日常增量不要填 state 排除条件。
-- **全量/历史补数**：临时把某表"查询覆盖"改为宽松条件（如 `sys_created_on>=2026-01-01 00:00:00`）并开启"强制同步"，跑完恢复配置。
+- **任务登记**：拉取功能需配合「定时任务」页登记的任务执行：任务注册键 `module_task.scheduler_maintenance.pull_service_now_ticket_sync`（下拉可搜「ServiceNow 工单拉取」），调度周期建议 5~15 分钟。
+- **查询条件与时间窗**：每张表的 `queryOverride` 是该表的基础待处理条件，用于组合该表分组条件与适用的外部终态过滤；`incident` 与 `sc_task` 使用各自状态语义，不能把一张表的状态数字套到另一张表。主拉取在基础条件上追加 UTC `sys_updated_on` 更新时间窗，窗口长度=「增量窗口(分钟) × 窗口重叠倍数」（例如 `120×1` 为 120 分钟），重复记录由快照哈希去重。调度任务可用 `overrideApplyWindow`（下划线别名 `override_apply_window`）控制本次 queryOverride 是否叠加自动时间窗；临时覆盖只影响本次执行，不保存回配置。
+- **增量与终态**：外部终态过滤是按表基础条件的一部分；对账链路会按工单号无窗口读取真实状态，解决工单进入终态或离开分组后仍需感知的问题。查询条件、分组名称和具体业务映射请按环境配置维护，不要写入 git 管理文档。
+- **全量/历史补数**：临时为某表填写宽松的多行基础条件，并按本次执行需要选择是否叠加自动时间窗；完成后恢复保存配置。需要强制重新处理时再开启「强制同步」。
+- **任务参数透传**：`tables` 可按表覆盖 `table`、`enabled`、`queryOverride`、`fieldMappings`；`overrideApplyWindow` / `override_apply_window` 只控制本次是否追加自动窗口。
 - **字段映射**：留空使用内置默认映射（`number→ticketNo`、`short_description→title`、`description→description`、`sys_created_on→createTime`、`caller_id→reporterName`、`caller_id.email→reporterEmail`、`requested_for→reporterName`、`requested_for.email→reporterEmail`、`request_item.requested_for→reporterName`（sc_task 申请人在父单 RITM 上，dot-walk 获取）、`request_item.requested_for.email→reporterEmail`、`assigned_to→currentAssigneeName`、`assigned_to.email→currentAssigneeEmail`、`assignment_group→internalOwner`、`u_dfi_subcategory→ticketModle`、`state→ticketStatus`、`close_notes→stepReason`（关闭备注/解决说明，2026-12-10 起，幂等同步为工单"排查过程"评论，非空才写入）；incident 无 requested_for、sc_task 无 caller_id，空值自动跳过，申请人/报障人统一落报告人）；拉取白名单含 `u_site`/`location`/`requested_for` 与扩展字段 `close_code`/`close_notes`/`resolved_at`/`resolved_by`/`closed_at`/`closed_by`/`hold_reason`/`impact`/`urgency`/`severity`/`u_source_system`/`u_vendor_ticket_number`/`request_item`/`parent`（2026-12-10 起，扩展字段除 close_notes 外不默认映射，需在字段映射配置中按需启用，如 `close_code→resolutionCode` 语义需自行确认目标字段），统一加 `sysparm_display_value=true` 返回显示文本。优先级按 SN 数字编码映射为内部 P 码（1→P0、2→P1、3→P2、4→P3、5→P3，可通过 `snowPull.priorityMappings` 覆盖）。**门店接入（零代码）**：在字段映射加 `u_site→ticketStore`（门店名+编码，如 `1434 Island Lodge (SEHK-1434F)`）；**商家接入（零代码）**：加 `location→ticketVender`（大区+品牌，如 `Hong Kong - 7-Eleven`）再在项目映射配关键词。
 - **sc_task 描述兜底（父单表单变量，2026-12-10 起）**：目录类单据（如"Leavers Form"生成的 SCTASK）的 `description` 表字段本身常为空串，用户填写的真身在父单 RITM 的表单变量里。拉取时发现 sc_task 描述为空，会自动按 `sc_item_option_mtom` → `sc_item_option` 二段查询取变量值，按表单顺序拼接为工单描述；拉取失败或无变量时回退 `short_description`，不影响入库。变量题目文本（`item_option_new` 表）受 SN ACL 限制暂不展示，只拼答案值。无需配置。
 - **关闭备注同步为排查过程评论**：`close_notes` 默认映射为 `stepReason` 后，与多维表格拉取同链路幂等转成工单评论（排查过程分段），关闭备注追加/变化会通过快照哈希感知并触发重新入库。`l1Response` 未接 SN 字段，如需一线回复可自行在字段映射配置。
@@ -543,7 +545,7 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 | --- | --- | --- |
 | 启用对账 | 对账总开关；与拉取开关相互独立（凭证/实例地址共用） | 关 |
 | 演练模式 | 开启时只记录将对账出的动作不写库，观察差集无误杀后再关 | 开 |
-| 候选状态 | legacy历史单的内部状态候选；已跟踪SN来源单不再仅受此名单限制 | pending/processing等 |
+| 候选状态 | 仅用于筛选 legacy 历史单的内部状态候选；已跟踪 SN 来源单跨内部状态参与，不受此名单限制 | pending/processing等 |
 | 每轮候选上限 | 单表最多检查数，按上次检查最早优先轮转 | 500 |
 | 终态名单 | 用于降低复查频率的内部状态码 | closed/rejected |
 | 终态复查间隔 | 终态单降频复查小时数，可发现SN重开 | 24 |
@@ -592,7 +594,7 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 
 **SN Resolution SLA 剩余工作时间刷新（resolutionSla）**：
 
-SN incident/sc_task 主表不提供 Business time left；该值来自 `task_sla` 关联记录。平台提供独立定时任务读取已跟踪 SN 工单对应的 Resolution SLA，并写入内部扩展 JSON `external_field_mapping.resolutionBusinessTimeLeft` 与采集时间 `resolutionSlaFetchedAt`。飞书表格的文本列已由管理员创建，名称为 `Resolution Business Time Left`。
+SN incident/sc_task 主表不提供 Business time left；该值来自 `task_sla` 关联记录。平台提供独立定时任务按 SN 基础待处理条件查询候选，关联已有本地工单后读取对应 Resolution SLA，并写入内部扩展 JSON `external_field_mapping.resolutionBusinessTimeLeft` 与采集时间 `resolutionSlaFetchedAt`。飞书目标文本列需预先创建，默认名称为 `Resolution Business Time Left`。
 
 | 配置项 | 说明 | 默认值 |
 |---|---|---|
@@ -610,6 +612,11 @@ SN incident/sc_task 主表不提供 Business time left；该值来自 `task_sla`
 - **缺失与失败**：只有查询完整成功、所需字段可读并确认无适用 Resolution SLA 时才清空旧值；HTTP/ACL/解析失败保留上次成功值并记录失败状态。不会把字段缺失误判为无 SLA。
 - **回写范围**：只更新 `Resolution Business Time Left` 指定文本列，不创建新记录、不写其它字段、不触发附件上传、人员规则、AI、状态流转或群消息。目标列类型需为文本（飞书字段类型 Text）。
 - **调度**：注册键 `module_task.scheduler_maintenance.refresh_service_now_resolution_sla`；建议按业务所需频率独立登记。任务默认关且演练开，代码部署不会自动登记或启用任务。
+
+- **候选范围**：任务先按各启用表保存的 SN 基础条件查询当前完整候选集，再按表级外部状态排除终态；不叠加主拉取 UTC 更新时间窗，也不与内部非终态工单集合并集。任务不会自动删除 `assigned_to` 等业务条件；基础条件不限定处理人时，才覆盖其他条件范围内的组内全员。每张表必须配置非空业务条件，缺少条件时拒绝全实例扫描。
+- **关联与轮转**：候选先按 SN `sys_id` 关联本地工单；无法按 sys_id 关联时可按精确工单号兜底，包括 legacy 来源且不改变其来源标记。关联冲突或找不到本地工单时跳过。达到每轮上限时按 `lastAttempt` 最早优先轮转，避免固定排序造成候选饥饿。
+- **保留与清空**：工单关闭、离开基础条件或本轮不再进入候选时保留已有 SLA 值；只有确认查询成功且确定没有适用 Resolution SLA 时才清空。查询、权限或解析失败保留上次成功值。演练模式只查询并计算差异，不写库、不回写、不清空。
+- **对账候选提醒**：`candidateStatuses` 只筛选无 SN 拉取标记的 legacy 历史单；已跟踪 SN 来源单跨内部状态参与对账，不受此名单限制。请核对 legacy 名单覆盖 resolved 后续状态变化所需的观察范围；该提醒不修改线上配置。
 
 **客户工单状态（统一外部事实）**：
 
@@ -1317,6 +1324,19 @@ POST /ticket/{ticket_id}/ai-analysis/tasks/{task_id}/reply-resend
 **Q：提示找到多条相同工单号？** 请先在多维表格中清理或区分重复记录。系统不会任意选择其中一条。
 
 **Q：为什么执行后没有拉日志或发起 AI？** 该入口仍服从自动化关注范围及总表中的场景开关；请检查工单所属项目/模块是否在范围内，以及日志参数、AI Provider、Agent 等前置条件。
+
+---
+
+### ServiceNow 手动拉取
+
+**入口**：进入 **工单 → 工单同步配置 → 操作** 页签，在「ServiceNow 手动拉取」区域执行。该入口只影响本次拉取，不修改已保存的同步配置或定时任务参数。
+
+1. 选择本次要拉取的 SN 表。
+2. 选择使用该表已保存的基础查询条件，或在多行条件框填写本次临时条件。
+3. 选择是否在本次条件上叠加自动 UTC 更新时间窗。开启时追加配置的窗口；关闭时按基础条件查询，不叠加更新时间窗。
+4. 执行后查看本次结果摘要；需要大范围历史补数时注意候选量与执行时间，必要时分表、分批执行。
+
+手动查询条件按所选表解释，不能把 incident 的状态数字直接用于 sc_task。此入口的临时条件不保存；确认希望后续自动拉取持续使用时，应在 ServiceNow 配置中维护各表条件并保存。
 
 ---
 

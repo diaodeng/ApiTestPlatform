@@ -1,28 +1,36 @@
 """Resolution SLA 刷新专用查询 DAO，不承接选择和 JSON 合并规则。"""
 
+from sqlalchemy import or_
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
 
 
 class TicketServiceNowSlaDao:
-    """查询已跟踪的 incident/sc_task，以及短事务内锁定最新工单。"""
+    """批量关联 SN 当前候选与已有工单，以及短事务内锁定最新工单。"""
 
     @classmethod
-    def list_tracked_tickets(cls, db: Session, *, limit: int) -> list[Ticket]:
-        """优先查询从未刷新或最早尝试的工单，避免 maxTickets 导致长期饥饿。"""
+    def list_matching_tickets(
+        cls, db: Session, *, record_ids: list[str], ticket_nos: list[str]
+    ) -> list[Ticket]:
+        """同时查找来源 ID 与精确工单号，保留重复来源以便业务层识别冲突。"""
+        if not record_ids and not ticket_nos:
+            return []
         return (
             db.query(Ticket)
             .filter(
                 Ticket.del_flag == "0",
-                Ticket.extra_data["service_now_pull"]["table"].as_string().in_(["incident", "sc_task"]),
-                Ticket.extra_data["service_now_pull"]["recordId"].as_string().isnot(None),
+                or_(
+                    Ticket.ticket_no.in_(ticket_nos),
+                    Ticket.extra_data["service_now_pull"]["recordId"].as_string().in_(record_ids),
+                    (
+                        Ticket.extra_data["external_sync"]["sourceSystem"].as_string() == "snow_pull"
+                    ) & Ticket.extra_data["external_sync"]["sourceRecordId"].as_string().in_(record_ids),
+                    (
+                        Ticket.extra_data["external_sync"]["source"]["system"].as_string() == "snow_pull"
+                    ) & Ticket.extra_data["external_sync"]["source"]["recordId"].as_string().in_(record_ids),
+                ),
             )
-            .order_by(
-                Ticket.extra_data["service_now_sla"]["lastAttemptAt"].as_string().asc(),
-                Ticket.ticket_id.asc(),
-            )
-            .limit(limit)
             .all()
         )
 
