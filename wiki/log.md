@@ -8,6 +8,14 @@ updated: 2026-12-17
 
 # 操作日志
 
+## [2026-12-17] FIX | SN/SG 回写定位缓存校验与 SLA 批处理确认边界
+
+- 根因：回写定位若把缓存命中直接当成目标记录有效，可能跨目标表复用旧 recordId；字段反查把“未查到”和权限/网络失败混为一谈，会把不确定错误放大成新增或误写。空白变体逐一尝试既扩大查询面，也无法解决重复号下定位歧义。SLA 刷新若按整轮串行逐行远端读写，则批量限制、部分成功确认与本地事务边界都不清晰。
+- 处理口径：`field_match` 缓存优先批量验证且校验匹配字段；`record_id` 仅使用已绑定目标表且验证存在的缓存，确认不存在时回退字段反查；legacy 无目标身份缓存需先做字段校验。成功定位保存 appToken/tableId/recordId，即使无差异也保存。统一 strip 后比较，不枚举四空格变体；同号多记录且无有效缓存时冲突跳过。权限、网络和其他未知结果不视为无记录。
+- SLA 边界：每原始 batchSize 批 SN 查询、本地短事务保存后再访问飞书；batch_get 上限 100、search OR 上限 40 且完整分页；字段元数据每批一次、差异更新每批最多 50 串行。逐项成功回执，缺项与超时读回，1254043 重新定位一次，可定位行错误有界拆分，系统错误直接失败。无新建附件或通知，dryRun 零数据库写入；日志按阶段记录耗时和请求数。
+- 时序边界：普通 SN/SG 一票一后处理保持原样，共享缓存仅优化定位，不引入跨任务聚合队列。文档只记通用行为，不写真实 app/base、客户或字段映射。
+- 本次交付仅更新指定语言包与既有说明、设计和日志；未修改业务代码、数据库、外部数据或部署状态。未执行构建、测试或线上验证，不记录未经执行的通过结果。
+
 ## [2026-12-17] FIX | SN 附件留痕 1020 行版本冲突与级联失败治理
 
 - 现象：阿里云 SN 附件同步在单工单上传成功后的留痕 commit 报 `1020 Record has changed since last read`，随后同会话评论段/附件段全部连锁 `PendingRollbackError`，整表拉取判失败。
@@ -5526,3 +5534,15 @@ updated: 2026-12-17
 - 验证：ruff 清零；test_ticket_service_now_attachment_sync/pull/sla 103 passed（测试均 monkeypatch request_list 整体打桩，不断言 params，无需改测试）。
 - 部署欠账：仅服务端重启（纯 util 一处改动，无 SQL/dist/Agent）。
 - 附注：日志中 "SN分组范围查询返回不完整，保留未知" WARNING 是分组范围确认链路的既有兜底日志，与本次 400 无关。
+
+## 2026-12-17 定时任务跨事件循环崩溃根治（NullPool 专用引擎）+ 飞书 99991663 失效重取重试
+
+- 现象（阿里云 12-17 日志全量分析，764 条 ERROR 六类）：①refresh_credentials 定时任务每小时整点必现 1 次 `RuntimeError: Task got Future attached to a different loop`（崩在 CredentialLeaseService.release 取连接 ping，11 次）；②飞书位表拉取每 2 小时一轮报 99991663 "Invalid access token"（29 条，token 缓存过期临界）；另 1254607×586（瞬态已有重试）、SN 分页 400（46c949eb 已修未部署）、AI max_output_tokens（同 12-14 定案）、凌晨 MySQL 2013（自愈）。
+- ①根因：定时任务协程由 celery_tasks._execute_job_function 以 asyncio.run 驱动（每任务一个临时事件循环），历史方案=任务前对全局 async_engine dispose 清池——只保证启动瞬间池空；同一 worker 内多任务循环交替共用同一池，任务运行中途连接失效触发 reconnect 时 checkout 到其他任务循环归还的旧连接，pool_pre_ping 对已销毁旧循环上的 Future 发 ping 即炸。业务影响实测：460 次凭证 HTTP 刷新全成功，崩的只是收尾 release，凭证无损；但任务终态标 failed（噪音）+租约行可能残留。
+- ①修法：config/database.py 新增 job_async_engine/JobAsyncSessionLocal（NullPool，与 bridge_async_engine 同款先例：连接即用即建、用完即关，物理消除跨循环复用；定时任务频次低建连开销可接受）；scheduler_maintenance 11 处 + scheduler_configuration 1 处 `async with AsyncSessionLocal()` 全部切 JobAsyncSessionLocal；celery_tasks dispose 保留作兜底（清历史残留旧循环连接）。worker 启动孤儿报告收敛链路核查后不动（走同步 SessionLocal+线程池，无异步池）。
+- ②根因：进程内 token 缓存 expire-120s，长任务（翻页）持有旧 token 跨过飞书侧有效期边界，请求层无失效重取逻辑。
+- ②修法（两层）：请求层——_request_feishu_json/_once 与异步版对 99991663 显式带码重抛（同 1254607 手法）+ _is_invalid_token_error 识别（msg 文案判定，覆盖 HTTP400 带 body 码与 HTTP200 业务码两形态）+ _invalidate_cached_tenant_token 按 token 值反查清缓存；调用层——报错热点 iter_bitable_records / _batch_get_bitable_record_shared_urls 同步+异步四处在捕获 99991663 后清缓存→_get_tenant_access_token(_async) 重取→重放当前页/当前批一次（仅一次防 token 配置错误时死循环外呼），batch_get 失败仍落既有 warning 兜底。
+- 坑：replace_all 修复 _once 时辅助方法定义被复制两份（同步/异步段），已删异步段重复；sync 版 batch_get 首版把解析逻辑复制两遍，重构为 _request_batch_get_record_urls_once 单批辅助方法。
+- 存量勘误：ticket_sync_notify_service.py 有 HEAD 既存 F811（get_tenant_access_token 355/651 双定义），非本次引入，不扩大范围。
+- 验证：ruff（本次改动文件净，唯一错误为上述存量 F811）；test_credential_refresh_service 25 passed + test_credential_list_query/alert 21 passed + test_job_doc_contracts 17 passed；99991663 识别与清缓存逻辑自测通过；五文件编译冒烟通过。
+- 部署欠账：仅服务端重启 fastapi+celery-worker（NullPool 引擎与重试均为纯 server 改动，无 SQL/dist/Agent）。重启前须确认无任务执行中（凭证刷新整点跑，避开 xx:00 前后）。

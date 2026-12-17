@@ -4,7 +4,7 @@ from datetime import date, datetime, timedelta
 from datetime import time as datetime_time
 from typing import Any
 
-from config.database import AsyncSessionLocal, SessionLocal
+from config.database import JobAsyncSessionLocal, SessionLocal
 from module_hrm.entity.vo.report_vo import ReportDelModel
 from module_hrm.service.report_service import ReportService
 from module_task.celery_job_models import CeleryPeriodicTask
@@ -1045,7 +1045,7 @@ async def pull_feishu_bitable_record_comments(
         TicketBitableRecordCommentService,
     )
 
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         result = await TicketBitableRecordCommentService.run_record_comment_pull_services_async(
             db,
             trigger_source="scheduler",
@@ -1113,7 +1113,7 @@ async def reconcile_feishu_chat_messages(
         TicketFeishuMessageReconcileService,
     )
 
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         result = await TicketFeishuMessageReconcileService.run_reconcile_async(
             db,
             trigger_source="scheduler",
@@ -1332,7 +1332,7 @@ async def refresh_credentials(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     # 凭证刷新链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
     # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         result = await CredentialRefreshService.refresh_due_credentials(db)
     logger.info(
         f"统一凭证刷新任务执行完成 | checked={result['checked']} refreshed={result['refreshed']} "
@@ -1373,7 +1373,7 @@ async def check_credential_alerts(*args, **kwargs):
     task_id = int(kwargs.pop("_task_id", 0) or 0)
     if task_id and is_task_stop_requested(task_id):
         raise TaskStopRequestedError("任务已手动终止")
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         result = await CredentialAlertService.check_and_notify(db)
     logger.info(
         f"凭证提醒任务执行完成 | checked={result['checked']} sent={result['sent']} "
@@ -1424,7 +1424,7 @@ async def sync_store_from_unidata(*args, **kwargs):
     ).strip() or None
     # 同步链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
     # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         result = await TicketStoreSyncService.run_store_sync_services(
             db, trigger_source="scheduler", target_name=target_name
         )
@@ -2054,7 +2054,7 @@ async def cleanup_configuration_task_resources(*args, **kwargs):
     limit = int(kwargs.get("limit") or 200)
     try:
         # 维护服务已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动。
-        async with AsyncSessionLocal() as db:
+        async with JobAsyncSessionLocal() as db:
             resource_result = await ConfigurationTaskMaintenanceService.cleanup_expired_resources(db, limit=limit)
             transfer_result = await ConfigurationTaskMaintenanceService.cleanup_expired_transfers(db, limit=limit)
     except Exception as exc:
@@ -2100,7 +2100,7 @@ async def recover_configuration_task_runs(*args, **kwargs):
     timeout_minutes = int(kwargs.get("timeout_minutes") or 60)
     try:
         # 运行恢复已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动。
-        async with AsyncSessionLocal() as db:
+        async with JobAsyncSessionLocal() as db:
             result = await ConfigurationTaskRunService.recover_orphan_running(db, timeout_minutes=timeout_minutes)
     except Exception as exc:
         logger.exception(f"配置任务运行恢复任务执行失败: error={exc}")
@@ -2208,7 +2208,7 @@ async def ticket_version_registration_check(*args, **kwargs):
         raise TaskStopRequestedError("任务已手动终止")
     # 对账链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
     # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         result = await TicketSyncNotificationJobService.run_version_registration_check_services_async(
             db, trigger_source="scheduler"
         )
@@ -2267,7 +2267,7 @@ async def sync_feishu_group_members(*args, **kwargs):
         TicketFeishuGroupMemberService,
     )
 
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         # enabled 总开关在服务内读取配置判断，定时触发统一走 trigger_source=scheduler
         result = await TicketFeishuGroupMemberService.sync_group_members_async(
             db,
@@ -2389,7 +2389,7 @@ async def scan_exception_alerts(*args, **kwargs):
     if task_id and is_task_stop_requested(task_id):
         raise TaskStopRequestedError("任务已手动终止")
     try:
-        async with AsyncSessionLocal() as db:
+        async with JobAsyncSessionLocal() as db:
             result = await ExceptionAlertService.scan_and_alert(db)
     except Exception as exc:
         logger.exception(f"服务端异常告警扫描任务执行失败: error={exc}")
@@ -2445,7 +2445,7 @@ async def ticket_repo_ref_auto_probe(*args, **kwargs):
     from modules.ticket.service.ai.ticket_repo_ref_probe_service import TicketRepoRefProbeService
 
     try:
-        async with AsyncSessionLocal() as db:
+        async with JobAsyncSessionLocal() as db:
             result = await TicketRepoRefProbeService.run_gap_backfill_async(
                 db,
                 batch_size=int(batch_size or 20),

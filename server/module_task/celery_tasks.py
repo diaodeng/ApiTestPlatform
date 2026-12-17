@@ -276,13 +276,15 @@ def _execute_job_function(task_key: str, args: list, kwargs: dict):
 
     result = func(*args, **kwargs)
     if inspect.isawaitable(result):
-        # asyncio.run 每次调用都会新建一个临时事件循环并在结束后销毁，而异步
-        # 引擎的连接池是引擎级、跨任务长驻的：上一个任务循环里建立的 aiomysql
-        # 连接归还池中后，本次任务在新循环里取到旧连接，pool_pre_ping 发 ping
-        # 时底层 Future 仍绑定在已销毁的旧循环上，抛
+        # asyncio.run 每次调用都会新建一个临时事件循环并在结束后销毁。历史方案是
+        # 任务前对全局 async_engine dispose 清池，但同一 worker 内多个任务循环交替
+        # 共用同一个池：任务运行中途连接失效触发 reconnect 时，会 checkout 到其他
+        # 任务循环归还的旧连接，pool_pre_ping 对已销毁旧循环上的 Future 发 ping 仍抛
         # "RuntimeError: Task got Future attached to a different loop"
-        # （2026-10-01 06:28 凭证刷新定时任务必现）。因此在每次临时循环执行前
-        # 先销毁异步连接池，让本循环使用全新连接；定时任务频次低，建连开销可接受。
+        # （2026-10-01 首现、2026-12-17 refresh_credentials 每小时整点必现）。
+        # 因此定时任务异步会话统一改用 NullPool 专用引擎 JobAsyncSessionLocal
+        # （连接即用即建、用完即关，物理上消除跨循环复用）；此处 dispose 保留，
+        # 清掉历史上可能残留在全局池中的旧循环连接，兜底 API 进程内非任务链路。
         async def _run_with_fresh_pool():
             from config.database import async_engine
 

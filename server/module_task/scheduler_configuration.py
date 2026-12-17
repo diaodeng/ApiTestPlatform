@@ -10,7 +10,7 @@
     - cron 由调度器驱动，本任务只负责执行一次运行。
 """
 
-from config.database import AsyncSessionLocal
+from config.database import JobAsyncSessionLocal
 from module_task.runtime_control import TaskStopRequestedError, is_task_stop_requested
 from utils.log_util import logger
 
@@ -66,7 +66,7 @@ async def trigger_configuration_task_run(*args, **kwargs):
 
     # 配置任务链路已异步化：任务注册为协程，由 _execute_job_function 统一 asyncio.run 驱动；
     # 异步会话必须在同一事件循环内创建和使用，不允许同步 with 持有 AsyncSession。
-    async with AsyncSessionLocal() as db:
+    async with JobAsyncSessionLocal() as db:
         result = await ConfigurationTaskScheduleService.trigger_scheduled_run(db, task_id, **overrides)
     if not result.get("is_success"):
         logger.warning(f"定时触发配置任务运行失败: task_id={task_id}, message={result.get('message')}")

@@ -156,7 +156,7 @@
 {"enabled": true, "dryRun": true, "batchSize": 50, "maxTickets": 500}
 ```
 
-- **注意**：先以演练模式核对任务摘要。SN 候选以 sys_id 优先关联本地工单，精确 ticketNo 兜底可包含 legacy 单且不改来源；冲突或无平台单时跳过，按 `lastAttempt` 最早优先轮转再应用 `maxTickets`。只选择 Resolution SLA，不取 Response SLA；非零显示文本原样保存，零写文本 `0`。关闭、退出基础范围或不在本轮候选时保留旧值；只有完整成功并确认无适用 SLA 时才清空，权限、网络或解析失败保留上次成功值。dryRun 仅查询与计算，不写库、不回写或清空。目标飞书记录不存在时跳过，不创建空行。任务配置默认关闭，需单独登记调度。
+- **注意**：先以演练模式核对任务摘要。任务按每个原始 `batchSize` 分批查询 SN，每批本地结果先短事务保存，再访问飞书：`batch_get` 单次最多 100 条并完整分页，字段反查 `search` 的 OR 条件单次最多 40 个工单号并完整分页，更新每批最多 50 条且串行执行；字段元数据每批读取一次，只提交差异，不新建附件或发送通知。SN 候选以 sys_id 优先关联本地工单，精确 ticketNo 兜底可包含 legacy 单且不改来源；冲突或无平台单时跳过，按 `lastAttempt` 最早优先轮转再应用 `maxTickets`。只选择 Resolution SLA，不取 Response SLA；非零显示文本原样保存，零写文本 `0`。成功定位会缓存目标 appToken/tableId/recordId，即使无差异也保存；record_id 仅使用已验证且绑定当前目标表的缓存，明确不存在时回退字段反查，legacy 缺少目标身份缓存时必须校验匹配字段。重复同号无有效缓存时若命中多条记录，冲突跳过。权限、网络、超时或解析未知不得当作无记录或无 SLA，失败保留上次成功值；缺项读回、超时读回，错误码 1254043 重新定位一次，可定位行错误有界拆分，系统错误直接失败。关闭、退出基础范围或不在本轮候选时保留旧值，只有完整成功并确认无适用 SLA 才清空。dryRun 为零数据库写入、零飞书写入、零清空；日志按阶段记录耗时与请求次数。目标飞书记录不存在时跳过，不创建空行。任务配置默认关闭，需单独登记调度。
 - **详细文档**：web/public/docs/ticket-sync-automation.md 的「SN Resolution SLA 剩余工作时间刷新」小节
 
 ### ServiceNow 工单对账
@@ -424,7 +424,7 @@
 - **调用方法**：`module_task.scheduler_maintenance.refresh_credentials`
 - **功能**：刷新所有开启自动刷新的 HTTP 凭证（登录链或刷新链）并回写新凭证。
 - **参数**：无业务参数，示例 `{}`。
-- **注意**：单凭证失败不影响其他凭证；http_refresh 模式未配置 refresh_response_mapping 必然失败，见《凭证管理》。
+- **注意**：单凭证失败不影响其他凭证；http_refresh 模式未配置 refresh_response_mapping 必然失败，见《凭证管理》。任务日志中"凭证定时刷新完成"行的 failed 计数才是业务刷新失败；如遇任务终态异常可重跑，不影响凭证数据。
 
 ### 凭证提醒
 

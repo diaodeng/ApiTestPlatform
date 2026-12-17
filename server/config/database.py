@@ -211,6 +211,23 @@ BridgeAsyncSessionLocal = async_sessionmaker(
     expire_on_commit=False,
 )
 
+# 定时任务专用异步引擎（NullPool）：定时任务协程由 celery_tasks 的
+# _execute_job_function 以 asyncio.run 驱动，每个任务一个临时事件循环；
+# 多个任务循环交替共用全局 async_engine 池时，任务运行中途连接失效触发
+# reconnect，会 checkout 到其他任务循环归还的旧连接，pool_pre_ping 对
+# 已销毁旧循环上的 Future 发 ping 抛 "Task got Future attached to a
+# different loop"（2026-12-17 refresh_credentials 每小时整点必现）。
+# 任务前 dispose 只能清空启动瞬间的池，防不住运行期交叉复用。
+# 与 bridge 引擎同理改用 NullPool：连接即用即建、用完即关，物理上
+# 消除跨循环复用；定时任务频次低，建连开销可接受。
+job_async_engine = build_async_engine(poolclass=NullPool)
+JobAsyncSessionLocal = async_sessionmaker(
+    autocommit=False,
+    autoflush=False,
+    bind=job_async_engine,
+    expire_on_commit=False,
+)
+
 if DATABASE_BACKEND == "sqlite":
     @event.listens_for(engine, "connect")
     def _register_sqlite_compatibility(dbapi_connection, connection_record):  # type: ignore[unused-ignore]

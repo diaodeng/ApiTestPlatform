@@ -41,6 +41,11 @@ class TicketSyncNotifyService:
     # 短暂未就绪属瞬态故障，直接失败会污染同步摘要；重试耗尽后才向上抛错留痕
     DATA_NOT_READY_CODE = 1254607
     DATA_NOT_READY_RETRY_DELAYS_SEC = (2, 5, 10)
+    # 飞书 99991663 "Invalid access token"：进程内 token 缓存过期临界（长任务
+    # 持有旧 token 翻页时飞书侧已判定失效）。命中时清除对应缓存并重取重放一次；
+    # 仅重试一次，避免 token 本身配置错误时无限循环外呼。
+    INVALID_TOKEN_CODE = 99991663
+    INVALID_TOKEN_MAX_RETRY = 1
     _tenant_token_cache: dict[str, dict[str, Any]] = {}
     # 邮箱→飞书用户短 TTL 缓存：群推送一次发送内会先后解析规则目标与四角色，
     # 人员重叠时避免重复外呼飞书；TTL 过期后自然刷新（人员邮箱变更最多延迟 5 分钟生效）。
@@ -465,6 +470,7 @@ class TicketSyncNotifyService:
         """
         # 1254607 "Data not ready" 退避重试：语义与异步版一致
         attempt = 0
+        invalid_token_retried = False
         while True:
             try:
                 return cls._request_feishu_json_once(
@@ -476,6 +482,13 @@ class TicketSyncNotifyService:
                     timeout_sec=timeout_sec,
                 )
             except RuntimeError as exc:
+                # 99991663 token 失效：清除缓存后重取重放一次（仅一次，防止
+                # token 本身配置错误时无限循环外呼）
+                if cls._is_invalid_token_error(exc) and not invalid_token_retried:
+                    invalid_token_retried = True
+                    cls._invalidate_cached_tenant_token(tenant_access_token)
+                    logger.warning(f"飞书租户令牌失效，已清除缓存并重取重放: url={url}")
+                    continue
                 if not cls._is_data_not_ready_error(exc) or attempt >= len(cls.DATA_NOT_READY_RETRY_DELAYS_SEC):
                     raise
                 delay = cls.DATA_NOT_READY_RETRY_DELAYS_SEC[attempt]
@@ -522,6 +535,10 @@ class TicketSyncNotifyService:
                     raise RuntimeError(
                         f"飞书接口调用失败: code={body_code}, {response.json().get('msg') or ''} {url}"
                     )
+                if body_code == cls.INVALID_TOKEN_CODE:
+                    raise RuntimeError(
+                        f"飞书接口调用失败: code={body_code}, Invalid access token {url}"
+                    )
                 response.raise_for_status()
             data = response.json()
             if int(data.get("code") or 0) != 0:
@@ -529,6 +546,34 @@ class TicketSyncNotifyService:
             return data
         except Exception as e:
             raise RuntimeError(f"飞书接口调用失败:{e}  {url}") from e
+
+    @classmethod
+    def _is_invalid_token_error(cls, exc: Exception) -> bool:
+        """判断异常是否为飞书 99991663 "Invalid access token" 错误。
+
+        覆盖两种形态：HTTP 400 + 响应体 code=99991663（重试前已显式带码重抛）、
+        HTTP 200 但业务 code=99991663（msg 即 "Invalid access token..."）。
+        """
+        return "Invalid access token" in str(exc)
+
+    @classmethod
+    def _invalidate_cached_tenant_token(cls, tenant_access_token: str | None) -> None:
+        """按 token 值反查并清除进程内租户令牌缓存。
+
+        请求封装层只拿到 token 值、不知道所属 app_id，故遍历缓存按值匹配删除；
+        缓存键数量极小（应用数个），遍历开销可忽略。token 为空时不处理。
+
+        :param tenant_access_token: 本次请求使用的失效 token。
+        """
+        if not tenant_access_token:
+            return
+        stale_keys = [
+            app_id
+            for app_id, item in cls._tenant_token_cache.items()
+            if isinstance(item, dict) and str(item.get("token") or "") == tenant_access_token
+        ]
+        for app_id in stale_keys:
+            cls._tenant_token_cache.pop(app_id, None)
 
     @classmethod
     def request_feishu_json(
@@ -2262,16 +2307,35 @@ class TicketSyncNotifyService:
             params["view_type"] = "raw"
             log_params = {**params, **query_data}
             logger.info(f"飞书多维表格查询参数: {json.dumps(log_params, ensure_ascii=False)}")
-            response_data = (
-                cls._request_feishu_json(
-                    method="POST",
-                    url=url,
-                    tenant_access_token=token,
-                    json_body=params,
-                    params=query_data,
-                ).get("data")
-                or {}
-            )
+            try:
+                response_data = (
+                    cls._request_feishu_json(
+                        method="POST",
+                        url=url,
+                        tenant_access_token=token,
+                        json_body=params,
+                        params=query_data,
+                    ).get("data")
+                    or {}
+                )
+            except RuntimeError as exc:
+                # 99991663 token 失效（长任务翻页跨过 token 有效期边界）：
+                # 清缓存重取 token 后重放当前页一次；再失败按原异常上抛
+                if not cls._is_invalid_token_error(exc):
+                    raise
+                cls._invalidate_cached_tenant_token(token)
+                token = cls._get_tenant_access_token(app_id, app_secret)
+                logger.warning(f"飞书租户令牌失效，已重取并重放当前页: page={page_index + 1}, url={url}")
+                response_data = (
+                    cls._request_feishu_json(
+                        method="POST",
+                        url=url,
+                        tenant_access_token=token,
+                        json_body=params,
+                        params=query_data,
+                    ).get("data")
+                    or {}
+                )
             page_records = response_data.get("items")
             # logger.info(
             #     f"多维表格数据结构：{json.dumps(page_records[0] if page_records else {}, ensure_ascii=False)}"
@@ -2463,37 +2527,73 @@ class TicketSyncNotifyService:
         for start_index in range(0, len(normalized_record_ids), batch_size):
             batch_record_ids = normalized_record_ids[start_index : start_index + batch_size]
             try:
-                response_data = (
-                    cls._request_feishu_json(
-                        method="POST",
+                response_data = cls._request_batch_get_record_urls_once(
+                    url=url,
+                    tenant_access_token=tenant_access_token,
+                    batch_record_ids=batch_record_ids,
+                )
+            except RuntimeError as exc:
+                # 99991663 token 失效：按配置重取 token（配置里有 appId/appSecret）
+                # 后重放当前批一次；再失败落入下方统一 warning 兜底
+                if not cls._is_invalid_token_error(exc):
+                    logger.warning(
+                        f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={exc}"
+                    )
+                    continue
+                app_id, app_secret = cls._resolve_feishu_auth(config)
+                cls._invalidate_cached_tenant_token(tenant_access_token)
+                tenant_access_token = cls._get_tenant_access_token(app_id, app_secret)
+                logger.warning(
+                    f"飞书租户令牌失效，已重取并重放当前批: batch_size={len(batch_record_ids)}, url={url}"
+                )
+                try:
+                    response_data = cls._request_batch_get_record_urls_once(
                         url=url,
                         tenant_access_token=tenant_access_token,
-                        json_body={
-                            "record_ids": batch_record_ids,
-                            "with_shared_url": True,
-                        },
-                    ).get("data")
-                    or {}
-                )
-                response_records = response_data.get("records")
-                if not isinstance(response_records, list):
-                    response_records = []
-                for item in response_records:
-                    if not isinstance(item, dict):
-                        continue
-                    record_id = str(item.get("record_id") or item.get("recordId") or "").strip()
-                    shared_url = str(item.get("shared_url") or item.get("sharedUrl") or "").strip()
-                    if record_id and shared_url:
-                        record_url_map[record_id] = shared_url
-                logger.info(
-                    f"飞书多维表格批量补查记录链接完成: batch_size={len(batch_record_ids)}, "
-                    f"resolved_count={len(record_url_map)}"
-                )
-            except Exception as exc:
-                logger.warning(
-                    f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={exc}"
-                )
+                        batch_record_ids=batch_record_ids,
+                    )
+                except Exception as retry_exc:
+                    logger.warning(
+                        f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={retry_exc}"
+                    )
+                    continue
+            response_records = response_data.get("records")
+            if not isinstance(response_records, list):
+                response_records = []
+            for item in response_records:
+                if not isinstance(item, dict):
+                    continue
+                record_id = str(item.get("record_id") or item.get("recordId") or "").strip()
+                shared_url = str(item.get("shared_url") or item.get("sharedUrl") or "").strip()
+                if record_id and shared_url:
+                    record_url_map[record_id] = shared_url
+            logger.info(
+                f"飞书多维表格批量补查记录链接完成: batch_size={len(batch_record_ids)}, "
+                f"resolved_count={len(record_url_map)}"
+            )
         return record_url_map
+
+    @classmethod
+    def _request_batch_get_record_urls_once(
+        cls,
+        *,
+        url: str,
+        tenant_access_token: str,
+        batch_record_ids: list[str],
+    ) -> dict[str, Any]:
+        """单批调用 batch_get 记录分享链接接口并返回响应 data（供失效重试复用）。"""
+        return (
+            cls._request_feishu_json(
+                method="POST",
+                url=url,
+                tenant_access_token=tenant_access_token,
+                json_body={
+                    "record_ids": batch_record_ids,
+                    "with_shared_url": True,
+                },
+            ).get("data")
+            or {}
+        )
 
     @classmethod
     def _render_template(cls, template: str, variables: dict[str, Any], default_template: str) -> str:
@@ -4577,6 +4677,7 @@ class TicketSyncNotifyService:
         """
         # 1254607 "Data not ready" 退避重试：位表后端瞬态未就绪，按固定间隔重试后仍失败才抛错
         attempt = 0
+        invalid_token_retried = False
         while True:
             try:
                 return await cls._request_feishu_json_async_once(
@@ -4588,6 +4689,12 @@ class TicketSyncNotifyService:
                     timeout_sec=timeout_sec,
                 )
             except RuntimeError as exc:
+                # 99991663 token 失效：清除缓存，下次调用自然重取（异步调用方的
+                # 定点重取重放见 iter_bitable_records_async / batch_get 异步版）
+                if cls._is_invalid_token_error(exc) and not invalid_token_retried:
+                    invalid_token_retried = True
+                    cls._invalidate_cached_tenant_token(tenant_access_token)
+                    logger.warning(f"飞书租户令牌失效，已清除缓存: url={url}")
                 if not cls._is_data_not_ready_error(exc) or attempt >= len(cls.DATA_NOT_READY_RETRY_DELAYS_SEC):
                     raise
                 delay = cls.DATA_NOT_READY_RETRY_DELAYS_SEC[attempt]
@@ -4651,6 +4758,10 @@ class TicketSyncNotifyService:
                 if body_code == cls.DATA_NOT_READY_CODE:
                     raise RuntimeError(
                         f"飞书接口调用失败: code={body_code}, {response.json().get('msg') or ''} {url}"
+                    )
+                if body_code == cls.INVALID_TOKEN_CODE:
+                    raise RuntimeError(
+                        f"飞书接口调用失败: code={body_code}, Invalid access token {url}"
                     )
                 response.raise_for_status()
             data = response.json()
@@ -5071,16 +5182,35 @@ class TicketSyncNotifyService:
             params["view_type"] = "raw"
             log_params = {**params, **query_data}
             logger.info(f"飞书多维表格查询参数: {json.dumps(log_params, ensure_ascii=False)}")
-            response_data = (
-                (await cls._request_feishu_json_async(
-                    method="POST",
-                    url=url,
-                    tenant_access_token=token,
-                    json_body=params,
-                    params=query_data,
-                )).get("data")
-                or {}
-            )
+            try:
+                response_data = (
+                    (await cls._request_feishu_json_async(
+                        method="POST",
+                        url=url,
+                        tenant_access_token=token,
+                        json_body=params,
+                        params=query_data,
+                    )).get("data")
+                    or {}
+                )
+            except RuntimeError as exc:
+                # 99991663 token 失效（长任务翻页跨过 token 有效期边界）：
+                # 清缓存重取 token 后重放当前页一次；再失败按原异常上抛
+                if not cls._is_invalid_token_error(exc):
+                    raise
+                cls._invalidate_cached_tenant_token(token)
+                token = await cls._get_tenant_access_token_async(app_id, app_secret)
+                logger.warning(f"飞书租户令牌失效，已重取并重放当前页: page={page_index + 1}, url={url}")
+                response_data = (
+                    (await cls._request_feishu_json_async(
+                        method="POST",
+                        url=url,
+                        tenant_access_token=token,
+                        json_body=params,
+                        params=query_data,
+                    )).get("data")
+                    or {}
+                )
             page_records = response_data.get("items")
             if not isinstance(page_records, list):
                 page_records = []
@@ -5243,6 +5373,38 @@ class TicketSyncNotifyService:
                     )).get("data")
                     or {}
                 )
+            except RuntimeError as exc:
+                # 99991663 token 失效：按配置重取 token 后重放当前批一次；
+                # 再失败落入下方统一 warning 兜底（语义与同步版一致）
+                if not cls._is_invalid_token_error(exc):
+                    logger.warning(
+                        f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={exc}"
+                    )
+                    continue
+                app_id, app_secret = cls._resolve_feishu_auth(config)
+                cls._invalidate_cached_tenant_token(tenant_access_token)
+                tenant_access_token = await cls._get_tenant_access_token_async(app_id, app_secret)
+                logger.warning(
+                    f"飞书租户令牌失效，已重取并重放当前批: batch_size={len(batch_record_ids)}, url={url}"
+                )
+                try:
+                    response_data = (
+                        (await cls._request_feishu_json_async(
+                            method="POST",
+                            url=url,
+                            tenant_access_token=tenant_access_token,
+                            json_body={
+                                "record_ids": batch_record_ids,
+                                "with_shared_url": True,
+                            },
+                        )).get("data")
+                        or {}
+                    )
+                except Exception as retry_exc:
+                    logger.warning(
+                        f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={retry_exc}"
+                    )
+                    continue
                 response_records = response_data.get("records")
                 if not isinstance(response_records, list):
                     response_records = []
@@ -5257,10 +5419,21 @@ class TicketSyncNotifyService:
                     f"飞书多维表格批量补查记录链接完成: batch_size={len(batch_record_ids)}, "
                     f"resolved_count={len(record_url_map)}"
                 )
-            except Exception as exc:
-                logger.warning(
-                    f"飞书多维表格批量补查记录链接失败: batch_size={len(batch_record_ids)}, error={exc}"
-                )
+                continue
+            response_records = response_data.get("records")
+            if not isinstance(response_records, list):
+                response_records = []
+            for item in response_records:
+                if not isinstance(item, dict):
+                    continue
+                record_id = str(item.get("record_id") or item.get("recordId") or "").strip()
+                shared_url = str(item.get("shared_url") or item.get("sharedUrl") or "").strip()
+                if record_id and shared_url:
+                    record_url_map[record_id] = shared_url
+            logger.info(
+                f"飞书多维表格批量补查记录链接完成: batch_size={len(batch_record_ids)}, "
+                f"resolved_count={len(record_url_map)}"
+            )
         return record_url_map
 
     @classmethod
