@@ -31,6 +31,10 @@ class ServiceNowTableApiUtil:
 
         实现过程：
         1. GET /api/now/table/{table}，标准 sysparm_* 参数；
+           固定带 sysparm_suppress_pagination_header=true：本方法自行按 offset
+           翻页（has_more 由返回条数近似判断），不消费 SN 的分页 Link 头；
+           关闭分页头可避免超长查询触发 SN "Pagination not supported" 400
+           （SN 构建分页头时要求完整 URL+offset 不超长度上限）；
         2. 401/403/非 200 抛专用异常（认证/权限/网络语义分离，调用方分别处理）；
         3. 响应 result 非列表抛结构异常；has_more = 返回条数 >= page_size（近似判页）。
 
@@ -52,6 +56,9 @@ class ServiceNowTableApiUtil:
             "sysparm_limit": page_size,
             "sysparm_offset": offset,
             "sysparm_fields": fields,
+            # 关闭 SN 分页 Link 头：分页由调用方 offset 自管，超长查询不再触发
+            # "Pagination not supported" 400（官方对该错误的指定解法）
+            "sysparm_suppress_pagination_header": "true",
             "sysparm_display_value": (
                 str(display_value).lower()
                 if isinstance(display_value, str)
