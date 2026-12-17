@@ -8,6 +8,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+from loguru import logger
+
 from services.ticket_ai_output_proxy_service import TicketAiOutputProxyError, TicketAiOutputProxyService
 
 
@@ -25,6 +27,8 @@ class TicketAiCodexOutputRuntime:
         """按实际活动 Provider 协议启用代理，配置错误明确失败。"""
         limit = self.runtime_config.get("max_output_tokens")
         if type(limit) is not int or limit <= 0:
+            # 未配置正整数上限：保持直连，记录跳过原因便于排查"代理启动了却没拦到"类问题。
+            logger.info(f"输出上限代理未启用（max_output_tokens 配置无效）: {limit!r}")
             return
         try:
             original = self.config_file.read_text(encoding="utf-8")
@@ -38,6 +42,8 @@ class TicketAiCodexOutputRuntime:
             # 活动 Provider 的协议优先于顶层配置；不能把实际 chat 请求误判为 responses。
             wire = provider.get("wire_api", config.get("wire_api", fallback_wire))
             if not TicketAiOutputProxyService.should_enable("codex", wire, limit):
+                # 协议不是 responses（如 chat）或不满足启用条件：保持直连并留痕。
+                logger.info(f"输出上限代理未启用（provider={provider_name!r}, wire={wire!r}, limit={limit}）")
                 return
             upstream = provider.get("base_url", "")
             if not provider_name or not upstream:
@@ -66,6 +72,11 @@ class TicketAiCodexOutputRuntime:
                 raise TicketAiOutputProxyError("输出上限代理端点校验失败")
             self.original_config = original
             self.config_file.write_text(patched, encoding="utf-8")
+            # 写回成功后留痕：任务号、代理端点形态（不含 secret 全值）便于对照 codex 实际上游。
+            logger.info(
+                f"输出上限代理已接管任务配置: provider={provider_name}, "
+                f"upstream={upstream}, proxy={self.proxy.base_url.rsplit('/', 1)[0]}"
+            )
         except TicketAiOutputProxyError:
             self.close()
             raise
@@ -88,5 +99,10 @@ class TicketAiCodexOutputRuntime:
             raise TicketAiOutputProxyError("输出上限代理结束后恢复任务配置失败") from None
         finally:
             if self.proxy is not None:
+                # 留痕本次代理实际转发的请求数：为 0 说明 codex 未走代理（直连），
+                # 是排查"代理启动了但网关仍按默认截断"的决定性证据。
+                handled = getattr(self.proxy, "handled_requests", None)
+                if handled is not None:
+                    logger.info(f"输出上限代理结束，本次任务转发请求数: {handled}")
                 self.proxy.close()
                 self.proxy = None

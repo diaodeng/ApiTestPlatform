@@ -90,6 +90,8 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         """仅接受 responses JSON，完整保留其他业务字段。"""
+        with self.service._state_lock:
+            self.service.handled_requests += 1
         if not self._allowed_route("responses"):
             self._send_error(404, b"Not Found")
             return
@@ -122,6 +124,8 @@ class _ProxyRequestHandler(BaseHTTPRequestHandler):
 
     def do_GET(self) -> None:
         """只允许同一固定上游的 models 列表，不提供任意 URL 转发。"""
+        with self.service._state_lock:
+            self.service.handled_requests += 1
         if not self._allowed_route("models"):
             self._send_error(404, b"Not Found")
             return
@@ -274,6 +278,8 @@ class TicketAiOutputProxyService:
         self._state_lock = threading.RLock()
         self._closing = threading.Event()
         self.base_url = ""
+        # 已转发的请求数（含注入成功与透传）；close 时交由日志输出，用于确认 codex 确实经过了代理。
+        self.handled_requests = 0
 
     @staticmethod
     def should_enable(provider_type: str, wire_api: str, max_output_tokens: Any) -> bool:
