@@ -8,6 +8,16 @@ updated: 2026-12-17
 
 # 操作日志
 
+## [2026-12-17] FEAT | 模块回填覆盖模式+回填后自动群推送+回写仅填空（表格↔系统模块双向口径定案）
+
+- 背景与根因（只读分析实锤）：表格是 POS 而系统非 POS 的单永远不回流——回填只处理 `module_id IS NULL`（补空守卫），已有非 POS 模块的单被结构排除；回填成功后只重放人员，不触发群推送也不触发回写（post_process 里群推送与回写均只在"快照哈希变化"的同步轮派发，回填写库不产生新快照）；POS 群话题路由 `contains(module_name,'POS')` + autoPushCondition `has(module_id)` 双条件都吃模块值，模块错/空则话题永远不发；回写方向系统→表格无"表格已有值不覆盖"语义（diff 有差异就写），会把表格人工模块值覆写回系统口径。
+- 用户拍板（2026-12-17）：1.表格模块字段=表格有值就不更新（回写仅填空）；2.表格→系统始终覆盖；3.覆盖后自动推送沿用现有门槛（不做新幂等键——现有"发送一次"去重已保证不重复发）；4.覆盖后走人员分配（完整重求值）；5.新增幂等键不做；6.推送门槛保留。
+- 实现（四层）：①回填服务 `ticket_snow_bitable_module_backfill_service.py`——新配置键 `overrideExisting`/`pushAfterBackfill`（默认双关）；覆盖模式三处放宽：前置门卫不再"无空模块单即跳过"（覆盖候选含非空单，必须扫表）、候选查询 `include_existing_modules` 不过滤模块空值、`_apply_module_backfill` 增 overwrite 分支（同模块幂等返回 skipped_same_module、异模块覆盖并留痕 previousModuleId/previousModuleName/mode）；②人员重放 `ticket_assignment_replay_service.py` 增 `full_recompute` 透传——覆盖分支跳过 assignment_origin_unknown 守卫走完整重求值，补空分支语义不变；③群推送联动 `_push_group_message_after_backfill`——延迟导入群推送服务，场景开关判定后调 `send_auto_group_message_once`（autoPushCondition/自动化范围/发送一次去重/锚点全沿用），异常仅告警不影响回填；④回写服务 `_build_write_fields_async` 增 `fillIfEmpty` 行级开关——目标列现值非空跳过写入（新增路径 current_fields 只含附件空列天然不拦截），归一化保留布尔。
+- 关键设计取舍：覆盖模式留痕旧模块值（不删不藏，可追溯可回滚）；推送失败的工单下轮若模块再次变化会再尝试（模块不变则 no_diff 不进推送分支，天然限频）；回填的自动推送走 `update_by="system"` 与手动推送同链路不同入口，不产生额外配置面。
+- 测试：backfill 19→29 用例（覆盖成功留痕旧值/同模块幂等/补空模式回归 conflict/整链路覆盖/pushAfterBackfill 触发与默认关/推送助手三态）+ writeback 增 TestFillIfEmptyMapping 5 例 + 归一化布尔保留；sync 链路 234 过；全量 2332 过（唯一失败 test_ticket_sync_module_guard 为 HEAD 存量，stash 基线复核与本改动无关）；ruff 改动文件净（config_service 14 处 E501 HEAD 存量）；web build:prod 过。
+- 部署欠账：服务端重启 + dist 重建；阿里云开启顺序建议=先 dryRun 覆盖模式核对 overwritten 清单 → 确认 moduleMappings 解析口径 → 关 dryRun → 开 pushAfterBackfill。
+- 教训：①"任务成功"≠候选全解析（unresolved 只在日志），回填健康度要看 matched/resolved/backfilled/unresolved 四联计数而非 run_count；②补空与覆盖是两种配置意志，候选查询/守卫/重放三处必须同步放宽，只改执行分支会形成"覆盖模式永远扫不到候选"的静默失效（本轮被测试抓住）；③群推送去重键是工单级"发送过一次"，模块修正后想让旧单进 POS 群只能靠未发送状态或手动 force，配置覆盖模式时须同步预期。
+
 ## [2026-12-17] FIX | 同步延后后处理落库改行锁重读短事务修复 1020 行版本冲突
 
 - 现象（阿里云 17:59）：SG 单 00012275 同步延后后处理报 `(1020, "Record has changed since last read in table 'ticket'")`，SQL 为 `UPDATE ticket SET extra_data, update_by, update_time`（写入内容=AI 门店回填 external_field_mapping/_ai_extract，selectionReason=ai_value_contained）。

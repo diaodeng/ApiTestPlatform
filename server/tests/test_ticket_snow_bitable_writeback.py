@@ -540,6 +540,127 @@ class TestMultiSelectWrap:
         assert notes == []
 
 
+class TestFillIfEmptyMapping:
+    """仅填空映射（模块列等对端人工维护口径，2026-12-17 拍板）测试。"""
+
+    @pytest.mark.asyncio
+    async def test_fill_if_empty_skips_when_target_has_value(self):
+        """目标列已有值：仅填空映射跳过写入（系统不覆盖表格人工值）。"""
+        ticket = _ticket(module_name="POS - 客户端")
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "系统模块",
+                    "ticketField": "module_name",
+                    "valueType": "text",
+                    "fillIfEmpty": True,
+                },
+            ]
+        }
+        current_fields = {"系统模块": "店务 - 收货/退货/DDR/PO"}
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields=current_fields,
+        )
+        assert write_fields == {}
+        assert any("仅填空跳过" in note for note in notes)
+
+    @pytest.mark.asyncio
+    async def test_fill_if_empty_writes_when_target_empty(self):
+        """目标列为空：仅填空映射正常写入系统值。"""
+        ticket = _ticket(module_name="POS - 客户端")
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "系统模块",
+                    "ticketField": "module_name",
+                    "valueType": "text",
+                    "fillIfEmpty": True,
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields={"系统模块": None},
+        )
+        assert write_fields == {"系统模块": "POS - 客户端"}
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_fill_if_empty_no_effect_on_create_path(self):
+        """新增路径：current_fields 只含附件空列构造（真实形态），仅填空不拦截。"""
+        ticket = _ticket(module_name="POS - 客户端")
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "系统模块",
+                    "ticketField": "module_name",
+                    "valueType": "text",
+                    "fillIfEmpty": True,
+                },
+                {
+                    "bitableField": "(IT)工单附件",
+                    "valueType": "attachment",
+                },
+            ]
+        }
+        # 真实新增路径形态：current_fields 仅由附件映射的 bitableField 空列表构造
+        current_fields = {"(IT)工单附件": []}
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields=current_fields,
+        )
+        # 非附件字段在新增路径取不到现值 → 仅填空不拦截，照常进写入集
+        assert write_fields.get("系统模块") == "POS - 客户端"
+
+    @pytest.mark.asyncio
+    async def test_plain_mapping_unaffected(self):
+        """未开启仅填空的映射保持原语义：现值有值也照常写入（diff 段决定是否落盘）。"""
+        ticket = _ticket(module_name="POS - 客户端")
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "系统模块",
+                    "ticketField": "module_name",
+                    "valueType": "text",
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields={"系统模块": "店务 - 收货/退货/DDR/PO"},
+        )
+        assert write_fields == {"系统模块": "POS - 客户端"}
+        assert notes == []
+
+    def test_normalize_keeps_fill_if_empty(self):
+        """配置归一化保留 fillIfEmpty 布尔（默认关）。"""
+        config = TicketSyncConfigService.normalize_service_now_bitable_writeback_config({
+            "fieldMappings": [
+                {"bitableField": "系统模块", "ticketField": "module_name", "valueType": "text", "fillIfEmpty": True},
+                {"bitableField": "(IT)事件简述_DETAILS", "ticketField": "description", "valueType": "text"},
+            ]
+        })
+        assert config["fieldMappings"][0]["fillIfEmpty"] is True
+        assert config["fieldMappings"][1]["fillIfEmpty"] is False
+
+
 class TestReadTicketFieldValue:
     """工单字段读取三层回退（ORM 列 → extra_data 顶层 → external_field_mapping 嵌套层）测试。"""
 

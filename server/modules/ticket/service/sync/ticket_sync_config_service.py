@@ -856,6 +856,9 @@ class TicketSyncConfigService:
                 "valueMap": value_map,
                 # 人员字段专用：open_id 解析用的邮箱来源内部字段（空则退回姓名匹配群成员缓存）
                 "emailField": str(item.get("emailField") or "").strip(),
+                # 仅填空开关（默认关）：开启后目标列已有值时跳过写入（系统不覆盖表格人工值，
+                # 仅目标列为空时写系统值；模块列等对端人工维护口径使用）
+                "fillIfEmpty": SyncUtil.to_bool(item.get("fillIfEmpty"), False),
             })
         merged["fieldMappings"] = normalized_mappings
         return merged
@@ -869,8 +872,10 @@ class TicketSyncConfigService:
         飞书多维表格中修正了"系统模块"列；本配置驱动定时任务从表格按工单号反查
         模块文本，回填到系统内 module_id 为空的工单。
 
-        覆盖口径（用户拍板）：只补空不覆盖——系统里已有模块（含 AI 分类补出的）的
-        工单一律不回填；表格"系统模块"列留空的行天然不参与（不会把系统值清成空）。
+        覆盖口径（用户拍板 2026-12-17）：默认只补空不覆盖——系统里已有模块（含 AI 分类补出的）
+        的工单一律不回填；可开 overrideExisting 切换为覆盖模式：表格"系统模块"有值且解析成功的
+        工单始终以表格值覆盖系统模块（旧模块值留痕）；表格"系统模块"列留空的行两种模式下都
+        天然不参与（不会把系统值清成空）。pushAfterBackfill 开启时模块实际变化的单联动自动群推送。
 
         :return: 模块回填配置默认值（总开关默认关，dryRun 默认开，灰度口径与回写段一致）。
         """
@@ -888,8 +893,14 @@ class TicketSyncConfigService:
             "moduleField": "系统模块",
             # 单次任务最多回填工单数（防首轮回填通知量过大，0=不限制）
             "maxTicketsPerRun": 100,
-            # 回填成功后是否重放工单→人员映射规则（只补空处理人，已有处理人不动）
+            # 回填成功后是否重放工单→人员映射规则（补空只补空处理人；覆盖模式走完整重求值）
             "replayAssignment": True,
+            # 覆盖模式（默认关）：开启后表格模块有值且解析成功即覆盖系统模块（含已有模块的单，
+            # 旧模块值留痕）；关闭时保持"只补空"守卫，已有模块一律不动
+            "overrideExisting": False,
+            # 回填/覆盖后自动群推送（默认关）：模块实际变化的单尝试自动群推送，
+            # 沿用现有推送条件/场景开关/发送一次去重门槛（已发送过的单不会重复发）
+            "pushAfterBackfill": False,
         }
 
     @classmethod
@@ -912,6 +923,10 @@ class TicketSyncConfigService:
         max_per_run = SyncUtil.safe_int(merged.get("maxTicketsPerRun"))
         merged["maxTicketsPerRun"] = 0 if max_per_run <= 0 else min(max(max_per_run, 1), 500)
         merged["replayAssignment"] = SyncUtil.to_bool(merged.get("replayAssignment"), True)
+        # 覆盖模式开关（默认关）：开启后表格模块覆盖系统已有模块（留痕旧值）
+        merged["overrideExisting"] = SyncUtil.to_bool(merged.get("overrideExisting"), False)
+        # 回填后自动群推送开关（默认关）：模块实际变化时沿用现有推送链路门槛
+        merged["pushAfterBackfill"] = SyncUtil.to_bool(merged.get("pushAfterBackfill"), False)
         return merged
 
     # --- migrated from TicketSyncService._default_group_push_config ---

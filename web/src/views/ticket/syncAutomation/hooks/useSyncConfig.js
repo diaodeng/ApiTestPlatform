@@ -380,7 +380,9 @@ export function useSyncConfig(proxy) {
         createWhenMissing: true,
         fieldMappings: [],
       },
-      // 模块回填段：定时任务从多维表格反查"系统模块"列回填空模块 SN 单，只补空不覆盖（与后端 default_service_now_bitable_module_backfill_config 同构）
+      // 模块回填段：定时任务从多维表格反查"系统模块"列回填 SN 单（与后端 default_service_now_bitable_module_backfill_config 同构）；
+      // overrideExisting 覆盖模式（默认关）：开启后表格模块覆盖系统已有模块（旧值留痕），关闭只补空；
+      // pushAfterBackfill（默认关）：模块实际变化后联动自动群推送（沿用现有推送条件与发送一次去重）
       bitableModuleBackfill: {
         enabled: false,
         dryRun: true,
@@ -390,6 +392,8 @@ export function useSyncConfig(proxy) {
         moduleField: '系统模块',
         maxTicketsPerRun: 100,
         replayAssignment: true,
+        overrideExisting: false,
+        pushAfterBackfill: false,
       },
       tables: [
           { table: 'incident', enabled: true, queryOverride: '', fieldMappings: [], requiredFields: [] },
@@ -1046,11 +1050,13 @@ export function useSyncConfig(proxy) {
                 valueMap: valueMapEntries,
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
+                // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
+                fillIfEmpty: Boolean(item?.fillIfEmpty),
               }
             })
           : [],
       },
-      // 模块回填段回填：与后端 normalize_service_now_bitable_module_backfill_config 同构
+      // 模块回填段回填：与后端 normalize_service_now_bitable_module_backfill_config 同构（覆盖/推送联动默认关）
       bitableModuleBackfill: {
         enabled: Boolean(snowPull.bitableModuleBackfill?.enabled),
         dryRun: snowPull.bitableModuleBackfill?.dryRun !== false,
@@ -1060,6 +1066,8 @@ export function useSyncConfig(proxy) {
         moduleField: String(snowPull.bitableModuleBackfill?.moduleField || '系统模块'),
         maxTicketsPerRun: Number(snowPull.bitableModuleBackfill?.maxTicketsPerRun ?? 100),
         replayAssignment: snowPull.bitableModuleBackfill?.replayAssignment !== false,
+        overrideExisting: Boolean(snowPull.bitableModuleBackfill?.overrideExisting),
+        pushAfterBackfill: Boolean(snowPull.bitableModuleBackfill?.pushAfterBackfill),
       },
       tables: defaultSnowTables.map((defaultRow) => {
         const row = snowTablesByTable[defaultRow.table] || {}
@@ -1139,11 +1147,13 @@ export function useSyncConfig(proxy) {
                 valueMap: valueMapEntries,
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
+                // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
+                fillIfEmpty: Boolean(item?.fillIfEmpty),
               }
             })
           : [],
       },
-      // SG 模块回填段：复用 SN 模块回填模式（多维表格按工单号反查"系统模块"列，只补空不覆盖）
+      // SG 模块回填段：复用 SN 模块回填模式（覆盖/推送联动默认关）
       bitableModuleBackfill: {
         enabled: Boolean(sgPull.bitableModuleBackfill?.enabled),
         dryRun: sgPull.bitableModuleBackfill?.dryRun !== false,
@@ -1153,6 +1163,8 @@ export function useSyncConfig(proxy) {
         moduleField: String(sgPull.bitableModuleBackfill?.moduleField || '系统模块'),
         maxTicketsPerRun: Number(sgPull.bitableModuleBackfill?.maxTicketsPerRun ?? 100),
         replayAssignment: sgPull.bitableModuleBackfill?.replayAssignment !== false,
+        overrideExisting: Boolean(sgPull.bitableModuleBackfill?.overrideExisting),
+        pushAfterBackfill: Boolean(sgPull.bitableModuleBackfill?.pushAfterBackfill),
       },
     }
 
@@ -2092,6 +2104,8 @@ export function useSyncConfig(proxy) {
                     valueType: String(item?.valueType || 'text'),
                     valueMap,
                     emailField: String(item?.emailField || '').trim(),
+                    // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
+                    fillIfEmpty: Boolean(item?.fillIfEmpty),
                   }
                 })
                 // 附件从专用附件来源取值，不要求配置内部字段。
@@ -2108,6 +2122,8 @@ export function useSyncConfig(proxy) {
           moduleField: String(payload.snowPull?.bitableModuleBackfill?.moduleField || '').trim(),
           maxTicketsPerRun: Math.min(Math.max(Number(payload.snowPull?.bitableModuleBackfill?.maxTicketsPerRun ?? 100) || 0, 0), 500),
           replayAssignment: payload.snowPull?.bitableModuleBackfill?.replayAssignment !== false,
+          overrideExisting: Boolean(payload.snowPull?.bitableModuleBackfill?.overrideExisting),
+          pushAfterBackfill: Boolean(payload.snowPull?.bitableModuleBackfill?.pushAfterBackfill),
         },
       }
       // SG 工单拉取段归一化：数值夹取 + 字段映射行 + 回写段（与后端 normalize_sg_otrs_pull_config 同口径）。
@@ -2176,6 +2192,8 @@ export function useSyncConfig(proxy) {
                     valueType: String(item?.valueType || 'text'),
                     valueMap,
                     emailField: String(item?.emailField || '').trim(),
+                    // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
+                    fillIfEmpty: Boolean(item?.fillIfEmpty),
                   }
                 })
                 // 附件从专用附件来源取值，不要求配置内部字段。
@@ -2192,6 +2210,8 @@ export function useSyncConfig(proxy) {
           moduleField: String(payload.sgPull?.bitableModuleBackfill?.moduleField || '').trim(),
           maxTicketsPerRun: Math.min(Math.max(Number(payload.sgPull?.bitableModuleBackfill?.maxTicketsPerRun ?? 100) || 0, 0), 500),
           replayAssignment: payload.sgPull?.bitableModuleBackfill?.replayAssignment !== false,
+          overrideExisting: Boolean(payload.sgPull?.bitableModuleBackfill?.overrideExisting),
+          pushAfterBackfill: Boolean(payload.sgPull?.bitableModuleBackfill?.pushAfterBackfill),
         },
       }
       // 工单→人员映射归一化：池形态提交 {mode:pool,...} 完整结构（文本列解析回数组），
@@ -2764,6 +2784,8 @@ export function useSyncConfig(proxy) {
       valueMap: [],
       valueMapText: '',
       emailField: '',
+      // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
+      fillIfEmpty: false,
     })
   }
 
@@ -2786,6 +2808,8 @@ export function useSyncConfig(proxy) {
       valueMap: [],
       valueMapText: '',
       emailField: '',
+      // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
+      fillIfEmpty: false,
     })
   }
 

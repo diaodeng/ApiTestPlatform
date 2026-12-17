@@ -203,6 +203,7 @@ class TicketSnowBitableWritebackService:
                 summary["recordUrl"] = located_match.shared_url
 
             # 写入资格及原附件先确认：被新增护栏拦截时不产生附件上传副作用。
+            # current_fields 同时是"仅填空"（fillIfEmpty）判定依据：目标列已有值时该映射跳过写入。
             current_fields = dict(located_match.fields) if located_match is not None else {}
             if not record_id:
                 if not bool(writeback.get("createWhenMissing")):
@@ -453,6 +454,10 @@ class TicketSnowBitableWritebackService:
         """
         按字段映射把内部工单值转换成飞书写入格式。
 
+        fillIfEmpty 映射（模块列等对端人工维护口径，用户拍板 2026-12-17）：目标列已有
+        非空值时跳过该字段写入（系统不覆盖表格人工值），仅目标列为空时才写入系统值；
+        跳过记入 notes 供留痕。新增路径（目标列尚未建立）不消费现值，fillIfEmpty 不生效。
+
         :return: (写入字段字典, 跳过说明列表)；值缺失或转换失败的映射跳过不阻断其余字段。
         """
         write_pairs: list[tuple[str, Any]] = []
@@ -466,6 +471,14 @@ class TicketSnowBitableWritebackService:
                 raw_value is None or (isinstance(raw_value, str) and not raw_value.strip())
             ):
                 notes.append(f"{bitable_field}: 内部字段 {ticket_field} 无值跳过")
+                continue
+            # 仅填空映射：目标列现值非空（系统值已回写过或人工已填）时跳过，不覆盖对端值。
+            # 新增路径的 current_fields 只含附件空列构造，非附件字段取不到现值 → 天然不拦截。
+            if (
+                bool(mapping.get("fillIfEmpty"))
+                and cls._scalar_text((current_fields or {}).get(bitable_field))
+            ):
+                notes.append(f"{bitable_field}: 目标列已有值仅填空跳过")
                 continue
             try:
                 if value_type == "single_select":

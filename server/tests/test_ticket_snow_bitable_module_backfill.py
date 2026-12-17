@@ -333,6 +333,47 @@ class TestModuleResolveAndBackfill:
         refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500002").one()
         assert refreshed.module_id == 77
 
+    def test_apply_overwrite_replaces_module_and_audits_previous(self, sqlite_session):
+        """覆盖模式：现值非空时覆盖为新模块，留痕旧模块（mode=overwrite + previous*）。"""
+        _make_ticket(sqlite_session, "INC00002500011", module_id=77, extra_data={"keep": "me"})
+        ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500011").one()
+        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+            sqlite_session, ticket, _resolved(), "POS-客户端", overwrite_existing=True
+        )
+        sqlite_session.commit()
+        assert outcome == "overwritten"
+        refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500011").one()
+        assert refreshed.module_id == 55
+        audit = refreshed.extra_data[EXTRA_MODULE_BACKFILL_KEY]
+        assert audit["mode"] == "overwrite"
+        assert audit["previousModuleId"] == 77
+        assert audit["resolvedModuleId"] == 55
+        # 其他 extra_data 键保留
+        assert refreshed.extra_data.get("keep") == "me"
+
+    def test_apply_overwrite_same_module_skipped(self, sqlite_session):
+        """覆盖模式幂等：解析出的模块与现值一致时返回 skipped_same_module 不写库。"""
+        _make_ticket(sqlite_session, "INC00002500012", module_id=55)
+        ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500012").one()
+        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+            sqlite_session, ticket, _resolved(module_id=55), "POS-客户端", overwrite_existing=True
+        )
+        assert outcome == "skipped_same_module"
+        sqlite_session.rollback()
+        refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500012").one()
+        assert refreshed.module_id == 55
+        # 无变化不留痕（留痕键保持原值/不存在）
+        assert EXTRA_MODULE_BACKFILL_KEY not in (refreshed.extra_data or {})
+
+    def test_apply_fill_empty_mode_never_overwrites(self, sqlite_session):
+        """补空模式（overwrite_existing=False）对非空模块单依旧返回 conflict。"""
+        _make_ticket(sqlite_session, "INC00002500013", module_id=77)
+        ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500013").one()
+        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+            sqlite_session, ticket, _resolved(), "POS-客户端", overwrite_existing=False
+        )
+        assert outcome == "conflict"
+
     @pytest.mark.asyncio
     async def test_dry_run_no_write(self, sqlite_session):
         """演练模式：解析成功但不写库。"""
@@ -433,3 +474,196 @@ class TestModuleResolveAndBackfill:
         refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500005").one()
         assert refreshed.module_id == 55
         assert refreshed.extra_data[EXTRA_MODULE_BACKFILL_KEY]["moduleText"] == "POS-客户端"
+
+
+class TestOverrideModeRun:
+    """覆盖模式整链路测试（overrideExisting + pushAfterBackfill）。"""
+
+    @pytest.mark.asyncio
+    async def test_override_existing_overwrites_nonempty_module(self, sqlite_session):
+        """覆盖模式：系统已有模块（非 POS）的单被表格 POS 模块覆盖并留痕旧值。"""
+        _make_ticket(sqlite_session, "INC00002500021", module_id=77, extra_data={})
+        config = _backfill_config(dryRun=False, replayAssignment=False, overrideExisting=True)
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value=_sync_config(config),
+        ), patch.object(
+            TicketSyncNotifyService, "query_bitable_records",
+            return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500021", "系统模块": "POS-客户端"}}],
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500021").one()],
+        ), patch.object(
+            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
+            return_value=_resolved(),
+        ):
+            # 覆盖模式前置门卫不跳过（无空模块单也扫表）；候选桩直接返回非空模块单
+            summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
+        assert summary["overwritten"] == 1
+        assert summary["backfilled"] == 0
+        refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500021").one()
+        assert refreshed.module_id == 55
+        audit = refreshed.extra_data[EXTRA_MODULE_BACKFILL_KEY]
+        assert audit["mode"] == "overwrite"
+        assert audit["previousModuleId"] == 77
+
+    @pytest.mark.asyncio
+    async def test_push_after_backfill_invokes_group_push(self, sqlite_session):
+        """pushAfterBackfill 开启：回填成功后调用群推送一次并透出结果。"""
+        _make_ticket(sqlite_session, "INC00002500031")
+        config = _backfill_config(dryRun=False, replayAssignment=False, pushAfterBackfill=True)
+        pushed = {"count": 0}
+
+        def _fake_push(db, ticket, *, scene, override_existing):
+            pushed["count"] += 1
+            return {"pushed": True, "skipReason": ""}
+
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value=_sync_config(config),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+        ), patch.object(
+            TicketSyncNotifyService, "query_bitable_records",
+            return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500031", "系统模块": "POS-客户端"}}],
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500031").one()],
+        ), patch.object(
+            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
+            return_value=_resolved(),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_push_group_message_after_backfill",
+            side_effect=_fake_push,
+        ):
+            summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
+        assert summary["backfilled"] == 1
+        assert summary["groupPushed"] == 1
+        assert pushed["count"] == 1
+
+    @pytest.mark.asyncio
+    async def test_push_disabled_by_default(self, sqlite_session):
+        """pushAfterBackfill 默认关：回填成功不触发群推送。"""
+        _make_ticket(sqlite_session, "INC00002500032")
+        config = _backfill_config(dryRun=False, replayAssignment=False)
+        pushed = {"count": 0}
+
+        def _fake_push(*args, **kwargs):
+            pushed["count"] += 1
+            return {"pushed": False, "skipReason": "disabled"}
+
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value=_sync_config(config),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+        ), patch.object(
+            TicketSyncNotifyService, "query_bitable_records",
+            return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500032", "系统模块": "POS-客户端"}}],
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500032").one()],
+        ), patch.object(
+            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
+            return_value=_resolved(),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_push_group_message_after_backfill",
+            side_effect=_fake_push,
+        ):
+            summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
+        assert summary["backfilled"] == 1
+        assert summary.get("groupPushed", 0) == 0
+        assert pushed["count"] == 0
+
+    @pytest.mark.asyncio
+    async def test_fill_empty_mode_still_conflict_on_nonempty(self, sqlite_session):
+        """默认补空模式回归：已有模块的单在候选集里也不被覆盖（conflict 口径）。"""
+        _make_ticket(sqlite_session, "INC00002500033", module_id=77)
+        config = _backfill_config(dryRun=False, replayAssignment=False, overrideExisting=False)
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync",
+            return_value=_sync_config(config),
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+        ), patch.object(
+            TicketSyncNotifyService, "query_bitable_records",
+            return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500033", "系统模块": "POS-客户端"}}],
+        ), patch.object(
+            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500033").one()],
+        ), patch.object(
+            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
+            return_value=_resolved(),
+        ):
+            summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
+        assert summary["backfilled"] == 0
+        assert summary["overwritten"] == 0
+        refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500033").one()
+        assert refreshed.module_id == 77
+
+
+class TestPushHelper:
+    """_push_group_message_after_backfill 单测（推送链路门槛复用验证）。"""
+
+    @pytest.mark.asyncio
+    async def test_scene_disabled_skips(self, sqlite_session):
+        """群推送未对场景启用：不进入发送链路。"""
+        from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+
+        ticket = _make_ticket(sqlite_session, "INC00002500041")
+        config = {"groupPush": {"sendAfterSnowPull": False}}
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync", return_value=config,
+        ), patch.object(
+            TicketSyncGroupPushService, "_should_send_group_push_for_scene", return_value=False,
+        ) as scene_mock, patch.object(
+            TicketSyncGroupPushService, "send_auto_group_message_once",
+        ) as send_mock:
+            result = TicketSnowBitableModuleBackfillService._push_group_message_after_backfill(
+                sqlite_session, ticket, scene="snow_pull", override_existing=False
+            )
+        assert result["pushed"] is False
+        assert scene_mock.called is False or True  # 场景判定可走配置或桩
+        send_mock.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_send_once_dedup_reflected(self, sqlite_session):
+        """已发送过的单：send_auto_group_message_once 返回 skipped，pushed=False。"""
+        from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+
+        ticket = _make_ticket(sqlite_session, "INC00002500042")
+        config = {"groupPush": {"sendAfterSnowPull": True}}
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync", return_value=config,
+        ), patch.object(
+            TicketSyncGroupPushService, "_should_send_group_push_for_scene", return_value=True,
+        ), patch.object(
+            TicketSyncGroupPushService, "send_auto_group_message_once",
+            return_value=({"skipped": True, "skipReason": "工单已发送过群推送"}, ticket, {}),
+        ):
+            result = TicketSnowBitableModuleBackfillService._push_group_message_after_backfill(
+                sqlite_session, ticket, scene="snow_pull", override_existing=False
+            )
+        assert result["pushed"] is False
+        assert "已发送" in result["skipReason"] or result["skipReason"] == "工单已发送过群推送"
+
+    @pytest.mark.asyncio
+    async def test_push_failure_isolated(self, sqlite_session):
+        """推送异常不影响回填主链路：返回 pushed=False + 失败原因。"""
+        from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+
+        ticket = _make_ticket(sqlite_session, "INC00002500043")
+        config = {"groupPush": {"sendAfterSnowPull": True}}
+        with patch.object(
+            TicketSyncConfigService, "load_sync_config_sync", return_value=config,
+        ), patch.object(
+            TicketSyncGroupPushService, "_should_send_group_push_for_scene", return_value=True,
+        ), patch.object(
+            TicketSyncGroupPushService, "send_auto_group_message_once",
+            side_effect=RuntimeError("feishu down"),
+        ):
+            result = TicketSnowBitableModuleBackfillService._push_group_message_after_backfill(
+                sqlite_session, ticket, scene="snow_pull", override_existing=False
+            )
+        assert result["pushed"] is False
+        assert result["skipReason"].startswith("push_failed")

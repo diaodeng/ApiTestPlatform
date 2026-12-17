@@ -18,9 +18,20 @@ class TicketAssignmentReplayService:
 
     @classmethod
     def replay_assignment_after_module_fill(
-        cls, db: Session, ticket: Any, *, config: dict[str, Any] | None = None
+        cls,
+        db: Session,
+        ticket: Any,
+        *,
+        config: dict[str, Any] | None = None,
+        full_recompute: bool = False,
     ) -> dict[str, Any] | None:
-        """按补齐后的模块重放三槽位；状态通过守卫并维护状态历史，异常回滚。"""
+        """按补齐后的模块重放三槽位；状态通过守卫并维护状态历史，异常回滚。
+
+        :param full_recompute: 覆盖模式（表格模块覆盖系统模块）触发的完整重求值——
+            允许规则复写已有人员（模块变化可能命中完全不同的池/规则）；
+            false 保持既有补空口径（模块是补出来的，不动已有处理人，只补空槽位）。
+            实际语义由 _replay_locked 的锁内最新行判定承接，本开关只透传。
+        """
         config = config if isinstance(config, dict) else TicketSyncConfigService.load_sync_config_sync(db)
         assignments = config.get("ticketAssignments") or {}
         previous_state = (getattr(ticket, "extra_data", None) or {}).get("rule_status_state") or {}
@@ -33,7 +44,7 @@ class TicketAssignmentReplayService:
                 db.rollback()
                 logger.info(f"人员规则重放跳过已不存在工单: ticket_id={ticket.ticket_id}")
                 return None
-            result = cls._replay_locked(db, latest_ticket, config=config)
+            result = cls._replay_locked(db, latest_ticket, config=config, full_recompute=full_recompute)
             db.commit()
             return result
         except Exception:
@@ -42,9 +53,13 @@ class TicketAssignmentReplayService:
 
     @classmethod
     def _replay_locked(
-        cls, db: Session, ticket: Any, *, config: dict[str, Any]
+        cls, db: Session, ticket: Any, *, config: dict[str, Any], full_recompute: bool = False
     ) -> dict[str, Any] | None:
-        """锁内基于最新行重新求值，仅合并人员身份与规则留痕两个本域 JSON 块。"""
+        """锁内基于最新行重新求值，仅合并人员身份与规则留痕两个本域 JSON 块。
+
+        full_recompute=true（覆盖模式）时跳过"来源未知且已有处理人不重放"的守卫——
+        表格覆盖模块是显式配置意志，即使工单人员是人工指派的也按新模块重求值。
+        """
         extra = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}
         mark = extra.get("assignment_rule_mark") or {}
         current_id = SyncUtil.safe_int(getattr(ticket, "current_assignee_id", None)) or 0
@@ -57,7 +72,7 @@ class TicketAssignmentReplayService:
         if not source and "sg_otrs_pull" in extra:
             source = "sg_pull"
         tracked_empty = source in {"snow_pull", "sg_pull"} and current_id <= 0 and not current_name
-        if not mark and not tracked_empty and (current_id > 0 or not current_name):
+        if not mark and not tracked_empty and (current_id > 0 or not current_name) and not full_recompute:
             logger.info(f"人员规则重放跳过来源未知工单: ticket_id={ticket.ticket_id}, reason=assignment_origin_unknown")
             return None
         mapping = extra.get("external_field_mapping") or {}

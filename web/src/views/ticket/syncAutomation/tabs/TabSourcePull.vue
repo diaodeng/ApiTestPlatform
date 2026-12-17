@@ -1622,6 +1622,16 @@
                           <span v-else class="mapping-desc">-</span>
                         </template>
                       </el-table-column>
+                      <el-table-column :label="$t('ticketSyncPanels.source.fillIfEmpty')" width="100" align="center">
+                        <template #default="scope">
+                          <el-switch
+                            v-if="scope.row.valueType !== 'attachment'"
+                            v-model="scope.row.fillIfEmpty"
+                            :disabled="!form.snowPull.bitableWriteback.enabled"
+                          />
+                          <span v-else class="mapping-desc">-</span>
+                        </template>
+                      </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.common.actions')" width="80" align="center">
                         <template #default="scope">
                           <el-button
@@ -1764,6 +1774,34 @@
                     />
                     <div class="switch-inline-desc__text">
                       {{ $t('ticketSyncPanels.source.replayAssignmentDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncPanels.source.backfillOverrideExisting')">
+                    <el-switch
+                      v-model="form.snowPull.bitableModuleBackfill.overrideExisting"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
+                    />
+                    <div class="switch-inline-desc__text">
+                      {{ $t('ticketSyncPanels.source.backfillOverrideExistingDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncPanels.source.backfillPushAfter')">
+                    <el-switch
+                      v-model="form.snowPull.bitableModuleBackfill.pushAfterBackfill"
+                      :disabled="!form.snowPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
+                    />
+                    <div class="switch-inline-desc__text">
+                      {{ $t('ticketSyncPanels.source.backfillPushAfterDesc') }}
                     </div>
                   </el-form-item>
                 </el-col>
@@ -2309,6 +2347,16 @@
                           <span v-else class="mapping-desc">-</span>
                         </template>
                       </el-table-column>
+                      <el-table-column :label="$t('ticketSyncPanels.source.fillIfEmpty')" width="100" align="center">
+                        <template #default="scope">
+                          <el-switch
+                            v-if="scope.row.valueType !== 'attachment'"
+                            v-model="scope.row.fillIfEmpty"
+                            :disabled="!form.sgPull.bitableWriteback.enabled"
+                          />
+                          <span v-else class="mapping-desc">-</span>
+                        </template>
+                      </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.common.actions')" width="80" align="center">
                         <template #default="scope">
                           <el-button
@@ -2449,6 +2497,34 @@
                     />
                     <div class="switch-inline-desc__text">
                       {{ $t('ticketSyncPanels.source.sgReplayAssignmentDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncPanels.source.backfillOverrideExisting')">
+                    <el-switch
+                      v-model="form.sgPull.bitableModuleBackfill.overrideExisting"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
+                    />
+                    <div class="switch-inline-desc__text">
+                      {{ $t('ticketSyncPanels.source.backfillOverrideExistingDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncPanels.source.backfillPushAfter')">
+                    <el-switch
+                      v-model="form.sgPull.bitableModuleBackfill.pushAfterBackfill"
+                      :disabled="!form.sgPull.bitableModuleBackfill.enabled"
+                      inline-prompt
+                      :active-text="$t('ticketSyncPanels.common.on')"
+                      :inactive-text="$t('ticketSyncPanels.common.off')"
+                    />
+                    <div class="switch-inline-desc__text">
+                      {{ $t('ticketSyncPanels.source.backfillPushAfterDesc') }}
                     </div>
                   </el-form-item>
                 </el-col>

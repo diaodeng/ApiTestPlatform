@@ -5,14 +5,20 @@ ServiceNow/SG 模块回填子服务（飞书多维表格 → 系统空模块工�
 把模块文本解析成内部模块后，回填到系统内 module_id 为空的对应来源单
 （scene=snow_pull 命中 SN 直连单；scene=sg_pull 命中 SG 提取单，复用同款回填模式）。
 
-覆盖口径（用户拍板 2026-12-09）：
-- 只补空不覆盖：只处理 module_id 为空的工单（SQL WHERE module_id IS NULL 乐观守卫），
-  系统里已有模块（含 AI 分类补出的）一律不动；表格"系统模块"留空的行天然不参与。
+覆盖口径（用户拍板 2026-12-17 调整）：
+- 覆盖模式可选：overrideExisting=false（默认）只补空不覆盖——只处理 module_id 为空的
+  工单（SQL WHERE module_id IS NULL 乐观守卫），系统里已有模块（含 AI 分类补出的）一律不动；
+  overrideExisting=true 时表格"系统模块"有值且解析成功的工单始终以表格值覆盖系统模块
+  （含模块 ID 非空的单），覆盖前旧模块值留痕便于追溯；表格"系统模块"留空的行两种模式下
+  都天然不参与（不会把系统值清成空）。
 - 定向更新：只写 module_id/module_code/module_name 三个模块字段 + extra_data 留痕，
   不走同步管线，结构上保证不会覆盖门店/商家/状态等任何其他字段。
 - 解析失败不猜：模块文本走既有解析链（moduleMappings 关键词 + hrm_module 精确匹配），
   解析不出只记日志跳过，绝不写猜测值。
-- 回填成功后可联动重放工单→人员映射规则（replayAssignment 开关），只补空处理人。
+- 回填成功后可联动重放工单→人员映射规则（replayAssignment 开关）；
+  覆盖且模块实际变化时重放走完整重求值（非只补空），保证 POS 等模块规则在新模块下生效。
+- 模块实际变化（补空或覆盖出不同模块）后可联动自动群推送（pushAfterBackfill 开关）：
+  复用现有自动推送全链路（条件表达式/场景开关/发送一次去重/锚点），未发送过的单据此建立话题。
 
 设计要点：
 - 全异步主方法 + 同步门面（照回写服务 dual-mode 手法：无循环 asyncio.run / 有循环借线程）。
@@ -97,9 +103,12 @@ class TicketSnowBitableModuleBackfillService:
         4. 查询系统内 module_id 为空且工单号命中映射的对应来源单
            （snow_pull=SN 直连单；sg_pull=source_system=sg_pull 的提取单）；
         5. 逐单解析模块文本（moduleMappings + hrm_module 精确匹配），解析失败只记日志；
-        6. 非 dryRun 且解析成功：定向 UPDATE 模块三字段 + extra_data 留痕，
-           WHERE module_id IS NULL 乐观守卫防竞态覆盖；replayAssignment 开启时
-           对回填成功的单调用工单→人员映射重放（只补空处理人）。
+        6. 非 dryRun 且解析成功：定向 UPDATE 模块三字段 + extra_data 留痕。
+           overrideExisting=false 走 WHERE module_id IS NULL 乐观守卫（只补空）；
+           overrideExisting=true 时系统模块非空的单也允许覆盖（旧模块值留痕），
+           模块仍为空的单照常走补空守卫；replayAssignment 开启时对模块实际变化的单
+           重放工单→人员映射（覆盖变化走完整重求值，补空沿用只补空处理人口径）；
+           pushAfterBackfill 开启时对模块实际变化的单尝试自动群推送（沿用发送一次门槛）。
 
         :param db: 同步数据库会话。
         :param override: 任务参数覆盖（键名与回填段一致，如 {"enabled": true, "dryRun": false}）。
@@ -117,8 +126,10 @@ class TicketSnowBitableModuleBackfillService:
             "resolved": 0,
             "unresolved": 0,
             "backfilled": 0,
+            "overwritten": 0,
             "conflictSkipped": 0,
             "replayed": 0,
+            "groupPushed": 0,
             "reason": "",
         }
         config = TicketSyncConfigService.load_sync_config_sync(db)
@@ -159,13 +170,17 @@ class TicketSnowBitableModuleBackfillService:
             return summary
 
         # 第零步（候选前置门卫）：先查系统内本场景来源且 module_id 为空的工单数。
-        # 为零说明当前没有任何待回填对象，直接跳过，避免每轮无谓全量分页扫表
-        # （大表一轮 200+ 次飞书请求；实测 12-16 阿里云 SN 表 13974 行/轮）。
-        empty_count = cls._count_empty_module_tickets(db, scene=scene)
-        if empty_count <= 0:
-            summary["reason"] = "no_empty_module_tickets_preflight"
-            logger.info(f"{scene}场景模块回填候选前置检查：系统内无空模块工单，跳过本轮扫表")
-            return summary
+        # 为零且未开启覆盖模式时说明当前没有任何待回填对象，直接跳过，避免每轮无谓全量
+        # 分页扫表（大表一轮 200+ 次飞书请求；实测 12-16 阿里云 SN 表 13974 行/轮）。
+        # 覆盖模式（overrideExisting）开启时不跳过：候选还包含"模块非空但表格有值"的单，
+        # 表格是否有新值必须扫表才能判定（空模块数=0 不代表覆盖候选为空）。
+        override_existing_enabled = bool(backfill.get("overrideExisting"))
+        if not override_existing_enabled:
+            empty_count = cls._count_empty_module_tickets(db, scene=scene)
+            if empty_count <= 0:
+                summary["reason"] = "no_empty_module_tickets_preflight"
+                logger.info(f"{scene}场景模块回填候选前置检查：系统内无空模块工单，跳过本轮扫表")
+                return summary
 
         # 第一步：分页扫表构建 工单号 → 模块文本 映射（只保留模块列非空的行）
         ticket_no_field = str(backfill.get("ticketNoField") or "").strip()
@@ -185,9 +200,14 @@ class TicketSnowBitableModuleBackfillService:
             )
             return summary
 
-        # 第二步：查询 module_id 为空且工单号命中映射的对应来源单
+        # 第二步：查询工单号命中映射的对应来源单。
+        # 补空模式只查 module_id 为空的单；覆盖模式扩展到全部命中单（非空模块单在执行段
+        # 走覆盖分支：同模块幂等跳过、不同模块覆盖并留痕）。
         ticket_nos = list(module_map["items"].keys())
-        candidates = cls._query_empty_module_tickets(db, ticket_nos=ticket_nos, scene=scene)
+        candidates = cls._query_empty_module_tickets(
+            db, ticket_nos=ticket_nos, scene=scene,
+            include_existing_modules=override_existing_enabled,
+        )
         summary["matchedTickets"] = len(candidates)
         if not candidates:
             summary["skipped"] = False
@@ -204,6 +224,11 @@ class TicketSnowBitableModuleBackfillService:
         summary["capped"] = len(candidates) - len(effective)
 
         module_mappings = config.get("moduleMappings") if isinstance(config.get("moduleMappings"), list) else []
+        # 覆盖模式（用户拍板 2026-12-17）：开启后表格有值且解析成功即覆盖系统模块（含非空单）；
+        # 前置门卫与候选查询已按该开关放宽（override_existing_enabled），此处读同一配置值
+        override_existing = override_existing_enabled
+        # 回填/覆盖后自动群推送开关：模块实际变化时尝试自动推送（沿用现有去重门槛）
+        push_after_backfill = bool(backfill.get("pushAfterBackfill"))
         details: list[dict[str, Any]] = []
         for ticket in effective:
             ticket_no = str(ticket.ticket_no or "").strip()
@@ -234,26 +259,52 @@ class TicketSnowBitableModuleBackfillService:
             if dry_run:
                 details.append(detail)
                 continue
-            # 定向回填：只写模块三字段 + extra_data 留痕，WHERE module_id IS NULL 乐观守卫
-            changed = cls._apply_module_backfill(db, ticket, result, module_text)
+            # 定向回填：只写模块三字段 + extra_data 留痕。
+            # 补空模式（模块仍为空）走 WHERE module_id IS NULL 乐观守卫；
+            # 覆盖模式（系统已有模块且 overrideExisting 开启）允许覆盖现值并留痕旧模块。
+            has_existing_module = ticket.module_id is not None
+            overwrite_attempt = override_existing and has_existing_module
+            changed = cls._apply_module_backfill(
+                db, ticket, result, module_text, overwrite_existing=overwrite_attempt
+            )
             if changed == "conflict":
-                # 现值已被人补过模块（WHERE 守卫拦截），跳过不覆盖
+                # 补空模式下现值已被人补过模块（WHERE 守卫拦截），跳过不覆盖
                 summary["conflictSkipped"] += 1
                 detail["result"] = "conflict_skipped"
                 details.append(detail)
                 continue
-            summary["backfilled"] += 1
-            detail["result"] = "backfilled"
-            # 回填成功后重放工单→人员映射规则（只补空处理人，配置开关控制）
+            if changed == "skipped_same_module":
+                # 覆盖模式下表格解析出的模块与系统现值一致：无变化不写库（幂等）
+                detail["result"] = "same_module_skipped"
+                details.append(detail)
+                continue
+            if overwrite_attempt:
+                summary["overwritten"] += 1
+                detail["result"] = "overwritten"
+            else:
+                summary["backfilled"] += 1
+                detail["result"] = "backfilled"
+            # 模块实际变化后的联动编排（人员重放 + 自动群推送）
+            replay_result = None
             if backfill.get("replayAssignment"):
-                replay = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
-                if replay:
+                replay_result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
+                    db, ticket, config=config,
+                    full_recompute=overwrite_attempt,
+                )
+                if replay_result:
                     summary["replayed"] += 1
                     detail["replayed"] = True
-                    # 重放可能复写处理人，需要一并提交
-                    db.commit()
                 else:
                     detail["replayed"] = False
+            # 自动群推送：模块变化即尝试（沿用 autoPushCondition/场景开关/发送一次去重门槛，
+            # 已发送过的单不会重复发；未发送过且条件命中的单据此建立话题）
+            if push_after_backfill:
+                push_result = cls._push_group_message_after_backfill(
+                    db, ticket, scene=scene, override_existing=overwrite_attempt
+                )
+                detail["groupPush"] = push_result
+                if push_result.get("pushed"):
+                    summary["groupPushed"] += 1
             details.append(detail)
 
         summary["details"] = details[:50]
@@ -386,18 +437,27 @@ class TicketSnowBitableModuleBackfillService:
 
     @classmethod
     def _query_empty_module_tickets(
-        cls, db: Session, *, ticket_nos: list[str], scene: str = "snow_pull"
+        cls,
+        db: Session,
+        *,
+        ticket_nos: list[str],
+        scene: str = "snow_pull",
+        include_existing_modules: bool = False,
     ) -> list[Ticket]:
         """
-        查询 module_id 为空且工单号命中映射的对应来源单。
+        查询工单号命中映射的对应来源单（默认仅空模块单；覆盖模式含已有模块单）。
 
         SN 直连判定：工单号 INC/SCTASK 前缀（bitablePull skipNumberPrefixes 同号段口径）；
         SG 提取单判定：source_system=sg_pull（SG 拉取入库写入的来源标识，号段无固定前缀）。
+        include_existing_modules=false（补空模式）只取 module_id 为空的单；
+        true（覆盖模式）不做模块空值过滤——非空模块单进执行段按覆盖分支处理
+        （同模块幂等跳过 / 不同模块覆盖留痕），覆盖意志由配置显式给出。
         只取未删除单，按 ticket_id 升序保证多轮任务间回填顺序稳定（单次上限截断语义可预期）。
 
         :param db: 同步数据库会话。
         :param ticket_nos: 命中表格模块行的工单号列表。
         :param scene: 回填场景（snow_pull=SN 直连单；sg_pull=SG 提取单）。
+        :param include_existing_modules: 是否包含已有模块的工单（覆盖模式）。
         :return: 工单 ORM 实体列表。
         """
         if not ticket_nos:
@@ -409,9 +469,11 @@ class TicketSnowBitableModuleBackfillService:
             batch = ticket_nos[start:start + batch_size]
             filters = [
                 Ticket.del_flag == "0",
-                Ticket.module_id.is_(None),
                 Ticket.ticket_no.in_(batch),
             ]
+            # 补空模式保持只补空口径；覆盖模式不过滤模块空值（执行段按覆盖分支处理）
+            if not include_existing_modules:
+                filters.append(Ticket.module_id.is_(None))
             # sg_pull 场景只命中 SG 提取来源的单（来源标识在 extra_data.external_sync.sourceSystem，
             # Ticket 无 source_system 列），防止误回填其他来源同名号（如多维表格同名行）
             if scene == "sg_pull":
@@ -428,45 +490,82 @@ class TicketSnowBitableModuleBackfillService:
         return merged
 
     @classmethod
-    def _apply_module_backfill(cls, db: Session, ticket: Ticket, result: Any, module_text: str) -> str:
+    def _apply_module_backfill(
+        cls,
+        db: Session,
+        ticket: Ticket,
+        result: Any,
+        module_text: str,
+        *,
+        overwrite_existing: bool = False,
+    ) -> str:
         """
         定向回填单个工单的模块字段（只写模块三字段 + extra_data 留痕）。
 
-        乐观守卫：UPDATE 附加 WHERE module_id IS NULL（SQLAlchemy execute 返回 rowcount），
-        现值已被人补过模块时返回 conflict 跳过，绝不覆盖人工/AI 补的模块。
+        两种模式（用户拍板 2026-12-17）：
+        - 补空模式（overwrite_existing=false，默认）：UPDATE 附加 WHERE module_id IS NULL
+          （SQLAlchemy execute 返回 rowcount），现值已被人补过模块时返回 conflict 跳过，
+          绝不覆盖人工/AI 补的模块。
+        - 覆盖模式（overwrite_existing=true，overrideExisting 开启时对非空模块单启用）：
+          允许覆盖现值，UPDATE 按 ticket_id 定位不附加 IS NULL 守卫；覆盖前先比对现值，
+          与解析结果一致时返回 skipped_same_module 不写库（幂等），有差异才更新并留痕旧模块
+          （previousModuleId/previousModuleName），便于追溯与必要时回滚。
 
         :param db: 同步数据库会话。
         :param ticket: 工单 ORM 实体（查询时的快照）。
         :param result: ModuleMappingResult（resolved_* 为最终模块值）。
         :param module_text: 表格模块文本（留痕用）。
-        :return: "backfilled" 成功 / "conflict" 现值已变化跳过。
+        :param overwrite_existing: 是否覆盖已有模块（仅 overrideExisting 开启且现值非空时为 true）。
+        :return: "backfilled" 补空成功 / "overwritten" 覆盖成功 /
+                 "skipped_same_module" 表格模块与现值一致无变化 /
+                 "conflict" 现值已变化（补空模式守卫拦截）。
         """
         from sqlalchemy import update
 
         extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        # 留痕结构：表格模块文本 + 解析方式 + 回填时间（JSON 安全后写入）
+        # 覆盖模式幂等：解析出的模块与系统现值完全一致（ID 相同）时无变化不写库
+        if overwrite_existing and ticket.module_id == result.resolved_module_id:
+            return "skipped_same_module"
+        # 留痕结构：表格模块文本 + 解析方式 + 回填时间（覆盖模式追加旧模块值，JSON 安全后写入）
         backfill_meta = {
             "moduleText": module_text,
             "matchedBy": result.matched_by,
             "resolvedModuleId": result.resolved_module_id,
             "resolvedModuleName": result.resolved_module_name,
             "backfilledAt": cls._now_text(),
+            "mode": "overwrite" if overwrite_existing else "fill_empty",
         }
+        if overwrite_existing:
+            backfill_meta["previousModuleId"] = ticket.module_id
+            backfill_meta["previousModuleName"] = str(ticket.module_name or "")
         extra_data[EXTRA_MODULE_BACKFILL_KEY] = cls._json_safe(backfill_meta)
-        stmt = (
-            update(Ticket)
-            .where(
-                Ticket.ticket_id == ticket.ticket_id,
-                # 乐观守卫：只补空，现值已有模块（人工/AI/并发回填）一律不覆盖
-                Ticket.module_id.is_(None),
+        if overwrite_existing:
+            # 覆盖模式：按主键定位即可（现值模块 ID 非空，不附加 IS NULL 守卫）
+            stmt = (
+                update(Ticket)
+                .where(Ticket.ticket_id == ticket.ticket_id)
+                .values(
+                    module_id=result.resolved_module_id,
+                    module_code=result.resolved_module_code or None,
+                    module_name=result.resolved_module_name or None,
+                    extra_data=extra_data,
+                )
             )
-            .values(
-                module_id=result.resolved_module_id,
-                module_code=result.resolved_module_code or None,
-                module_name=result.resolved_module_name or None,
-                extra_data=extra_data,
+        else:
+            # 补空模式：乐观守卫只补空，现值已有模块（人工/AI/并发回填）一律不覆盖
+            stmt = (
+                update(Ticket)
+                .where(
+                    Ticket.ticket_id == ticket.ticket_id,
+                    Ticket.module_id.is_(None),
+                )
+                .values(
+                    module_id=result.resolved_module_id,
+                    module_code=result.resolved_module_code or None,
+                    module_name=result.resolved_module_name or None,
+                    extra_data=extra_data,
+                )
             )
-        )
         rowcount = db.execute(stmt).rowcount
         if rowcount != 1:
             return "conflict"
@@ -475,7 +574,73 @@ class TicketSnowBitableModuleBackfillService:
         ticket.module_code = result.resolved_module_code or None
         ticket.module_name = result.resolved_module_name or None
         ticket.extra_data = extra_data
-        return "backfilled"
+        return "overwritten" if overwrite_existing else "backfilled"
+
+    @classmethod
+    def _push_group_message_after_backfill(
+        cls, db: Session, ticket: Ticket, *, scene: str, override_existing: bool
+    ) -> dict[str, Any]:
+        """
+        模块回填/覆盖成功后尝试自动群推送（复用现有推送链路全部门槛）。
+
+        实现过程：
+        1. 按回填场景映射群推送场景开关键（snow_pull→sendAfterSnowPull、sg_pull→sendAfterSgPull），
+           复用群推送服务统一的场景判定（未对场景启用的开关直接跳过）；
+        2. 调 send_auto_group_message_once 完整推送链路：autoPushCondition 条件、
+           自动化范围判定、并发锁、"发送一次"去重、锚点写入全部沿用现有实现——
+           已发送过的工单不会重复发（用户拍板第 5 点不做新幂等键，沿用现有去重）；
+        3. 推送失败/跳过只记日志与留痕进返回值，不影响回填主链路与本轮其余工单。
+
+        注意：调用前需保证 ticket 内存实体已刷新为最新模块（回填方法已同步内存实体）；
+        replayAssignment 重放若复写了人员，需在其 commit 之后调用（主循环顺序已保证）。
+
+        :param db: 同步数据库会话。
+        :param ticket: 模块已回填的工单 ORM 实体（内存 module_id/module_name 已是最新）。
+        :param scene: 回填场景（snow_pull/sg_pull）。
+        :param override_existing: 本轮是否为覆盖模式（仅留痕日志区分，推送链路无差别）。
+        :return: 推送结果摘要 {"pushed": 是否实际推送成功, "skipReason": 跳过原因}。
+        """
+        # 延迟导入避免顶层循环依赖（群推送服务依赖链路较重）
+        from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+
+        push_result: dict[str, Any] = {"pushed": False, "skipReason": ""}
+        try:
+            config = TicketSyncConfigService.load_sync_config_sync(db)
+            group_config = config.get("groupPush") if isinstance(config.get("groupPush"), dict) else {}
+            # 场景开关：回填场景直接复用群推送场景判定（snow_pull/sg_pull 键已在映射表内）
+            if not TicketSyncGroupPushService._should_send_group_push_for_scene(group_config, scene):
+                push_result["skipReason"] = f"群推送未对场景 {scene} 启用"
+                logger.info(f"模块回填后群推送跳过: ticket_no={ticket.ticket_no}, reason={push_result['skipReason']}")
+                return push_result
+            extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+            meta = TicketSyncGroupPushService.build_meta(extra_data)
+            result, refreshed_ticket, _meta = TicketSyncGroupPushService.send_auto_group_message_once(
+                db,
+                ticket=ticket,
+                meta=meta,
+                group_config=group_config,
+                scene=scene,
+                update_by="system",
+            )
+            skipped = bool(result.get("skipped"))
+            push_result["skipReason"] = str(result.get("skipReason") or ("skipped" if skipped else ""))
+            if not skipped:
+                push_success = int(result.get("pushSuccessCount") or 0)
+                app_success = int(result.get("chatSuccessCount") or 0)
+                push_result["pushed"] = push_success > 0 or app_success > 0
+                # 刷新后的工单实体（发送状态/锚点已落库）回写调用方，供后续轮次读到最新留痕
+                if refreshed_ticket is not None:
+                    ticket.extra_data = refreshed_ticket.extra_data
+            mode_text = "覆盖" if override_existing else "补空"
+            logger.info(
+                f"模块回填后群推送完成: ticket_no={ticket.ticket_no}, mode={mode_text}, "
+                f"pushed={push_result['pushed']}, skip_reason={push_result['skipReason'] or '-'}"
+            )
+        except Exception as exc:
+            # 推送失败不影响回填主链路：仅告警留痕
+            push_result["skipReason"] = f"push_failed: {exc}"
+            logger.warning(f"模块回填后群推送失败(不影响回填): ticket_no={ticket.ticket_no}, error={exc}")
+        return push_result
 
     @classmethod
     def _resolve_runtime_config(cls, config: dict[str, Any], backfill: dict[str, Any]) -> dict[str, Any]:
