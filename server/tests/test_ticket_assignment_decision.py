@@ -37,6 +37,19 @@ def test_customer_status_transfered_only_for_confirmed_nonterminal_incident():
     )["customerExternalStatus"] == "transfered"
 
 
+def test_customer_status_transfered_for_confirmed_nonterminal_sc_task():
+    """服务单（sc_task）同权派生 transfered，终态按服务单口径判定（2026-12-17 放开）。"""
+    mapping = {"snowTable": "sc_task", "ticketStatus": "New", "externalGroupInScope": False}
+    assert TicketExternalFactsService.refresh_customer_status(mapping)["customerExternalStatus"] == "transfered"
+    # 服务单终态：Complete/Closed Complete 等，不再派生 transfered，写原文
+    for terminal_text in ("Complete", "Closed Complete", "Closed Incomplete"):
+        terminal = {**mapping, "ticketStatus": terminal_text}
+        assert TicketExternalFactsService.refresh_customer_status(terminal)["customerExternalStatus"] == terminal_text
+    # 非服务单终态的 Resolved 对 sc_task 是中间态：仍派生 transfered（区别于 incident 终态口径）
+    resolved = {**mapping, "ticketStatus": "Resolved"}
+    assert TicketExternalFactsService.refresh_customer_status(resolved)["customerExternalStatus"] == "transfered"
+
+
 def test_group_scope_confirmation_queries_preserve_or_boundaries():
     """每个 OR 分支分别与 sys_id 绑定，且仅提取安全支持的分组运算符。"""
     query = "active=true^assignment_group.nameLIKEOps^ORassignment_groupDYNAMICabc^state=2"

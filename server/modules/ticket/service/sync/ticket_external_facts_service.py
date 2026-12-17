@@ -76,10 +76,17 @@ class TicketExternalFactsService:
 
     @classmethod
     def refresh_customer_status(cls, mapping: dict[str, Any], previous: dict[str, Any] | None = None) -> dict[str, Any]:
-        """只对确认转出范围的非终态 incident 派生 transfered，未知范围保留上次值。"""
+        """对确认转出范围的非终态 incident/sc_task 派生 transfered，未知范围保留上次值。
+
+        实现过程：
+        1. incident 与 sc_task 都参与派生（2026-12-17 放开：服务单转组同样对客户表现为 transfered）；
+        2. 终态判定由 from_mapping 按表区分：incident 用 Resolved/Closed/Canceled 等标准终态，
+           sc_task 用 Complete/Closed Complete/Closed Incomplete 等服务单终态；
+        3. 范围未知（None）时保留上次客户状态，查无记录侧由调用方保证不传入伪造范围。
+        """
         result = dict(mapping)
         facts = cls.from_mapping(mapping)
-        if facts.source_table == "incident" and not facts.terminal:
+        if facts.source_table in ("incident", "sc_task") and not facts.terminal:
             if facts.group_in_scope is False:
                 result["customerExternalStatus"] = "transfered"
                 return result
