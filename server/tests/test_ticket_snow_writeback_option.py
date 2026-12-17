@@ -10,13 +10,11 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from modules.ticket.entity.do.ticket_do import Ticket
-from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import (
-    TicketSnowBitableWritebackService,
-)
 from modules.ticket.service.sync.ticket_snow_writeback_option_service import (
     TicketSnowWritebackOptionService,
 )
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.util.ticket_bitable_writeback_util import resolve_ticket_bitable_writeback_runtime_config
 
 
 class TestBuildTicketFieldOptions:
@@ -63,11 +61,11 @@ class TestBuildTicketFieldOptions:
 
 
 class TestResolveWritebackRuntimeConfig:
-    """回写运行时目标表配置合并测试（公开化后的方法）。"""
+    """回写运行时目标表配置合并测试（共享 util 纯函数）。"""
 
     def test_independent_config_wins(self):
         """回写段独立 appToken/tableId 优先于公共配置。"""
-        runtime = TicketSnowBitableWritebackService.resolve_writeback_runtime_config(
+        runtime = resolve_ticket_bitable_writeback_runtime_config(
             {
                 "feishuAuth": {"appId": "fa_id", "appSecret": "fa_secret"},
                 "bitableCommon": {
@@ -84,7 +82,7 @@ class TestResolveWritebackRuntimeConfig:
 
     def test_fallback_chain_common_then_feishu(self):
         """公共段缺失时凭证回退飞书凭证；appToken/tableId 空则用公共段。"""
-        runtime = TicketSnowBitableWritebackService.resolve_writeback_runtime_config(
+        runtime = resolve_ticket_bitable_writeback_runtime_config(
             {
                 "feishuAuth": {"appId": "fa_id", "appSecret": "fa_secret"},
                 "bitableCommon": {"appToken": "bc_token", "tableId": "bc_tbl"},

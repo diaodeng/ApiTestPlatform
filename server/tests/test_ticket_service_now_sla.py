@@ -10,6 +10,11 @@ import pytest
 from modules.ticket.dao.ticket_service_now_sla_dao import TicketServiceNowSlaDao
 from modules.ticket.service.sync.ticket_service_now_sla_candidate_service import TicketServiceNowSlaCandidateService
 from modules.ticket.service.sync.ticket_service_now_sla_service import TicketServiceNowSlaService as Service
+from modules.ticket.service.sync.ticket_service_now_sla_writeback_service import (
+    TicketServiceNowSlaWritebackBatchResult,
+    TicketServiceNowSlaWritebackResult,
+    TicketServiceNowSlaWritebackService,
+)
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import (
     TicketSnowBitableWritebackService as Writeback,
 )
@@ -90,7 +95,14 @@ def environment(monkeypatch):
     }
     credentials = MagicMock(return_value={"Authorization": "Basic mock"})
     query = MagicMock(return_value=([_row()], False))
-    writeback = AsyncMock(return_value={"updated": True})
+    async def batch_writeback(**kwargs):
+        """按新批量入口回传逐票结果，避免依赖缺失凭证触发旧测试特判。"""
+        return TicketServiceNowSlaWritebackBatchResult(by_ticket_id={
+            item.ticket_id: TicketServiceNowSlaWritebackResult(ticket_id=item.ticket_id, updated=True)
+            for item in kwargs["requests"]
+        })
+
+    writeback = AsyncMock(side_effect=batch_writeback)
     db = MagicMock()
     monkeypatch.setattr(f"{SERVICE_MODULE}.TicketSyncConfigService.load_sync_config_sync", lambda db: config)
     monkeypatch.setattr(f"{SERVICE_MODULE}.CredentialResolveService.resolve_http_headers_sync", credentials)
@@ -117,7 +129,7 @@ def environment(monkeypatch):
     lock = MagicMock(return_value=latest)
     monkeypatch.setattr(TicketServiceNowSlaDao, "get_latest_for_update", lock)
     monkeypatch.setattr(ServiceNowTableApiUtil, "request_list", query)
-    monkeypatch.setattr(Writeback, "writeback_existing_field_async", writeback)
+    monkeypatch.setattr(TicketServiceNowSlaWritebackService, "write_batch_async", writeback)
     return SimpleNamespace(
         ticket=ticket,
         latest=latest,
@@ -207,8 +219,8 @@ def test_refresh_merges_latest_json_and_uses_read_credential(environment):
     assert env.latest.extra_data["service_now_sla"]["businessTimeLeft"] == "0"
     env.credentials.assert_called_once_with(env.db, "4", target_url="https://snow.example.com")
     env.db.commit.assert_called_once()
-    assert env.writeback.await_args.kwargs["value"] == "0"
-    assert env.writeback.await_args.kwargs["ticket"].ticket_id == 7
+    assert env.writeback.await_args.kwargs["requests"][0].value == "0"
+    assert env.writeback.await_args.kwargs["requests"][0].ticket_id == 7
 
 
 def test_legacy_ticket_sla_updates_without_changing_original_source(environment):
@@ -274,7 +286,7 @@ def test_complete_success_without_applicable_sla_clears(environment, rows):
     assert result["noSlaCount"] == 1
     assert env.latest.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"] is None
     assert env.latest.extra_data["service_now_sla"]["status"] == "no_sla"
-    assert env.writeback.await_args.kwargs["value"] is None
+    assert env.writeback.await_args.kwargs["requests"][0].value == ""
 
 
 @pytest.mark.parametrize("failure", [PermissionError("403"), RuntimeError("timeout")])
@@ -381,12 +393,42 @@ def test_stop_during_pagination_does_not_persist_partial_result(environment):
 @pytest.fixture
 def targeted(monkeypatch):
     """真实定向入口搭配飞书请求桩；任何通用新增/附件/链接/人员调用都导致测试失败。"""
-    locate = AsyncMock(return_value=("rec-1", ""))
-    current = AsyncMock(return_value={FIELD: "old", "Other": "keep"})
+    from modules.ticket.service.sync.ticket_bitable_record_locator_service import (
+        BitableRecordLookupResult,
+        BitableRecordMatch,
+    )
+
+    def _located_result(fields=None):
+        return BitableRecordLookupResult(
+            matches={
+                "1": BitableRecordMatch(
+                    record_id="rec-1", fields=fields or {FIELD: "old", "Other": "keep"}, used_cache=False
+                )
+            }
+        )
+
+    locate = AsyncMock(side_effect=lambda **kwargs: _located_result())
     update = AsyncMock()
     metadata = AsyncMock(return_value=[{"field_name": FIELD, "type": 1}])
-    monkeypatch.setattr(Writeback, "_locate_record_async", locate)
-    monkeypatch.setattr(Writeback, "_read_record_fields_async", current)
+    # 定位入口打桩在 locator 服务层（新架构：定向回写不再持有 _locate_record_async 私有方法）；
+    # BitableRecordService 的 async context 也一并打桩，避免真实构造触网。
+    import modules.ticket.service.sync.ticket_snow_bitable_writeback_service as wb_module
+
+    class _FakeRecordService:
+        def __init__(self, _target):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(
+        "modules.ticket.service.sync.ticket_bitable_record_locator_service.TicketBitableRecordLocatorService.locate_records",
+        locate,
+    )
+    monkeypatch.setattr(wb_module, "BitableRecordService", _FakeRecordService)
     monkeypatch.setattr(TicketSyncNotifyService, "update_bitable_record_fields_async", update)
     monkeypatch.setattr(TicketSyncNotifyService, "query_bitable_fields_async", metadata)
     for name in (
@@ -404,12 +446,17 @@ def targeted(monkeypatch):
             "bitableWriteback": {
                 "appToken": "app",
                 "tableId": "table",
+                # 新架构 BitableTarget.from_config 还要求 appId/appSecret（凭证解析）
+                "appId": "app-id",
+                "appSecret": "app-secret",
                 "createWhenMissing": True,
                 "fieldMappings": [{"valueType": "attachment"}, {"valueType": "user"}],
             }
         }
     }
-    return SimpleNamespace(locate=locate, current=current, update=update, metadata=metadata, config=config)
+    return SimpleNamespace(
+        locate=locate, located_result=_located_result, update=update, metadata=metadata, config=config
+    )
 
 
 def _targeted_run(env, value, *, dry_run=False):
@@ -417,7 +464,8 @@ def _targeted_run(env, value, *, dry_run=False):
     return asyncio.run(
         Writeback.writeback_existing_field_async(
             config=env.config,
-            ticket=SimpleNamespace(ticket_no="INC0001"),
+            # ticket_id 参与定位 key（str(ticket_id)），SimpleNamespace 必须携带
+            ticket=SimpleNamespace(ticket_no="INC0001", ticket_id=1, extra_data={}),
             bitable_field=FIELD,
             value=value,
             dry_run=dry_run,
@@ -432,32 +480,63 @@ def test_targeted_only_updates_one_text_field_and_explicit_clear(targeted, value
     assert targeted.update.await_args.kwargs["fields"] == {FIELD: expected}
 
 
-@pytest.mark.parametrize("locate", [("", ""), ("", "lookup_failed_no_create")])
-def test_targeted_missing_or_failed_lookup_never_creates(targeted, locate):
-    targeted.locate.return_value = locate
+@pytest.mark.parametrize("located", ["missing", "failed"])
+def test_targeted_missing_or_failed_lookup_never_creates(targeted, located):
+    # 新架构定位结果由 locator 返回：missing=真查不到、failed=接口失败，两者都不新增
+    from modules.ticket.service.sync.ticket_bitable_record_locator_service import BitableRecordLookupResult
+
+    if located == "missing":
+        targeted.locate.side_effect = lambda **kwargs: BitableRecordLookupResult(missing={"1"})
+    else:
+        targeted.locate.side_effect = lambda **kwargs: BitableRecordLookupResult(
+            failures={"1": "lookup_failed_no_create"}
+        )
     result = _targeted_run(targeted, "0")
     assert result["skipped"] is True
     targeted.update.assert_not_awaited()
-    targeted.current.assert_not_awaited()
 
 
-def test_targeted_metadata_must_be_text(targeted):
+def test_targeted_metadata_unsupported_type_rejected(targeted):
+    # 白名单外的类型（如 17=公式）仍拒绝；文本(1)与单选(3)在白名单内
     targeted.metadata.return_value = [{"field_name": FIELD, "type": 17}]
     result = _targeted_run(targeted, "0")
-    assert result["reason"] == "target_field_not_text"
+    assert result["reason"] == "target_field_type_unsupported"
     targeted.update.assert_not_awaited()
     targeted.locate.assert_not_awaited()
 
 
+def test_targeted_single_select_updates_when_value_in_choices(targeted):
+    # 单选列(3)：值在选项集合内则正常写入（2026-12-17 客户状态列回归）
+    targeted.metadata.return_value = [
+        {"field_name": FIELD, "type": 3, "property": {"options": [{"name": "Closed"}, {"name": "New"}]}}
+    ]
+    result = _targeted_run(targeted, "Closed")
+    assert result["updated"] is True
+    assert targeted.update.await_args.kwargs["fields"] == {FIELD: "Closed"}
+
+
+def test_targeted_single_select_rejects_value_outside_choices(targeted):
+    # 单选列：值不在选项集合内跳过写入并留痕，不外呼更新
+    targeted.metadata.return_value = [
+        {"field_name": FIELD, "type": 3, "property": {"options": [{"name": "Closed"}, {"name": "New"}]}}
+    ]
+    result = _targeted_run(targeted, "不存在的选项")
+    assert result == {"skipped": True, "reason": "single_select_option_missing"}
+    targeted.update.assert_not_awaited()
+
+
 def test_targeted_empty_omitted_column_can_receive_value(targeted):
-    targeted.current.return_value = {"Other": "keep"}
+    # 飞书省略空列：定位返回的字段不含目标列，仍可写入
+    targeted.locate.side_effect = lambda **kwargs: targeted.located_result({"Other": "keep"})
     assert _targeted_run(targeted, "0")["updated"] is True
     assert targeted.update.await_args.kwargs["fields"] == {FIELD: "0"}
 
 
 def test_targeted_diff_and_dry_run_suppress_external_writes(targeted):
-    targeted.current.return_value = {FIELD: [{"text": "0", "type": "text"}]}
+    # 富文本现值归一化后与目标一致 → no_diff；dry_run 只回显不写
+    targeted.locate.side_effect = lambda **kwargs: targeted.located_result({FIELD: [{"text": "0", "type": "text"}]})
     assert _targeted_run(targeted, "0")["reason"] == "no_diff"
+    targeted.locate.side_effect = lambda **kwargs: targeted.located_result()
     result = _targeted_run(targeted, None, dry_run=True)
     assert result["wouldUpdate"] == {FIELD: ""}
     targeted.update.assert_not_awaited()

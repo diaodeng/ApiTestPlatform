@@ -11,7 +11,10 @@ from sqlalchemy.orm import Session
 from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.ticket.dao.ticket_service_now_sla_dao import TicketServiceNowSlaDao
 from modules.ticket.service.sync.ticket_service_now_sla_candidate_service import TicketServiceNowSlaCandidateService
-from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
+from modules.ticket.service.sync.ticket_service_now_sla_writeback_service import (
+    TicketServiceNowSlaWritebackRequest,
+    TicketServiceNowSlaWritebackService,
+)
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_service_now_sla_util import (
@@ -26,7 +29,7 @@ from utils.log_util import logger
 
 
 class TicketServiceNowSlaService:
-    """SN SLA 只读采集、短事务落库，并定向回写一个已存在文本列。"""
+    """SN SLA 只读采集、短事务落库，并按批调用独立定向回写服务。"""
 
     DEFAULT_CONFIG = {
         "enabled": False,
@@ -47,7 +50,7 @@ class TicketServiceNowSlaService:
         overrides: dict[str, Any] | None = None,
         stop_checker: Callable[[], bool] | None = None,
     ) -> dict[str, Any]:
-        """同步调度入口；overrides 支持平铺 SLA、resolutionSla、snowPull.resolutionSla。
+        """同步调度入口；每个 SN 批次先短事务保存，再一次调用批量回写服务。
 
         演练只读和计算差异，不落库或外写。每轮都刷新，不使用主工单 snapshotHash。
         成功完整的批量查询才允许清空；任一页错误或缺字段保留整批上次成功值。
@@ -102,8 +105,7 @@ class TicketServiceNowSlaService:
             headers = {"Accept": "application/json", "User-Agent": "api-test-platform-snow-sla/1.0"}
             headers.update(CredentialResolveService.resolve_http_headers_sync(db, binding_id, target_url=instance_url))
             max_tickets = max(1, min(int(sla_config.get("maxTickets", 500)), 5000))
-            batch_size = max(1, min(int(sla_config.get("batchSize", 50)), 200))
-            # 凭证/配置读取事务先结束，再完整扫描 SN 当前业务集合。
+            batch_size = max(1, min(int(sla_config.get("batchSize", 50)), 50))
             db.rollback()
             try:
                 selection = TicketServiceNowSlaCandidateService.collect_candidates(
@@ -145,6 +147,7 @@ class TicketServiceNowSlaService:
                     for tracked in batch:
                         cls._record_failure(db, tracked, exc, summary, phase="task_sla_query_failed")
                     continue
+                refreshed_rows: list[tuple[TrackedSlaTicket, TrackedSlaTicket, str | None]] = []
                 for tracked in batch:
                     if stop_checker and stop_checker():
                         summary["stopped"] = True
@@ -155,25 +158,68 @@ class TicketServiceNowSlaService:
                         summary["refreshedCount"] += 1
                         if sla is None:
                             summary["noSlaCount"] += 1
-                        # 不经过同步后处理，只消费唯一字段值；不依赖通用映射和建行开关。
-                        result = asyncio.run(
-                            TicketSnowBitableWritebackService.writeback_existing_field_async(
-                                config=config,
-                                ticket=refreshed,
-                                bitable_field=str(sla_config.get("bitableField") or "").strip(),
-                                value=refreshed.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"],
-                                dry_run=summary["dryRun"],
-                            )
-                        )
-                        if result.get("updated") or result.get("wouldUpdate"):
-                            summary["writebackCount"] += 1
-                        if result.get("skipped"):
-                            summary["writebackSkippedCount"] += 1
-                            reason = str(result.get("reason") or "unknown")
-                            summary["writebackSkipReasons"][reason] = summary["writebackSkipReasons"].get(reason, 0) + 1
-                            logger.info(f"SN SLA 定向回写跳过: ticket_no={tracked.ticket_no}, reason={reason}")
+                        value = refreshed.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"]
+                        refreshed_rows.append((tracked, refreshed, value))
                     except Exception as exc:
                         cls._record_failure(db, tracked, exc, summary, phase="ticket_refresh_failed")
+                if summary.get("stopped"):
+                    break
+                if not refreshed_rows:
+                    continue
+                try:
+                    writeback_requests = [
+                        TicketServiceNowSlaWritebackRequest(
+                            ticket_id=tracked.ticket_id,
+                            tracked=refreshed,
+                            value="" if value is None else str(value),
+                            lookup=TicketServiceNowSlaWritebackService.build_lookup_request(
+                                tracked, refreshed, str(tracked.ticket_id)
+                            ),
+                        )
+                        for tracked, refreshed, value in refreshed_rows
+                    ]
+                    outcomes = asyncio.run(
+                        TicketServiceNowSlaWritebackService.write_batch_async(
+                            db=db,
+                            config=config,
+                            requests=writeback_requests,
+                            bitable_field=str(sla_config.get("bitableField") or "").strip(),
+                            dry_run=summary["dryRun"],
+                            stop_checker=stop_checker,
+                        )
+                    )
+                    for tracked, _, _ in refreshed_rows:
+                        outcome = outcomes.by_ticket_id.get(tracked.ticket_id)
+                        if outcome is None:
+                            cls._record_failure(
+                                db, tracked, RuntimeError("批量写回结果缺少工单"), summary,
+                                phase="bitable_batch_result_incomplete",
+                            )
+                            continue
+                        if outcome.stopped:
+                            summary["stopped"] = True
+                            continue
+                        if outcome.failed:
+                            cls._record_failure(
+                                db,
+                                tracked,
+                                RuntimeError(outcome.error or outcome.reason),
+                                summary,
+                                phase=outcome.phase or "bitable_writeback_failed",
+                            )
+                            continue
+                        if outcome.updated or (summary["dryRun"] and outcome.reason == "would_update"):
+                            summary["writebackCount"] += 1
+                        if outcome.skipped:
+                            summary["writebackSkippedCount"] += 1
+                            reason = outcome.reason or "unknown"
+                            summary["writebackSkipReasons"][reason] = summary["writebackSkipReasons"].get(reason, 0) + 1
+                            logger.info(f"SN SLA 定向回写跳过: ticket_no={tracked.ticket_no}, reason={reason}")
+                except InterruptedError:
+                    summary["stopped"] = True
+                except Exception as exc:
+                    for tracked, _, _ in refreshed_rows:
+                        cls._record_failure(db, tracked, exc, summary, phase="bitable_batch_writeback_failed")
             logger.info(
                 f"SN SLA 刷新结束: refreshed={summary['refreshedCount']}, noSla={summary['noSlaCount']}, "
                 f"failed={summary['failedCount']}, writebacks={summary['writebackCount']}, "

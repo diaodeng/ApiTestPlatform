@@ -23,10 +23,17 @@ from sqlalchemy.orm import Session
 
 from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.entity.domain.ticket_bitable_record import BitableTarget
+from modules.ticket.service.sync.ticket_bitable_record_locator_service import TicketBitableRecordLocatorService
+from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.ticket_bitable_writeback_util import (
+    read_ticket_field_text,
+    resolve_ticket_bitable_writeback_runtime_config,
+)
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 
@@ -155,7 +162,7 @@ class TicketServiceNowAttachmentSyncService:
             if isinstance(snow_pull.get("bitableWriteback"), dict)
             else TicketSyncConfigService.normalize_service_now_bitable_writeback_config(None)
         )
-        runtime_config = TicketSnowBitableWritebackService.resolve_writeback_runtime_config(config, writeback)
+        runtime_config = resolve_ticket_bitable_writeback_runtime_config(config, writeback)
         if not all(str(runtime_config.get(key) or "").strip() for key in ("appToken", "tableId")):
             logger.warning("SN 附件同步跳过: bitableWriteback 目标表配置不完整(appToken/tableId)")
             summary["skipped"] = summary["attachmentCount"]
@@ -263,8 +270,9 @@ class TicketServiceNowAttachmentSyncService:
                 )
                 summary["skipped"] += len(pending)
                 return
+        # 读目标列现值：失败向上抛出（单工单 try 捕获计 failed），禁止当空列覆盖
         current_fields = cls._run_coroutine_sync(
-            TicketSnowBitableWritebackService._read_record_fields_async(runtime_config, record_id)
+            TicketSyncNotifyService.get_bitable_record_fields_async(config=runtime_config, record_id=record_id)
         )
         current_value = current_fields.get(bitable_field)
         # 现值 token 按"文件名→token"索引：同名复用实现追加语义不重复上传
@@ -419,13 +427,47 @@ class TicketServiceNowAttachmentSyncService:
     def _locate_record_id(
         cls, *, writeback: dict[str, Any], runtime_config: dict[str, Any], ticket: Any
     ) -> tuple[str, str]:
-        """定位飞书记录（复用回写服务 _locate_record_async，双形态包装同步执行）。"""
-        record_id, note = cls._run_coroutine_sync(
-            TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config=runtime_config, writeback=writeback, ticket=ticket
-            )
-        )
-        return record_id, note
+        """
+        定位飞书记录（共享定位器：缓存校验优先、缺失按字段反查）。
+
+        实现过程：
+        1. 从工单 extra_data 快照缓存（recordId/appToken/tableId）构造单条定位请求；
+        2. 直接经 BitableRecordService 批量服务执行 locate_records（与普通回写同语义）：
+           缓存可信直接复用；缓存缺失/失效才按 lookup 字段反查；重复命中判冲突；
+        3. 查失败/冲突/未命中都返回原因留痕，上层跳过不新增行。
+
+        :return: (record_id, 失败原因)；record_id 为空表示本轮跳过上传。
+        """
+        lookup = writeback.get("lookup") if isinstance(writeback.get("lookup"), dict) else {}
+        lookup_field = str(lookup.get("bitableField") or "工单编号").strip()
+        ticket_field = str(lookup.get("ticketField") or "ticket_no").strip()
+        lookup_value = read_ticket_field_text(ticket, ticket_field)
+        if not lookup_field or not lookup_value:
+            return "", "lookup_field_or_value_missing"
+        target = BitableTarget.from_config(runtime_config)
+        if not target.app_id or not target.app_secret:
+            return "", "missing_app_id_or_secret"
+        request = TicketBitableRecordLocatorService.build_request(ticket, str(ticket.ticket_id), lookup_value)
+
+        async def _locate() -> tuple[str, str]:
+            async with BitableRecordService(target) as service:
+                located = await TicketBitableRecordLocatorService.locate_records(
+                    service=service,
+                    lookup={**lookup, "bitableField": lookup_field},
+                    requests=[request],
+                )
+            if request.key in located.failures:
+                return "", located.failures[request.key] or "lookup_failed_no_create"
+            if request.key in located.conflicts:
+                return "", "lookup_conflict_no_create"
+            match = located.matches.get(request.key)
+            if match is not None:
+                return match.record_id, ""
+            if request.key in located.missing:
+                return "", ""
+            return "", "lookup_failed_no_create"
+
+        return cls._run_coroutine_sync(_locate())
 
     @classmethod
     def _run_coroutine_sync(cls, coroutine: Any) -> Any:

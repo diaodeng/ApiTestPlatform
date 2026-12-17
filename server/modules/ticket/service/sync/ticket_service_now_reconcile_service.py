@@ -454,15 +454,29 @@ class TicketServiceNowReconcileService:
         pull_config = config.get("snowPull") or {}
         writeback = pull_config.get("bitableWriteback") or {}
         if not writeback.get("enabled"):
+            logger.info(f"SN对账客户状态回写跳过: ticket_no={ticket.ticket_no}, reason=bitableWriteback未启用")
             return {"skipped": True, "reason": "disabled"}
         field = cls._customer_status_bitable_field(pull_config)
         mapping = (ticket.extra_data or {}).get("external_field_mapping") or {}
         if not field or "customerExternalStatus" not in mapping:
+            # 留痕说明（2026-12-17 排查教训）：此前该分支静默返回，客户状态列空白时日志无任何痕迹
+            logger.info(
+                f"SN对账客户状态回写跳过: ticket_no={ticket.ticket_no}, "
+                f"reason=customer_status_unavailable, bitableField={field or '-'}, "
+                f"mappingHasKey={'customerExternalStatus' in mapping}"
+            )
             return {"skipped": True, "reason": "customer_status_unavailable"}
-        return asyncio.run(TicketSnowBitableWritebackService.writeback_existing_field_async(
+        result = asyncio.run(TicketSnowBitableWritebackService.writeback_existing_field_async(
             config=config, ticket=ticket, bitable_field=field,
             value=mapping["customerExternalStatus"], dry_run=bool(writeback.get("dryRun", True)),
         ))
+        # 被调方各 skip 分支统一留 INFO 痕迹（成功更新由定向回写内部记录，异常由调用方 except 兜底）
+        if isinstance(result, dict) and result.get("skipped"):
+            logger.info(
+                f"SN对账客户状态回写跳过: ticket_no={ticket.ticket_no}, "
+                f"reason={result.get('reason')}, bitableField={field}"
+            )
+        return result
 
     @classmethod
     def _customer_status_bitable_field(cls, pull_config: dict[str, Any]) -> str:

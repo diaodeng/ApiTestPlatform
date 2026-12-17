@@ -1,12 +1,26 @@
 """SN 附件同步子服务单测：门控、差集幂等、超限跳过、留痕落库（全 mock 不外呼）。"""
 import unittest
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
+from modules.ticket.entity.domain.ticket_bitable_record import BitableReadResult, BitableTarget
+from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
 from modules.ticket.service.sync.ticket_service_now_attachment_sync_service import (
     TicketServiceNowAttachmentSyncService,
 )
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+
+
+def _empty_record_client():
+    """构造定位返回空的 BitableRecordService 替身（禁止真实外呼）。"""
+    client = MagicMock(spec=BitableRecordService)
+    client.target = BitableTarget("app", "tbl", "id", "secret")
+    client.request_count = 0
+    client.get_records = AsyncMock(return_value=BitableReadResult())
+    client.search_records = AsyncMock(return_value=[])
+    client.__aenter__.return_value = client
+    client.__aexit__.return_value = False
+    return client
 
 
 def _pull_config(attachment_sync: dict | None = None) -> dict:
@@ -87,8 +101,12 @@ class SyncTableAttachmentsTests(unittest.TestCase):
             "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketSyncConfigService.load_sync_config_sync",
             return_value={"snowPull": {"bitableWriteback": {"enabled": True, "appToken": "app", "tableId": "tbl"}}},
         ), patch(
-            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketSnowBitableWritebackService.resolve_writeback_runtime_config",
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service."
+            "resolve_ticket_bitable_writeback_runtime_config",
             return_value={"appToken": "app", "tableId": "tbl", "appId": "id", "appSecret": "secret"},
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.BitableRecordService",
+            return_value=_empty_record_client(),
         ):
             result = TicketServiceNowAttachmentSyncService.sync_table_attachments(
                 db,
@@ -216,7 +234,7 @@ class SyncSingleTicketTests(unittest.TestCase):
             name = coro.__qualname__
             if "_load_field_meta_async" in name:
                 return {"(IT)工单附件": {"type": 17, "ui_type": "Attachment"}}
-            if "_read_record_fields_async" in name:
+            if "get_bitable_record_fields_async" in name:
                 return {"(IT)工单附件": [{"fileToken": "tok_old", "name": "existing.png"}]}
             if "_upload_attachment_async" in name:
                 return "tok_new"
@@ -335,7 +353,8 @@ class SyncSingleTicketTests(unittest.TestCase):
             "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketSyncConfigService.load_sync_config_sync",
             return_value={"snowPull": {"bitableWriteback": {"enabled": True, "appToken": "app", "tableId": "tbl"}}},
         ), patch(
-            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketSnowBitableWritebackService.resolve_writeback_runtime_config",
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service."
+            "resolve_ticket_bitable_writeback_runtime_config",
             return_value={"appToken": "app", "tableId": "tbl", "appId": "id", "appSecret": "secret"},
         ):
             result = TicketServiceNowAttachmentSyncService.sync_table_attachments(
@@ -361,7 +380,7 @@ class SyncSingleTicketTests(unittest.TestCase):
             name = coro.__qualname__
             if "_load_field_meta_async" in name:
                 return {"(IT)工单附件": {"type": 1, "ui_type": "Text"}}
-            if "_read_record_fields_async" in name:
+            if "get_bitable_record_fields_async" in name:
                 return {}
             raise AssertionError(f"unexpected coroutine: {name}")
 

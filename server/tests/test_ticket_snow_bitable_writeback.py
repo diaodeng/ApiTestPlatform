@@ -1,20 +1,27 @@
 """
 ServiceNow 回写多维表格（snowPull.bitableWriteback）服务测试。
 
-覆盖：配置归一化、回写跳过口径（开关/映射/条件/配置完整性）、记录定位与缓存回退、
-字段值转换（单选 valueMap/人员 open_id/日期毫秒戳）、diff 防环、dryRun 演练、留痕。
+覆盖：配置归一化、回写跳过口径、定位器缓存验证与新增限制、字段转换、dryRun无副作用及真实 DAO 留痕合并。
 """
 
+from copy import deepcopy
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from modules.ticket.entity.domain.ticket_bitable_record import BitableReadResult, BitableRecord, BitableTarget
+from modules.ticket.service.sync.ticket_bitable_record_locator_service import (
+    BitableRecordLookupResult,
+    TicketBitableRecordLocatorService,
+)
+from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import (
     TicketSnowBitableWritebackService,
 )
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 
 
 def _writeback_config(**overrides) -> dict:
@@ -25,10 +32,18 @@ def _writeback_config(**overrides) -> dict:
             "appToken": "app_x",
             "tableId": "tbl_x",
             "fieldMappings": [
-                {"bitableField": "状态", "ticketField": "status", "valueType": "single_select",
-                 "valueMap": {"processing": "处理中"}},
-                {"bitableField": "处理人", "ticketField": "current_assignee_name", "valueType": "user",
-                 "emailField": "current_assignee_email"},
+                {
+                    "bitableField": "状态",
+                    "ticketField": "status",
+                    "valueType": "single_select",
+                    "valueMap": {"processing": "处理中"},
+                },
+                {
+                    "bitableField": "处理人",
+                    "ticketField": "current_assignee_name",
+                    "valueType": "user",
+                    "emailField": "current_assignee_email",
+                },
             ],
         }
     )
@@ -51,6 +66,24 @@ def _ticket(**overrides) -> SimpleNamespace:
     return SimpleNamespace(**base)
 
 
+@pytest.fixture
+def bitable_service():
+    """仅替换网络服务，定位器保持真实执行以验证普通单票入口。"""
+    service = MagicMock(spec=BitableRecordService)
+    service.target = BitableTarget("app_x", "tbl_x", "app", "secret")
+    service.request_count = 0
+    service.get_records = AsyncMock(return_value=BitableReadResult())
+    service.search_records = AsyncMock(return_value=[])
+    service.__aenter__.return_value = service
+    service.__aexit__.return_value = False
+    with patch(
+        "modules.ticket.service.sync.ticket_snow_bitable_writeback_service.BitableRecordService",
+        return_value=service,
+    ) as constructor:
+        service.constructor = constructor
+        yield service
+
+
 class TestNormalizeWritebackConfig:
     """回写配置归一化测试。"""
 
@@ -67,15 +100,21 @@ class TestNormalizeWritebackConfig:
 
     def test_normalizes_field_mappings(self):
         """映射归一化：剔除空行、valueType 非法回退 text、valueMap 剔除空键值。"""
-        config = TicketSyncConfigService.normalize_service_now_bitable_writeback_config({
-            "enabled": True,
-            "fieldMappings": [
-                {"bitableField": "状态", "ticketField": "status", "valueType": "BAD",
-                 "valueMap": {"processing": "处理中", "": "x", "closed": ""}},
-                {"bitableField": "", "ticketField": "title"},
-                "not-a-dict",
-            ],
-        })
+        config = TicketSyncConfigService.normalize_service_now_bitable_writeback_config(
+            {
+                "enabled": True,
+                "fieldMappings": [
+                    {
+                        "bitableField": "状态",
+                        "ticketField": "status",
+                        "valueType": "BAD",
+                        "valueMap": {"processing": "处理中", "": "x", "closed": ""},
+                    },
+                    {"bitableField": "", "ticketField": "title"},
+                    "not-a-dict",
+                ],
+            }
+        )
         assert len(config["fieldMappings"]) == 1
         row = config["fieldMappings"][0]
         assert row["valueType"] == "text"
@@ -83,9 +122,11 @@ class TestNormalizeWritebackConfig:
 
     def test_lookup_mode_invalid_fallback(self):
         """查找模式非法值回退 field_match。"""
-        config = TicketSyncConfigService.normalize_service_now_bitable_writeback_config({
-            "lookup": {"mode": "magic"},
-        })
+        config = TicketSyncConfigService.normalize_service_now_bitable_writeback_config(
+            {
+                "lookup": {"mode": "magic"},
+            }
+        )
         assert config["lookup"]["mode"] == "field_match"
 
 
@@ -97,7 +138,8 @@ class TestWritebackGuards:
         """开关关闭直接跳过且不外呼。"""
         config = TicketSyncConfigService.normalize_service_now_bitable_writeback_config({"enabled": False})
         with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
+            TicketSyncConfigService,
+            "load_sync_config_sync",
             return_value={"snowPull": {"bitableWriteback": config}},
         ):
             summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
@@ -111,7 +153,8 @@ class TestWritebackGuards:
         """无字段映射跳过。"""
         config = _writeback_config(fieldMappings=[])
         with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
+            TicketSyncConfigService,
+            "load_sync_config_sync",
             return_value={"snowPull": {"bitableWriteback": config}},
         ):
             summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
@@ -124,37 +167,14 @@ class TestWritebackGuards:
         """条件表达式不命中跳过。"""
         config = _writeback_config(condition="status == 'closed'")
         with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
+            TicketSyncConfigService,
+            "load_sync_config_sync",
             return_value={"snowPull": {"bitableWriteback": config}},
         ):
             summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
                 None, _ticket(status="processing"), sync_scene="snow_pull"
             )
         assert summary["reason"] == "condition_not_matched"
-
-    @pytest.mark.asyncio
-    async def test_condition_matched_proceeds_to_diff(self):
-        """条件命中且记录现值一致时 diff 为空、不发写请求（no_diff）。"""
-        config = _writeback_config(condition="status == 'processing'")
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("rec_1", ""),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_read_record_fields_async",
-            return_value={"状态": "处理中", "处理人": [{"id": "ou_zhang"}]},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_attach_ticket_audit",
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, _ticket(), sync_scene="snow_pull"
-            )
-        assert summary["reason"] == "no_diff"
-        assert summary["updated"] is False
 
 
 class TestValueConverters:
@@ -172,9 +192,7 @@ class TestValueConverters:
 
     def test_single_select_rejects_text_not_in_choices(self):
         """单选：映射文本不在目标表选项集合时返回 None。"""
-        field_meta = {
-            "状态": {"property": {"options": [{"name": "处理中"}, {"name": "已关闭"}]}}
-        }
+        field_meta = {"状态": {"property": {"options": [{"name": "处理中"}, {"name": "已关闭"}]}}}
         result = TicketSnowBitableWritebackService._convert_single_select(
             "processing",
             {"valueMap": {"processing": "不存在选项"}},
@@ -185,9 +203,7 @@ class TestValueConverters:
 
     def test_single_select_fallback_to_raw_value(self):
         """单选：无映射条目时回退原值（配置者直接用与选项一致的内部值）。"""
-        result = TicketSnowBitableWritebackService._convert_single_select(
-            "处理中", {"valueMap": {}}, "状态", {}
-        )
+        result = TicketSnowBitableWritebackService._convert_single_select("处理中", {"valueMap": {}}, "状态", {})
         assert result == "处理中"
 
     def test_date_from_datetime(self):
@@ -230,9 +246,15 @@ class TestValueConverters:
             current_assignee_id=7,
             current_assignee_name="内部张三",
             current_assignee_email="legacy@example.com",
-            extra_data={"assignment_identity": {"currentAssignee": {
-                "userId": 7, "name": "内部张三", "email": "final@example.com",
-            }}},
+            extra_data={
+                "assignment_identity": {
+                    "currentAssignee": {
+                        "userId": 7,
+                        "name": "内部张三",
+                        "email": "final@example.com",
+                    }
+                }
+            },
         )
         with patch(
             "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
@@ -256,16 +278,25 @@ class TestValueConverters:
             current_assignee_id=7,
             current_assignee_name="内部张三",
             current_assignee_email="legacy@example.com",
-            extra_data={"assignment_identity": {"currentAssignee": {
-                "userId": 7, "name": "内部张三", "email": "",
-            }}},
+            extra_data={
+                "assignment_identity": {
+                    "currentAssignee": {
+                        "userId": 7,
+                        "name": "内部张三",
+                        "email": "",
+                    }
+                }
+            },
         )
-        with patch.object(
-            TicketSnowBitableWritebackService, "_match_open_id_by_name_unique_sync", return_value="ou_name"
-        ) as match, patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".query_feishu_user_by_email_async",
-            AsyncMock(side_effect=AssertionError("明确空 identity 邮箱不得查询旧邮箱")),
+        with (
+            patch.object(
+                TicketSnowBitableWritebackService, "_match_open_id_by_name_unique_sync", return_value="ou_name"
+            ) as match,
+            patch(
+                "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+                ".query_feishu_user_by_email_async",
+                AsyncMock(side_effect=AssertionError("明确空 identity 邮箱不得查询旧邮箱")),
+            ),
         ):
             result = await TicketSnowBitableWritebackService._convert_user_async(
                 db=None,
@@ -277,12 +308,15 @@ class TestValueConverters:
         assert result == [{"id": "ou_name"}]
         match.assert_called_once_with(None, name="内部张三")
 
-    @pytest.mark.parametrize("source", [
-        {"service_now_pull": {"table": "incident", "recordId": "a" * 32}},
-        {"sg_otrs_pull": {"recordId": "2"}},
-        {"external_sync": {"sourceSystem": "snow_pull"}},
-        {"external_sync": {"source": {"system": "sg_pull"}}},
-    ])
+    @pytest.mark.parametrize(
+        "source",
+        [
+            {"service_now_pull": {"table": "incident", "recordId": "a" * 32}},
+            {"sg_otrs_pull": {"recordId": "2"}},
+            {"external_sync": {"sourceSystem": "snow_pull"}},
+            {"external_sync": {"source": {"system": "sg_pull"}}},
+        ],
+    )
     @pytest.mark.asyncio
     async def test_sn_without_identity_does_not_use_external_legacy_email(self, source):
         """SN/SG 无 identity 时禁止使用 external_field_mapping 旧邮箱，按当前 ORM 姓名匹配。"""
@@ -292,12 +326,15 @@ class TestValueConverters:
             current_assignee_email="legacy@example.com",
             extra_data={**source, "external_field_mapping": {"currentAssigneeEmail": "external@example.com"}},
         )
-        with patch.object(
-            TicketSnowBitableWritebackService, "_match_open_id_by_name_unique_sync", return_value="ou_name"
-        ) as match, patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".query_feishu_user_by_email_async",
-            AsyncMock(side_effect=AssertionError("SN 不能读取旧外部邮箱")),
+        with (
+            patch.object(
+                TicketSnowBitableWritebackService, "_match_open_id_by_name_unique_sync", return_value="ou_name"
+            ) as match,
+            patch(
+                "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+                ".query_feishu_user_by_email_async",
+                AsyncMock(side_effect=AssertionError("SN 不能读取旧外部邮箱")),
+            ),
         ):
             result = await TicketSnowBitableWritebackService._convert_user_async(
                 db=None,
@@ -316,15 +353,24 @@ class TestValueConverters:
             current_assignee_id=None,
             current_assignee_name="",
             current_assignee_email="legacy@example.com",
-            extra_data={"assignment_identity": {"currentAssignee": {
-                "userId": 7, "name": "旧人", "email": "old@example.com",
-            }}},
+            extra_data={
+                "assignment_identity": {
+                    "currentAssignee": {
+                        "userId": 7,
+                        "name": "旧人",
+                        "email": "old@example.com",
+                    }
+                }
+            },
         )
-        with patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".query_feishu_user_by_email_async",
-            AsyncMock(side_effect=AssertionError("空内部槽位不得回退旧邮箱")),
-        ), patch.object(TicketSnowBitableWritebackService, "_match_open_id_by_name_sync") as match:
+        with (
+            patch(
+                "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+                ".query_feishu_user_by_email_async",
+                AsyncMock(side_effect=AssertionError("空内部槽位不得回退旧邮箱")),
+            ),
+            patch.object(TicketSnowBitableWritebackService, "_match_open_id_by_name_sync") as match,
+        ):
             result = await TicketSnowBitableWritebackService._convert_user_async(
                 db=None,
                 runtime_config={"appId": "app_x", "appSecret": "s"},
@@ -359,30 +405,45 @@ class TestValueConverters:
         assert result == [{"id": "ou_legacy"}]
         assert query.await_args.kwargs["email"] == "legacy@example.com"
 
-
-    @pytest.mark.parametrize("role,id_col,name_col,field", [
-        ("firstLine", "first_line_assignee_id", "first_line_assignee_name", "first_line_assignee_name"),
-        ("firstLine", "first_line_assignee_id", "first_line_assignee_name", "firstLineAssigneeName"),
-        ("internalOwner", "internal_owner_id", "internal_owner_name", "internal_owner_name"),
-        ("internalOwner", "internal_owner_id", "internal_owner_name", "internalOwner"),
-        ("internalOwner", "internal_owner_id", "internal_owner_name", "internalOwnerName"),
-    ])
+    @pytest.mark.parametrize(
+        "role,id_col,name_col,field",
+        [
+            ("firstLine", "first_line_assignee_id", "first_line_assignee_name", "first_line_assignee_name"),
+            ("firstLine", "first_line_assignee_id", "first_line_assignee_name", "firstLineAssigneeName"),
+            ("internalOwner", "internal_owner_id", "internal_owner_name", "internal_owner_name"),
+            ("internalOwner", "internal_owner_id", "internal_owner_name", "internalOwner"),
+            ("internalOwner", "internal_owner_id", "internal_owner_name", "internalOwnerName"),
+        ],
+    )
     @pytest.mark.asyncio
     async def test_other_internal_role_aliases_use_final_identity(self, role, id_col, name_col, field):
         """一线与负责人别名采用同一身份校验，避免外部旧人覆盖。"""
-        ticket = _ticket(**{
-            id_col: 8, name_col: "内部人员",
-            "extra_data": {"assignment_identity": {role: {
-                "userId": "8", "name": "内部人员", "email": "final@example.com",
-            }}},
-        })
+        ticket = _ticket(
+            **{
+                id_col: 8,
+                name_col: "内部人员",
+                "extra_data": {
+                    "assignment_identity": {
+                        role: {
+                            "userId": "8",
+                            "name": "内部人员",
+                            "email": "final@example.com",
+                        }
+                    }
+                },
+            }
+        )
         with patch(
             "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".query_feishu_user_by_email_async", AsyncMock(return_value={"openId": "ou_final"}),
+            ".query_feishu_user_by_email_async",
+            AsyncMock(return_value={"openId": "ou_final"}),
         ) as query:
             result = await TicketSnowBitableWritebackService._convert_user_async(
-                db=None, runtime_config={}, ticket=ticket,
-                mapping={"ticketField": field, "emailField": "current_assignee_email"}, raw_value="外部旧人",
+                db=None,
+                runtime_config={},
+                ticket=ticket,
+                mapping={"ticketField": field, "emailField": "current_assignee_email"},
+                raw_value="外部旧人",
             )
         assert result == [{"id": "ou_final"}]
         assert query.await_args.kwargs["email"] == "final@example.com"
@@ -390,13 +451,20 @@ class TestValueConverters:
     @pytest.mark.asyncio
     async def test_user_email_miss_falls_back_name_then_skip(self):
         """普通字段邮箱解析失败后姓名也未命中时跳过。"""
-        with patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".query_feishu_user_by_email_async", AsyncMock(return_value={"email": "x@example.com"}),
-        ), patch.object(TicketSnowBitableWritebackService, "_match_open_id_by_name_sync", return_value=""):
+        with (
+            patch(
+                "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
+                ".query_feishu_user_by_email_async",
+                AsyncMock(return_value={"email": "x@example.com"}),
+            ),
+            patch.object(TicketSnowBitableWritebackService, "_match_open_id_by_name_sync", return_value=""),
+        ):
             result = await TicketSnowBitableWritebackService._convert_user_async(
-                db=None, runtime_config={}, ticket=_ticket(),
-                mapping={"emailField": "current_assignee_email"}, raw_value="李四",
+                db=None,
+                runtime_config={},
+                ticket=_ticket(),
+                mapping={"emailField": "current_assignee_email"},
+                raw_value="李四",
             )
         assert result is None
 
@@ -422,36 +490,29 @@ class TestMultiSelectWrap:
     def test_wrap_multiselect_text_to_list(self):
         """元数据 type=4（MultiSelect）时文本值包成单元素列表。"""
         field_meta = {"(IT)商家": {"type": 4}}
-        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
-            "(IT)商家", "SG FOOD", field_meta
-        )
+        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed("(IT)商家", "SG FOOD", field_meta)
         assert result == ["SG FOOD"]
 
     def test_wrap_multiselect_string_type_number(self):
         """元数据 type 为字符串形态（"4"）同样命中包装。"""
         field_meta = {"(IT)商家": {"type": "4"}}
-        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
-            "(IT)商家", "SG FOOD", field_meta
-        )
+        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed("(IT)商家", "SG FOOD", field_meta)
         assert result == ["SG FOOD"]
 
     def test_list_value_not_double_wrapped(self):
         """已是列表的值（人员 [{"id":...}] 等）不二次包装。"""
         field_meta = {"处理人": {"type": 4}}
         value = [{"id": "ou_abc"}]
-        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
-            "处理人", value, field_meta
-        )
+        result = TicketSnowBitableWritebackService._wrap_multiselect_if_needed("处理人", value, field_meta)
         assert result is value
 
     def test_non_multiselect_or_no_meta_passthrough(self):
         """非多选列（type=3 单选）与无元数据场景原样透传。"""
-        assert TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
-            "状态", "处理中", {"状态": {"type": 3}}
-        ) == "处理中"
-        assert TicketSnowBitableWritebackService._wrap_multiselect_if_needed(
-            "状态", "处理中", {}
-        ) == "处理中"
+        assert (
+            TicketSnowBitableWritebackService._wrap_multiselect_if_needed("状态", "处理中", {"状态": {"type": 3}})
+            == "处理中"
+        )
+        assert TicketSnowBitableWritebackService._wrap_multiselect_if_needed("状态", "处理中", {}) == "处理中"
 
     @pytest.mark.asyncio
     async def test_build_write_fields_wraps_multiselect_column(self):
@@ -460,12 +521,20 @@ class TestMultiSelectWrap:
         field_meta = {"(IT)商家": {"type": 4, "property": {"options": [{"name": "SG FOOD"}]}}}
         writeback = {
             "fieldMappings": [
-                {"bitableField": "(IT)商家", "ticketField": "merchant_name",
-                 "valueType": "single_select", "valueMap": {"FOOD ERP": "SG FOOD"}},
+                {
+                    "bitableField": "(IT)商家",
+                    "ticketField": "merchant_name",
+                    "valueType": "single_select",
+                    "valueMap": {"FOOD ERP": "SG FOOD"},
+                },
             ]
         }
         write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
-            db=None, runtime_config={}, writeback=writeback, ticket=ticket, field_meta=field_meta,
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta=field_meta,
         )
         assert write_fields == {"(IT)商家": ["SG FOOD"]}
         assert notes == []
@@ -477,9 +546,7 @@ class TestReadTicketFieldValue:
     def test_orm_column_takes_priority(self):
         """ORM 列存在时直接返回列值，不查 extra_data。"""
         ticket = _ticket(current_assignee_name="张三")
-        assert TicketSnowBitableWritebackService._read_ticket_field_value(
-            ticket, "current_assignee_name"
-        ) == "张三"
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(ticket, "current_assignee_name") == "张三"
 
     def test_ticket_status_read_still_uses_external_mapping_value(self):
         """身份回写接线不改变 ticketStatus 的外部事实读取口径。"""
@@ -489,9 +556,7 @@ class TestReadTicketFieldValue:
     def test_extra_data_top_level_key(self):
         """非 ORM 字段回退 extra_data 顶层键。"""
         ticket = _ticket(extra_data={"l1Response": "10min"})
-        assert TicketSnowBitableWritebackService._read_ticket_field_value(
-            ticket, "l1Response"
-        ) == "10min"
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(ticket, "l1Response") == "10min"
 
     def test_external_field_mapping_nested_fallback(self):
         """顶层无该键时穿透 external_field_mapping 嵌套层（SN/SG 邮箱快照实际存储位置）。"""
@@ -503,25 +568,23 @@ class TestReadTicketFieldValue:
                 }
             }
         )
-        assert TicketSnowBitableWritebackService._read_ticket_field_value(
-            ticket, "currentAssigneeEmail"
-        ) == "yuwei.wu@dmall.com"
-        assert TicketSnowBitableWritebackService._read_ticket_field_value(
-            ticket, "firstLineAssigneeEmail"
-        ) == "yuwei.wu@dmall.com"
+        assert (
+            TicketSnowBitableWritebackService._read_ticket_field_value(ticket, "currentAssigneeEmail")
+            == "yuwei.wu@dmall.com"
+        )
+        assert (
+            TicketSnowBitableWritebackService._read_ticket_field_value(ticket, "firstLineAssigneeEmail")
+            == "yuwei.wu@dmall.com"
+        )
 
     def test_nested_mapping_not_dict_is_ignored(self):
         """嵌套层非 dict（脏数据）时安全返回 None 不抛错。"""
         ticket = _ticket(extra_data={"external_field_mapping": "corrupted"})
-        assert TicketSnowBitableWritebackService._read_ticket_field_value(
-            ticket, "currentAssigneeEmail"
-        ) is None
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(ticket, "currentAssigneeEmail") is None
 
     def test_missing_everywhere_returns_none(self):
         """三层都无值返回 None（调用方跳过该字段）。"""
-        assert TicketSnowBitableWritebackService._read_ticket_field_value(
-            _ticket(), "notExistField"
-        ) is None
+        assert TicketSnowBitableWritebackService._read_ticket_field_value(_ticket(), "notExistField") is None
 
     def test_empty_field_name_returns_none(self):
         """空字段名直接返回 None。"""
@@ -552,561 +615,262 @@ class TestDiffAndEquality:
         assert TicketSnowBitableWritebackService._bitable_value_equal(
             [{"id": "ou_1"}], [{"id": "ou_1", "name": "张三"}]
         )
-        assert not TicketSnowBitableWritebackService._bitable_value_equal(
-            [{"id": "ou_1"}], [{"id": "ou_2"}]
-        )
+        assert not TicketSnowBitableWritebackService._bitable_value_equal([{"id": "ou_1"}], [{"id": "ou_2"}])
 
     def test_none_current_means_diff(self):
         """现值缺失（字段不存在）视为有差异。"""
         assert TicketSnowBitableWritebackService._bitable_value_equal("x", None) is False
 
 
-class TestRecordLocate:
-    """记录定位测试。"""
+@pytest.fixture(autouse=True)
+def deny_real_network(monkeypatch):
+    """禁止回写单元测试真实外发 HTTP。"""
+    import httpx
 
-    @pytest.mark.asyncio
-    async def test_search_by_field_match(self):
-        """field_match：按自定义字段反查命中记录 ID。"""
-        with patch.object(
-            TicketSnowBitableWritebackService,
-            "_search_record_id_async",
-            AsyncMock(return_value="rec_found"),
-        ) as mock_search:
-            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config={"appToken": "a", "tableId": "t"},
-                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
-                ticket=_ticket(),
-            )
-        assert record_id == "rec_found"
-        assert note == ""
-        assert mock_search.await_count == 1
-
-    @pytest.mark.asyncio
-    async def test_record_id_mode_uses_cache(self):
-        """record_id 模式：优先用缓存记录 ID，不外呼反查。"""
-        ticket = _ticket(extra_data={"snow_bitable_writeback": {"recordId": "rec_cached"}})
-        with patch.object(
-            TicketSnowBitableWritebackService,
-            "_search_record_id_async",
-            AsyncMock(return_value=""),
-        ) as mock_search:
-            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config={"appToken": "a", "tableId": "t"},
-                writeback={"lookup": {"mode": "record_id", "bitableField": "工单编号", "ticketField": "ticket_no"}},
-                ticket=ticket,
-            )
-        assert record_id == "rec_cached"
-        mock_search.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_field_match_fallback_to_cache(self):
-        """反查落空但缓存有记录 ID 时退回缓存兜底。"""
-        ticket = _ticket(extra_data={"snow_bitable_writeback": {"recordId": "rec_cached"}})
-        with patch.object(
-            TicketSnowBitableWritebackService,
-            "_search_record_id_async",
-            AsyncMock(return_value=""),
-        ):
-            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config={"appToken": "a", "tableId": "t"},
-                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
-                ticket=ticket,
-            )
-        assert record_id == "rec_cached"
-
-    @pytest.mark.asyncio
-    async def test_field_match_miss_returns_empty(self):
-        """反查落空且无缓存：返回空记录 ID（走新增分支）。"""
-        with patch.object(
-            TicketSnowBitableWritebackService,
-            "_search_record_id_async",
-            AsyncMock(return_value=""),
-        ):
-            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config={"appToken": "a", "tableId": "t"},
-                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
-                ticket=_ticket(),
-            )
-        assert record_id == ""
-        assert note == ""
+    monkeypatch.setattr(httpx.AsyncClient, "request", AsyncMock(side_effect=AssertionError("禁止真实 HTTP")))
 
 
-class TestLookupRetryAndNoCreate:
-    """反查失败间断重试与"查失败跳过不新增"测试（2026-12-14 位表重复行治理）。"""
-
-    @pytest.mark.asyncio
-    async def test_search_failure_retries_then_skips_no_create(self):
-        """反查接口失败：间断重试后仍失败 → 返回 lookup_failed_no_create，绝不走新增。"""
-        call_count = {"n": 0}
-
-        async def _always_fail(**kwargs):
-            call_count["n"] += 1
-            raise RuntimeError("feishu down")
-
-        with patch.object(
-            TicketSnowBitableWritebackService,
-            "_search_record_id_async",
-            side_effect=_always_fail,
-        ), patch(
-            "asyncio.sleep",
-            AsyncMock(),
-        ):
-            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config={"appToken": "a", "tableId": "t"},
-                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
-                ticket=_ticket(),
-            )
-        assert record_id == ""
-        assert note == "lookup_failed_no_create"
-        assert call_count["n"] == TicketSnowBitableWritebackService.LOOKUP_RETRY_MAX_ATTEMPTS
-
-    @pytest.mark.asyncio
-    async def test_search_failure_second_attempt_recovers(self):
-        """反查瞬时失败第一次（抛异常）、第二次成功 → 用成功结果，不拦截。"""
-        results = iter([RuntimeError("transient"), "rec_retry_hit"])
-
-        async def _fail_then_hit(**kwargs):
-            item = next(results)
-            if isinstance(item, Exception):
-                raise item
-            return item
-
-        with patch.object(
-            TicketSnowBitableWritebackService,
-            "_search_record_id_async",
-            side_effect=_fail_then_hit,
-        ), patch(
-            "asyncio.sleep",
-            AsyncMock(),
-        ):
-            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config={"appToken": "a", "tableId": "t"},
-                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
-                ticket=_ticket(),
-            )
-        assert record_id == "rec_retry_hit"
-        assert note == ""
-
-    @pytest.mark.asyncio
-    async def test_search_miss_no_retry_when_no_failure(self):
-        """接口成功但无命中（真查不到）：不触发重试，直接返回空走新增。"""
-        call_count = {"n": 0}
-
-        async def _miss_only(**kwargs):
-            call_count["n"] += 1
-            return ""
-
-        with patch.object(
-            TicketSnowBitableWritebackService,
-            "_search_record_id_async",
-            side_effect=_miss_only,
-        ):
-            record_id, note = await TicketSnowBitableWritebackService._locate_record_async(
-                runtime_config={"appToken": "a", "tableId": "t"},
-                writeback={"lookup": {"mode": "field_match", "bitableField": "工单编号", "ticketField": "ticket_no"}},
-                ticket=_ticket(),
-            )
-        assert record_id == ""
-        assert note == ""
-        assert call_count["n"] == 1
-
-    @pytest.mark.asyncio
-    async def test_lookup_failed_blocks_create_in_writeback(self):
-        """端到端：反查失败 → 回写整体跳过且不调新增接口。"""
-        config = _writeback_config(dryRun=False, createWhenMissing=True)
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("", "lookup_failed_no_create"),
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".create_bitable_record_async",
-            AsyncMock(),
-        ) as mock_create, patch.object(
-            TicketSnowBitableWritebackService, "_attach_ticket_audit",
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, _ticket(), sync_scene="snow_pull"
-            )
-        assert summary["skipped"] is True
-        assert summary["reason"] == "lookup_failed_no_create"
-        mock_create.assert_not_awaited()
+def _database(latest):
+    """执行真实 DAO，只替换锁定查询返回的数据库最新工单。"""
+    db = MagicMock()
+    db.query.return_value.filter.return_value.populate_existing.return_value.with_for_update.return_value.first.return_value = latest
+    return db
 
 
-class TestRecentCreateGuard:
-    """新增前短窗口二次确认测试（防极端情况连续建行）。"""
+@pytest.fixture
+def ordinary_env(bitable_service, monkeypatch):
+    """单票编排和定位器真实执行，仅隔离网络和查询边界。"""
+    ticket = _ticket()
+    latest = _ticket(extra_data={"concurrent_domain": {"version": 2}})
+    config = _writeback_config(
+        dryRun=False,
+        fieldMappings=[
+            {"bitableField": "状态", "ticketField": "status", "valueType": "text"},
+        ],
+    )
+    full = {"feishuAuth": {"appId": "app", "appSecret": "secret"}, "snowPull": {"bitableWriteback": config}}
+    fields = {"工单编号": ticket.ticket_no, "状态": "closed"}
+    bitable_service.search_records.return_value = [BitableRecord("rec_found", fields)]
+    env = SimpleNamespace(
+        ticket=ticket,
+        latest=latest,
+        db=_database(latest),
+        config=config,
+        full=full,
+        client=bitable_service,
+        fields=fields,
+        update=AsyncMock(),
+        create=AsyncMock(return_value={"data": {"record": {"record_id": "rec_created"}}}),
+    )
+    monkeypatch.setattr(TicketSyncConfigService, "load_sync_config_sync", lambda db: full)
+    monkeypatch.setattr(TicketSyncNotifyService, "query_bitable_fields_async", AsyncMock(return_value=[]))
+    monkeypatch.setattr(TicketSyncNotifyService, "update_bitable_record_fields_async", env.update)
+    monkeypatch.setattr(TicketSyncNotifyService, "create_bitable_record_async", env.create)
+    monkeypatch.setattr(
+        TicketSnowBitableWritebackService, "_resolve_record_shared_url_async", AsyncMock(return_value="")
+    )
+    return env
 
-    def _ticket_with_recent_create(self, seconds_ago: int) -> SimpleNamespace:
-        """构造带最近新增留痕的工单替身。"""
-        from datetime import timedelta
 
-        last_at = (datetime.now() - timedelta(seconds=seconds_ago)).strftime("%Y-%m-%d %H:%M:%S")
-        return _ticket(extra_data={
-            "snow_bitable_writeback": {
-                "recordId": "rec_created_before",
-                "created": True,
-                "lastWritebackAt": last_at,
-            }
-        })
+async def _run(env):
+    """执行普通 SN 单票回写。"""
+    return await TicketSnowBitableWritebackService.writeback_for_ticket_async(
+        env.db, env.ticket, sync_scene="snow_pull"
+    )
 
-    def test_recent_create_blocked(self):
-        """窗口内（<600s）已有成功新增留痕：返回拦截原因。"""
-        note = TicketSnowBitableWritebackService._check_recent_create_guard(
-            self._ticket_with_recent_create(seconds_ago=60)
+
+@pytest.mark.parametrize("credentials", [{}, {"appId": "app"}, {"appSecret": "secret"}])
+async def test_missing_credentials_fails_explicitly(ordinary_env, credentials):
+    """缺任一凭证都明确失败，不走旧反查实现。"""
+    env = ordinary_env
+    env.full["feishuAuth"] = credentials
+    summary = await _run(env)
+    assert summary["reason"] == "missing_app_id_or_secret"
+    env.client.constructor.assert_not_called()
+    env.db.query.assert_not_called()
+    env.db.commit.assert_not_called()
+    env.db.rollback.assert_not_called()
+    env.create.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "mode,scoped,number,expected",
+    [
+        ("field_match", True, "INC00002500001", "rec_cached"),
+        ("field_match", True, "OTHER", "rec_found"),
+        ("record_id", True, "OTHER", "rec_cached"),
+        ("record_id", False, "OTHER", "rec_found"),
+        ("record_id", False, "INC00002500001", "rec_cached"),
+    ],
+)
+async def test_cache_is_validated_with_mode_and_scope(ordinary_env, mode, scoped, number, expected):
+    """缓存先读取；field_match/legacy 验证编号，同目标 record_id 允许不同编号。"""
+    env = ordinary_env
+    cached = {"recordId": "rec_cached"}
+    if scoped:
+        cached.update(appToken="app_x", tableId="tbl_x")
+    env.ticket.extra_data = {"snow_bitable_writeback": cached}
+    env.config["lookup"]["mode"] = mode
+    env.client.get_records.return_value = BitableReadResult(
+        records={
+            "rec_cached": BitableRecord("rec_cached", {"工单编号": number, "状态": "closed"}),
+        }
+    )
+    summary = await _run(env)
+    assert summary["recordId"] == expected
+    env.client.get_records.assert_awaited_once_with(["rec_cached"])
+    assert env.client.search_records.await_count == int(expected == "rec_found")
+    assert env.ticket.extra_data["snow_bitable_writeback"]["recordId"] == expected
+
+
+@pytest.mark.parametrize(
+    "status,reason",
+    [
+        ("forbidden", "cached_record_forbidden"),
+        ("unknown", "cached_record_validation_incomplete"),
+    ],
+)
+async def test_unknown_and_forbidden_do_not_search_or_create(ordinary_env, status, reason):
+    """权限和未知状态不是 missing，不反查、不创建、不续存未确认 ID。"""
+    env = ordinary_env
+    env.ticket.extra_data = {"snow_bitable_writeback": {"recordId": "rec_cached"}}
+    env.client.get_records.return_value = BitableReadResult(**{status: {"rec_cached"}})
+    summary = await _run(env)
+    assert summary["reason"] == reason
+    env.client.search_records.assert_not_awaited()
+    env.create.assert_not_awaited()
+    env.update.assert_not_awaited()
+    env.db.query.assert_not_called()
+
+
+async def test_confirmed_absent_searches_and_saves_new_id(ordinary_env):
+    """明确 absent 后反查，保存新 ID，保留并发新增域。"""
+    env = ordinary_env
+    env.ticket.extra_data = {"snow_bitable_writeback": {"recordId": "rec_deleted"}}
+    env.client.get_records.return_value = BitableReadResult(absent={"rec_deleted"})
+    await _run(env)
+    env.client.search_records.assert_awaited_once_with("工单编号", [env.ticket.ticket_no])
+    assert env.latest.extra_data["snow_bitable_writeback"]["recordId"] == "rec_found"
+    assert env.latest.extra_data["concurrent_domain"] == {"version": 2}
+
+
+@pytest.mark.parametrize("outcome", ["search_failure", "conflict", "incomplete"])
+async def test_failed_or_conflicting_lookup_never_creates(ordinary_env, monkeypatch, outcome):
+    """失败、重复命中和不完整结果均不能进入创建路径。"""
+    env = ordinary_env
+    if outcome == "search_failure":
+        env.client.search_records.side_effect = RuntimeError("search unavailable")
+    elif outcome == "conflict":
+        env.client.search_records.return_value.append(BitableRecord("rec_duplicate", dict(env.fields)))
+    else:
+        monkeypatch.setattr(
+            TicketBitableRecordLocatorService, "locate_records", AsyncMock(return_value=BitableRecordLookupResult())
         )
-        assert "recent_create_guard_hit" in note
-
-    def test_old_create_allowed(self):
-        """超过窗口（>600s）的留痕放行（表格行可能已被人工删除需重建）。"""
-        note = TicketSnowBitableWritebackService._check_recent_create_guard(
-            self._ticket_with_recent_create(seconds_ago=3600)
-        )
-        assert note == ""
-
-    def test_updated_trace_not_blocked(self):
-        """留痕是更新（created=False）不拦新增（更新路径本就该走反查命中，此处仅守卫新增）。"""
-        from datetime import timedelta
-
-        last_at = (datetime.now() - timedelta(seconds=60)).strftime("%Y-%m-%d %H:%M:%S")
-        ticket = _ticket(extra_data={
-            "snow_bitable_writeback": {
-                "recordId": "rec_updated_before",
-                "created": False,
-                "lastWritebackAt": last_at,
-            }
-        })
-        assert TicketSnowBitableWritebackService._check_recent_create_guard(ticket) == ""
-
-    def test_no_trace_allowed(self):
-        """无留痕（首次新增）放行。"""
-        assert TicketSnowBitableWritebackService._check_recent_create_guard(_ticket()) == ""
-
-    @pytest.mark.asyncio
-    async def test_guard_blocks_create_in_writeback(self):
-        """端到端：窗口内已有新增留痕 → 拒绝再建，不调新增接口。"""
-        config = _writeback_config(dryRun=False, createWhenMissing=True)
-        ticket = self._ticket_with_recent_create(seconds_ago=60)
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("", ""),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".create_bitable_record_async",
-            AsyncMock(),
-        ) as mock_create, patch.object(
-            TicketSnowBitableWritebackService, "_attach_ticket_audit",
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, ticket, sync_scene="snow_pull"
-            )
-        assert summary["skipped"] is True
-        assert "recent_create_guard_hit" in summary["reason"]
-        mock_create.assert_not_awaited()
+    summary = await _run(env)
+    assert summary["skipped"] is True
+    env.create.assert_not_awaited()
+    env.update.assert_not_awaited()
+    env.db.query.assert_not_called()
 
 
-class TestAttachAuditCommits:
-    """留痕立即 commit 测试（激活 recordId 缓存兜底与新增守卫）。"""
-
-    def test_attach_audit_commits_and_rollbacks_on_error(self):
-        """留痕成功后必须 commit；写库异常时 rollback 清场。"""
-        from unittest.mock import MagicMock
-
-        # 成功路径：update+commit 各一次
-        db_ok = MagicMock()
-        TicketSnowBitableWritebackService._attach_ticket_audit(
-            db_ok, _ticket(), {"updated": True}, record_id="rec_1"
-        )
-        db_ok.commit.assert_called_once()
-
-        # 失败路径：update 抛异常 → rollback 清场、不 commit
-        db_bad = MagicMock()
-        db_bad.commit.side_effect = RuntimeError("commit failed")
-        TicketSnowBitableWritebackService._attach_ticket_audit(
-            db_bad, _ticket(), {"updated": True}, record_id="rec_1"
-        )
-        db_bad.rollback.assert_called_once()
-
-
-class TestDryRunAndUpdate:
-    """演练与更新路径测试。"""
-
-    @pytest.mark.asyncio
-    async def test_dry_run_reports_would_update_without_write(self):
-        """演练模式：算出差异但不发 PUT，摘要带 wouldUpdate。"""
-        config = _writeback_config(dryRun=True)
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("rec_1", ""),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_read_record_fields_async",
-            return_value={"状态": "已关闭", "处理人": []},
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".update_bitable_record_fields_async",
-            AsyncMock(),
-        ) as mock_update, patch.object(
-            TicketSnowBitableWritebackService, "_attach_ticket_audit",
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, _ticket(), sync_scene="snow_pull"
-            )
-        assert summary["dryRun"] is True
-        assert "状态" in summary["wouldUpdate"]
-        mock_update.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_update_calls_put_with_diff(self):
-        """更新路径：diff 非空时 PUT 只带差异字段。"""
-        config = _writeback_config(dryRun=False)
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("rec_1", ""),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_read_record_fields_async",
-            return_value={"状态": "已关闭", "处理人": [{"id": "ou_zhang"}]},
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".update_bitable_record_fields_async",
-            AsyncMock(return_value={"code": 0}),
-        ) as mock_update, patch.object(
-            TicketSnowBitableWritebackService, "_attach_ticket_audit",
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, _ticket(), sync_scene="snow_pull"
-            )
-        assert summary["updated"] is True
-        assert summary["recordId"] == "rec_1"
-        # 状态在现值"已关闭"≠目标"处理中"应有差异；处理人 open_id 相同应无差异
-        called_fields = mock_update.await_args.kwargs["fields"]
-        assert "状态" in called_fields
-        assert "处理人" not in called_fields
-
-    @pytest.mark.asyncio
-    async def test_create_when_missing_record(self):
-        """查不到记录且允许新增：POST 创建并回填新记录 ID。"""
-        config = _writeback_config(dryRun=False, createWhenMissing=True)
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("", ""),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".create_bitable_record_async",
-            AsyncMock(return_value={"code": 0, "data": {"record": {"record_id": "rec_new"}}}),
-        ) as mock_create, patch.object(
-            TicketSnowBitableWritebackService, "_attach_ticket_audit",
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, _ticket(), sync_scene="snow_pull"
-            )
-        assert summary["created"] is True
-        assert summary["recordId"] == "rec_new"
-        mock_create.assert_awaited_once()
-
-    @pytest.mark.asyncio
-    async def test_create_disabled_skips_when_missing(self):
-        """查不到记录且未开启新增：跳过。"""
-        config = _writeback_config(dryRun=False, createWhenMissing=False)
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("", ""),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, _ticket(), sync_scene="snow_pull"
-            )
-        assert summary["skipped"] is True
-        assert summary["reason"] == "record_not_found_and_create_disabled"
-
-    @pytest.mark.asyncio
-    async def test_failure_only_warns(self):
-        """写失败仅告警进摘要（用户拍板口径：不重试不阻断）。"""
-        config = _writeback_config(dryRun=False)
-        with patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"snowPull": {"bitableWriteback": config}},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_locate_record_async",
-            return_value=("rec_1", ""),
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_load_field_meta_async", return_value={},
-        ), patch.object(
-            TicketSnowBitableWritebackService, "_read_record_fields_async",
-            return_value={"状态": "已关闭", "处理人": []},
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".update_bitable_record_fields_async",
-            AsyncMock(side_effect=RuntimeError("feishu down")),
-        ):
-            summary = await TicketSnowBitableWritebackService.writeback_for_ticket_async(
-                None, _ticket(), sync_scene="snow_pull"
-            )
-        assert summary["updated"] is False
-        assert "writeback_failed" in summary["reason"]
+@pytest.mark.parametrize("result", ["updated", "no_diff", "failed", "no_fields"])
+async def test_confirmed_location_saved_after_any_write_outcome(ordinary_env, result):
+    """无差异、无字段、成功和后续失败都缓存已经确认的定位。"""
+    env = ordinary_env
+    if result == "no_diff":
+        env.fields["状态"] = "processing"
+    elif result == "failed":
+        env.update.side_effect = RuntimeError("update unavailable")
+    elif result == "no_fields":
+        env.ticket.status = ""
+    summary = await _run(env)
+    assert env.latest.extra_data["snow_bitable_writeback"]["recordId"] == "rec_found"
+    assert env.latest.extra_data["snow_bitable_writeback"]["appToken"] == "app_x"
+    assert env.latest.extra_data["concurrent_domain"] == {"version": 2}
+    env.db.commit.assert_called_once()
+    env.client.get_records.assert_not_awaited()
+    if result == "failed":
+        assert "update unavailable" in summary["reason"]
+    elif result == "no_diff":
+        assert summary["reason"] == "no_diff"
+        env.update.assert_not_awaited()
 
 
-class TestAttachTicketAuditRecordUrl:
-    """回写留痕 recordUrl（飞书记录链接，供模板变量 feishuRecordUrl 取值）。"""
-
-    def _run_attach(self, ticket, summary):
-        """patch 掉 DAO 持久化后执行留痕，返回写入的 extra_data。"""
-        from unittest.mock import MagicMock
-
-        db = MagicMock()
-        with patch(
-            "modules.ticket.dao.ticket_dao.TicketDao.update_ticket_sync"
-        ) as update_mock:
-            TicketSnowBitableWritebackService._attach_ticket_audit(db, ticket, summary, record_id="rec_1")
-        written = update_mock.call_args.args[2]
-        return written["extra_data"]
-
-    def test_summary_record_url_persisted(self):
-        """summary 带 recordUrl 时写入 extra_data。"""
-        extra = self._run_attach(
-            _ticket(),
-            {"recordUrl": "https://feishu.example/record/xyz", "updated": True},
-        )
-        assert extra["snow_bitable_writeback"]["recordUrl"] == "https://feishu.example/record/xyz"
-        assert extra["snow_bitable_writeback"]["recordId"] == "rec_1"
-
-    def test_empty_record_url_keeps_old_value(self):
-        """本次未取到 recordUrl 时保留旧值（防抖动丢链接）。"""
-        ticket = _ticket(extra_data={"snow_bitable_writeback": {"recordId": "rec_1", "recordUrl": "https://old"}})
-        extra = self._run_attach(ticket, {"updated": True})
-        assert extra["snow_bitable_writeback"]["recordUrl"] == "https://old"
-
-    def test_no_trace_and_empty_summary_leaves_empty(self):
-        """无旧值且 summary 未带：留空串（取不到走日志提示口径）。"""
-        extra = self._run_attach(_ticket(), {"updated": True})
-        assert extra["snow_bitable_writeback"]["recordUrl"] == ""
+@pytest.mark.parametrize("path", ["update", "create", "no_diff"])
+async def test_dry_run_has_zero_cache_and_database_writes(ordinary_env, path):
+    """演练更新、新增和无差异均不改缓存、不写数据库。"""
+    env = ordinary_env
+    env.config["dryRun"] = True
+    if path == "create":
+        env.client.search_records.return_value = []
+    elif path == "no_diff":
+        env.fields["状态"] = "processing"
+    before = deepcopy(env.ticket.extra_data)
+    await _run(env)
+    assert env.ticket.extra_data == before
+    env.db.query.assert_not_called()
+    env.db.commit.assert_not_called()
+    env.db.rollback.assert_not_called()
+    env.update.assert_not_awaited()
+    env.create.assert_not_awaited()
 
 
-class TestFeishuLinkReply:
-    """回写拿到飞书链接后话题内补发链接回帖（幂等，2026-12-14 链接空补帖能力）。"""
+async def test_missing_create_eligibility_precedes_metadata(ordinary_env, monkeypatch):
+    """未开启创建时在字段元数据与附件处理之前退出。"""
+    env = ordinary_env
+    env.config["createWhenMissing"] = False
+    env.client.search_records.return_value = []
+    metadata = AsyncMock(return_value=[])
+    monkeypatch.setattr(TicketSyncNotifyService, "query_bitable_fields_async", metadata)
+    summary = await _run(env)
+    assert summary["reason"] == "record_not_found_and_create_disabled"
+    metadata.assert_not_awaited()
+    env.create.assert_not_awaited()
 
-    def _run_reply(self, ticket, *, record_url="https://duodian.feishu.cn/record/abc", summary=None):
-        """patch 掉 DAO/锚点/飞书外发后执行补帖，返回关键调用参数。"""
-        from unittest.mock import MagicMock
 
-        summary = summary if summary is not None else {"dryRun": False, "updated": True}
-        db = MagicMock()
-        anchors = [SimpleNamespace(message_id="om_1"), SimpleNamespace(message_id="om_2")]
-        with patch(
-            "modules.ticket.dao.ticket_dao.TicketDao.update_ticket_sync"
-        ) as update_mock, patch(
-            "modules.ticket.dao.ticket_group_push_anchor_dao.TicketGroupPushAnchorDao"
-            ".list_anchors_by_ticket_id",
-            return_value=anchors,
-        ), patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"groupPush": {"feishuAppId": "app", "feishuAppSecret": "sec"}},
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".resolve_feishu_auth",
-            return_value=("app", "sec"),
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".send_feishu_thread_reply_async",
-            new_callable=AsyncMock,
-        ) as reply_mock:
-            import asyncio as _asyncio
+async def test_recent_create_guard_is_preserved(ordinary_env):
+    """近期创建的缓存记录明确 absent 时仍拒绝新增。"""
+    env = ordinary_env
+    env.ticket.extra_data = {
+        "snow_bitable_writeback": {
+            "recordId": "rec_recent",
+            "created": True,
+            "lastWritebackAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+    }
+    env.client.get_records.return_value = BitableReadResult(absent={"rec_recent"})
+    env.client.search_records.return_value = []
+    summary = await _run(env)
+    assert summary["reason"].startswith("recent_create_guard_hit:")
+    env.create.assert_not_awaited()
+    env.db.query.assert_not_called()
 
-            _asyncio.run(
-                TicketSnowBitableWritebackService._send_feishu_link_reply_async(
-                    db, ticket, record_url=record_url, summary=summary
-                )
-            )
-        return reply_mock, update_mock
 
-    def test_replies_to_each_anchor_once(self):
-        """首次补帖：每个锚点发一条话题回帖，幂等标记随留痕落库。"""
-        ticket = _ticket(extra_data={"snow_bitable_writeback": {"recordId": "rec_1"}})
-        reply_mock, update_mock = self._run_reply(ticket)
-        assert reply_mock.await_count == 2
-        # 首次调用参数校验：话题内回帖 + 链接出现在正文
-        kwargs = reply_mock.await_args_list[0].kwargs
-        assert kwargs["message_id"] == "om_1"
-        assert kwargs["reply_in_thread"] is True
-        assert "https://duodian.feishu.cn/record/abc" in kwargs["content"]
-        # 幂等标记已写入 extra_data 并持久化
-        written = update_mock.call_args.args[2]["extra_data"]
-        assert written["snow_bitable_writeback"]["feishuLinkReplied"] is True
+async def test_create_saves_confirmed_id(ordinary_env):
+    """确认不存在且允许创建时仍走单票 POST，并保存新记录 ID。"""
+    env = ordinary_env
+    env.client.search_records.return_value = []
+    summary = await _run(env)
+    assert summary["created"] is True
+    env.create.assert_awaited_once()
+    assert env.latest.extra_data["snow_bitable_writeback"]["recordId"] == "rec_created"
 
-    def test_skips_when_already_replied(self):
-        """已补发过（feishuLinkReplied=true）：直接返回不重复发送。"""
-        ticket = _ticket(
-            extra_data={"snow_bitable_writeback": {"recordId": "rec_1", "feishuLinkReplied": True}}
-        )
-        reply_mock, update_mock = self._run_reply(ticket)
-        reply_mock.assert_not_awaited()
-        update_mock.assert_not_called()
 
-    def test_skips_when_no_url_or_dry_run(self):
-        """无链接或演练模式：不发送也不置幂等标记（下轮真实回写再补）。"""
-        ticket = _ticket()
-        reply_mock, update_mock = self._run_reply(ticket, record_url="", summary={"dryRun": False})
-        reply_mock.assert_not_awaited()
-        update_mock.assert_not_called()
-        reply_mock2, _ = self._run_reply(ticket, summary={"dryRun": True})
-        reply_mock2.assert_not_awaited()
-
-    def test_mark_persisted_before_send_failure(self):
-        """发送失败：幂等标记已先落库（占坑），发送仅告警不回滚。"""
-        from unittest.mock import MagicMock
-
-        ticket = _ticket()
-        db = MagicMock()
-        with patch(
-            "modules.ticket.dao.ticket_dao.TicketDao.update_ticket_sync"
-        ), patch(
-            "modules.ticket.dao.ticket_group_push_anchor_dao.TicketGroupPushAnchorDao"
-            ".list_anchors_by_ticket_id",
-            return_value=[SimpleNamespace(message_id="om_1")],
-        ), patch.object(
-            TicketSyncConfigService, "load_sync_config_sync",
-            return_value={"groupPush": {}},
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".resolve_feishu_auth",
-            return_value=("app", "sec"),
-        ), patch(
-            "modules.ticket.service.sync.ticket_sync_notify_service.TicketSyncNotifyService"
-            ".send_feishu_thread_reply_async",
-            new_callable=AsyncMock,
-            side_effect=RuntimeError("feishu down"),
-        ):
-            import asyncio as _asyncio
-
-            _asyncio.run(
-                TicketSnowBitableWritebackService._send_feishu_link_reply_async(
-                    db, ticket, record_url="https://duodian.feishu.cn/record/abc",
-                    summary={"dryRun": False},
-                )
-            )
-        # 标记已占坑：ticket.extra_data 内 feishuLinkReplied=True（发送失败不回滚）
-        assert ticket.extra_data["snow_bitable_writeback"]["feishuLinkReplied"] is True
+async def test_targeted_field_uses_locator_fields_without_reget(ordinary_env, monkeypatch):
+    """定向回写直接消费定位器字段，不使用第二次记录 GET。"""
+    env = ordinary_env
+    fields = AsyncMock(return_value=[{"field_name": "SLA", "type": "1"}])
+    monkeypatch.setattr(TicketSyncConfigService, "load_sync_config_sync", lambda db: env.full)
+    monkeypatch.setattr(TicketSyncNotifyService, "query_bitable_fields_async", fields)
+    env.client.search_records.return_value = [
+        BitableRecord("rec_found", {"工单编号": env.ticket.ticket_no, "SLA": "old"})
+    ]
+    result = await TicketSnowBitableWritebackService.writeback_existing_field_async(
+        config=env.full,
+        ticket=env.ticket,
+        bitable_field="SLA",
+        value="new",
+        dry_run=False,
+    )
+    assert result["updated"] is True
+    env.client.get_records.assert_not_awaited()

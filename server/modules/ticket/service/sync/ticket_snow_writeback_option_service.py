@@ -9,8 +9,8 @@ ServiceNow 拉取回写配置的选项支撑子服务。
 
 设计要点：
 - 只读无副作用：本服务不写任何配置/工单数据，预览只发飞书只读请求；
-- 与回写执行链路同口径：目标表解析直接复用回写子服务公开化的
-  resolve_writeback_runtime_config（独立配置优先、公共段兜底），
+- 与回写执行链路同口径：目标表解析直接复用共享纯工具
+  resolve_ticket_bitable_writeback_runtime_config（独立配置优先、公共段兜底），
   字段元数据复用 TicketSyncNotifyService.query_bitable_fields_async；
 - 存量兼容：下拉均支持手输（allow-create），接口选项只做辅助提示，归一化口径不变。
 """
@@ -19,9 +19,9 @@ from typing import Any
 from sqlalchemy import Date, DateTime, Time
 
 from modules.ticket.entity.do.ticket_do import Ticket
-from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
+from modules.ticket.util.ticket_bitable_writeback_util import resolve_ticket_bitable_writeback_runtime_config
 from utils.log_util import logger
 
 
@@ -271,7 +271,7 @@ class TicketSnowWritebackOptionService:
             else TicketSyncConfigService.normalize_service_now_bitable_writeback_config(None)
         )
         # 3. 目标表运行时配置：与回写执行链路完全同口径（独立配置优先，公共段/飞书凭证兜底）
-        runtime_config = TicketSnowBitableWritebackService.resolve_writeback_runtime_config(config, section_config)
+        runtime_config = resolve_ticket_bitable_writeback_runtime_config(config, section_config)
         app_token = str(runtime_config.get("appToken") or "").strip()
         table_id = str(runtime_config.get("tableId") or "").strip()
         if not (app_token and table_id):

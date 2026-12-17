@@ -5526,6 +5526,14 @@ updated: 2026-12-17
 - 坑：aggregate_parent_status作用域变量是parent不是parent_task（复制handle_planning_result代码段时残留）；_mark_parent走DAO不回写内存对象，mock测试断言须查update_task调用参数。
 - 部署欠账：Agent重打包（client_new）+服务端重启（server），两处需同批生效——旧Agent+新服务端会把全部取证判失败（守卫B拦截ack），新Agent+旧服务端则恢复取证正常但无C①兜底。
 
+## 2026-12-17 SN对账legacy终态回刷首日实况分析 + 定向回写支持单选列修复
+
+- 背景：INC00001579570 19:00 对账直改 wait_user→closed 但位表「(客戶)工單狀態」列空白。根因=对账定向回写 `writeback_existing_field_async` 硬校验目标列必须是文本(type=1)，实际该列是单选(type=3)，静默 skip 无日志。
+- 只读数据实况（阿里云）：对账每30分钟一轮但 12-14~12-17 18:36 全程 dryRun=True 演练；19:02:25 用户 panda 改 dryRun=false 后 19:19 首轮真实执行即直改 229 单、19:49 再 185 单（合计 404，日志可解析 360）。核验：360 单 SN state 全部=Closed 零误判；内部停留 p50=168.8 天（老单非误杀）；守卫 0 触发（首轮对账无上次 state 沉淀，守卫无从保护）；179 单 externalGroupInScope=False（SN 已转出范围，SN 侧确实 Closed）。legacy=非 snow_pull 跟踪的历史单共 5992（2838 非终态待继续回刷）；missingStatus="" 空配置=查无此单不兜底关单（skipReasons.missing_status_empty）。
+- 修复（用户拍板"先不处理批量关闭、只修回写保持单选"）：①`writeback_existing_field_async` 类型校验改白名单 {1,3}，单选列写入前校验值在选项集合（property.options），不命中 skip+WARNING 留痕（single_select_option_missing），None 清空语义不变；②`_writeback_customer_status` 三个 skip 分支补 INFO 留痕（disabled/customer_status_unavailable/被调方 skip），根治静默无痕。错误码 target_field_not_text 改名 target_field_type_unsupported。
+- 测试适配坑：工作树遗留重构（writeback 服务改 locator 架构）已删 `_locate_record_async/_read_record_fields_async`，SLA 测试打桩点迁到 `TicketBitableRecordLocatorService.locate_records` + `BitableRecordService` async context 桩；SimpleNamespace 须带 ticket_id（定位 key）；config 须带 appId/appSecret（BitableTarget.from_config）。新增单选成功/选项不命中两用例。49+122 全过，ruff 清零。
+- 部署欠账：服务端重启（阿里云 backend.tar.gz 解压替换）；部署后下一轮对账（≤30分钟）legacy 单的客户状态列自动补写，无需 replay。
+
 ## 2026-12-17 工单列表外部工单号搜索改前缀匹配（走唯一索引）
 
 - 背景：工单列表页「外部工单号」条件（queryParams.ticketNo）原为双侧模糊 `ticket_no like %x%`，左侧通配符致 B-tree 索引失效全扫；该列本身是 String(64) unique 唯一索引。

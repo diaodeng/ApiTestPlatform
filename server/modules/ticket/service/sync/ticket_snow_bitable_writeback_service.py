@@ -14,12 +14,10 @@ ServiceNow 拉取回写飞书多维表格子服务。
   text 直写、single_select 走 valueMap 匹配选项文本、user 解析 open_id、date 转毫秒时间戳。
 - 人员口径（用户拍板）：人员字段写 open_id；邮箱优先（emailField 配置的内部字段），
   邮箱解析不到退回姓名匹配群成员缓存，再不行跳过该字段并告警，不阻断整条回写。
-- 失败口径：写失败仅告警不重试（下轮快照变化自然重试）；反查接口失败与"查不到"严格区分——
-  失败先间断重试（1s/3s 退避），仍失败跳过本轮绝不降级新增（2026-12-14 位表重复行治理，
-  根因=反查失败被当"查不到"新建+留痕无 commit 被回滚致缓存兜底失效）。
-- 留痕即提交：回写结果写入工单 extra_data 后立即 commit，保证 recordId 缓存真实落库，
-  激活"反查落空退回缓存"兜底与新增前短窗口二次确认（防重复建行）。
-- dryRun：只计算差异不真写，日志透出"将写入什么"供灰度验证。
+- 失败口径：写失败仅告警不重试；定位失败、冲突、权限拒绝或未知状态均不当作不存在。
+- 缓存验证：field_match 校验编号；record_id 的同目标缓存允许编号不同，legacy 缓存仍校验编号。
+- 留痕即提交：短事务锁定最新 JSON 并合并回写域；无差异和后续更新失败仍保存已确认的定位。
+- dryRun：只计算差异，不上传附件、不写目标记录、不写缓存或数据库留痕。
 - 全异步：后处理执行层已入 Celery/本地线程池，本服务统一用异步主方法。
 """
 import asyncio
@@ -27,16 +25,26 @@ import json
 from datetime import datetime
 from typing import Any
 
-from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.dao.ticket_bitable_writeback_dao import TicketBitableWritebackDao
 from modules.ticket.dao.ticket_feishu_group_member_dao import TicketFeishuGroupMemberDao
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.entity.domain.ticket_bitable_record import BitableTarget
 from modules.ticket.service.sync.ticket_bitable_attachment_writeback_service import (
     TicketBitableAttachmentWritebackService,
 )
+from modules.ticket.service.sync.ticket_bitable_record_locator_service import (
+    TicketBitableRecordLocatorService,
+)
+from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.ticket_assignment_identity_util import read_final_assignment_identity
+from modules.ticket.util.ticket_bitable_writeback_util import (
+    read_ticket_field_text,
+    read_ticket_field_value,
+    resolve_ticket_bitable_writeback_runtime_config,
+)
 from modules.ticket.util.ticket_feishu_bitable_util import FeishuBitableUtil
 from utils.log_util import logger
 
@@ -47,11 +55,6 @@ class TicketSnowBitableWritebackService:
     # 回写结果写入工单 extra_data 的键（记录缓存 + 最近回写留痕）
     EXTRA_WRITEBACK_KEY = "snow_bitable_writeback"
 
-    # 反查接口超时（秒）：反查是回写第一道门，大表 filter 求值较慢，放宽到 60s 降低假性失败
-    LOOKUP_TIMEOUT_SEC = 60
-    # 反查失败间断重试次数（含首次）与退避间隔（秒）：1s/3s 两轮退避覆盖瞬时抖动/偶发 400
-    LOOKUP_RETRY_MAX_ATTEMPTS = 3
-    LOOKUP_RETRY_DELAYS_SEC = (1, 3)
     # 新增前二次确认窗口（秒）：窗口内已有成功新增留痕则拒绝再建（防极端情况连续建行）
     RECENT_CREATE_GUARD_WINDOW_SEC = 600
     # 回写后补发飞书链接回帖的留痕标记键（extra_data.snow_bitable_writeback 内布尔值）：
@@ -155,7 +158,7 @@ class TicketSnowBitableWritebackService:
                 summary["reason"] = "condition_eval_failed"
                 return summary
 
-        runtime_config = cls.resolve_writeback_runtime_config(config, writeback)
+        runtime_config = resolve_ticket_bitable_writeback_runtime_config(config, writeback)
         has_target = all(
             str(runtime_config.get(key) or "").strip() for key in ("appToken", "tableId")
         )
@@ -164,25 +167,44 @@ class TicketSnowBitableWritebackService:
             logger.warning(f"SN回写跳过: 目标表配置不完整, ticket_no={ticket.ticket_no}")
             return summary
 
+        target = BitableTarget.from_config(runtime_config)
         dry_run = bool(writeback.get("dryRun"))
         summary["dryRun"] = dry_run
+        record_id = ""
 
         try:
-            # 步骤1：定位目标记录（含记录 ID 缓存回填）
-            record_id, locate_note = await cls._locate_record_async(
-                runtime_config=runtime_config,
-                writeback=writeback,
-                ticket=ticket,
-            )
-            if locate_note:
-                summary["reason"] = locate_note
+            # 步骤1：定位目标记录并复用定位器已读字段，避免重复 GET。
+            if not target.app_id or not target.app_secret:
+                summary["reason"] = "missing_app_id_or_secret"
                 return summary
+            lookup = writeback.get("lookup") if isinstance(writeback.get("lookup"), dict) else {}
+            lookup_field = str(lookup.get("bitableField") or "工单编号").strip()
+            lookup_value = cls._read_ticket_field_text(ticket, str(lookup.get("ticketField") or "ticket_no"))
+            if not lookup_field or not lookup_value:
+                summary["reason"] = "lookup_field_or_value_missing"
+                return summary
+            request = TicketBitableRecordLocatorService.build_request(ticket, str(ticket.ticket_id), lookup_value)
+            async with BitableRecordService(target) as service:
+                located = await TicketBitableRecordLocatorService.locate_records(
+                    service=service, lookup={**lookup, "bitableField": lookup_field}, requests=[request]
+                )
+            if request.key in located.failures:
+                summary["reason"] = located.failures[request.key] or "lookup_failed_no_create"
+                return summary
+            if request.key in located.conflicts:
+                summary["reason"] = "lookup_conflict_no_create"
+                return summary
+            located_match = located.matches.get(request.key)
+            if located_match is None and request.key not in located.missing:
+                summary["reason"] = "lookup_failed_no_create"
+                return summary
+            record_id = located_match.record_id if located_match is not None else ""
+            if located_match is not None and located_match.shared_url:
+                summary["recordUrl"] = located_match.shared_url
 
             # 写入资格及原附件先确认：被新增护栏拦截时不产生附件上传副作用。
-            current_fields = {}
-            if record_id:
-                current_fields = await cls._read_record_fields_async(runtime_config, record_id)
-            else:
+            current_fields = dict(located_match.fields) if located_match is not None else {}
+            if not record_id:
                 if not bool(writeback.get("createWhenMissing")):
                     summary["reason"] = "record_not_found_and_create_disabled"
                     return summary
@@ -190,7 +212,6 @@ class TicketSnowBitableWritebackService:
                 if duplicate_note:
                     summary["reason"] = duplicate_note
                     logger.warning(f"SN回写新增拦截: ticket_no={ticket.ticket_no}, reason={duplicate_note}")
-                    cls._attach_ticket_audit(db, ticket, summary, record_id="")
                     return summary
                 # 新建记录的附件列当前为空；创建资格与重复守卫已在此之前通过。
                 current_fields = {
@@ -226,7 +247,6 @@ class TicketSnowBitableWritebackService:
                 if not diff_fields:
                     summary["skipped"] = False
                     summary["reason"] = "no_diff"
-                    cls._attach_ticket_audit(db, ticket, summary, record_id=record_id)
                     return summary
                 if dry_run:
                     summary["skipped"] = False
@@ -236,7 +256,6 @@ class TicketSnowBitableWritebackService:
                         f"SN回写演练(将更新): ticket_no={ticket.ticket_no}, record_id={record_id}, "
                         f"字段={json.dumps(summary['wouldUpdate'], ensure_ascii=False, default=str)}"
                     )
-                    cls._attach_ticket_audit(db, ticket, summary, record_id=record_id)
                     return summary
                 await TicketSyncNotifyService.update_bitable_record_fields_async(
                     config=runtime_config,
@@ -246,10 +265,11 @@ class TicketSnowBitableWritebackService:
                 summary["skipped"] = False
                 summary["updated"] = True
                 summary["recordId"] = record_id
-                # 补查记录分享链接留痕（失败不影响回写主链路，模板变量 feishuRecordUrl 消费）
-                summary["recordUrl"] = await cls._resolve_record_shared_url_async(
-                    runtime_config=runtime_config, record_id=record_id
-                )
+                # 定位结果已携带分享链接；仅缺链接时补查，不重复读取记录字段。
+                if not summary.get("recordUrl"):
+                    summary["recordUrl"] = await cls._resolve_record_shared_url_async(
+                        runtime_config=runtime_config, record_id=record_id
+                    )
                 logger.info(
                     f"SN回写更新成功: ticket_no={ticket.ticket_no}, record_id={record_id}, "
                     f"字段={list(diff_fields.keys())}"
@@ -264,7 +284,6 @@ class TicketSnowBitableWritebackService:
                         f"SN回写演练(将新增): ticket_no={ticket.ticket_no}, "
                         f"字段={json.dumps(write_fields, ensure_ascii=False, default=str)}"
                     )
-                    cls._attach_ticket_audit(db, ticket, summary, record_id="")
                     return summary
                 response = await TicketSyncNotifyService.create_bitable_record_async(
                     config=runtime_config,
@@ -276,13 +295,13 @@ class TicketSnowBitableWritebackService:
                 summary["skipped"] = False
                 summary["created"] = True
                 summary["recordId"] = new_record_id
+                record_id = new_record_id
                 # 新增路径同样补查记录分享链接留痕（失败不影响主链路）
                 if new_record_id:
                     summary["recordUrl"] = await cls._resolve_record_shared_url_async(
                         runtime_config=runtime_config, record_id=new_record_id
                     )
                 logger.info(f"SN回写新增成功: ticket_no={ticket.ticket_no}, record_id={new_record_id or '-'}")
-            cls._attach_ticket_audit(db, ticket, summary, record_id=str(summary.get("recordId") or ""))
             # 回写拿到飞书链接后话题内补发链接消息（幂等，失败不影响主链路）：
             # 首轮群推送先于回写时 feishuRecordUrl 必为空，这里兜底补一条直达链接
             await cls._send_feishu_link_reply_async(
@@ -294,6 +313,10 @@ class TicketSnowBitableWritebackService:
             logger.warning(f"SN回写失败(仅告警不重试): ticket_no={ticket.ticket_no}, error={exc}")
             summary["reason"] = f"writeback_failed: {exc}"
             return summary
+        finally:
+            # 仅保存本轮定位或创建已确认的 ID；演练模式不写缓存和数据库。
+            if record_id and not dry_run:
+                cls._attach_ticket_audit(db, ticket, summary, record_id=record_id, target=target)
 
     @classmethod
     async def writeback_existing_field_async(
@@ -308,7 +331,7 @@ class TicketSnowBitableWritebackService:
         """只更新已存在记录的指定字段，不创建记录或触发附件、审计和通知链路。"""
         snow_pull = config.get("snowPull") if isinstance(config.get("snowPull"), dict) else {}
         writeback = snow_pull.get("bitableWriteback") if isinstance(snow_pull.get("bitableWriteback"), dict) else {}
-        runtime_config = cls.resolve_writeback_runtime_config(config, writeback)
+        runtime_config = resolve_ticket_bitable_writeback_runtime_config(config, writeback)
         if not all(str(runtime_config.get(key) or "").strip() for key in ("appToken", "tableId")):
             return {"skipped": True, "reason": "missing_bitable_target"}
         if not bitable_field.strip():
@@ -327,18 +350,62 @@ class TicketSnowBitableWritebackService:
         )
         if not field_meta:
             return {"skipped": True, "reason": "target_field_missing"}
-        if str(field_meta.get("type")) != "1":
-            return {"skipped": True, "reason": "target_field_not_text"}
-        # 定向查询只定位记录；真查不到或查失败均不走通用回写的新增分支。
-        record_id, locate_note = await cls._locate_record_async(
-            runtime_config=runtime_config, writeback=writeback, ticket=ticket
-        )
-        if locate_note or not record_id:
-            return {"skipped": True, "reason": locate_note or "record_not_found"}
-        current_fields = await cls._read_record_fields_async(runtime_config, record_id)
+        # 目标列类型白名单：文本(1)直写、单选(3)经选项校验后写入（2026-12-17 客户状态列即单选，
+        # 旧逻辑只认文本导致对账客户状态回写被静默拦截）；其余类型仍拒绝。
+        field_type = str(field_meta.get("type"))
+        if field_type not in {"1", "3"}:
+            return {"skipped": True, "reason": "target_field_type_unsupported"}
+        target = BitableTarget.from_config(runtime_config)
+        if not target.app_id or not target.app_secret:
+            return {"skipped": True, "reason": "missing_app_id_or_secret"}
+        lookup = writeback.get("lookup") if isinstance(writeback.get("lookup"), dict) else {}
+        lookup_field = str(lookup.get("bitableField") or "工单编号").strip()
+        lookup_value = cls._read_ticket_field_text(ticket, str(lookup.get("ticketField") or "ticket_no"))
+        if not lookup_field or not lookup_value:
+            return {"skipped": True, "reason": "lookup_field_or_value_missing"}
+        request = TicketBitableRecordLocatorService.build_request(ticket, str(ticket.ticket_id), lookup_value)
+        try:
+            async with BitableRecordService(target) as service:
+                located = await TicketBitableRecordLocatorService.locate_records(
+                    service=service, lookup={**lookup, "bitableField": lookup_field}, requests=[request]
+                )
+        except InterruptedError:
+            raise
+        except Exception:
+            return {"skipped": True, "reason": "lookup_failed_no_create"}
+        if request.key in located.failures:
+            return {"skipped": True, "reason": located.failures[request.key] or "lookup_failed_no_create"}
+        if request.key in located.conflicts:
+            return {"skipped": True, "reason": "lookup_conflict_no_create"}
+        match = located.matches.get(request.key)
+        if match is None:
+            missing_reason = "record_not_found" if request.key in located.missing else "lookup_failed_no_create"
+            return {"skipped": True, "reason": missing_reason}
+        record_id, current_fields = match.record_id, match.fields
         # 飞书可能省略空列，列存在性和类型由上面的字段元数据确认。
         current_value = current_fields.get(bitable_field)
         target_value: Any = value
+        # 单选列(3)：写入前校验目标值在选项集合内（None 清空除外），不命中即跳过并留痕，
+        # 与通用链路 _convert_single_select 的拦截口径一致。
+        if field_type == "3" and target_value is not None:
+            choices = (
+                (field_meta.get("property") or {}).get("options")
+                if isinstance(field_meta.get("property"), dict)
+                else None
+            )
+            choice_names = {
+                str(choice.get("name") or "").strip()
+                for choice in (choices or [])
+                if isinstance(choice, dict)
+            }
+            target_text_raw = str(target_value).strip()
+            if choice_names and target_text_raw not in choice_names:
+                logger.warning(
+                    f"SN定向回写单选值不在目标表选项集合，跳过写入: field={bitable_field}, "
+                    f"value={target_text_raw!r}, ticket_no={getattr(ticket, 'ticket_no', '-')}"
+                )
+                return {"skipped": True, "reason": "single_select_option_missing"}
+            target_value = target_text_raw
         current_text = cls._scalar_text(current_value)
         # None 代表明确清空；飞书文本列清空使用空字符串。
         target_text = "" if target_value is None else str(target_value)
@@ -353,192 +420,6 @@ class TicketSnowBitableWritebackService:
             config=runtime_config, record_id=record_id, fields={bitable_field: target_text}
         )
         return {"skipped": False, "updated": True, "recordId": record_id}
-
-    @classmethod
-    def resolve_writeback_runtime_config(cls, config: dict[str, Any], writeback: dict[str, Any]) -> dict[str, Any]:
-        """
-        合并回写运行时目标表配置：独立配置优先，bitableCommon/feishuAuth 兜底（公开方法）。
-
-        复用 resolve_bitable_runtime_config 的合并语义，但以 bitableWriteback 为业务段——
-        该方法要求段名存在于总配置，因此这里手工按同一优先级拼装。
-        回写配置选项子服务（ticket_snow_writeback_option_service）复用本方法保持口径一致。
-        """
-        feishu_auth = config.get("feishuAuth") if isinstance(config.get("feishuAuth"), dict) else {}
-        bitable_common = config.get("bitableCommon") if isinstance(config.get("bitableCommon"), dict) else {}
-        runtime = {
-            "appToken": str(writeback.get("appToken") or "").strip(),
-            "tableId": str(writeback.get("tableId") or "").strip(),
-        }
-        # 公共段兜底（独立配置优先）
-        for key in ("appToken", "tableId"):
-            if not runtime[key] and str(bitable_common.get(key) or "").strip():
-                runtime[key] = str(bitable_common.get(key) or "").strip()
-        for key in ("appId", "appSecret"):
-            value = str(writeback.get(key) or "").strip()
-            if not value and str(bitable_common.get(key) or "").strip():
-                value = str(bitable_common.get(key) or "").strip()
-            if not value and str(feishu_auth.get(key) or "").strip():
-                value = str(feishu_auth.get(key) or "").strip()
-            runtime[key] = value
-        return runtime
-
-    @classmethod
-    async def _locate_record_async(
-        cls,
-        *,
-        runtime_config: dict[str, Any],
-        writeback: dict[str, Any],
-        ticket: Ticket,
-    ) -> tuple[str, str]:
-        """
-        定位目标记录。
-
-        实现过程：
-        1. record_id 模式优先用缓存记录 ID（免反查外呼）；
-        2. field_match 模式按自定义字段反查——反查接口失败（网络抖动/飞书 4xx/5xx）与
-           "确实查不到"是两种语义：失败先间断重试（1s/3s 退避），仍失败按"查失败"处理
-           返回失败原因（上层跳过本轮不新增），绝不把失败降级成"查不到"去新建，防止重复行；
-        3. 反查真没查到（接口成功但无命中）且缓存有记录 ID 时退回缓存兜底
-           （表格行可能改了编号列）。
-
-        :return: (record_id, 失败原因)；record_id 为空且原因为空表示"未查到记录"（走新增分支）。
-        """
-        lookup = writeback.get("lookup") if isinstance(writeback.get("lookup"), dict) else {}
-        mode = str(lookup.get("mode") or "field_match").strip()
-        cached_record_id = cls._read_cached_record_id(ticket)
-        # record_id 模式：优先用缓存记录 ID；field_match 模式忽略缓存直接反查
-        if mode == "record_id" and cached_record_id:
-            return cached_record_id, ""
-        bitable_field = str(lookup.get("bitableField") or "工单编号").strip()
-        ticket_field = str(lookup.get("ticketField") or "ticket_no").strip()
-        lookup_value = cls._read_ticket_field_text(ticket, ticket_field)
-        if not lookup_value or not bitable_field:
-            logger.warning(
-                f"SN回写反查参数不足: ticket_no={ticket.ticket_no}, "
-                f"bitableField={bitable_field or '-'}, lookupValue={lookup_value or '-'}"
-            )
-            return "", "lookup_field_or_value_missing"
-        # 反查失败间断重试（1s/3s 退避）：瞬时网络抖动/偶发 400 大多一次重试即恢复；
-        # 全部失败按"查失败"跳过本轮，绝不降级新增（2026-12-14 位表重复行根因收口）。
-        # 语义契约：_search_record_id_async 抛异常=接口失败（可重试），返回空串=真查不到（不重试）
-        record_id = ""
-        last_error: Exception | None = None
-        for attempt in range(cls.LOOKUP_RETRY_MAX_ATTEMPTS):
-            if attempt > 0:
-                await asyncio.sleep(
-                    cls.LOOKUP_RETRY_DELAYS_SEC[min(attempt - 1, len(cls.LOOKUP_RETRY_DELAYS_SEC) - 1)]
-                )
-            try:
-                record_id = await cls._search_record_id_async(
-                    runtime_config=runtime_config,
-                    bitable_field=bitable_field,
-                    lookup_value=lookup_value,
-                )
-                last_error = None
-                break
-            except Exception as exc:
-                last_error = exc
-                logger.warning(
-                    f"SN回写反查接口异常(第{attempt + 1}次): ticket_no={ticket.ticket_no}, "
-                    f"bitableField={bitable_field}, value={lookup_value}, error={exc}"
-                )
-        if last_error is not None:
-            logger.warning(
-                f"SN回写反查接口重试后仍失败跳过本轮(不新增): ticket_no={ticket.ticket_no}, "
-                f"bitableField={bitable_field}, value={lookup_value}, "
-                f"attempts={cls.LOOKUP_RETRY_MAX_ATTEMPTS}, last_error={last_error}"
-            )
-            return "", "lookup_failed_no_create"
-        if not record_id and cached_record_id:
-            # 反查落空但缓存有记录 ID：表格行可能改了编号列，退回缓存兜底
-            logger.warning(
-                f"SN回写反查落空退回缓存记录ID: ticket_no={ticket.ticket_no}, "
-                f"bitableField={bitable_field}, value={lookup_value}, cached={cached_record_id}"
-            )
-            return cached_record_id, ""
-        return record_id, ""
-
-    @classmethod
-    async def _search_record_id_async(
-        cls,
-        *,
-        runtime_config: dict[str, Any],
-        bitable_field: str,
-        lookup_value: str,
-    ) -> str:
-        """
-        按自定义字段值反查记录 ID（records 列表 GET + 等值公式 filter 精确匹配）。
-
-        filter 采用 CurrentValue.[字段名]="值" 文本公式；命中多条取第一条（正常业务下工单号唯一）。
-        语义契约（2026-12-14 位表重复行治理）：接口异常向上抛出（供上层间断重试后跳过本轮），
-        返回空串仅表示"接口成功但无命中"（真查不到）——两种结果严格区分，失败绝不降级新建。
-        """
-        # 反查走 records 列表 GET 接口 + 等值公式 filter：该环境 records/search 端点对
-        # filter 参数不生效（实测全表返回），列表接口等值公式实测生效；公式引擎不支持
-        # Find() 且表格列值存在带前后空格的脏数据（等值必须含空格才命中），因此按
-        # 原值/前空格/后空格/两侧四个变体逐次探测，命中后代码内 strip 精确比对兜底。
-        lookup_token = str(lookup_value).replace('"', "").strip()
-        app_id, app_secret = TicketSyncNotifyService._resolve_feishu_auth(runtime_config)
-        try:
-            tenant_token = await TicketSyncNotifyService._get_tenant_access_token_async(app_id, app_secret)
-            list_url = (
-                f"{TicketSyncNotifyService.FEISHU_BASE_URL}/bitable/v1/apps/"
-                f"{runtime_config.get('appToken')}/tables/{runtime_config.get('tableId')}/records"
-            )
-            value_variants = (
-                lookup_token,
-                f" {lookup_token}",
-                f"{lookup_token} ",
-                f" {lookup_token} ",
-            )
-            matched_record_id = ""
-            for value_variant in value_variants:
-                formula = f'CurrentValue.[{bitable_field}]="{value_variant}"'
-                response_data = (
-                    await TicketSyncNotifyService._request_feishu_json_async(
-                        method="GET",
-                        url=list_url,
-                        tenant_access_token=tenant_token,
-                        params={
-                            "page_size": 50,
-                            "filter": formula,
-                            "with_shared_url": "true",
-                        },
-                        # 反查是回写链路的第一道门：超时放宽到 60s（默认 30s），
-                        # 降低大表 filter 求值与网络抖动导致的假性失败
-                        timeout_sec=cls.LOOKUP_TIMEOUT_SEC,
-                    )
-                ).get("data") or {}
-                items = response_data.get("items") or []
-                for item in items:
-                    if not isinstance(item, dict):
-                        continue
-                    record_id = str(item.get("record_id") or item.get("recordId") or "").strip()
-                    if not record_id:
-                        continue
-                    fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
-                    raw_value = fields.get(bitable_field)
-                    if isinstance(raw_value, list):
-                        record_text = "".join(
-                            str(segment.get("text") or "") if isinstance(segment, dict) else str(segment or "")
-                            for segment in raw_value
-                        )
-                    elif isinstance(raw_value, dict):
-                        record_text = str(raw_value.get("text") or "")
-                    else:
-                        record_text = str(raw_value or "")
-                    if record_text.strip() == lookup_token:
-                        matched_record_id = record_id
-                        break
-                if matched_record_id:
-                    break
-        except Exception as exc:
-            # 失败语义：向上抛出供上层间断重试与"查失败跳过不新增"判定（不与"查不到"混同）
-            logger.warning(
-                f"SN回写反查记录失败: bitableField={bitable_field}, value={lookup_value}, error={exc}"
-            )
-            raise
-        return matched_record_id
 
     @classmethod
     async def _load_field_meta_async(cls, runtime_config: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -841,21 +722,6 @@ class TicketSnowBitableWritebackService:
             return None
 
     @classmethod
-    async def _read_record_fields_async(
-        cls, runtime_config: dict[str, Any], record_id: str
-    ) -> dict[str, Any]:
-        """
-        读目标记录现值；失败向上抛出，禁止把未知现值当空列覆盖。
-        """
-        try:
-            return await TicketSyncNotifyService.get_bitable_record_fields_async(
-                config=runtime_config, record_id=record_id
-            )
-        except Exception as exc:
-            logger.warning(f"SN回写读取记录现值失败停止写入: record_id={record_id}, error={exc}")
-            raise
-
-    @classmethod
     def _diff_fields(
         cls, write_fields: dict[str, Any], current_fields: dict[str, Any]
     ) -> dict[str, Any]:
@@ -930,44 +796,13 @@ class TicketSnowBitableWritebackService:
 
     @classmethod
     def _read_ticket_field_value(cls, ticket: Ticket, field_name: str) -> Any:
-        """
-        读内部工单字段值：ORM 列名 → extra_data 顶层键 → extra_data.external_field_mapping 嵌套键。
-
-        第三层回退依据：SN/SG 拉取把 currentAssigneeEmail/firstLineAssigneeEmail 等映射快照
-        统一存在 external_field_mapping 嵌套层（实测 SN/SG 单 100% 有值而顶层恒空），
-        回写 emailField 指向这些键时必须穿透嵌套层才能取到邮箱，否则人员解析必失败。
-        """
-        field_name = str(field_name or "").strip()
-        if not field_name:
-            return None
-        if hasattr(ticket, field_name):
-            return getattr(ticket, field_name)
-        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        if field_name in extra_data:
-            return extra_data.get(field_name)
-        external_mapping = extra_data.get("external_field_mapping")
-        if isinstance(external_mapping, dict) and field_name in external_mapping:
-            return external_mapping.get(field_name)
-        return None
+        """读内部工单字段值（纯逻辑下沉 util，入口保留供类内调用与既有测试引用）。"""
+        return read_ticket_field_value(ticket, field_name)
 
     @classmethod
     def _read_ticket_field_text(cls, ticket: Ticket, field_name: str) -> str:
-        """读内部工单字段值的文本形态（datetime 转标准文本）。"""
-        value = cls._read_ticket_field_value(ticket, field_name)
-        if value is None:
-            return ""
-        if isinstance(value, datetime):
-            return value.strftime("%Y-%m-%d %H:%M:%S")
-        return str(value).strip()
-
-    @classmethod
-    def _read_cached_record_id(cls, ticket: Ticket) -> str:
-        """读上次回写缓存的记录 ID（extra_data.snow_bitable_writeback.recordId）。"""
-        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        writeback = extra_data.get(cls.EXTRA_WRITEBACK_KEY)
-        if isinstance(writeback, dict):
-            return str(writeback.get("recordId") or "").strip()
-        return ""
+        """读内部工单字段值的文本形态（纯逻辑下沉 util，入口保留供类内调用）。"""
+        return read_ticket_field_text(ticket, field_name)
 
     @classmethod
     def _check_recent_create_guard(cls, ticket: Ticket) -> str:
@@ -1069,6 +904,8 @@ class TicketSnowBitableWritebackService:
         normalized_url = str(record_url or "").strip()
         if not normalized_url or bool(summary.get("dryRun")):
             return
+        # 后续 rollback/commit 会使 ORM 属性失效，日志和 DAO 使用稳定身份快照。
+        ticket_id, ticket_no = ticket.ticket_id, str(ticket.ticket_no or "")
         try:
             extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
             writeback = (
@@ -1080,28 +917,31 @@ class TicketSnowBitableWritebackService:
             if bool(writeback.get(cls.FEISHU_LINK_REPLIED_KEY)):
                 return
             # 置幂等标记并立即落库（先占坑：即使发送失败，下轮 no_diff 短路也会重试补发）
-            writeback[cls.FEISHU_LINK_REPLIED_KEY] = True
-            extra_data[cls.EXTRA_WRITEBACK_KEY] = writeback
-            ticket.extra_data = extra_data
-            TicketDao.update_ticket_sync(db, ticket.ticket_id, {"extra_data": extra_data})
-            db.commit()
+            db.rollback()
+            saved = TicketBitableWritebackDao.save_state(
+                db, ticket_id=ticket_id, expected_ticket_no=ticket_no,
+                state={cls.FEISHU_LINK_REPLIED_KEY: True},
+            )
+            if saved is None:
+                return
+            ticket.extra_data = dict(saved.extra_data or {})
         except Exception as exc:
             try:
                 db.rollback()
             except Exception:
                 pass
             logger.warning(
-                f"SN回写链接补帖幂等标记失败(不影响主链路): ticket_no={ticket.ticket_no}, error={exc}"
+                f"SN回写链接补帖幂等标记失败(不影响主链路): ticket_no={ticket_no}, error={exc}"
             )
             return
         try:
             # 查群消息锚点（同步 Session）：无锚点=没发过群消息，无话题可回帖
             from modules.ticket.dao.ticket_group_push_anchor_dao import TicketGroupPushAnchorDao
 
-            anchors = TicketGroupPushAnchorDao.list_anchors_by_ticket_id(db, ticket.ticket_id)
+            anchors = TicketGroupPushAnchorDao.list_anchors_by_ticket_id(db, ticket_id)
             if not anchors:
                 logger.info(
-                    f"SN回写链接补帖跳过: ticket_no={ticket.ticket_no}, reason=工单无群消息锚点（未发过群推送）"
+                    f"SN回写链接补帖跳过: ticket_no={ticket_no}, reason=工单无群消息锚点（未发过群推送）"
                 )
                 return
             # 回帖凭证复用群推送配置：从全局同步配置解析 feishuApp 凭证
@@ -1110,10 +950,10 @@ class TicketSnowBitableWritebackService:
             app_id, app_secret = TicketSyncNotifyService.resolve_feishu_auth(push_config)
             if not app_id or not app_secret:
                 logger.warning(
-                    f"SN回写链接补帖跳过: ticket_no={ticket.ticket_no}, reason=飞书应用凭证未配置"
+                    f"SN回写链接补帖跳过: ticket_no={ticket_no}, reason=飞书应用凭证未配置"
                 )
                 return
-            content = f"{ticket.ticket_no} 飞书多维表格记录：{normalized_url}"
+            content = f"{ticket_no} 飞书多维表格记录：{normalized_url}"
             success_count = 0
             for anchor in anchors:
                 message_id = str(anchor.message_id or "").strip()
@@ -1130,15 +970,15 @@ class TicketSnowBitableWritebackService:
                     success_count += 1
                 except Exception as exc:
                     logger.warning(
-                        f"SN回写链接补帖发送失败(不影响主链路): ticket_no={ticket.ticket_no}, "
+                        f"SN回写链接补帖发送失败(不影响主链路): ticket_no={ticket_no}, "
                         f"message_id={message_id}, error={exc}"
                     )
             logger.info(
-                f"SN回写链接补帖完成: ticket_no={ticket.ticket_no}, "
+                f"SN回写链接补帖完成: ticket_no={ticket_no}, "
                 f"anchors={len(anchors)}, success={success_count}, url={normalized_url}"
             )
         except Exception as exc:
-            logger.warning(f"SN回写链接补帖失败(不影响主链路): ticket_no={ticket.ticket_no}, error={exc}")
+            logger.warning(f"SN回写链接补帖失败(不影响主链路): ticket_no={ticket_no}, error={exc}")
 
     @classmethod
     def _attach_ticket_audit(
@@ -1148,47 +988,44 @@ class TicketSnowBitableWritebackService:
         summary: dict[str, Any],
         *,
         record_id: str,
+        target: BitableTarget | None = None,
     ) -> None:
         """
-        回写结果留痕：记录 ID/链接缓存 + 最近回写摘要写入工单 extra_data 并提交。
+        用短事务合并记录 ID、目标表身份和本次回写摘要，并同步内存工单。
 
-        留痕失败只告警不回滚主链路（extra_data 属审计增强，不影响回写结果）。
-        recordUrl（飞书记录链接）留痕供通知模板变量 feishuRecordUrl 取值；
-        本次未取到时保留旧值，避免网络抖动导致已留痕链接丢失。
+        DAO 锁定重读最新 extra_data，只更新本次状态；未获得的新链接和链接补帖标记均保留数据库现值。
+        先清理网络阶段遗留的读事务，避免旧快照覆盖并发更新；异常回滚后只告警。
+        target 为可选参数，兼容现有直接调用和 mock；普通回写始终传入目标身份。
         """
+        if bool(summary.get("dryRun")):
+            return
+        ticket_id, ticket_no = ticket.ticket_id, str(ticket.ticket_no or "")
         try:
-            extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
-            old_writeback = (
-                extra_data.get(cls.EXTRA_WRITEBACK_KEY)
-                if isinstance(extra_data.get(cls.EXTRA_WRITEBACK_KEY), dict)
-                else {}
-            )
-            record_url = str(summary.get("recordUrl") or "").strip()
-            if not record_url:
-                record_url = str(old_writeback.get("recordUrl") or "").strip()
-            # 链接补帖幂等标记跨轮保留：本次留痕重建段时不丢已补发标记
-            extra_data[cls.EXTRA_WRITEBACK_KEY] = {
+            state = {
                 "recordId": record_id,
-                "recordUrl": record_url,
                 "updated": bool(summary.get("updated")),
                 "created": bool(summary.get("created")),
                 "dryRun": bool(summary.get("dryRun")),
                 "reason": str(summary.get("reason") or ""),
                 "lastWritebackAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                cls.FEISHU_LINK_REPLIED_KEY: bool(old_writeback.get(cls.FEISHU_LINK_REPLIED_KEY)),
             }
-            TicketDao.update_ticket_sync(db, ticket.ticket_id, {"extra_data": extra_data})
-            # 同步回写内存对象：同一轮内紧随其后的链接补帖方法读本属性判定幂等
-            ticket.extra_data = extra_data
-            # 立即提交（2026-12-14 修复）：延后后处理 Celery 会话长事务横跨 AI 分类/向量刷新等
-            # 多环节，留痕若不 commit 会在会话 close 时随未提交事务回滚丢失——recordId 缓存
-            # 从未落库导致"反查落空退回缓存"兜底 0 次命中、下轮重复建行；同时规避长事务
-            # 撞 1020 Record has changed 行版本冲突。留痕 commit 失败仍只告警不影响主链路。
-            db.commit()
+            if target is not None:
+                state.update(appToken=target.app_token, tableId=target.table_id)
+            record_url = str(summary.get("recordUrl") or "").strip()
+            if record_url:
+                state["recordUrl"] = record_url
+            # rollback 会使 ORM 属性过期；之后只用上述身份快照做查询与记录日志。
+            db.rollback()
+            saved = TicketBitableWritebackDao.save_state(
+                db, ticket_id=ticket_id, expected_ticket_no=ticket_no, state=state
+            )
+            if saved is None:
+                logger.warning(f"SN回写留痕跳过: ticket_no={ticket_no}, reason=工单不存在或编号已变化")
+                return
+            ticket.extra_data = dict(saved.extra_data or {})
         except Exception as exc:
-            # commit 失败可能污染会话事务状态，回滚清场防影响后续环节（向量刷新等自带 commit）
             try:
                 db.rollback()
             except Exception:
                 pass
-            logger.warning(f"SN回写留痕失败(不影响主链路): ticket_no={ticket.ticket_no}, error={exc}")
+            logger.warning(f"SN回写留痕失败(不影响主链路): ticket_no={ticket_no}, error={exc}")
