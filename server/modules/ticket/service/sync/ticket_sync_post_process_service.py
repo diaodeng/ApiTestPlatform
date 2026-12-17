@@ -412,17 +412,15 @@ class TicketSyncPostProcessService:
                 )
 
         if update_data or extra_data != (ticket.extra_data or {}):
-            update_data["extra_data"] = extra_data
             update_data["update_by"] = _user_name(current_user)
             update_data["update_time"] = datetime.now()
-            try:
-                TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
-                db.commit()
-                ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
-            except Exception as exc:
-                db.rollback()
-                logger.warning(f"外部工单同步延后更新工单失败: ticket_no={sync_object.ticket_no}, error={exc}")
-
+            ticket = cls._merge_update_ticket_extra_data(
+                db,
+                ticket=ticket,
+                update_data=update_data,
+                pending_extra_data=extra_data,
+                ticket_no=sync_object.ticket_no,
+            )
         try:
             ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             meta = TicketSyncPayloadService.build_meta(ticket.extra_data if isinstance(ticket.extra_data, dict) else {})
@@ -549,6 +547,96 @@ class TicketSyncPostProcessService:
                 logger.warning(
                     f"回写多维表格调度失败(不影响主链路): ticket_no={sync_object.ticket_no}, error={exc}"
                 )
+
+    @classmethod
+    def _merge_update_ticket_extra_data(
+        cls,
+        db: Session,
+        *,
+        ticket: Ticket,
+        update_data: dict[str, Any],
+        pending_extra_data: dict[str, Any],
+        ticket_no: str,
+    ) -> Ticket:
+        """
+        延后后处理落库：行锁重读短事务合并 extra_data，修复 1020 行版本冲突。
+
+        实现过程：
+        1. 落库前先 rollback 清场：本方法前面同会话经历了 AI 提取、AI 翻译等秒级~分钟级
+           外部调用（审计记录走独立 SessionLocal，主会话无未提交写入），期间并发方
+           （AI 分析 worker 回写、SN 拉取等）提交同一行后，MariaDB RR 下直接 UPDATE
+           会报 1020 Record has changed（行版本冲突）；
+        2. rollback 后按主键 with_for_update 锁定并刷新为最新行，基于锁内最新 extra_data
+           做键级合并（本轮各链路只覆盖自己写入的键：_ai_extract、log_pull_config 内层键、
+           ai_translation 系列等由 pending_extra_data 携带，其余键保留并发方最新值，
+           不整包覆盖 external_field_mapping 等并发块），update_data 中的标量字段
+           （title 等）仍按原值写入；
+        3. 短事务立即 commit 切断长事务；锁外偶发 1020/1213 冲突时 rollback 后重试一次，
+           仍失败只告警——本轮回填（门店/翻译/提取元数据）丢失可由下轮同步自愈。
+
+        :param db: 数据库会话。
+        :param ticket: 处理过程中的工单对象（可能含旧快照）。
+        :param update_data: 标量更新字段（不含 extra_data）。
+        :param pending_extra_data: 本轮各链路累计的 extra_data 结果。
+        :param ticket_no: 工单号（日志用）。
+        :return: 落库后的最新工单对象；失败时返回重读快照或原对象。
+        """
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                # 清掉旧读快照事务；锁定并刷新为最新行（.populate_existing 保证对象字段为库内现值）
+                db.rollback()
+                latest_ticket = TicketDao.get_ticket_for_update_sync(db, ticket.ticket_id)
+                if latest_ticket is None:
+                    logger.warning(f"外部工单同步延后更新跳过已不存在工单: ticket_no={ticket_no}")
+                    return ticket
+                latest_extra_data = (
+                    latest_ticket.extra_data if isinstance(latest_ticket.extra_data, dict) else {}
+                )
+                # 键级合并：pending 中新增/变更的键覆盖，其余键保留库内并发最新值
+                merged_extra_data = {
+                    **dict(latest_extra_data),
+                    **{key: value for key, value in pending_extra_data.items() if latest_extra_data.get(key) != value},
+                }
+                update_data["extra_data"] = merged_extra_data
+                latest_ticket.extra_data = merged_extra_data
+                for field, value in update_data.items():
+                    if field == "extra_data":
+                        continue
+                    if hasattr(latest_ticket, field):
+                        setattr(latest_ticket, field, value)
+                # ORM 实体需要 flag_modified 标记 JSON 列变更；非 ORM 对象（测试替身）跳过
+                if hasattr(latest_ticket, "_sa_instance_state"):
+                    from sqlalchemy.orm.attributes import flag_modified
+
+                    flag_modified(latest_ticket, "extra_data")
+                db.add(latest_ticket)
+                db.commit()
+                return TicketDao.get_ticket_by_id_sync(db, latest_ticket.ticket_id) or latest_ticket
+            except Exception as exc:
+                last_error = exc
+                # 事务已坏必须回滚清场，否则后续环节全部 PendingRollbackError
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                if attempt == 0 and cls._is_row_version_conflict(exc):
+                    logger.warning(
+                        f"外部工单同步延后更新撞行版本冲突重试: ticket_no={ticket_no}, attempt=1, error={exc}"
+                    )
+                    continue
+        logger.warning(f"外部工单同步延后更新工单失败: ticket_no={ticket_no}, error={last_error}")
+        try:
+            return TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
+        except Exception:
+            db.rollback()
+            return ticket
+
+    @staticmethod
+    def _is_row_version_conflict(exc: Exception) -> bool:
+        """识别 MariaDB 1020 行版本冲突与 1213 死锁（重试一次，多次失败属持续并发）。"""
+        text = str(exc)
+        return "(1020," in text or "(1213," in text
 
     @classmethod
     def resolve_sync_title(

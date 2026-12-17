@@ -8,6 +8,16 @@ updated: 2026-12-17
 
 # 操作日志
 
+## [2026-12-17] FIX | 同步延后后处理落库改行锁重读短事务修复 1020 行版本冲突
+
+- 现象（阿里云 17:59）：SG 单 00012275 同步延后后处理报 `(1020, "Record has changed since last read in table 'ticket'")`，SQL 为 `UPDATE ticket SET extra_data, update_by, update_time`（写入内容=AI 门店回填 external_field_mapping/_ai_extract，selectionReason=ai_value_contained）。
+- 根因：`execute_deferred_sync_post_process` 同一会话内先读工单行，再经历 AI 统一提取、AI 翻译等秒级~分钟级外部调用（审计记录走独立 SessionLocal，主会话无未提交写入，但 RR 快照已老化），期间并发方（该单 AI 分析 worker 回写、SN 拉取等）提交同一行后，直接 `update_ticket_sync`+commit 触发 MariaDB RR 行版本冲突。与 12-11 worker 侧 1020（ai-worker-1020-long-transaction-conflict）为镜像方向：那次 worker 撞同步链，这次同步链撞 worker。异常仅 warning 不中断，本轮回填丢失、下轮同步自愈。
+- 修法（复用 14dcbee7 SN 附件留痕先例，同款三层）：落库段抽成 `_merge_update_ticket_extra_data`——①落库前 `db.rollback()` 清掉旧读快照事务；②`TicketDao.get_ticket_for_update_sync` 行锁重读最新行（既有 DAO，populate_existing+with_for_update）；③基于锁内最新 extra_data 做键级合并（pending 各链路键覆盖、其余键保留并发方最新值，不整包覆盖 external_field_mapping 等并发块），短事务立即 commit。1020/1213 冲突 rollback 后幂等重试一次（新增 `_is_row_version_conflict`），仍失败只告警。原调用点只传标量 update_data（title/update_by/update_time），extra_data 合并下沉到新方法内。
+- 边界：合并为键级浅覆盖（顶层键），_ai_extract/log_pull_config 等嵌套 dict 整键替换——与原行为一致（原实现就是整包 extra_data 覆盖，现在只是基线换成锁内最新行，并发方键不再被旧快照抹掉）。
+- 验证：ruff 清零；test_ticket_sync_extract_state + test_ticket_sync_ai_extract_safety + test_ticket_sync_mapping_boundary + test_ticket_manual_automation_service 107 passed。SN 附件/回写/SLA 测试的失败均为工作区并行回写改造（util 函数迁移改桩未跟）所致，stash 回 HEAD 基线 130 passed 确认与本改动无关。
+- 部署欠账：仅服务端重启（纯 server 改动，无 SQL/dist/Agent）。
+- 插曲：期间用 stash 验证基线时与并行会话改动叠加，web/src/views/hrm/webcase/index.vue 出现 UU 冲突（4 月旧 stash 内容混入），已 checkout HEAD 恢复，该文件属并行任务范围未动其改动；三个历史 stash 备份（trace/客户端重构/panda62）均保留未动。
+
 ## [2026-12-17] FIX | SN/SG 回写定位缓存校验与 SLA 批处理确认边界
 
 - 根因：回写定位若把缓存命中直接当成目标记录有效，可能跨目标表复用旧 recordId；字段反查把“未查到”和权限/网络失败混为一谈，会把不确定错误放大成新增或误写。空白变体逐一尝试既扩大查询面，也无法解决重复号下定位歧义。SLA 刷新若按整轮串行逐行远端读写，则批量限制、部分成功确认与本地事务边界都不清晰。
