@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from collections.abc import AsyncIterator, Iterator
 from datetime import datetime, timedelta
 from typing import Any
@@ -35,6 +37,10 @@ class TicketSyncNotifyService:
     """
 
     FEISHU_BASE_URL = "https://open.feishu.cn/open-apis"
+    # 飞书 1254607 "Data not ready" 退避重试（秒）：批量建行/更新后位表后端
+    # 短暂未就绪属瞬态故障，直接失败会污染同步摘要；重试耗尽后才向上抛错留痕
+    DATA_NOT_READY_CODE = 1254607
+    DATA_NOT_READY_RETRY_DELAYS_SEC = (2, 5, 10)
     _tenant_token_cache: dict[str, dict[str, Any]] = {}
     # 邮箱→飞书用户短 TTL 缓存：群推送一次发送内会先后解析规则目标与四角色，
     # 人员重叠时避免重复外呼飞书；TTL 过期后自然刷新（人员邮箱变更最多延迟 5 分钟生效）。
@@ -457,6 +463,41 @@ class TicketSyncNotifyService:
         :param timeout_sec: 超时时间（秒）。
         :return: 响应 JSON 字典。
         """
+        # 1254607 "Data not ready" 退避重试：语义与异步版一致
+        attempt = 0
+        while True:
+            try:
+                return cls._request_feishu_json_once(
+                    method=method,
+                    url=url,
+                    tenant_access_token=tenant_access_token,
+                    params=params,
+                    json_body=json_body,
+                    timeout_sec=timeout_sec,
+                )
+            except RuntimeError as exc:
+                if not cls._is_data_not_ready_error(exc) or attempt >= len(cls.DATA_NOT_READY_RETRY_DELAYS_SEC):
+                    raise
+                delay = cls.DATA_NOT_READY_RETRY_DELAYS_SEC[attempt]
+                attempt += 1
+                logger.warning(
+                    f"飞书数据未就绪退避重试({attempt}/{len(cls.DATA_NOT_READY_RETRY_DELAYS_SEC)}): "
+                    f"delay={delay}s, url={url}, error={exc}"
+                )
+                time.sleep(delay)
+
+    @classmethod
+    def _request_feishu_json_once(
+        cls,
+        *,
+        method: str,
+        url: str,
+        tenant_access_token: str | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout_sec: int = 30,
+    ) -> dict[str, Any]:
+        """单次调用飞书开放平台接口并返回 JSON（原 _request_feishu_json 实现，供重试包装）。"""
         try:
             headers = {"Content-Type": "application/json; charset=utf-8"}
             if tenant_access_token:
@@ -474,6 +515,13 @@ class TicketSyncNotifyService:
                     "Request failed with status code: "
                     f"{response.status_code}, {url} - {json.dumps(response.json(), ensure_ascii=False)}"
                 )
+                # 1254607 走 HTTP 400 时错误码只存在于响应体（raise_for_status 的
+                # 异常文本不含 body），这里显式带上错误码供重试包装识别
+                body_code = cls._extract_feishu_error_code(response)
+                if body_code == cls.DATA_NOT_READY_CODE:
+                    raise RuntimeError(
+                        f"飞书接口调用失败: code={body_code}, {response.json().get('msg') or ''} {url}"
+                    )
                 response.raise_for_status()
             data = response.json()
             if int(data.get("code") or 0) != 0:
@@ -4527,6 +4575,59 @@ class TicketSyncNotifyService:
         :param timeout_sec: 超时秒数。
         :return: 响应 JSON 字典。
         """
+        # 1254607 "Data not ready" 退避重试：位表后端瞬态未就绪，按固定间隔重试后仍失败才抛错
+        attempt = 0
+        while True:
+            try:
+                return await cls._request_feishu_json_async_once(
+                    method=method,
+                    url=url,
+                    tenant_access_token=tenant_access_token,
+                    params=params,
+                    json_body=json_body,
+                    timeout_sec=timeout_sec,
+                )
+            except RuntimeError as exc:
+                if not cls._is_data_not_ready_error(exc) or attempt >= len(cls.DATA_NOT_READY_RETRY_DELAYS_SEC):
+                    raise
+                delay = cls.DATA_NOT_READY_RETRY_DELAYS_SEC[attempt]
+                attempt += 1
+                logger.warning(
+                    f"飞书数据未就绪退避重试({attempt}/{len(cls.DATA_NOT_READY_RETRY_DELAYS_SEC)}): "
+                    f"delay={delay}s, url={url}, error={exc}"
+                )
+                await asyncio.sleep(delay)
+
+    @classmethod
+    def _is_data_not_ready_error(cls, exc: Exception) -> bool:
+        """判断异常是否为飞书 1254607 "Data not ready" 瞬态错误。
+
+        覆盖两种包装形态：HTTP 400 + 响应体 code=1254607（重试前已显式带码重抛）、
+        HTTP 200 但业务 code=1254607（msg 即 "Data not ready..."）。该 msg 文案为
+        1254607 专属，命中即按瞬态处理。
+        """
+        return "Data not ready" in str(exc)
+
+    @staticmethod
+    def _extract_feishu_error_code(response: httpx.Response) -> int:
+        """从非 200 响应体提取飞书业务错误码；解析失败返回 0（按未知错误处理）。"""
+        try:
+            return int(response.json().get("code") or 0)
+        except Exception:
+            return 0
+
+    @classmethod
+    async def _request_feishu_json_async_once(
+        cls,
+        *,
+        method: str,
+        url: str,
+        tenant_access_token: str | None = None,
+        params: dict[str, Any] | None = None,
+        json_body: dict[str, Any] | None = None,
+        timeout_sec: int = 30,
+    ) -> dict[str, Any]:
+        """单次调用飞书开放平台接口并返回 JSON（原 _request_feishu_json_async 实现，供重试包装）。"""
         try:
             headers = {"Content-Type": "application/json; charset=utf-8"}
             if tenant_access_token:
@@ -4544,6 +4645,13 @@ class TicketSyncNotifyService:
                     "Request failed with status code: "
                     f"{response.status_code}, {url} - {json.dumps(response.json(), ensure_ascii=False)}"
                 )
+                # 1254607 走 HTTP 400 时错误码只存在于响应体（raise_for_status 的
+                # 异常文本不含 body），这里显式带上错误码供重试包装识别
+                body_code = cls._extract_feishu_error_code(response)
+                if body_code == cls.DATA_NOT_READY_CODE:
+                    raise RuntimeError(
+                        f"飞书接口调用失败: code={body_code}, {response.json().get('msg') or ''} {url}"
+                    )
                 response.raise_for_status()
             data = response.json()
             if int(data.get("code") or 0) != 0:

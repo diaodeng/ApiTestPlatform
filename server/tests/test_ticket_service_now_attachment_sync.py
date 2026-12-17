@@ -107,6 +107,41 @@ class SyncTableAttachmentsTests(unittest.TestCase):
         self.assertEqual(result["attachmentCount"], 1)
         self.assertEqual(result["skipped"], 1)
 
+    def test_meta_query_chunked_over_limit(self):
+        """全量拉取场景 table_sys_idIN 超长会触发 SN 分页头 400，必须按块多次查询合并。"""
+        db = MagicMock()
+        chunk_size = TicketServiceNowAttachmentSyncService.METADATA_QUERY_CHUNK_SIZE
+        total = 250
+        processed = [(f"sys_{i}", f"SCTASK{i:05d}") for i in range(total)]
+        owned = [
+            _snow_owned_ticket(ticket_id=i, extra={"external_sync": {"sourceSystem": "snow_pull"}})
+            for i in range(total)
+        ]
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketDao.get_ticket_by_no_sync",
+            side_effect=owned,
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.ServiceNowTableApiUtil.request_list",
+            return_value=([], False),
+        ) as request_mock, patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value={"snowPull": {"bitableWriteback": {"enabled": True, "appToken": "app", "tableId": "tbl"}}},
+        ):
+            result = TicketServiceNowAttachmentSyncService.sync_table_attachments(
+                db,
+                pull_config=_pull_config({"enabled": True}),
+                table="sc_task",
+                instance_url="https://snow.example.com",
+                request_headers={},
+                processed_records=processed,
+                page_size=200,
+            )
+        queries = [call.kwargs["query"] for call in request_mock.call_args_list]
+        self.assertEqual(len(queries), 3)
+        self.assertEqual([q.count(",") + 1 for q in queries], [chunk_size, chunk_size, total - 2 * chunk_size])
+        self.assertTrue(all("table_sys_idIN" in q for q in queries))
+        self.assertEqual(result["queriedTickets"], total)
+
 
 class SyncSingleTicketTests(unittest.TestCase):
     """单工单上传流程：差集幂等、超限跳过、留痕落库。"""

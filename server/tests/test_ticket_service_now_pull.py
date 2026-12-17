@@ -679,6 +679,42 @@ class TestSyncTableComments:
         assert result["skipped"] == 1
         assert upsert_mock.call_args.kwargs["source_segment_key"] == entry_key
 
+    def test_sys_id_query_chunked_over_limit(self):
+        """全量拉取场景 sys_idIN 超长会触发 SN 分页头 400，必须按块多次查询合并。"""
+        config = _pull_config(commentSync={"enabled": True})
+        chunk_size = TicketServiceNowPullService.COMMENT_QUERY_CHUNK_SIZE
+        # 250 个工单 → 3 块（100/100/50）
+        processed = [(f"sys_{i}", f"INC{i:05d}") for i in range(250)]
+        owned_tickets = [
+            SimpleNamespace(
+                ticket_id=i,
+                ticket_no=f"INC{i:05d}",
+                extra_data={"external_sync": {"sourceSystem": "snow_pull"}},
+            )
+            for i in range(250)
+        ]
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketDao.get_ticket_by_no_sync",
+            side_effect=[owned_tickets[i] for i in range(250)],
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketServiceNowPullService._request_service_now_list",
+            return_value=([], False),
+        ) as request_mock:
+            TicketServiceNowPullService._sync_table_comments(
+                None,
+                pull_config=config,
+                table="incident",
+                instance_url="https://snow.example.com",
+                request_headers={},
+                processed_records=processed,
+                page_size=200,
+            )
+        queries = [call.kwargs["query"] for call in request_mock.call_args_list]
+        assert len(queries) == 3
+        # 每块 sys_id 数量按分块大小切割，查询互相独立
+        assert [q.count(",") + 1 for q in queries] == [chunk_size, chunk_size, 250 - 2 * chunk_size]
+        assert all("sys_idIN" in q for q in queries)
+
 
 class TestWindowAndOverrideCompose:
     """查询覆盖与增量窗口叠加语义测试（overrideApplyWindow）。"""

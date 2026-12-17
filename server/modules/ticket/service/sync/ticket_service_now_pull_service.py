@@ -1102,6 +1102,9 @@ class TicketServiceNowPullService:
     # source_content_hash 双口径去重；写评论不动工单 revision、不触发后处理。
     # 旧键前缀 snow_comment 依赖拿不到的 journal sys_id 且从未产出过数据，无需迁移。
     COMMENT_RECORD_FIELDS = "sys_id,comments,work_notes"
+    # 评论/附件段 sys_idIN 批查分块大小：sys_id 32 字符，100 个约 3.3KB，
+    # 超长编码查询会触发 SN "Pagination not supported" 400（全量拉取实测）
+    COMMENT_QUERY_CHUNK_SIZE = 100
 
     @classmethod
     def build_comment_segment_key(cls, *, ticket_sys_id: str, entry_hash: str) -> str:
@@ -1194,37 +1197,42 @@ class TicketServiceNowPullService:
         if not ticket_map:
             return summary
 
-        # 批量读取本体评论字段：sys_idIN 覆盖本批工单；includeWorkNotes=false 时只取 comments
+        # 批量读取本体评论字段：sys_idIN 分块覆盖（每块默认 100 个 sys_id）；
+        # 全量拉取场景 sys_id 拼接过长会触发 SN "Pagination not supported" 400，
+        # 故按块多次查询合并；includeWorkNotes=false 时只取 comments
         # （本体字段是聚合文本，无增量窗口概念，每轮读全量靠幂等键收敛）
         fields = cls.COMMENT_RECORD_FIELDS if include_work_notes else "sys_id,comments"
         entries: list[dict[str, Any]] = []
-        offset = 0
-        seen_offsets: set[int] = set()
-        sys_id_list = ",".join(ticket_map.keys())
-        while True:
-            if offset in seen_offsets:
-                logger.error(
-                    f"ServiceNow 评论本体字段分页循环熔断: table={table}, offset={offset}"
+        sys_ids = list(ticket_map.keys())
+        for chunk_start in range(0, len(sys_ids), cls.COMMENT_QUERY_CHUNK_SIZE):
+            chunk = sys_ids[chunk_start : chunk_start + cls.COMMENT_QUERY_CHUNK_SIZE]
+            offset = 0
+            seen_offsets: set[int] = set()
+            sys_id_list = ",".join(chunk)
+            while True:
+                if offset in seen_offsets:
+                    logger.error(
+                        f"ServiceNow 评论本体字段分页循环熔断: table={table}, offset={offset}"
+                    )
+                    break
+                seen_offsets.add(offset)
+                records_page, has_more = cls._request_service_now_list(
+                    instance_url=instance_url,
+                    table=table,
+                    query=f"sys_idIN{sys_id_list}^ORDERBYsys_created_on",
+                    page_size=page_size,
+                    offset=offset,
+                    headers=request_headers,
+                    fields=fields,
+                    display_value=True,
                 )
-                break
-            seen_offsets.add(offset)
-            records_page, has_more = cls._request_service_now_list(
-                instance_url=instance_url,
-                table=table,
-                query=f"sys_idIN{sys_id_list}^ORDERBYsys_created_on",
-                page_size=page_size,
-                offset=offset,
-                headers=request_headers,
-                fields=fields,
-                display_value=True,
-            )
-            entries.extend(records_page)
-            if not has_more:
-                break
-            offset += page_size
-            if len(seen_offsets) >= cls.MAX_PAGES_PER_TABLE:
-                logger.error(f"ServiceNow 评论本体字段超出单轮最大页数: pages={len(seen_offsets)}")
-                break
+                entries.extend(records_page)
+                if not has_more:
+                    break
+                offset += page_size
+                if len(seen_offsets) >= cls.MAX_PAGES_PER_TABLE:
+                    logger.error(f"ServiceNow 评论本体字段超出单轮最大页数: pages={len(seen_offsets)}")
+                    break
 
         for record in entries:
             record_sys_id = str(record.get("sys_id") or "").strip()

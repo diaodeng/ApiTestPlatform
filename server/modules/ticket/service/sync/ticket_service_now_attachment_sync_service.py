@@ -48,6 +48,9 @@ class TicketServiceNowAttachmentSyncService:
     EXTRA_ATTACHMENT_KEY = "service_now_attachments"
     # 单附件大小上限（字节，20 MiB），与公共多维表格上传上限一致。
     MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+    # 附件元数据 table_sys_idIN 批查分块大小：与评论段同口径，
+    # 超长编码查询会触发 SN "Pagination not supported" 400（全量拉取实测）
+    METADATA_QUERY_CHUNK_SIZE = 100
 
     @classmethod
     def sync_table_attachments(
@@ -107,36 +110,41 @@ class TicketServiceNowAttachmentSyncService:
         if not sys_id_to_ticket:
             return summary
 
-        # 批量查附件元数据：table_sys_idIN 一次覆盖本批工单（display_value=false 保 sys_id 原文）
+        # 批量查附件元数据：table_sys_idIN 分块覆盖（每块默认 100 个 sys_id）；
+        # 全量拉取场景 sys_id 拼接过长会触发 SN "Pagination not supported" 400，
+        # 故按块多次查询合并（display_value=false 保 sys_id 原文）
         attachments_by_ticket: dict[str, list[dict[str, Any]]] = {}
-        offset = 0
-        seen_offsets: set[int] = set()
-        sys_id_list = ",".join(sys_id_to_ticket.keys())
-        while True:
-            if offset in seen_offsets:
-                logger.error(f"SN 附件元数据分页循环熔断: table={table}, offset={offset}")
-                break
-            seen_offsets.add(offset)
-            records_page, has_more = ServiceNowTableApiUtil.request_list(
-                instance_url=instance_url,
-                table="sys_attachment",
-                query=f"table_sys_idIN{sys_id_list}^ORDERBYsys_created_on",
-                page_size=page_size,
-                offset=offset,
-                headers=request_headers,
-                fields=cls.ATTACHMENT_FIELDS,
-                display_value=False,
-            )
-            for item in records_page:
-                owner_sys_id = str(item.get("table_sys_id") or "").strip()
-                if owner_sys_id in sys_id_to_ticket:
-                    attachments_by_ticket.setdefault(owner_sys_id, []).append(item)
-            if not has_more:
-                break
-            offset += page_size
-            if len(seen_offsets) >= 50:
-                logger.error(f"SN 附件元数据超出单轮最大页数: pages={len(seen_offsets)}")
-                break
+        sys_ids = list(sys_id_to_ticket.keys())
+        for chunk_start in range(0, len(sys_ids), cls.METADATA_QUERY_CHUNK_SIZE):
+            chunk = sys_ids[chunk_start : chunk_start + cls.METADATA_QUERY_CHUNK_SIZE]
+            offset = 0
+            seen_offsets: set[int] = set()
+            sys_id_list = ",".join(chunk)
+            while True:
+                if offset in seen_offsets:
+                    logger.error(f"SN 附件元数据分页循环熔断: table={table}, offset={offset}")
+                    break
+                seen_offsets.add(offset)
+                records_page, has_more = ServiceNowTableApiUtil.request_list(
+                    instance_url=instance_url,
+                    table="sys_attachment",
+                    query=f"table_sys_idIN{sys_id_list}^ORDERBYsys_created_on",
+                    page_size=page_size,
+                    offset=offset,
+                    headers=request_headers,
+                    fields=cls.ATTACHMENT_FIELDS,
+                    display_value=False,
+                )
+                for item in records_page:
+                    owner_sys_id = str(item.get("table_sys_id") or "").strip()
+                    if owner_sys_id in sys_id_to_ticket:
+                        attachments_by_ticket.setdefault(owner_sys_id, []).append(item)
+                if not has_more:
+                    break
+                offset += page_size
+                if len(seen_offsets) >= 50:
+                    logger.error(f"SN 附件元数据超出单轮最大页数: pages={len(seen_offsets)}")
+                    break
         summary["attachmentCount"] = sum(len(items) for items in attachments_by_ticket.values())
 
         # 目标表运行时配置（复用 bitableWriteback 段：目标表/凭证合并链）
