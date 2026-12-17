@@ -7,8 +7,6 @@ import json
 import httpx
 import pytest
 
-REAL_ASYNC_CLIENT = httpx.AsyncClient
-
 from modules.ticket.entity.domain.ticket_bitable_record import (
     BitableApiError,
     BitableTarget,
@@ -16,6 +14,9 @@ from modules.ticket.entity.domain.ticket_bitable_record import (
     cell_text,
 )
 from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
+
+# 保留真实 AsyncClient 引用供 MockTransport 工厂使用（生产模块的 httpx 会被 monkeypatch 替换）
+REAL_ASYNC_CLIENT = httpx.AsyncClient
 
 TARGET = BitableTarget("app-token", "table-id", "app-id", "secret")
 
@@ -33,7 +34,10 @@ def token_response() -> httpx.Response:
 def client_factory(handler):
     """返回注入隔离 MockTransport 的 AsyncClient 工厂。"""
     transport = httpx.MockTransport(handler)
-    return lambda **kwargs: REAL_ASYNC_CLIENT(transport=transport, **{key: value for key, value in kwargs.items() if key != "transport"})
+    return lambda **kwargs: REAL_ASYNC_CLIENT(
+        transport=transport,
+        **{key: value for key, value in kwargs.items() if key != "transport"},
+    )
 
 
 def install_client(monkeypatch, handler):
@@ -52,7 +56,9 @@ def record(record_id: str, fields: dict | None = None, **extra) -> dict:
 @pytest.mark.asyncio
 async def test_target_cell_text_and_secret_repr():
     """验证配置键兼容、文本片段连接/空白保留和 app_secret 不进入 repr。"""
-    target = BitableTarget.from_config({"appToken": " app ", "tableId": " table ", "appId": "id", "appSecret": "do-not-log"})
+    target = BitableTarget.from_config({
+        "appToken": " app ", "tableId": " table ", "appId": "id", "appSecret": "do-not-log",
+    })
     assert target.app_token == "app"
     assert "do-not-log" not in repr(target)
     assert cell_text([{"text": " A "}, {"text": "B"}]) == "A B"
@@ -214,7 +220,7 @@ async def test_update_partial_response_reads_back_and_skips_confirmed_absent(mon
         if request.url.path.endswith("batch_update"):
             writes += 1
             return api_response({"records": [record("ok", {"x": 1})]})
-        requested = json.loads(request.content)["record_ids"]
+        json.loads(request.content)["record_ids"]
         return api_response({"records": [record("ok", {"x": 1})]})
 
     install_client(monkeypatch, handler)
@@ -248,7 +254,9 @@ async def test_update_bisects_row_type_error_but_not_systemic_permission(monkeyp
 
     install_client(monkeypatch, handler)
     async with BitableRecordService(TARGET) as service:
-        result = await service.update_records([BitableUpdate("good", {}), BitableUpdate("bad", {}), BitableUpdate("fine", {})])
+        result = await service.update_records([
+            BitableUpdate("good", {}), BitableUpdate("bad", {}), BitableUpdate("fine", {}),
+        ])
     assert result["good"].updated and result["fine"].updated
     assert result["bad"].error
     assert ["good", "bad", "fine"] in update_calls

@@ -633,7 +633,8 @@ def deny_real_network(monkeypatch):
 def _database(latest):
     """执行真实 DAO，只替换锁定查询返回的数据库最新工单。"""
     db = MagicMock()
-    db.query.return_value.filter.return_value.populate_existing.return_value.with_for_update.return_value.first.return_value = latest
+    query = db.query.return_value.filter.return_value
+    query.populate_existing.return_value.with_for_update.return_value.first.return_value = latest
     return db
 
 
@@ -667,7 +668,9 @@ def ordinary_env(bitable_service, monkeypatch):
     monkeypatch.setattr(TicketSyncNotifyService, "update_bitable_record_fields_async", env.update)
     monkeypatch.setattr(TicketSyncNotifyService, "create_bitable_record_async", env.create)
     monkeypatch.setattr(
-        TicketSnowBitableWritebackService, "_resolve_record_shared_url_async", AsyncMock(return_value="")
+        TicketSnowBitableWritebackService,
+        "_resolve_record_shared_url_async",
+        AsyncMock(return_value=""),
     )
     return env
 
@@ -874,3 +877,39 @@ async def test_targeted_field_uses_locator_fields_without_reget(ordinary_env, mo
     )
     assert result["updated"] is True
     env.client.get_records.assert_not_awaited()
+
+
+def test_attach_ticket_audit_merges_latest_ticket_and_record_url():
+    """直接执行真实 DAO，留痕合并数据库最新 JSON 并写入 recordUrl。"""
+    ticket = _ticket(extra_data={"stale_domain": {"discard": False}})
+    latest = _ticket(
+        extra_data={
+            "concurrent_domain": {"version": 2},
+            "snow_bitable_writeback": {"feishuLinkReplied": True, "recordUrl": "https://old"},
+        }
+    )
+    db = _database(latest)
+    TicketSnowBitableWritebackService._attach_ticket_audit(
+        db,
+        ticket,
+        {"updated": True, "recordUrl": "https://new"},
+        record_id="rec_confirmed",
+        target=BitableTarget("app_x", "tbl_x", "app", "secret"),
+    )
+    assert latest.extra_data == {
+        "concurrent_domain": {"version": 2},
+        "snow_bitable_writeback": {
+            "feishuLinkReplied": True,
+            "recordUrl": "https://new",
+            "recordId": "rec_confirmed",
+            "appToken": "app_x",
+            "tableId": "tbl_x",
+            "updated": True,
+            "created": False,
+            "dryRun": False,
+            "reason": "",
+            "lastWritebackAt": latest.extra_data["snow_bitable_writeback"]["lastWritebackAt"],
+        },
+    }
+    assert ticket.extra_data == latest.extra_data
+    db.commit.assert_called_once()
