@@ -896,7 +896,7 @@ class TicketDao:
             select(Ticket)
             .where(
                 Ticket.del_flag == "0",
-                Ticket.ticket_no.like(f"%{ticket_no}%") if ticket_no else True,
+                Ticket.ticket_no.like(f"{ticket_no}%") if ticket_no else True,
                 Ticket.title.like(f"%{query.title}%") if query.title else True,
                 Ticket.status.in_(status_values) if status_values else True,
                 Ticket.project_id.in_(project_ids) if project_ids else True,
@@ -1007,7 +1007,7 @@ class TicketDao:
             select(Ticket)
             .where(
                 Ticket.del_flag == "0",
-                Ticket.ticket_no.like(f"%{ticket_no}%") if ticket_no else True,
+                Ticket.ticket_no.like(f"{ticket_no}%") if ticket_no else True,
                 Ticket.title.like(f"%{query.title}%") if query.title else True,
                 Ticket.status.in_(status_values) if status_values else True,
                 Ticket.project_id.in_(project_ids) if project_ids else True,

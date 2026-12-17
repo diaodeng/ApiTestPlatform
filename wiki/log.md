@@ -5485,3 +5485,12 @@ updated: 2026-12-17
 - 测试：server test_ticket_ai_slice_service.py新增AggregateFallbackTests 3用例+merge_prompt 0线索断言，21 passed；client_new新增test_ticket_ai_forensic_findings.py 4用例全过；client_new全量502 passed/31 failed（stash对比基线35 failed，无新增失败且顺带修复4个）；server三文件ruff清零。⚠️client_new venv此前后无pytest，本次uv pip install pytest（9.2.0）。
 - 坑：aggregate_parent_status作用域变量是parent不是parent_task（复制handle_planning_result代码段时残留）；_mark_parent走DAO不回写内存对象，mock测试断言须查update_task调用参数。
 - 部署欠账：Agent重打包（client_new）+服务端重启（server），两处需同批生效——旧Agent+新服务端会把全部取证判失败（守卫B拦截ack），新Agent+旧服务端则恢复取证正常但无C①兜底。
+
+## 2026-12-17 工单列表外部工单号搜索改前缀匹配（走唯一索引）
+
+- 背景：工单列表页「外部工单号」条件（queryParams.ticketNo）原为双侧模糊 `ticket_no like %x%`，左侧通配符致 B-tree 索引失效全扫；该列本身是 String(64) unique 唯一索引。
+- 用户决策链：先问三种匹配（精确/前缀/后缀）能否用索引→答精确✅前缀✅后缀❌（后缀需反向列或函数索引不值得）→问能否同时支持精确+前缀→答前缀匹配天然包含精确（like 'x%' 命中 x 本身）→拍板只改前缀、不做通配符转义（与原写法同等风险，非新增）。
+- 改法：ticket_dao.py 两处（899/1010，异步+同步两个列表查询版本）`like(f"%{ticket_no}%")` → `like(f"{ticket_no}%")`，各一行。关键字搜索（957行 OR 多字段模糊）不动——那里注定全扫，单改一个字段无意义。日志拉取记录的 external_serial_number like（ticket_log_pull_dao.py 349/1403）不动——同理由，且处于多字段 OR 中。
+- 行为变化：贴单号中间/尾部片段搜不到了（换来索引 range scan）；占位文案「请输入外部工单号」本身中性无需改。
+- 验证：SQLAlchemy 编译确认生成 `LIKE 'INC0000123%'`；test_ticket_list_stat_filter + test_ticket_list_submit_time 5 passed；ruff 清零。
+- 部署欠账：仅服务端重启（纯 DAO 一行改动，无 SQL/dist/Agent）。
