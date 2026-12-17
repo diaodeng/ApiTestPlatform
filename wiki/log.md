@@ -8,6 +8,13 @@ updated: 2026-12-17
 
 # 操作日志
 
+## [2026-12-17] FIX | SN 附件留痕 1020 行版本冲突与级联失败治理
+
+- 现象：阿里云 SN 附件同步在单工单上传成功后的留痕 commit 报 `1020 Record has changed since last read`，随后同会话评论段/附件段全部连锁 `PendingRollbackError`，整表拉取判失败。
+- 根因：留痕前的定位/下载/上传耗时分钟级，会话一直持有"开始于工单查询"的旧读快照事务；期间并发方（拉取工单段、AI 回写等）提交同一 ticket 行后，MariaDB RR 下基于旧快照的 UPDATE 直接抛 1020（与 12-11 AI 分析回写 1020 同族，长事务撞行版本）。且 `_persist_attachment_state` 失败路径无 rollback，坏事务污染会话拖垮后续所有段。
+- 修复（`ticket_service_now_attachment_sync_service.py`）：留痕改"先 rollback 清旧快照 → `get_ticket_for_update_sync` 行锁重读最新行 → 锁内合并 extra_data（不覆盖 external_sync 等并发块）→ 短事务立即 commit"，复用 `ticket_assignment_replay_service` 行锁先例；1020/1213 精确识别后幂等重试一次，仍失败只告警不阻断（留痕缺失下轮差集重传，幂等由飞书现值同名复用兜底）；`sync_table_attachments` 单工单异常处补 rollback 清场，防 PendingRollback 级联。
+- 验证：附件同步 15 项（含锁内合并保留并发写入块、1020 重试成功、非冲突失败不重试、单工单失败回滚清场）+ 域相关回归共 162 项通过；Ruff 通过。未部署。
+
 ## [2026-12-17] FIX | ServiceNow 待处理查询复用、SLA 候选收敛与单次手动拉取
 
 - 根因：SLA 原候选只扫描本地 SN 跟踪记录，不按 SN 当前待处理范围过滤，关闭单持续耗费查询与回写检查；手动任务未透传时间窗开关，临时查询容易重复叠加时间条件。

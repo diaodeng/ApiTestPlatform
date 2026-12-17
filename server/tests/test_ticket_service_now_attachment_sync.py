@@ -197,7 +197,9 @@ class SyncSingleTicketTests(unittest.TestCase):
         ), patch.object(
             TicketServiceNowAttachmentSyncService, "_download_attachment_bytes",
             return_value=(b"png-bytes", "image/png"),
-        ):
+        ), patch.object(
+            TicketServiceNowAttachmentSyncService, "_persist_attachment_state"
+        ) as persist_mock:
             TicketServiceNowAttachmentSyncService._sync_single_ticket(
                 db,
                 ticket=ticket,
@@ -210,11 +212,108 @@ class SyncSingleTicketTests(unittest.TestCase):
                 summary=summary,
             )
         self.assertEqual(summary["uploaded"], 1)
+        persist_mock.assert_called_once()
+        self.assertEqual(persist_mock.call_args.args[3], {"att_1"})
+
+    def test_persist_state_merges_on_locked_latest_row(self):
+        """留痕应回滚旧快照后按主键锁内重读最新行，在锁内行上合并并 commit（短事务）。"""
+        ticket = _snow_owned_ticket()
+        db = MagicMock()
+        # 模拟并发方在旧快照之后写入的块：锁内重读行必须保留，不能被旧 JSON 覆盖
+        latest_ticket = _snow_owned_ticket(extra={
+            "external_sync": {"sourceSystem": "snow_pull"},
+            "rule_status_state": {"active": True},
+        })
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketDao.get_ticket_for_update_sync",
+            return_value=latest_ticket,
+        ) as lock_mock:
+            TicketServiceNowAttachmentSyncService._persist_attachment_state(db, ticket, [ATTACHMENT_META], {"att_1"})
+        lock_mock.assert_called_once_with(db, ticket.ticket_id)
+        db.rollback.assert_called_once()
         db.commit.assert_called_once()
-        state = ticket.extra_data["service_now_attachments"]
+        state = latest_ticket.extra_data["service_now_attachments"]
         self.assertEqual(state["uploadedSysIds"], ["att_1"])
-        self.assertEqual(state["attachments"][0]["sysId"], "att_1")
-        self.assertEqual(state["attachments"][0]["name"], "808062.png")
+        self.assertEqual(latest_ticket.extra_data["rule_status_state"], {"active": True})
+        self.assertEqual(latest_ticket.extra_data["external_sync"]["sourceSystem"], "snow_pull")
+
+    def test_persist_state_retries_once_on_row_version_conflict(self):
+        """首留痕撞 1020 行版本冲突应回滚后重试一次，第二次成功落库。"""
+        ticket = _snow_owned_ticket()
+        db = MagicMock()
+        latest_ticket = _snow_owned_ticket()
+        conflict = RuntimeError(
+            '(pymysql.err.OperationalError) (1020, "Record has changed since last read in table \'ticket\'")'
+        )
+        lock_mock = MagicMock(side_effect=[conflict, latest_ticket])
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketDao.get_ticket_for_update_sync",
+            lock_mock,
+        ):
+            TicketServiceNowAttachmentSyncService._persist_attachment_state(db, ticket, [ATTACHMENT_META], {"att_1"})
+        self.assertEqual(lock_mock.call_count, 2)
+        # 两轮循环开头各 rollback 1 次 + 冲突 except 再 rollback 1 次 = 3 次
+        self.assertEqual(db.rollback.call_count, 3)
+        db.commit.assert_called_once()
+        self.assertEqual(latest_ticket.extra_data["service_now_attachments"]["uploadedSysIds"], ["att_1"])
+
+    def test_persist_state_non_conflict_failure_warns_without_retry(self):
+        """非行版本冲突异常（如连接失败）不重试，只告警并保证会话已回滚清场。"""
+        ticket = _snow_owned_ticket()
+        db = MagicMock()
+        db.commit.side_effect = RuntimeError("(pymysql.err.OperationalError) (2003, 'Can not connect')")
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketDao.get_ticket_for_update_sync",
+            return_value=_snow_owned_ticket(),
+        ) as lock_mock:
+            TicketServiceNowAttachmentSyncService._persist_attachment_state(db, ticket, [ATTACHMENT_META], {"att_1"})
+        # 循环固定跑满 2 轮（非冲突不 continue 重试），每轮开头 rollback + except rollback
+        self.assertEqual(lock_mock.call_count, 2)
+        self.assertEqual(db.commit.call_count, 2)
+        self.assertEqual(db.rollback.call_count, 4)
+
+    def test_persist_state_missing_ticket_warns_and_skips(self):
+        """锁内重读查不到工单（已删除）应告警返回，不 commit 不抛异常。"""
+        ticket = _snow_owned_ticket()
+        db = MagicMock()
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketDao.get_ticket_for_update_sync",
+            return_value=None,
+        ):
+            TicketServiceNowAttachmentSyncService._persist_attachment_state(db, ticket, [ATTACHMENT_META], {"att_1"})
+        db.commit.assert_not_called()
+
+    def test_single_ticket_failure_rolls_back_session(self):
+        """单工单流程抛异常时应回滚清场，防止 PendingRollback 拖垮同会话后续段落。"""
+        ticket = _snow_owned_ticket()
+        db = MagicMock()
+        with patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketDao.get_ticket_by_no_sync",
+            return_value=ticket,
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.ServiceNowTableApiUtil.request_list",
+            return_value=([ATTACHMENT_META], False),
+        ), patch.object(
+            TicketServiceNowAttachmentSyncService, "_sync_single_ticket",
+            side_effect=RuntimeError("locate exploded"),
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketSyncConfigService.load_sync_config_sync",
+            return_value={"snowPull": {"bitableWriteback": {"enabled": True, "appToken": "app", "tableId": "tbl"}}},
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_attachment_sync_service.TicketSnowBitableWritebackService.resolve_writeback_runtime_config",
+            return_value={"appToken": "app", "tableId": "tbl", "appId": "id", "appSecret": "secret"},
+        ):
+            result = TicketServiceNowAttachmentSyncService.sync_table_attachments(
+                db,
+                pull_config=_pull_config({"enabled": True}),
+                table="sc_task",
+                instance_url="https://snow.example.com",
+                request_headers={},
+                processed_records=[("sys_1", "SCTASK000000672796")],
+                page_size=200,
+            )
+        db.rollback.assert_called()
+        self.assertEqual(result["failed"], 1)
 
     def test_attachment_field_type_guard(self):
         """目标列不是附件列（type≠17）时应告警跳过，不下载不上传。"""

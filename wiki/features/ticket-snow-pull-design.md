@@ -353,7 +353,7 @@ SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接�
 - 幂等口径：**按附件 sys_id 不按文件名**，同名但不同 sys_id 的附件分别保留；按本轮实际定位记录读取附件列现值，合并全部原 token 后追加写入，现值读取失败不得按空列覆盖。**2026-12-17 校正**：多维表格素材上传使用 `POST /open-apis/drive/v1/medias/upload_all`（`parent_type=bitable_file`）；公共 `upload_bitable_attachment` 通过独立 parent service 使用当前回写应用凭证查询应用信息，取响应中的 canonical `app_token` 作为 `parent_node` 后才上传。记录 API 可接受的兼容别名不等同于素材父节点；保留现有回写配置 `appToken`，无需新增配置，解析应用信息失败则停止上传，不得盲传配置值。单文件限制 **20 MiB（20 × 1024 × 1024 字节）**，超限结合 `skippedOversize`、`failed` 与日志判断具体拦截环节。异步链路的配置读取须匹配 `AsyncSession` 与异步 DAO，不能混用同步会话或遗漏 `await`；共享素材上传为同步调用，异步外层通过线程池执行上传。
 - **父节点实测（2026-12-17）**：同一租户、同一应用凭证下，`GET /open-apis/bitable/v1/apps/{configured_alias}` 的 `data.app.app_token` 与配置别名不同；旧别名可读 v1 records，但作为素材 `parent_node` 返回 `1061044`，改用 canonical token 上传成功。SN/SG 通过同一公共上传入口自动解析，不增加目标表或父节点配置；日志区分应用信息解析与素材上传失败。
 - 循环导入收口：Table API 通用 GET 下沉 `modules/ticket/util/ticket_service_now_table_api_util.py`（`ServiceNowTableApiUtil.request_list`），拉取服务原方法改薄委托（保测试桩位置），附件子服务引 util 不引拉取服务；
-- 留痕：`extra_data.service_now_attachments` = {attachments 快照, uploadedSysIds, lastSyncedAt}；非 ORM 对象（测试替身）跳过 flag_modified。
+- 留痕：`extra_data.service_now_attachments` = {attachments 快照, uploadedSysIds, lastSyncedAt}；非 ORM 对象（测试替身）跳过 flag_modified。**2026-12-17 校正**：留痕前必须 rollback 清旧读快照，再按主键 `with_for_update` 行锁重读最新行，在锁内合并 extra_data（不覆盖 external_sync 等并发写入块）后短事务立即 commit——上传/下载耗时分钟级，直接基于旧快照 UPDATE 会在 MariaDB RR 下撞 1020 行版本冲突（与 AI 分析回写 1020 同族）；1020/1213 幂等重试一次，仍失败只告警（缺失留痕下轮差集重传，幂等由飞书现值同名复用兜底）；单工单流程异常处统一 rollback 清场，防 PendingRollback 拖垮同会话后续评论/附件段。
 
 ### 16.3 验证与部署
 

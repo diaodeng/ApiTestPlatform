@@ -172,6 +172,12 @@ class TicketServiceNowAttachmentSyncService:
                 )
             except Exception as exc:
                 summary["failed"] += 1
+                # 单工单失败可能已污染会话事务状态（如 1020 后 PendingRollback），
+                # 必须回滚清场，否则同轮后续评论段/附件段全部连锁失败
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
                 logger.exception(f"SN 附件同步单工单失败: ticket_no={ticket.ticket_no}, error={exc}")
         logger.info(
             f"SN 附件同步完成: table={table}, queried_tickets={summary['queriedTickets']}, "
@@ -439,33 +445,72 @@ class TicketServiceNowAttachmentSyncService:
         """
         附件留痕落库：extra_data.service_now_attachments 写入快照元数据 + uploadedSysIds，
         立即 commit（SN 回写重复行治理的留痕先例：分步落库防中途失败丢进度）。
-        """
-        extra_data = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        snapshot = [
-            {
-                "sysId": str(item.get("sys_id") or ""),
-                "name": str(item.get("file_name") or ""),
-                "contentType": str(item.get("content_type") or ""),
-                "sizeBytes": int(item.get("size_bytes") or 0),
-                "createdBy": str(item.get("sys_created_by") or ""),
-                "createdOn": str(item.get("sys_created_on") or ""),
-            }
-            for item in items
-        ]
-        extra_data[cls.EXTRA_ATTACHMENT_KEY] = {
-            "attachments": snapshot,
-            "uploadedSysIds": sorted(uploaded_sys_ids),
-            "lastSyncedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-        ticket.extra_data = extra_data
-        # ORM 实体需要 flag_modified 标记 JSON 列变更（否则同对象重赋值可能不被判脏）；
-        # 非 ORM 对象（测试替身等）无 _sa_instance_state，直接赋值已生效，跳过标记
-        if hasattr(ticket, "_sa_instance_state"):
-            from sqlalchemy.orm.attributes import flag_modified
 
-            flag_modified(ticket, "extra_data")
-        db.add(ticket)
-        db.commit()
+        实现过程：
+        1. 先 rollback 再按主键 with_for_update 重读工单行：上传/下载耗时分钟级，会话
+           若持有开始于工单查询的旧快照，并发方（拉取工单段、AI 回写等）提交同一行后，
+           MariaDB RR 下直接 UPDATE 会报 1020 Record has changed（行版本冲突）；
+        2. 基于锁内最新行合并留痕 JSON（不覆盖 external_sync 等并发写入块），短事务立即
+           commit 切断长事务；
+        3. 锁外偶发 1020/1213 冲突时 rollback 后幂等重试一次，仍失败只告警——留痕属
+           审计增强，不阻断同轮其余工单（uploadSysIds 缺失的下轮会重新差集补传，幂等由
+           飞书现值同名复用兜底）。
+        """
+        last_error: Exception | None = None
+        for attempt in range(2):
+            try:
+                # 清掉旧读快照事务；锁定并刷新为本域合并用的最新行
+                db.rollback()
+                latest_ticket = TicketDao.get_ticket_for_update_sync(db, ticket.ticket_id)
+                if latest_ticket is None:
+                    logger.warning(f"SN 附件留痕跳过已不存在工单: ticket_id={ticket.ticket_id}")
+                    return
+                extra_data = latest_ticket.extra_data if isinstance(latest_ticket.extra_data, dict) else {}
+                snapshot = [
+                    {
+                        "sysId": str(item.get("sys_id") or ""),
+                        "name": str(item.get("file_name") or ""),
+                        "contentType": str(item.get("content_type") or ""),
+                        "sizeBytes": int(item.get("size_bytes") or 0),
+                        "createdBy": str(item.get("sys_created_by") or ""),
+                        "createdOn": str(item.get("sys_created_on") or ""),
+                    }
+                    for item in items
+                ]
+                extra_data[cls.EXTRA_ATTACHMENT_KEY] = {
+                    "attachments": snapshot,
+                    "uploadedSysIds": sorted(uploaded_sys_ids),
+                    "lastSyncedAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                latest_ticket.extra_data = extra_data
+                # ORM 实体需要 flag_modified 标记 JSON 列变更（否则同对象重赋值可能不被判脏）；
+                # 非 ORM 对象（测试替身等）无 _sa_instance_state，直接赋值已生效，跳过标记
+                if hasattr(latest_ticket, "_sa_instance_state"):
+                    from sqlalchemy.orm.attributes import flag_modified
+
+                    flag_modified(latest_ticket, "extra_data")
+                db.add(latest_ticket)
+                db.commit()
+                return
+            except Exception as exc:
+                last_error = exc
+                # 事务已坏必须回滚清场，否则后续环节全部 PendingRollbackError
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                if attempt == 0 and cls._is_row_version_conflict(exc):
+                    logger.warning(
+                        f"SN 附件留痕撞行版本冲突重试: ticket_id={ticket.ticket_id}, attempt=1, error={exc}"
+                    )
+                    continue
+        logger.warning(f"SN 附件留痕失败(不影响上传结果): ticket_id={ticket.ticket_id}, error={last_error}")
+
+    @staticmethod
+    def _is_row_version_conflict(exc: Exception) -> bool:
+        """识别 MariaDB 1020 行版本冲突与 1213 死锁（重试一次即可，多次失败属持续并发）。"""
+        text = str(exc)
+        return "(1020," in text or "(1213," in text
 
     @staticmethod
     def _is_snow_owned_ticket(ticket: Any) -> bool:
