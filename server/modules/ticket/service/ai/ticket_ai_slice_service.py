@@ -19,16 +19,17 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
 
+from module_admin.dao.config_dao import ConfigDao
 from modules.ticket.dao.ticket_ai_dao import TicketAiDao
 from modules.ticket.entity.do.ticket_do import TicketAiAnalysisTask
 from modules.ticket.enums.ticket_enums import TicketAiAnalysisStatus
-from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService
 from utils.log_util import logger
 from utils.snowflake import snowIdWorker
 
@@ -92,9 +93,8 @@ class TicketAiSliceService:
     @classmethod
     def _get_config_text(cls, db: Session, config_key: str, default: str) -> str:
         """读 sys_config 文本值（同步链路；异步链路任务创建前已分流，聚合走同步执行链）。"""
-        from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService as _svc
-
-        return _svc._get_config_text(db, config_key, default)
+        row = ConfigDao.get_config_detail_by_key_sync(db, config_key)
+        return str(row.config_value).strip() if row and row.config_value not in (None, "") else default
 
     @classmethod
     def is_slice_enabled(cls, db: Session) -> bool:
@@ -104,9 +104,8 @@ class TicketAiSliceService:
     @classmethod
     async def is_slice_enabled_async(cls, db: Any) -> bool:
         """拆分总开关是否开启（异步链路；任务创建入口为 async session）。"""
-        from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService as _svc
-
-        raw = await _svc._get_config_text_async(db, CONFIG_SLICE_ENABLED, "")
+        row = await ConfigDao.get_config_detail_by_key(db, CONFIG_SLICE_ENABLED)
+        raw = str(row.config_value or "") if row else ""
         return str(raw).strip().lower() in ("true", "1", "yes", "on")
 
     # ------------------------------------------------------------------
@@ -129,7 +128,6 @@ class TicketAiSliceService:
         :return: {"enabled": bool, "maxSlices": int, "minBytesToSlice": int, "singleFileMaxBytes": int}
         """
         from module_admin.dao.config_dao import ConfigDao
-
         result = dict(cls.SLICE_CONFIG_DEFAULTS)
         cast_map = (
             ("enabled", CONFIG_SLICE_ENABLED, "bool"),
@@ -350,6 +348,26 @@ class TicketAiSliceService:
     # 主任务 + 子任务创建
     # ------------------------------------------------------------------
 
+    @staticmethod
+    def is_valid_forensic_result(result: Any) -> bool:
+        """校验取证产物的层级结构，正常执行与迟到恢复共用此契约。"""
+        if not isinstance(result, dict):
+            return False
+        slices = result.get("slices")
+        if not isinstance(slices, list) or not slices:
+            return False
+        for segment in slices:
+            if not isinstance(segment, dict) or not isinstance(segment.get("findings"), list):
+                return False
+            for finding in segment["findings"]:
+                if (
+                    not isinstance(finding, dict)
+                    or not isinstance(finding.get("summary"), str)
+                    or not finding["summary"].strip()
+                ):
+                    return False
+        return True
+
     @classmethod
     def _inherit_parent_context(cls, parent_task: TicketAiAnalysisTask, extra: dict[str, Any]) -> dict[str, Any]:
         """
@@ -445,7 +463,9 @@ class TicketAiSliceService:
     # ------------------------------------------------------------------
 
     @classmethod
-    def handle_planning_result(cls, db: Session, parent_task: TicketAiAnalysisTask) -> str:
+    def handle_planning_result(
+        cls, db: Session, parent_task: TicketAiAnalysisTask, *, queue_task: Callable[[int], None]
+    ) -> str:
         """
         主任务规划轮结果处理：读回传 manifest 概要 → 拆分规划 → 创建并派发子任务。
 
@@ -486,7 +506,7 @@ class TicketAiSliceService:
         db.commit()
         # 子任务逐个入队（真实并发度由服务端总并发闸门与 Agent 本机信号量共同收敛）
         for child in children:
-            TicketAiAnalysisService.queue_task(child.task_id)
+            queue_task(child.task_id)
         logger.info(
             f"AI拆分任务[{parent_task_id}] 已创建并派发 {len(children)} 个子任务: "
             f"task_ids={[c.task_id for c in children]}"
@@ -498,7 +518,47 @@ class TicketAiSliceService:
     # ------------------------------------------------------------------
 
     @classmethod
-    def aggregate_parent_status(cls, db: Session, parent_task_id: int) -> dict[str, Any]:
+    def reopen_parent_for_retry(cls, db: Session, parent_task_id: int) -> bool:
+        """显式重试层级任务时重开失败父任务；与子任务重置同事务提交，不改成功或取消态。"""
+        parent = TicketAiDao.get_task_by_id_for_update(db, parent_task_id)
+        if parent is None or parent.status != TicketAiAnalysisStatus.FAILED.value:
+            logger.info(f"AI层级重试不重开父任务: parent_task_id={parent_task_id}, reason=父任务非失败态")
+            return False
+        context = parent.analysis_context if isinstance(parent.analysis_context, dict) else {}
+        if context.get("sliceRole") != SLICE_ROLE_PLANNING:
+            logger.info(f"AI层级重试不重开父任务: parent_task_id={parent_task_id}, reason=父任务已回落普通分析")
+            return False
+        cls._mark_parent(db, parent, TicketAiAnalysisStatus.RUNNING.value, "层级任务重试中")
+        logger.info(f"AI层级任务显式重试，失败父任务已重开: parent_task_id={parent_task_id}")
+        return True
+
+    @classmethod
+    def finalize_task_terminal(
+        cls, db: Session, task: TicketAiAnalysisTask, *, queue_task: Callable[[int], None]
+    ) -> None:
+        """统一推进层级终态；失败时回滚聚合事务并保留原任务真实终态，交给扫描补偿。"""
+        if task.status not in ("success", "failed", "canceled"):
+            return
+        parent_task_id = getattr(task, "parent_task_id", None)
+        try:
+            if parent_task_id:
+                cls.aggregate_parent_status(db, int(parent_task_id), queue_task=queue_task)
+            elif task.status == "canceled":
+                cls.cancel_slice_family(db, task.task_id)
+            else:
+                return
+            logger.info(
+                f"AI层级任务终态收尾完成: task_id={task.task_id}, "
+                f"parent_task_id={parent_task_id}, status={task.status}"
+            )
+        except Exception as exc:
+            db.rollback()
+            logger.exception(f"AI层级任务终态收尾失败，等待恢复扫描: task_id={task.task_id}, error={exc}")
+
+    @classmethod
+    def aggregate_parent_status(
+        cls, db: Session, parent_task_id: int, *, queue_task: Callable[[int], None]
+    ) -> dict[str, Any]:
         """
         子任务终态后聚合主任务状态；全部子任务终态且存在成功片时创建汇总任务。
 
@@ -515,42 +575,37 @@ class TicketAiSliceService:
         parent = TicketAiDao.get_task_by_id_for_update(db, parent_task_id)
         if not parent:
             return {"action": "noop", "reason": "parent_not_found"}
-        if parent.status in (
-            TicketAiAnalysisStatus.SUCCESS.value,
-            TicketAiAnalysisStatus.FAILED.value,
-            TicketAiAnalysisStatus.CANCELED.value,
-        ):
-            # 主任务已终态（并发回调的另一个赢家已聚合过），直接放行
-            db.commit()
-            return {"action": "noop", "reason": "parent_final"}
-        children = TicketAiDao.list_child_tasks(db, parent_task_id)
-        slices = [t for t in children if (t.slice_no or 0) != MERGE_SLICE_NO]
-        merge_rows = [t for t in children if (t.slice_no or 0) == MERGE_SLICE_NO]
-        now = datetime.now()
-
-        # 1) 用户已取消主任务：级联取消全部非终态子任务
         if parent.status == TicketAiAnalysisStatus.CANCELED.value:
             cls._cascade_cancel_children(db, parent_task_id, exclude_final=True)
             db.commit()
             return {"action": "canceled"}
+        if parent.status in (
+            TicketAiAnalysisStatus.SUCCESS.value,
+            TicketAiAnalysisStatus.FAILED.value,
+        ):
+            # 主任务已终态（并发回调的另一个赢家已聚合过），直接放行
+            db.commit()
+            return {"action": "noop", "reason": "parent_final"}
+        children = TicketAiDao.list_child_tasks(db, parent_task_id, for_update=True)
+        slices = [t for t in children if (t.slice_no or 0) != MERGE_SLICE_NO]
+        merge_rows = [t for t in children if (t.slice_no or 0) == MERGE_SLICE_NO]
+        now = datetime.now()
+
+        context = parent.analysis_context if isinstance(parent.analysis_context, dict) else {}
+        if context.get("sliceRole") != SLICE_ROLE_PLANNING:
+            # 零线索回落后仍保留历史子任务，迟到回调不能把普通分析重新变成拆分父任务。
+            db.commit()
+            return {"action": "noop", "reason": "parent_not_sliced"}
+        if not slices:
+            db.commit()
+            return {"action": "noop", "reason": "no_slices"}
 
         # 2) 任一子任务被取消（取消语义只来自主任务级联或用户对子任务的手动取消）
         canceled_rows = [
-            t for t in slices if t.status == TicketAiAnalysisStatus.CANCELED.value
+            t for t in children if t.status == TicketAiAnalysisStatus.CANCELED.value
         ]
         if canceled_rows:
-            for row in slices:
-                if row.status not in (
-                    TicketAiAnalysisStatus.SUCCESS.value,
-                    TicketAiAnalysisStatus.FAILED.value,
-                    TicketAiAnalysisStatus.CANCELED.value,
-                ):
-                    cls._mark_row(
-                        db,
-                        row.task_id,
-                        TicketAiAnalysisStatus.CANCELED.value,
-                        "主任务取消级联",
-                    )
+            cls._cascade_cancel_children(db, parent_task_id, exclude_final=True)
             cls._mark_parent(
                 db,
                 parent,
@@ -561,6 +616,19 @@ class TicketAiSliceService:
             )
             db.commit()
             return {"action": "canceled"}
+
+        # 5) 汇总任务已存在 → 不重复创建（汇总失败重试走现有 retry 链路）
+        if merge_rows:
+            merge_task = merge_rows[0]
+            if merge_task.status in (
+                TicketAiAnalysisStatus.SUCCESS.value,
+                TicketAiAnalysisStatus.FAILED.value,
+                TicketAiAnalysisStatus.CANCELED.value,
+            ):
+                cls.finalize_parent_on_merge_done(db, merge_task)
+                return {"action": "merge_finalized"}
+            db.commit()
+            return {"action": "merge_exists"}
 
         # 3) 存在未终态子任务 → 主任务 running
         active = [
@@ -596,11 +664,6 @@ class TicketAiSliceService:
             db.commit()
             return {"action": "failed"}
 
-        # 5) 汇总任务已存在 → 不重复创建（汇总失败重试走现有 retry 链路）
-        if merge_rows:
-            db.commit()
-            return {"action": "merge_exists"}
-
         # 5.5) 全部成功片的线索数为 0 → 拆分取证已无意义（汇总注入 0 条线索 +
         # 禁止重扫，只会输出一句话臆测规避终态，INC00002380675 定案）。
         # 回落单任务分析：清掉主任务层级契约标记重新排队，复用规划轮 fallback
@@ -631,7 +694,7 @@ class TicketAiSliceService:
             )
             TicketAiDao.update_task(db, parent.task_id, {"analysis_context": fb_ctx})
             db.commit()
-            TicketAiAnalysisService.queue_task(parent.task_id)
+            queue_task(parent.task_id)
             return {"action": "fallback"}
 
         # 6) 创建汇总任务（真实 codex 执行，复用主执行链）
@@ -676,7 +739,7 @@ class TicketAiSliceService:
             f"AI拆分任务[{parent_task_id}] 子任务全部终态，汇总任务已创建: merge_task_id={merge_task.task_id}"
         )
         # 汇总任务复用主执行链调度（queue_task 带 _active_task_ids 去重，比裸 submit 安全）
-        TicketAiAnalysisService.queue_task(merge_task.task_id)
+        queue_task(merge_task.task_id)
         return {"action": "merge_created", "merge_task_id": merge_task.task_id}
 
     # ------------------------------------------------------------------
@@ -694,8 +757,22 @@ class TicketAiSliceService:
         parent = TicketAiDao.get_task_by_id_for_update(db, merge_task.parent_task_id)
         if not parent:
             return
+        if parent.status in (
+            TicketAiAnalysisStatus.SUCCESS.value,
+            TicketAiAnalysisStatus.FAILED.value,
+            TicketAiAnalysisStatus.CANCELED.value,
+        ):
+            db.commit()
+            return
+        if merge_task.status not in (TicketAiAnalysisStatus.SUCCESS.value, TicketAiAnalysisStatus.FAILED.value,
+                                     TicketAiAnalysisStatus.CANCELED.value):
+            db.commit()
+            return
         now = datetime.now()
-        if merge_task.status == TicketAiAnalysisStatus.SUCCESS.value:
+        if merge_task.status == TicketAiAnalysisStatus.CANCELED.value:
+            cls._cascade_cancel_children(db, parent.task_id, exclude_final=True)
+            cls._mark_parent(db, parent, TicketAiAnalysisStatus.CANCELED.value, "已取消", finished_at=now)
+        elif merge_task.status == TicketAiAnalysisStatus.SUCCESS.value:
             cls._mark_parent(
                 db,
                 parent,
@@ -739,7 +816,13 @@ class TicketAiSliceService:
         parent = TicketAiDao.get_task_by_id_for_update(db, parent_task_id)
         if not parent:
             return 0
-        canceled = cls._cascade_cancel_children(db, parent_task_id, exclude_final=False)
+        if parent.status in (TicketAiAnalysisStatus.SUCCESS.value, TicketAiAnalysisStatus.FAILED.value):
+            db.commit()
+            return 0
+        canceled = cls._cascade_cancel_children(db, parent_task_id, exclude_final=True)
+        if parent.status == TicketAiAnalysisStatus.CANCELED.value:
+            db.commit()
+            return canceled
         cls._mark_parent(
             db,
             parent,
@@ -800,6 +883,9 @@ class TicketAiSliceService:
                 "status": status,
                 "status_desc": cls._clip_db_text(status_desc),
                 "update_time": datetime.now(),
+                "finished_at": datetime.now(),
+                "active_lock": None,
+                "success_fingerprint": None,
             },
         )
 
@@ -822,8 +908,19 @@ class TicketAiSliceService:
             "status_desc": cls._clip_db_text(status_desc),
             "update_time": datetime.now(),
         }
-        if error_message is not None:
-            data["error_message"] = cls._clip_db_text(error_message)
+        final_states = (TicketAiAnalysisStatus.SUCCESS.value, TicketAiAnalysisStatus.FAILED.value,
+                        TicketAiAnalysisStatus.CANCELED.value)
+        if status in final_states:
+            data["active_lock"] = None
+            data["finished_at"] = finished_at or datetime.now()
+        else:
+            # 规划轮的临时 success 不代表整个拆分族完成，保留主任务去重锁直至真正终态。
+            data["active_lock"] = getattr(parent, "request_fingerprint", None)
+            data["finished_at"] = None
+        if status != TicketAiAnalysisStatus.SUCCESS.value:
+            data["success_fingerprint"] = None
+        data["error_message"] = cls._clip_db_text(error_message)
+        data["error_code"] = None
         if analysis_result is not None:
             data["analysis_result"] = analysis_result
         if finished_at is not None:

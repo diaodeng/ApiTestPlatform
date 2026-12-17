@@ -205,8 +205,15 @@ def test_expired_failure_message_mentions_workspace_result():
         def commit(self):
             pass
 
-    task = SimpleNamespace(task_id=1001, ticket_id=2002, audit_execution_id=None, analysis_context={})
+    task = SimpleNamespace(
+        task_id=1001, ticket_id=2002, audit_execution_id=None, analysis_context={}, status="pending_recovery"
+    )
     with (
+        patch(
+            "modules.ticket.service.ai.ticket_ai_recovery_service.TicketAiDao.get_task_by_id_for_update",
+            return_value=task,
+        ),
+        patch("modules.ticket.service.ai.ticket_ai_recovery_service.TicketAiDao.get_task_by_id", return_value=None),
         patch.object(TicketAiAnalysisService, "_log_task_step", staticmethod(fake_log_step)),
         patch.object(TicketAiAnalysisService, "_mark_task_status", staticmethod(fake_mark_status)),
         patch.object(TicketAiAnalysisService, "_update_execution_record", staticmethod(lambda *a, **k: None)),

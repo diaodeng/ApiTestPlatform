@@ -248,11 +248,11 @@ class AggregateFallbackTests(unittest.TestCase):
         row.analysis_result = analysis_result
         return row
 
-    @patch("modules.ticket.service.ai.ticket_ai_slice_service.TicketAiAnalysisService")
     @patch("modules.ticket.service.ai.ticket_ai_slice_service.TicketAiDao")
-    def test_zero_findings_fallback(self, mock_dao, mock_svc):
+    def test_zero_findings_fallback(self, mock_dao):
         """全部成功片 findings 均为空 → 主任务回落 CREATED 并重新排队。"""
         db = MagicMock()
+        mock_svc = MagicMock()
         parent = MagicMock()
         parent.task_id = 100
         parent.analysis_context = {"sliceRole": "planning", "sliceManifest": {}}
@@ -261,7 +261,7 @@ class AggregateFallbackTests(unittest.TestCase):
             self._make_row(201, 1, "success", {"slices": [{"sliceNo": 1, "findings": []}]}),
             self._make_row(202, 2, "success", {"slices": [{"sliceNo": 2, "findings": []}]}),
         ]
-        result = TicketAiSliceService.aggregate_parent_status(db, 100)
+        result = TicketAiSliceService.aggregate_parent_status(db, 100, queue_task=mock_svc.queue_task)
         self.assertEqual(result["action"], "fallback")
         # 主任务状态经 DAO 回到 CREATED 待重新排队
         update_calls = mock_dao.update_task.call_args_list
@@ -269,39 +269,39 @@ class AggregateFallbackTests(unittest.TestCase):
         self.assertTrue(any(c.args[2].get("status") == TicketAiAnalysisStatus.CREATED.value for c in parent_updates))
         mock_svc.queue_task.assert_called_once_with(100)
 
-    @patch("modules.ticket.service.ai.ticket_ai_slice_service.TicketAiAnalysisService")
     @patch("modules.ticket.service.ai.ticket_ai_slice_service.TicketAiDao")
-    def test_zero_findings_fallback_without_slices_key(self, mock_dao, mock_svc):
+    def test_zero_findings_fallback_without_slices_key(self, mock_dao):
         """旧版 ack 结构（无 slices 键）同样按 0 线索回落。"""
         db = MagicMock()
+        mock_svc = MagicMock()
         parent = MagicMock()
         parent.task_id = 101
-        parent.analysis_context = {}
+        parent.analysis_context = {"sliceRole": "planning"}
         mock_dao.get_task_by_id_for_update.return_value = parent
         mock_dao.list_child_tasks.return_value = [
             self._make_row(211, 1, "success", {"status": "ok", "findingCount": 9}),
         ]
-        result = TicketAiSliceService.aggregate_parent_status(db, 101)
+        result = TicketAiSliceService.aggregate_parent_status(db, 101, queue_task=mock_svc.queue_task)
         self.assertEqual(result["action"], "fallback")
         update_calls = mock_dao.update_task.call_args_list
         parent_updates = [c for c in update_calls if c.args[1] == 101]
         self.assertTrue(any(c.args[2].get("status") == TicketAiAnalysisStatus.CREATED.value for c in parent_updates))
         mock_svc.queue_task.assert_called_once_with(101)
 
-    @patch("modules.ticket.service.ai.ticket_ai_slice_service.TicketAiAnalysisService")
     @patch("modules.ticket.service.ai.ticket_ai_slice_service.TicketAiDao")
-    def test_findings_present_creates_merge(self, mock_dao, mock_svc):
+    def test_findings_present_creates_merge(self, mock_dao):
         """存在有效线索时不触发回退，走汇总创建分支。"""
         db = MagicMock()
+        mock_svc = MagicMock()
         parent = MagicMock()
         parent.task_id = 102
-        parent.analysis_context = {}
+        parent.analysis_context = {"sliceRole": "planning"}
         mock_dao.get_task_by_id_for_update.return_value = parent
         mock_dao.list_child_tasks.return_value = [
             self._make_row(221, 1, "success", {"slices": [{"sliceNo": 1, "findings": [{"summary": "超时"}]}]}),
             self._make_row(222, 2, "failed", None),
         ]
-        result = TicketAiSliceService.aggregate_parent_status(db, 102)
+        result = TicketAiSliceService.aggregate_parent_status(db, 102, queue_task=mock_svc.queue_task)
         self.assertEqual(result["action"], "merge_created")
         mock_svc.queue_task.assert_called()  # 汇总任务入队
 

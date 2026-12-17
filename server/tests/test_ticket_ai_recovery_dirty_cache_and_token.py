@@ -261,6 +261,7 @@ def _run_recovered_success_with_chain(response_dump: dict, chain_has_token: bool
         patch(f"{SERVICE_MODULE_PATH}.TicketAiDao", _fake_dao()),
         patch(f"{SERVICE_MODULE_PATH}.TicketSimilarityCaseService", _fake_similarity()),
         patch(f"{SERVICE_MODULE_PATH}.TicketVectorRefreshService", _fake_vector()),
+        patch(f"{SERVICE_MODULE_PATH}.TicketAiConclusionVectorService"),
     ):
         TicketAiAnalysisService._process_recovered_success(
             FakeDB(), FakeTask(), SimpleNamespace(ticket_id=2002), response_dump, 9001

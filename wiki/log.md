@@ -8,6 +8,25 @@ updated: 2026-12-17
 
 # 操作日志
 
+## [2026-12-17] OPS | SN/SG 缺失工单 102 条静默导入（import 链路+向量化，零通知）
+
+- 背景：12-16 三方对账发现一批真实记录缺失（分档明细与映射口径属业务细节，完整复盘见 `server/scripts/output/open_ticket_compare_20261216/复盘_20261217_静默导入.md`，不入库）。
+- 执行方式：**零代码改动**——走现成 Excel 导入链路（`TicketImportService.import_excel`，服务器上直接调服务层），该链路天然满足约束：无群推送/话题/分派通知代码、无 AI 分析钩子、导入完按 `import` 场景调 `vectorize_tickets_for_scene_async` 一次完成向量化、项目/模块按行值查字典落库。
+- 结果：导入行全部落库且向量化完成；重复单按工单号幂等跳过；终验群消息与话题锚点零新增（属旧单既有留痕）；对端锚点预查无需同步。
+- 开关操作：`ticket.similarity.config.sceneTriggers.import` 临时 false→true（原值备份 /tmp，导入后已还原 false）。⚠️踩坑：aiomysql 直连脚本跑 async 服务层结束时报 `Event loop is closed` 是连接回收无害告警，不影响结果。
+- 教训：①Excel 导入链路是"补录静默数据"的现成通道，比仿造同步场景干净得多（天然避开通知/AI/回写三重副作用）；②导入关系字段要求项目名精确匹配字典，业务值必须先对齐项目字典；③duplicate 检查按工单号幂等，重跑安全。
+
+## [2026-12-17] FIX | 工单 AI 取证契约、拆分终态与 Codex 输出参数闭环
+
+- 根因：取证 Worker 的 `findings.json` 可能带 UTF-8 BOM，旧读取方式把有效文件判为损坏；普通分析 schema 仍传给取证回执，导致 ack 与 findings 契约冲突；子任务失败/恢复超期没有统一推动父任务收尾；Codex 的 `model_max_output_tokens` 不会进入真实 Responses 请求体。
+- 修复：新增取证专用 ack schema 和独立 findings 读取服务（兼容 BOM，区分缺失/编码/JSON/结构错误，清除旧 findings 防跨尝试串结果）；首轮、缓存和 resume 按 planning/forensic/merge 角色分流，失败回传保留 token/llm_turns。拆分失败、取消、恢复超期统一进入幂等层级终态聚合，规划回落延迟入队，恢复扫描补偿孤儿父任务；显式重试失败汇总任务时仅重开允许的 planning 父任务。
+- Codex 输出：删除无效 `model_max_output_tokens` 配置写入，新增任务级 loopback Responses 窄代理，仅 Codex + Responses + 正整数 `max_output_tokens` 启用；原样透传 SSE/HTTP 状态、禁止自动重试和重定向、任务结束恢复端点并关闭代理，代理故障显式失败。
+- 验证：客户端取证、主链生命周期、代理、resume 与 token 最终两组测试 56+14 项通过；其中真实 Codex 首轮与 resume 均通过本地 Mock Responses 验收，Windows Mock 测试改用原生 CLI 避免 npm 包装器管道超时。补充代理首轮/补救/关闭异常的明细保留与锁清理测试。服务端核心加任务契约复核 91 项通过；新增服务/测试及服务端改动 Ruff、双方 compileall、diff-check、相关用户文档相对链接检查通过。本次未执行部署或主动重跑真实工单。
+- 早期服务端恢复测试因既有 mock 不完整，意外调用当前配置环境的 embedding/向量链路；日志显示 HTTP 200 和服务侧向量落库记录，已有输出不能确定目标环境和最终持久化状态。随后补齐 mock，最终回归无外部请求日志；未自行清理数据。
+- 部署：需同批重打包 Agent、重启服务端；Provider 配置中的 `max_output_tokens` 仅在 Codex Responses 任务代理实际启动并验收后生效，Chat/Claude/未配置上限任务保持原链路。
+
+
+
 ## [2026-12-17] FEAT | SN/SG 客户状态、人员决策与 SLA 独立刷新
 
 - 实施SN接单意图及有界pending恢复、PATCH前后读核验、任务摘要；新增Resolution SLA独立任务与指定文本列回写，0值保留字符串0。

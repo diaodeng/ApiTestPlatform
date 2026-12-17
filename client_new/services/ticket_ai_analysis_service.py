@@ -28,6 +28,9 @@ import httpx
 from server.config import AgentConfig
 from services.backend_log_evidence_prefetch import BackendLogEvidencePrefetchService
 from services.ticket_ai_codex_config_service import TicketAiCodexConfigService
+from services.ticket_ai_codex_output_runtime import TicketAiCodexOutputRuntime
+from services.ticket_ai_output_proxy_service import TicketAiOutputProxyError
+from services.ticket_ai_forensic_result_service import TicketAiForensicResultService
 from services.ticket_ai_observability_service import TicketAiObservabilityService
 from services.ticket_ai_result_schema_service import TicketAiResultSchemaService
 from services.ticket_ai_repos.branch_resolver import RefResolution, resolve_ref_for_version
@@ -418,11 +421,8 @@ class TicketAiAnalysisService:
             cls._patch_codex_config_for_diag_mcp(codex_home, mcp_config)
         return codex_home
 
-    # 运行时配置到 Codex config.toml 顶层键的映射。
-    # wire_protocol -> wire_api（模型渠道实际使用的传输协议）；
-    # Codex CLI 的 wire_api 取值域只有 responses/chat，平台协议编码必须转换，
-    # 否则 Codex 读 config.toml 报 unknown variant 启动即崩（INC00002073584）。
-    # 服务端下发时已按执行器转换，此处是对历史快照/未转换下发的兜底。
+    # 运行时配置到 Codex config.toml 顶层键的映射；Responses 输出 token 不支持 CLI 配置键，
+    # 由 TicketAiCodexOutputRuntime 代理写入真实请求体，不在此处映射。
     CODEX_WIRE_API_MAP: dict[str, str] = {
         "openai_responses": "responses",
         "openai_chat_completions": "chat",
@@ -433,7 +433,6 @@ class TicketAiAnalysisService:
     # reasoning_effort 的 max 在 Codex 侧取值域为 xhigh，此处做映射。
     CODEX_RUNTIME_KEY_MAP: dict[str, str] = {
         "context_window": "model_context_window",
-        "max_output_tokens": "model_max_output_tokens",
     }
     CODEX_REASONING_EFFORT_MAP: dict[str, str] = {
         "off": "minimal",
@@ -458,7 +457,9 @@ class TicketAiAnalysisService:
         if not config_file.exists():
             return
         try:
-            config_text = config_file.read_text(encoding="utf-8")
+            original_text = config_file.read_text(encoding="utf-8")
+            # 历史写入的未知键不会控制 Responses 上限，删除后改由任务代理注入。
+            config_text = re.sub(r"(?m)^[ \t]*model_max_output_tokens[ \t]*=.*\n?", "", original_text)
             updates: dict[str, Any] = {}
             wire_protocol = str(runtime_config.get("wire_protocol") or "").strip()
             if wire_protocol:
@@ -480,6 +481,8 @@ class TicketAiAnalysisService:
                     except (TypeError, ValueError):
                         continue
             if not updates:
+                if config_text != original_text:
+                    config_file.write_text(config_text, encoding="utf-8")
                 return
             new_text = config_text
             for toml_key, toml_value in updates.items():
@@ -500,7 +503,7 @@ class TicketAiAnalysisService:
                 if not replaced:
                     separator = "" if new_text.endswith("\n") or not new_text else "\n"
                     new_text = f"{new_text}{separator}{toml_key} = {value_text}\n"
-            if new_text != config_text:
+            if new_text != original_text:
                 config_file.write_text(new_text, encoding="utf-8")
                 logger.info(f"已按服务端运行时配置修改 Codex config.toml: {list(updates)}")
         except Exception as exc:
@@ -1568,6 +1571,9 @@ class TicketAiAnalysisService:
         selected_worker_model: str,
         ticket_id: int,
         candidate_repo_paths: tuple[Path, ...] = (),
+        slice_role: str = "",
+        prepared_env: dict[str, str] | None = None,
+        output_runtime: TicketAiCodexOutputRuntime | None = None,
     ) -> dict[str, Any] | None:
         """
         结果不可解析时的 Agent 端自动补救重试。
@@ -1610,7 +1616,7 @@ class TicketAiAnalysisService:
                 raw_stdout="",
                 raw_stderr="",
             )
-            if not first_result_text.strip():
+            if not first_result_text.strip() and slice_role != "forensic":
                 # 首次连结果文本都没有（如空文件），重试大概率同样无果，直接放弃
                 return None
             # 1. 转存首次执行现场
@@ -1667,7 +1673,11 @@ class TicketAiAnalysisService:
             # 纠错指令按实际失败诊断动态生成：解析层失败（JSON 语法坏）与
             # Schema 违规（类型/缺字段）是不同的病，笼统文案会让模型改错方向
             # （如 INC00002281389：字段类型不符但指令只提双引号转义）。
-            repair_prompt = cls._build_worker_repair_prompt(first_result_text, schema_payload)
+            repair_prompt = (
+                TicketAiForensicResultService.repair_prompt()
+                if slice_role == "forensic"
+                else cls._build_worker_repair_prompt(first_result_text, schema_payload)
+            )
             await cls._emit_event(
                 event_sender,
                 "ai_analysis_step",
@@ -1677,31 +1687,30 @@ class TicketAiAnalysisService:
                 provider_type=provider_type,
             )
             retry_started = time.monotonic()
-            process = await cls._run_worker_process(
-                repair_command,
-                repair_prompt,
-                workspace_dir,
-                cls._load_worker_env(
+            retry_env = prepared_env
+            if retry_env is None:
+                retry_env = cls._load_worker_env(
                     cls._prepare_ai_home(
                         workspace_dir,
                         provider_type,
                         provider_env_overrides,
                         context_payload.get("workerRuntimeConfig")
-                        if isinstance(context_payload, dict)
-                        else None,
-                        worker_model=str(context_payload.get("selectedWorkerModel") or "").strip() or None
-                        if isinstance(context_payload, dict)
-                        else None,
+                        if isinstance(context_payload, dict) else None,
+                        worker_model=worker_model or None,
                     ),
                     provider_type,
                     provider_env_overrides,
-                ),
-                timeout_sec,
+                )
+            # 复用已启动代理的配置与环境；重新 prepare 会将端点覆写回直连地址。
+            process = await cls._run_worker_process(
+                repair_command, repair_prompt, workspace_dir, retry_env, timeout_sec,
             )
             retry_elapsed = round(time.monotonic() - retry_started, 3)
             retry_stdout = process.stdout or ""
             retry_stderr = process.stderr or ""
             cls._persist_worker_streams(workspace_dir, retry_stdout, retry_stderr)
+            if output_runtime is not None:
+                output_runtime.raise_if_failed()
             await cls._emit_event(
                 event_sender,
                 "ai_analysis_step",
@@ -1723,14 +1732,17 @@ class TicketAiAnalysisService:
                     "error_code": "AI_TASK_CANCELED",
                     "error_message": "任务在补救重试期间被取消，结果已放弃",
                 }
-            parsed_retry = cls._parse_worker_output(
-                provider_type=provider_type,
-                worker_config=worker_config,
-                result_file=result_file,
-                raw_stdout=retry_stdout,
-                raw_stderr=retry_stderr,
-                schema_payload=schema_payload,
-            )
+            if slice_role == "forensic":
+                parsed_retry = TicketAiForensicResultService.read_findings(workspace_dir).payload
+            else:
+                parsed_retry = cls._parse_worker_output(
+                    provider_type=provider_type,
+                    worker_config=worker_config,
+                    result_file=result_file,
+                    raw_stdout=retry_stdout,
+                    raw_stderr=retry_stderr,
+                    schema_payload=schema_payload,
+                )
             if process.returncode != 0 or parsed_retry is None:
                 logger.warning(
                     f"AI分析任务[{req_data.get('taskId')}] 补救重试仍未获得有效结果: "
@@ -1795,13 +1807,16 @@ class TicketAiAnalysisService:
                     "analysis_result": parsed_retry,
                     "raw_output": (retry_stdout or retry_stderr or "")[:cls.RAW_OUTPUT_SUMMARY_CHARS],
                     "workspace_path": str(workspace_dir),
-                    "result_path": str(result_file),
+                    "result_path": str(workspace_dir / "findings.json" if slice_role == "forensic" else result_file),
                     "command_line": " ".join(repair_command),
                     "stdout_path": str(workspace_dir / "worker.stdout.txt"),
                     "stderr_path": str(workspace_dir / "worker.stderr.txt"),
                     "token_usage": total_token_usage,
                 },
             }
+        except TicketAiOutputProxyError:
+            # 代理失效不能被当成普通解析失败吞掉，更不能重试后回到直连。
+            raise
         except Exception as exc:
             logger.warning(f"AI分析任务补救重试执行失败: task={req_data.get('taskId')}, error={exc}")
             return None
@@ -5186,33 +5201,6 @@ class TicketAiAnalysisService:
             return None
         return {"files": files, "extractDir": extract_dir}
 
-    @staticmethod
-    def _load_forensic_findings_for_result(workspace_dir: Path) -> dict[str, Any] | None:
-        """
-        读取取证子任务落盘的 findings.json 作为回传 analysis_result。
-
-        取证 prompt 要求模型"发现即落盘、回复只回 ack"，真实线索全文在工作区
-        findings.json（{"slices": [{"sliceNo", "target", "findings": [...]}]}）。
-        由 Agent 代码读盘组装回传（零模型 token、内容与落盘一致），服务端汇总
-        组装器按 result["slices"] 键取数才能拿到各片线索。
-        :param workspace_dir: 取证任务工作区目录
-        :return: findings.json 解析后的 dict；文件缺失或 JSON 不可解析返回 None
-            （调用方按取证失败处理，不装成功）
-        """
-        findings_file = workspace_dir / "findings.json"
-        if not findings_file.exists():
-            return None
-        try:
-            findings = json.loads(findings_file.read_text(encoding="utf-8"))
-        except Exception as exc:
-            logger.warning(f"取证轮读取 findings.json 失败: {exc}")
-            return None
-        if not isinstance(findings, dict) or not isinstance(findings.get("slices"), list):
-            # 结构不符合取证契约（如模型误写其他内容），视为不可用
-            logger.warning("取证轮 findings.json 结构不符合 slices 契约")
-            return None
-        return findings
-
     @classmethod
     async def handle_request(
         cls,
@@ -5233,6 +5221,11 @@ class TicketAiAnalysisService:
         timeline_payload = req_data.get("timeline") or {}
         prompt_template = str(req_data.get("promptTemplate") or req_data.get("prompt_template") or "").strip()
         schema_payload = req_data.get("resultSchema") or {}
+        slice_plan_payload = req_data.get("slicePlan") if isinstance(req_data.get("slicePlan"), dict) else {}
+        slice_role = str(slice_plan_payload.get("sliceRole") or context_payload.get("sliceRole") or "").strip()
+        if slice_role == "forensic":
+            # CLI 只约束取证回执，线索全文由 Agent 从 findings.json 读取。
+            schema_payload = TicketAiForensicResultService.ack_schema()
         provider_env_overrides = req_data.get("providerEnv") or {}
         # 服务端合并后的 Provider/模型级运行时配置（wire协议/上下文/思考档位），
         # 未下发时为空 dict，执行器按各自缺省行为运行。
@@ -5247,6 +5240,7 @@ class TicketAiAnalysisService:
             timeout_sec = cls.DEFAULT_TIMEOUT_SEC
         # 缓存命中时也要返回统一的 token_usage 字段，避免引用尚未进入 Worker 分支的局部变量。
         token_usage_payload: dict[str, Any] | None = None
+        codex_output_runtime: TicketAiCodexOutputRuntime | None = None
         # 可观测 span 的真实开始时间与提交人（"从根开始采集"，映射平台 user.id）
         task_started_ns = time.time_ns()
         submitted_by_name = str(req_data.get("submittedByName") or "").strip() or None
@@ -5322,8 +5316,21 @@ class TicketAiAnalysisService:
                 )
             except Exception as exc:
                 logger.warning(f"写入 AI 分析请求快照失败: {exc}")
-            cached_result = cls._load_cached_result(result_file, schema_payload)
-            if cached_result:
+            cached_result = None
+            if slice_role == "forensic":
+                # 同一任务的旧产物仅在有效 ack 与有效线索同时存在时复用，
+                # 避免将普通分析骨架或尚在增量写入的 findings 当作完成缓存。
+                cached_ack = cls._read_json_file(result_file)
+                if (
+                    not task_lock_file.exists()
+                    and cached_ack
+                    and cached_ack.get("status") == "ok"
+                    and cached_ack.get("findingsFile") == "findings.json"
+                ):
+                    cached_result = TicketAiForensicResultService.read_findings(workspace_dir).payload
+            elif slice_role != "planning":
+                cached_result = cls._load_cached_result(result_file, schema_payload)
+            if cached_result is not None:
                 await cls._emit_event(
                     event_sender,
                     "ai_analysis_finished",
@@ -5388,8 +5395,8 @@ class TicketAiAnalysisService:
                         # 同真实执行链路：只回传摘要，完整内容留在本地工作区文件。
                         "raw_output": (result_text or "")[:cls.RAW_OUTPUT_SUMMARY_CHARS],
                         "workspace_path": str(workspace_dir),
-                        "result_path": str(result_file),
-                        "command_line": "cached:result.json",
+                        "result_path": str(workspace_dir / "findings.json" if slice_role == "forensic" else result_file),
+                        "command_line": "cached:findings.json" if slice_role == "forensic" else "cached:result.json",
                         "stdout_path": str(workspace_dir / "worker.stdout.txt"),
                         "stderr_path": str(workspace_dir / "worker.stderr.txt"),
                         "token_usage": token_usage_payload,
@@ -5739,13 +5746,7 @@ class TicketAiAnalysisService:
                 resolved_prompt += candidate_report.prompt_section(candidate_manifest)
                 prompt_file.write_text(resolved_prompt, encoding="utf-8")
 
-                # --- 拆分链路短路分支（阶段三）：规划轮与取证子任务不启动 codex ---
-                # slicePlan.sliceRole=planning：日志下载/解压/manifest 已由上方前置阶段
-                # 完成，直接把 manifest 概要写 slice_plan_result.json 回传，零模型调用；
-                # sliceRole=forensic：取证子任务仍走 codex（读下方 Worker 执行），但
-                # schema 换成 findings 结构的宽松校验。merge 角色与传统单任务走原链路。
-                slice_plan_payload = req_data.get("slicePlan") if isinstance(req_data.get("slicePlan"), dict) else None
-                slice_role = str((slice_plan_payload or {}).get("sliceRole") or "").strip()
+                # 规划轮只回传清单；取证轮使用前置选择的独立 ack schema。
                 if slice_role == "planning":
                     manifest_summary = cls._summarize_source_logs_manifest(source_logs_manifest)
                     if manifest_summary is None:
@@ -5835,6 +5836,16 @@ class TicketAiAnalysisService:
                 )
                 env_values = cls._load_worker_env(ai_home, provider_type, provider_env_overrides)
                 env_values = cls._apply_env_overrides(env_values, provider_env_overrides)
+                worker_auth_diagnostic, worker_api_key = cls._build_worker_auth_diagnostic(
+                    provider_type=provider_type,
+                    provider_code=request_provider_code,
+                    worker_model=selected_worker_model,
+                    ai_home=ai_home,
+                    env_values=env_values,
+                )
+                if provider_type == "codex" and ai_home is not None:
+                    codex_output_runtime = TicketAiCodexOutputRuntime(ai_home, runtime_config)
+                    await asyncio.to_thread(codex_output_runtime.start)
 
                 await cls._emit_event(
                     event_sender,
@@ -5861,6 +5872,12 @@ class TicketAiAnalysisService:
                         "error_code": "AI_TASK_CANCELED",
                         "error_message": "任务已被取消，未执行分析",
                     }
+                if slice_role == "forensic":
+                    # 未命中完成缓存才启动新尝试；保存旧文件后移走，防止模型空转
+                    # 时把上次残留线索误认成本轮成功。日志留档供人工排查。
+                    old_findings = workspace_dir / "findings.json"
+                    if old_findings.exists():
+                        old_findings.replace(workspace_dir / "findings.previous.json")
                 worker_started_at = time.monotonic()
                 process = await cls._run_worker_process(command, resolved_prompt, workspace_dir, env_values, timeout_sec)
                 worker_elapsed = round(time.monotonic() - worker_started_at, 3)
@@ -5890,13 +5907,8 @@ class TicketAiAnalysisService:
                         "error_message": "任务在执行期间被取消，结果已放弃",
                         "token_usage": canceled_token_usage,
                     }
-                worker_auth_diagnostic, worker_api_key = cls._build_worker_auth_diagnostic(
-                    provider_type=provider_type,
-                    provider_code=request_provider_code,
-                    worker_model=selected_worker_model,
-                    ai_home=ai_home,
-                    env_values=env_values,
-                )
+                if codex_output_runtime is not None:
+                    codex_output_runtime.raise_if_failed()
                 worker_failure_payload = (
                     cls._classify_worker_failure(raw_stderr, raw_stdout, process.returncode, provider_type)
                     if process.returncode != 0
@@ -5919,20 +5931,24 @@ class TicketAiAnalysisService:
                 # 不存在，解析会回退到对整段 stdout（可能数 MB 事件流）做修复扫描，
                 # 纯属浪费且有触发回溯修复的风险（生产场景 INC00002098632：429 失败
                 # 后解析 1.8MB stdout 爆栈，真实失败原因被覆盖）。
-                parsed_result = (
-                    cls._parse_worker_output(
-                        provider_type=provider_type,
-                        worker_config=worker_config,
-                        result_file=result_file,
-                        raw_stdout=raw_stdout,
-                        raw_stderr=raw_stderr,
-                        # 取证子任务产物是 findings 结构（非标准 result schema），
-                        # 跳过 schema 校验；服务端早期分流按 findings 结构直接入库。
-                        schema_payload=None if slice_role == "forensic" else schema_payload,
+                if slice_role == "forensic":
+                    # 取证先读取实际产物；ack 是否满足普通 schema 与取证成功无关。
+                    parsed_result = (
+                        TicketAiForensicResultService.read_findings(workspace_dir).payload
+                        if process.returncode == 0 else None
                     )
-                    if process.returncode == 0
-                    else None
-                )
+                else:
+                    parsed_result = (
+                        cls._parse_worker_output(
+                            provider_type=provider_type,
+                            worker_config=worker_config,
+                            result_file=result_file,
+                            raw_stdout=raw_stdout,
+                            raw_stderr=raw_stderr,
+                            schema_payload=schema_payload,
+                        )
+                        if process.returncode == 0 else None
+                    )
 
                 # Agent 端自动补救重试：Worker 正常退出但结果不可解析（解析层失败，
                 # 非 Schema 违规）时，resume 同一会话发送纠错指令让模型重新输出，
@@ -5956,6 +5972,9 @@ class TicketAiAnalysisService:
                         selected_worker_model=selected_worker_model,
                         ticket_id=ticket_id,
                         candidate_repo_paths=candidate_report.readable_paths,
+                        slice_role=slice_role,
+                        prepared_env=env_values,
+                        output_runtime=codex_output_runtime,
                     )
                     if repaired_outcome is not None:
                         return repaired_outcome
@@ -6040,7 +6059,17 @@ class TicketAiAnalysisService:
                     )
                     failure_diagnostics: list[dict[str, Any]] = []
                     invalid_result_message = "AI Worker 已正常退出，但结果无法解析或未通过 JSON Schema 校验"
-                    if result_text.strip() and schema_payload:
+                    invalid_result_code = "AI_WORKER_RESULT_INVALID"
+                    if slice_role == "forensic":
+                        findings_failure = TicketAiForensicResultService.read_findings(workspace_dir)
+                        invalid_result_code = findings_failure.error_code
+                        invalid_result_message = findings_failure.message
+                        failure_diagnostics.append({
+                            "code": invalid_result_code,
+                            "severity": "error",
+                            "message": invalid_result_message,
+                        })
+                    elif result_text.strip() and schema_payload:
                         candidate_payload: Any = None
                         try:
                             candidate_payload = json.loads(result_text)
@@ -6085,7 +6114,7 @@ class TicketAiAnalysisService:
                     if repair_failure_diag:
                         failure_diagnostics.append(repair_failure_diag)
                     failure_payload = {
-                        "error_code": "AI_WORKER_RESULT_INVALID",
+                        "error_code": invalid_result_code,
                         "error_message": invalid_result_message,
                         "worker_exit_code": process.returncode,
                         "diagnostics": failure_diagnostics,
@@ -6160,7 +6189,7 @@ class TicketAiAnalysisService:
                         "success": False,
                         "status": "failed",
                         "message": failure_payload["error_message"],
-                        "error_code": failure_payload["error_code"],
+                        "error_code": invalid_result_code,
                         "error_message": failure_payload["error_message"],
                         "worker_exit_code": failure_payload["worker_exit_code"],
                         "diagnostics": failure_payload["diagnostics"],
@@ -6193,56 +6222,6 @@ class TicketAiAnalysisService:
                         cls._extract_json_from_text(raw_stdout) if raw_stdout.strip() else None,
                         cls._extract_json_from_text(raw_stderr) if raw_stderr.strip() else None,
                     )
-                # 取证子任务（sliceRole=forensic）：模型回复只是一行 ack（findings.json
-                # 摘要），真实线索全文留在工作区 findings.json。此处由 Agent 代码读盘
-                # 组装回传（零模型 token、字节级一致，对齐规划轮 manifest 先例），
-                # 替代 ack 成为 analysis_result——否则服务端汇总组装器按 slices 键
-                # 取数永远得到 0 条线索（INC00002380675 定案缺陷）。
-                if slice_role == "forensic":
-                    findings_outcome = cls._load_forensic_findings_for_result(workspace_dir)
-                    if findings_outcome is None:
-                        # findings.json 缺失或不可解析 = 取证未真正完成，按失败回传
-                        # （不装成功），服务端走失败重试链路。
-                        failure_message = (
-                            "取证子任务未产出可解析的 findings.json"
-                            "（模型未落盘或文件损坏）"
-                        )
-                        logger.warning(f"AI分析Agent任务[{task_id}] {failure_message}")
-                        await cls._emit_event(
-                            event_sender,
-                            "ai_analysis_error",
-                            task_id,
-                            failure_message,
-                            error_code="AI_SLICE_FINDINGS_MISSING",
-                        )
-                        TicketAiObservabilityService.report_task_span(
-                            provider_env_overrides,
-                            task_id=task_id,
-                            ticket_id=ticket_id,
-                            model_name=selected_worker_model or None,
-                            system_name=provider_type,
-                            prompt_text=resolved_prompt,
-                            result_text=None,
-                            token_usage=token_usage_payload,
-                            user_id=submitted_by_name,
-                            start_ns=task_started_ns,
-                            latency_ms=worker_elapsed * 1000,
-                            success=False,
-                            error_code="AI_SLICE_FINDINGS_MISSING",
-                            error_message=failure_message,
-                        )
-                        return {
-                            "request_type": req_data.get("requestType"),
-                            "command": req_data.get("command"),
-                            "success": False,
-                            "status": "failed",
-                            "message": failure_message,
-                            "error_code": "AI_SLICE_FINDINGS_MISSING",
-                            "error_message": failure_message,
-                            "token_usage": token_usage_payload,
-                        }
-                    # 用落盘 findings 全文替换 ack，作为 analysis_result 回传
-                    normalized_result = findings_outcome
                 await cls._emit_event(
                     event_sender,
                     "ai_analysis_finished",
@@ -6292,7 +6271,7 @@ class TicketAiAnalysisService:
                         # worker.stdout.txt（stdout_path 字段），服务端可按需获取。
                         "raw_output": (raw_stdout or raw_stderr or "")[:cls.RAW_OUTPUT_SUMMARY_CHARS],
                         "workspace_path": str(workspace_dir),
-                        "result_path": str(result_file),
+                        "result_path": str(workspace_dir / "findings.json" if slice_role == "forensic" else result_file),
                         "command_line": " ".join(command),
                         "stdout_path": str(workspace_dir / "worker.stdout.txt"),
                         "stderr_path": str(workspace_dir / "worker.stderr.txt"),
@@ -6300,20 +6279,25 @@ class TicketAiAnalysisService:
                     },
                 }
             finally:
-                # 先停心跳再释放锁：锁文件删除后心跳刷新会自动跳过（文件不存在）。
-                lock_heartbeat_task.cancel()
+                # 输出代理必须覆盖首轮与同一任务的 resume，最后再恢复原始 Provider 端点。
                 try:
-                    await lock_heartbeat_task
-                except asyncio.CancelledError:
-                    pass
-                cls._release_task_lock(task_lock_file)
-                # 任务已结束，清理取消标记避免标记表残留（迟到取消无意义）。
-                try:
-                    from server.agent_server import WebSocketClient
+                    if codex_output_runtime is not None:
+                        await asyncio.to_thread(codex_output_runtime.close)
+                finally:
+                    # 配置恢复失败也必须停心跳、释放任务锁，避免后续任务永久等待。
+                    lock_heartbeat_task.cancel()
+                    try:
+                        await lock_heartbeat_task
+                    except asyncio.CancelledError:
+                        pass
+                    cls._release_task_lock(task_lock_file)
+                    # 任务已结束，清理取消标记避免标记表残留（迟到取消无意义）。
+                    try:
+                        from server.agent_server import WebSocketClient
 
-                    await WebSocketClient.clear_task_cancel_flag(task_id)
-                except Exception:
-                    pass
+                        await WebSocketClient.clear_task_cancel_flag(task_id)
+                    except Exception:
+                        pass
         except subprocess.TimeoutExpired as exc:
             failure_message = f"AI Worker 执行超时：{exc}"
             # 超时分支拿不到进程内 stdout，从工作区已落盘的流文件尽力提取已消耗 token。
@@ -6356,17 +6340,31 @@ class TicketAiAnalysisService:
         except Exception as exc:
             logger.exception(f"AI分析Agent任务[{task_id}] 执行失败: {exc}")
             failure_message = str(exc)
+            exception_code = exc.code if isinstance(exc, TicketAiOutputProxyError) else "AI_WORKER_EXECUTION_ERROR"
             # 异常分支同样尽力从工作区落盘文件恢复已消耗 token（可能为空目录则返回 None）。
             exception_token_usage = cls._recover_token_usage_from_workspace(
                 workspace_dir if "workspace_dir" in locals() else None,
                 provider_type=cls._resolve_provider_type(context_payload),
             )
+            exception_llm_turns: list[dict[str, Any]] = []
+            if cls._resolve_provider_type(context_payload) == "codex":
+                stream_parts = [locals().get("raw_stdout") or ""]
+                if "workspace_dir" in locals():
+                    try:
+                        latest_stdout = (workspace_dir / "worker.stdout.txt").read_text(encoding="utf-8")
+                        if latest_stdout not in stream_parts:
+                            stream_parts.append(latest_stdout)
+                    except OSError:
+                        pass
+                combined_stdout = "\n".join(stream_parts)
+                exception_llm_turns = cls._collect_codex_llm_turns(combined_stdout)
+                exception_token_usage = cls._parse_codex_jsonl_token_usage(combined_stdout) or exception_token_usage
             await cls._emit_event(
                 event_sender,
                 "ai_analysis_error",
                 task_id,
                 failure_message,
-                error_code="AI_WORKER_EXECUTION_ERROR",
+                error_code=exception_code,
                 error=str(exc),
             )
             TicketAiObservabilityService.report_task_span(
@@ -6381,7 +6379,7 @@ class TicketAiAnalysisService:
                 user_id=submitted_by_name,
                 start_ns=task_started_ns,
                 success=False,
-                error_code="AI_WORKER_EXECUTION_ERROR",
+                error_code=exception_code,
                 error_message=failure_message,
             )
             return {
@@ -6390,9 +6388,10 @@ class TicketAiAnalysisService:
                 "success": False,
                 "status": "failed",
                 "message": failure_message,
-                "error_code": "AI_WORKER_EXECUTION_ERROR",
+                "error_code": exception_code,
                 "error_message": failure_message,
                 "token_usage": exception_token_usage,
+                **({"llm_turns": exception_llm_turns} if exception_llm_turns else {}),
             }
         finally:
             # 无论成功/失败/取消/缓存命中，都要释放本机并发槽位，避免槽位泄漏卡死后续任务

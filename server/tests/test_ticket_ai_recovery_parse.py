@@ -98,6 +98,7 @@ def _run_recovered_success(response_dump: dict):
         patch(f"{SERVICE_MODULE_PATH}.TicketAiDao", __fake_dao__()),
         patch(f"{SERVICE_MODULE_PATH}.TicketSimilarityCaseService", __fake_similarity__()),
         patch(f"{SERVICE_MODULE_PATH}.TicketVectorRefreshService", __fake_vector__()),
+        patch(f"{SERVICE_MODULE_PATH}.TicketAiConclusionVectorService"),
     ):
         TicketAiAnalysisService._process_recovered_success(FakeDB(), task, ticket, response_dump, 9001)
 

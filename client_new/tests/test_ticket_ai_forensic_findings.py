@@ -1,62 +1,54 @@
-"""取证子任务 findings.json 读盘回传测试（INC00002380675 缺陷修复）。
-
-覆盖 _load_forensic_findings_for_result：
-- 正常 slices 契约结构 → 返回解析后的 dict；
-- 文件缺失 / JSON 损坏 / 结构不符 → 返回 None（调用方按取证失败处理）。
-"""
+"""取证产物编码、结构与 CLI 回执独立契约的回归测试。"""
 
 import json
-import tempfile
-import unittest
-from pathlib import Path
 
-from services.ticket_ai_analysis_service import TicketAiAnalysisService
+import pytest
 
-
-class LoadForensicFindingsTests(unittest.TestCase):
-    """Agent 端取证产物读盘组装测试。"""
-
-    def _workspace(self, content: str | None) -> Path:
-        """构造带 findings.json 的临时工作区，content=None 时不写文件。"""
-        tmp = tempfile.mkdtemp()
-        ws = Path(tmp)
-        if content is not None:
-            (ws / "findings.json").write_text(content, encoding="utf-8")
-        return ws
-
-    def test_valid_findings_returned(self):
-        """标准 slices 契约结构 → 原样返回解析结果。"""
-        payload = {
-            "slices": [
-                {
-                    "sliceNo": 1,
-                    "target": "a.log",
-                    "findings": [
-                        {"summary": "连接超时", "file": "a.log", "lineStart": 10, "lineEnd": 12}
-                    ],
-                }
-            ]
-        }
-        ws = self._workspace(json.dumps(payload, ensure_ascii=False))
-        result = TicketAiAnalysisService._load_forensic_findings_for_result(ws)
-        self.assertIsNotNone(result)
-        self.assertEqual(result["slices"][0]["findings"][0]["summary"], "连接超时")
-
-    def test_missing_file_returns_none(self):
-        """findings.json 未落盘（模型未执行取证）→ None。"""
-        ws = self._workspace(None)
-        self.assertIsNone(TicketAiAnalysisService._load_forensic_findings_for_result(ws))
-
-    def test_corrupt_json_returns_none(self):
-        """JSON 损坏（截断/非法字符）→ None 不装成功。"""
-        ws = self._workspace('{"slices": [{"sliceNo": 1, ')
-        self.assertIsNone(TicketAiAnalysisService._load_forensic_findings_for_result(ws))
-
-    def test_wrong_structure_returns_none(self):
-        """结构不符合 slices 契约（如误写 ack 或其他内容）→ None。"""
-        ws = self._workspace(json.dumps({"status": "ok", "findingCount": 9}))
-        self.assertIsNone(TicketAiAnalysisService._load_forensic_findings_for_result(ws))
+from services.ticket_ai_forensic_result_service import TicketAiForensicResultService
 
 
-if __name__ == "__main__":
-    unittest.main()
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_valid_findings_with_or_without_bom(tmp_path, encoding):
+    """真实线索包含 BOM 时也应完整读回，中文不能丢失。"""
+    payload = {"slices": [{"sliceNo": 1, "target": "a.log", "findings": [
+        {"summary": "连接超时", "file": "a.log", "lineStart": 10, "lineEnd": 12},
+    ]}]}
+    (tmp_path / "findings.json").write_text(json.dumps(payload, ensure_ascii=False), encoding=encoding)
+    outcome = TicketAiForensicResultService.read_findings(tmp_path)
+    assert outcome.payload == payload
+    assert outcome.error_code == ""
+
+
+def test_zero_findings_is_valid(tmp_path):
+    """检索后零命中是合法产物，交由服务端按既有规则回落。"""
+    payload = {"slices": [{"sliceNo": 1, "findings": []}]}
+    (tmp_path / "findings.json").write_text(json.dumps(payload), encoding="utf-8")
+    assert TicketAiForensicResultService.read_findings(tmp_path).payload == payload
+
+
+@pytest.mark.parametrize("content, expected", [
+    (None, "AI_SLICE_FINDINGS_MISSING"),
+    (b"\xff\xfeinvalid", "AI_SLICE_FINDINGS_UNREADABLE"),
+    (b'{"slices":[', "AI_SLICE_FINDINGS_JSON_INVALID"),
+    (b'{"status":"ok","findingCount":9}', "AI_SLICE_FINDINGS_INVALID"),
+    (b'{"slices":[null]}', "AI_SLICE_FINDINGS_INVALID"),
+    (b'{"slices":[{"findings":[null]}]}', "AI_SLICE_FINDINGS_INVALID"),
+    (b'{"slices":[{"findings":[{}]}]}', "AI_SLICE_FINDINGS_INVALID"),
+    (b'{"slices":[{"findings":[{"summary":" "}]}]}', "AI_SLICE_FINDINGS_INVALID"),
+])
+def test_invalid_findings_error_classification(tmp_path, content, expected):
+    """缺失、编码、JSON 与结构错误分别返回稳定错误码，不混称未落盘。"""
+    if content is not None:
+        (tmp_path / "findings.json").write_bytes(content)
+    outcome = TicketAiForensicResultService.read_findings(tmp_path)
+    assert outcome.payload is None
+    assert outcome.error_code == expected
+    assert outcome.message
+
+
+def test_ack_schema_does_not_require_final_analysis_fields():
+    """CLI 回执不应要求 root_cause 等最终分析字段。"""
+    schema = TicketAiForensicResultService.ack_schema()
+    assert set(schema["required"]) == {"status", "findingsFile", "findingCount"}
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["findingsFile"]["enum"] == ["findings.json"]

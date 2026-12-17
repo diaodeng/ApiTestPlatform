@@ -1978,7 +1978,8 @@ def scan_pending_recovery_ai_tasks(*args, **kwargs):
 
     周期性执行：扫描 pending_recovery（连接中断等待补交）状态的 AI 分析任务，
     Agent 补交结果已写入 Redis 结果缓存时重新排队恢复写回；超过恢复期限仍无
-    结果时置为失败并发送失败通知。本任务无业务参数，建议高频调度。
+    结果时置为失败并发送失败通知；每轮同时补偿最多 100 个具备收尾条件的拆分父任务。
+    本任务无业务参数，建议高频调度。
 
     **参数：**
 
@@ -2009,11 +2010,12 @@ def scan_pending_recovery_ai_tasks(*args, **kwargs):
     except Exception as exc:
         logger.exception(f"工单AI分析恢复扫描任务执行失败: error={exc}")
         raise
-    if result.get("scanned", 0):
+    if result.get("scanned", 0) or result.get("sliceScanned", 0):
         logger.info(
             f"工单AI分析恢复扫描完成 | scanned={result.get('scanned', 0)} "
             f"recovered={result.get('recovered', 0)} expired={result.get('expired', 0)} "
-            f"waiting={result.get('waiting', 0)} failed={result.get('failed', 0)}"
+            f"waiting={result.get('waiting', 0)} failed={result.get('failed', 0)} "
+            f"sliceScanned={result.get('sliceScanned', 0)} sliceRepaired={result.get('sliceRepaired', 0)}"
         )
     return result
 

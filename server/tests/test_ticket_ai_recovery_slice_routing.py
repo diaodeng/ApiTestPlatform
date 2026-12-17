@@ -14,10 +14,25 @@ _process_recovered_success 走标准写回被当成最终分析结果，前端�
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from modules.ticket.dao.ticket_ai_dao import TicketAiDao
 from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService
 
 SERVICE_MODULE_PATH = "modules.ticket.service.ai.ticket_ai_analysis_service"
+
+
+@pytest.fixture(autouse=True)
+def isolate_recovery_side_effects(monkeypatch):
+    """恢复测试只验证写回路由，禁止真实后台索引、向量和审计任务访问外部环境。"""
+    for service_name, method_name in (
+        ("TicketSimilarityCaseService", "enqueue_index_for_ticket"),
+        ("TicketVectorRefreshService", "submit_ticket_vector_refresh"),
+        ("TicketAiConclusionVectorService", "submit_vectorize_conclusion"),
+        ("TicketAiCallAuditService", "write_llm_turn_records_sync"),
+    ):
+        monkeypatch.setattr(f"{SERVICE_MODULE_PATH}.{service_name}.{method_name}", lambda *a, **k: None)
+    monkeypatch.setattr(TicketAiAnalysisService, "_update_execution_record", lambda *a, **k: None)
 
 
 def _make_task(slice_role: str | None, parent_task_id: int | None = None, slice_no: int | None = None):

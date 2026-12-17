@@ -2,9 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import case, delete, func, or_, select, update
+from sqlalchemy import case, delete, exists, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import Session, defer
+from sqlalchemy.orm import Session, aliased, defer
 
 from modules.ticket.entity.do.ticket_do import TicketAiAnalysisTask, TicketAiRepoMapping
 from modules.ticket.entity.vo.ticket_vo import TicketAiAnalysisTaskQueryModel, TicketAiRepoMappingQueryModel
@@ -118,20 +118,25 @@ class TicketAiDao:
         return db.query(TicketAiAnalysisTask).filter(TicketAiAnalysisTask.task_id == task_id).first()
 
     @classmethod
-    def list_child_tasks(cls, db: Session, parent_task_id: int) -> list[TicketAiAnalysisTask]:
+    def list_child_tasks(
+        cls, db: Session, parent_task_id: int, *, for_update: bool = False
+    ) -> list[TicketAiAnalysisTask]:
         """
         查询主任务下的全部层级任务（子任务+汇总任务，按 slice_no 升序）。
         阶段三拆分链路使用：聚合状态判断、取消级联、重试定位。
         :param db: 数据库会话
         :param parent_task_id: 主任务ID
+        :param for_update: 聚合事务使用当前读并刷新实体，避免旧快照遗漏其他片的终态。
         :return: 子任务+汇总任务列表（slice_no=0 为汇总任务，1..N 为子任务）
         """
-        return (
+        query = (
             db.query(TicketAiAnalysisTask)
             .filter(TicketAiAnalysisTask.parent_task_id == parent_task_id)
-            .order_by(TicketAiAnalysisTask.slice_no.asc())
-            .all()
+            .order_by(TicketAiAnalysisTask.slice_no.asc(), TicketAiAnalysisTask.task_id.asc())
         )
+        if for_update:
+            query = query.with_for_update().populate_existing()
+        return query.all()
 
     @classmethod
     def get_task_by_id_for_update(cls, db: Session, task_id: int) -> TicketAiAnalysisTask | None:
@@ -146,7 +151,52 @@ class TicketAiDao:
             db.query(TicketAiAnalysisTask)
             .filter(TicketAiAnalysisTask.task_id == task_id)
             .with_for_update()
+            .populate_existing()
             .first()
+        )
+
+    @classmethod
+    def list_incomplete_slice_parent_tasks(cls, db: Session, limit: int = 100) -> list[TicketAiAnalysisTask]:
+        """有层级子任务且尚未终态的拆分主任务，供有界恢复扫描使用。"""
+        # 关联条件使用外层父任务别名，避免把普通任务纳入修复扫描。
+        parent = aliased(TicketAiAnalysisTask)
+        child_exists = exists().where(TicketAiAnalysisTask.parent_task_id == parent.task_id)
+        final_states = (
+            TicketAiAnalysisStatus.SUCCESS.value,
+            TicketAiAnalysisStatus.FAILED.value,
+            TicketAiAnalysisStatus.CANCELED.value,
+        )
+        active_child_exists = exists().where(
+            TicketAiAnalysisTask.parent_task_id == parent.task_id,
+            TicketAiAnalysisTask.status.notin_(final_states),
+        )
+        terminal_merge_exists = exists().where(
+            TicketAiAnalysisTask.parent_task_id == parent.task_id,
+            TicketAiAnalysisTask.slice_no == 0,
+            TicketAiAnalysisTask.status.in_(final_states),
+        )
+        canceled_child_exists = exists().where(
+            TicketAiAnalysisTask.parent_task_id == parent.task_id,
+            TicketAiAnalysisTask.status == TicketAiAnalysisStatus.CANCELED.value,
+        )
+        return (
+            db.query(parent)
+            .filter(
+                parent.parent_task_id.is_(None),
+                parent.status.in_(
+                    (
+                        TicketAiAnalysisStatus.CREATED.value,
+                        TicketAiAnalysisStatus.RUNNING.value,
+                        TicketAiAnalysisStatus.PENDING_RECOVERY.value,
+                    )
+                ),
+                parent.analysis_context["sliceRole"].as_string() == "planning",
+                child_exists,
+                or_(~active_child_exists, terminal_merge_exists, canceled_child_exists),
+            )
+            .order_by(parent.update_time.asc(), parent.task_id.asc())
+            .limit(max(1, min(int(limit), 500)))
+            .all()
         )
 
     @classmethod

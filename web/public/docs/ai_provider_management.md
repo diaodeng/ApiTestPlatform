@@ -157,9 +157,21 @@
 
 ### 生效方式
 
-- **Codex Worker**：Agent 把 `wire_protocol`、`context_window`、`max_output_tokens`、思考档位写入任务级 `config.toml`（`wire_api`、`model_context_window`、`model_reasoning_effort` 等键），覆盖从本机 `~/.codex` 复制的模板值。`max` 档位映射为 Codex 的 `xhigh`，`off` 映射为 `minimal`。`wire_protocol` 使用平台协议编码，服务端下发前会按本次执行器自动转换为 Codex 的 `wire_api` 原生取值（`openai_responses` → `responses`、`openai_chat_completions` → `chat`），Agent 客户端对历史任务快照也会兜底转换；无转换规则的编码（如给 Codex Worker 配 `anthropic_messages`）不会写入 `wire_api`，保持本机模板原值。
-- **Claude Code Worker**：思考档位通过命令行 `--settings` 传入思考 token 预算（`off`≈0 / `low`≈4k / `medium`≈10k / `high`≈24k / `max`≈60k）；其余参数 Claude CLI 无对应能力，仅存档。
+- **Codex Worker**：Agent 把 `wire_protocol`、`context_window` 和思考档位写入任务级 `config.toml`（`wire_api`、`model_context_window`、`model_reasoning_effort` 等键），覆盖从本机 `~/.codex` 复制的模板值。`max_output_tokens` 不写入 Codex 未支持的配置键；当执行器为 Codex、实际协议为 OpenAI Responses 且配置了正整数上限时，Agent 会为本次任务启动仅 loopback 可访问的临时代理，把 `max_output_tokens` 注入真实 Responses 请求体，并在任务结束后恢复原 Provider 地址。Chat 协议、未配置上限的任务不启用该代理；代理启动或转发失败会明确失败，不静默直连。`max` 档位映射为 Codex 的 `xhigh`，`off` 映射为 `minimal`。`wire_protocol` 使用平台协议编码，服务端下发前会按本次执行器自动转换为 Codex 的 `wire_api` 原生取值（`openai_responses` → `responses`、`openai_chat_completions` → `chat`）。
+- **Claude Code Worker**：思考档位通过命令行 `--settings` 传入思考 token 预算（`off`≈0 / `low`≈4k / `medium`≈10k / `high`≈24k / `max`≈60k）；`max_output_tokens` 当前不由 Claude CLI 消费，仅保留在任务快照中。
 - 参数下发的完整快照记录在任务工作区 `context.json` 的 `workerRuntimeConfig` 字段，排查时可直接查看。
+
+### Codex Responses 最大输出配置
+
+1. 在 Provider「运行时参数」设置最大输出，或在具体模型的「能力参数」里覆盖；模型级优先。例如设置 `32768`，表示每次 Responses 请求最多使用该输出预算。
+2. Worker 选择 Codex，并确认当前活动 Provider 使用 OpenAI Responses；未配置上限时不启用本机代理，仍由网关默认值决定。
+3. 发起新任务后可在任务步骤/Agent 日志确认代理启动。代理只写入 `max_output_tokens`，原有工具调用与 SSE 流仍走同一上游，任务结束后自动释放本机端口。
+
+```json
+{"wire_protocol":"openai_responses","max_output_tokens":32768}
+```
+
+这是**单次响应上限**，不是整个任务的累计 token 配额；思考 token 也可能占用该预算。上限不是要求模型必须输出这么多，取值过低仍可能出现 `max_output_tokens` 截断。最终可接受范围由网关和模型决定，网关拒绝时会保留原 HTTP 错误。当前代理仅处理 Codex Responses；Chat 与 Claude 的这个配置不承诺透传生效。出现 `AI_OUTPUT_LIMIT_PROXY_ERROR` 表示本机输出参数代理启动、配置或传输失败，不会静默绕过限制直连，可检查 Agent 日志后重试。
 
 ### 典型场景：网关渠道协议不一致
 

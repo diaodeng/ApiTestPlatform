@@ -20,6 +20,7 @@ from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
 from modules.ticket.entity.do.ticket_do import TicketAiAnalysisTask
 from modules.ticket.enums.ticket_enums import TicketAiAnalysisStatus
 from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService
+from modules.ticket.service.ai.ticket_ai_slice_service import TicketAiSliceService
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from utils.log_util import logger
 
@@ -56,6 +57,22 @@ class TicketAiRecoveryService:
                 logger.exception(
                     f"AI分析恢复扫描处理任务异常 | task_id={getattr(task, 'task_id', None)}, error={exc}"
                 )
+        summary["sliceScanned"] = 0
+        summary["sliceRepaired"] = 0
+        # 独立有界查询，只补偿已具备终态条件的拆分父任务；沿用聚合服务的父任务行锁。
+        for parent in TicketAiDao.list_incomplete_slice_parent_tasks(db, limit=100):
+            summary["sliceScanned"] += 1
+            try:
+                result = TicketAiSliceService.aggregate_parent_status(
+                    db, parent.task_id, queue_task=TicketAiAnalysisService.queue_task_after_active
+                )
+                if result["action"] in ("failed", "canceled", "merge_created", "merge_finalized", "fallback"):
+                    summary["sliceRepaired"] += 1
+                logger.info(f"AI拆分恢复扫描: parent_task_id={parent.task_id}, action={result['action']}")
+            except Exception as exc:
+                db.rollback()
+                summary["failed"] += 1
+                logger.exception(f"AI拆分恢复扫描失败: parent_task_id={parent.task_id}, error={exc}")
         return summary
 
     @classmethod
@@ -121,6 +138,12 @@ class TicketAiRecoveryService:
         :return: 无
         """
         task_id = task.task_id
+        locked_task = TicketAiDao.get_task_by_id_for_update(db, task_id)
+        if locked_task is None or locked_task.status != TicketAiAnalysisStatus.PENDING_RECOVERY.value:
+            db.commit()
+            logger.info(f"AI分析恢复超期收尾跳过: task_id={task_id}, reason=任务状态已推进")
+            return
+        task = locked_task
         # 期限到期的任务里有一类真实场景：Agent Worker 实际执行成功（工作区
         # result.json 已落盘），但结果回传失败/补交的是失败契约，缓存中没有
         # 可写回的成功信封。置败消息必须点明该可能并给出取回结果的路径，
@@ -148,6 +171,11 @@ class TicketAiRecoveryService:
             error_message=failure_message,
         )
         db.commit()
+        terminal_task = TicketAiDao.get_task_by_id(db, task_id)
+        if terminal_task is not None:
+            TicketAiSliceService.finalize_task_terminal(
+                db, terminal_task, queue_task=TicketAiAnalysisService.queue_task_after_active
+            )
         ticket = TicketDao.get_ticket_by_id_sync(db, task.ticket_id)
         if not ticket:
             logger.warning(f"AI分析任务[{task_id}] 恢复超时置败，但工单不存在: ticket_id={task.ticket_id}")
