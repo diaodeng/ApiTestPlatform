@@ -49,6 +49,9 @@ class TicketSyncStatusGuardService:
     RECONCILE_LAST_STATE_KEY = "lastSnState"
     # 拦截原因常量
     REASON_STATUS_TEXT_UNCHANGED = "snow_status_text_unchanged"
+    # 强制状态同步放行原因（任务参数 forceStatusSync）：绕过"文本未变化"拦截，
+    # 内部状态与回写状态列都按最新外部文本正确映射写入（修复/订正场景用）
+    REASON_FORCE_STATUS_SYNC = "force_status_sync"
 
     @classmethod
     def resolve_incoming_status_text(cls, sync_object: Any) -> str:
@@ -91,6 +94,7 @@ class TicketSyncStatusGuardService:
         sync_object: Any,
         incoming_mapped_status: str,
         sync_scene: str,
+        force_status_sync: bool = False,
     ) -> StatusGuardDecision:
         """
         主同步链路（build_upsert_payload）守卫判定。
@@ -99,11 +103,16 @@ class TicketSyncStatusGuardService:
         external_field_mapping.ticketStatus 快照键，判定数据同构）；其余场景直接放行
         且不写审计，保持各链路口径独立。
 
+        force_status_sync（任务参数 forceStatusSync）：强制放行状态写入，内部状态按
+        本次映射结果落库（订正/修复场景）；审计 reason 记 force_status_sync 供回写
+        状态列闸门联动打开（回写读审计 kept=false 即放行）。
+
         :param ticket: 存量工单实体（新建场景为 None）。
         :param sync_object: 本次外部同步入参。
         :param incoming_mapped_status: 本次映射后的内部状态码（detected.status，含规则复写后的值），
             仅用于审计记录，判定本身基于原始文本。
         :param sync_scene: 同步场景。
+        :param force_status_sync: 是否强制状态同步（跳过"文本未变化"拦截）。
         :return: 判定结果。
         """
         incoming_text = cls.resolve_incoming_status_text(sync_object)
@@ -112,6 +121,23 @@ class TicketSyncStatusGuardService:
             return StatusGuardDecision(
                 keep_internal=False, reason="", audit={"kept": False, "scope": sync_scene or "-"}
             )
+        if force_status_sync:
+            audit = {
+                "kept": False,
+                "reason": cls.REASON_FORCE_STATUS_SYNC,
+                "incomingStatusText": incoming_text,
+                "previousStatusText": previous_text,
+                "incomingMappedStatus": str(incoming_mapped_status or "").strip(),
+                "internalStatus": str(getattr(ticket, "status", "") or "").strip(),
+                "force": True,
+                "decidedAt": SyncUtil.now_iso(),
+            }
+            logger.info(
+                f"SN状态守卫强制放行: ticket_no={getattr(sync_object, 'ticket_no', '')}, "
+                f"force_status_sync=true, SN状态文本({incoming_text!r}), "
+                f"本次映射结果({audit['incomingMappedStatus']!r})强制写入"
+            )
+            return StatusGuardDecision(keep_internal=False, reason=cls.REASON_FORCE_STATUS_SYNC, audit=audit)
         keep, reason = cls._compare_status_text(incoming_text=incoming_text, previous_text=previous_text)
         audit = {
             "kept": keep,
@@ -131,15 +157,19 @@ class TicketSyncStatusGuardService:
         return StatusGuardDecision(keep_internal=keep, reason=reason, audit=audit)
 
     @classmethod
-    def evaluate_reconcile_flow(cls, *, ticket: Ticket | None, sn_state_text: str) -> tuple[bool, str, str]:
+    def evaluate_reconcile_flow(
+        cls, *, ticket: Ticket | None, sn_state_text: str, force_status_sync: bool = False
+    ) -> tuple[bool, str, str]:
         """
         对账链路 legacy 终态回刷守卫判定。
 
         legacy 单上次状态文本来自 bitable，与 SN state 不可比，改比较上次对账沉淀的
         snowReconcile.lastSnState；首次回刷（无沉淀）放行。
+        force_status_sync（任务参数 forceStatusSync）：强制放行（订正/修复场景）。
 
         :param ticket: 存量工单实体（由调用方查询，None 时放行）。
         :param sn_state_text: 本次对账反查到的 SN state 文本。
+        :param force_status_sync: 是否强制状态同步（跳过"文本未变化"拦截）。
         :return: (是否拦截, 拦截原因, 上次沉淀的 SN state 文本)。
         """
         previous_state = ""
@@ -147,6 +177,8 @@ class TicketSyncStatusGuardService:
             reconcile_audit = ticket.extra_data.get("snowReconcile")
             if isinstance(reconcile_audit, dict):
                 previous_state = str(reconcile_audit.get(cls.RECONCILE_LAST_STATE_KEY) or "").strip()
+        if force_status_sync:
+            return False, cls.REASON_FORCE_STATUS_SYNC, previous_state
         keep, reason = cls._compare_status_text(incoming_text=sn_state_text, previous_text=previous_state)
         return keep, reason, previous_state
 

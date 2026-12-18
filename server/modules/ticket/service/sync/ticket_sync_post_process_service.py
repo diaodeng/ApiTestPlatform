@@ -90,6 +90,7 @@ class TicketSyncPostProcessService:
         current_user_payload: dict[str, Any],
         sync_scene: str = "external_sync",
         trace_id: str | None = None,
+        force_status_sync: bool = False,
     ) -> dict[str, Any]:
         """
         分发外部工单延后后处理任务。
@@ -97,14 +98,17 @@ class TicketSyncPostProcessService:
         :param current_user_payload: 当前用户字典。
         :param sync_scene: 同步触发场景。
         :param trace_id: 日志追踪ID，用于串联入库请求与延后后处理。
+        :param force_status_sync: 强制状态同步（任务参数 forceStatusSync）：跳过投递去重占坑，
+            保证强制轮的后处理（含状态列回写）必定执行（订正/修复场景用）。
         :return: 分发结果摘要。
         """
         ticket_no = str(sync_payload.get("ticketNo") or sync_payload.get("ticket_no") or "").strip()
         resolved_trace_id = str(trace_id or "").strip() or get_current_trace_id(default="")
         # 投递层幂等：短 TTL 占坑拦截同工单同场景同快照的重复投递（如拉取锁竞态导致的双批次并发）。
         # 占坑异常按放行处理；重复投递直接返回摘要，不再发送 Celery 任务。
+        # 强制状态同步轮绕过占坑（同快照重跑是订正场景的预期行为，去重会吞掉本次回写）。
         snapshot_hash = extract_sync_payload_snapshot_hash(sync_payload)
-        if not try_acquire_dispatch_dedup(ticket_no, sync_scene, snapshot_hash):
+        if not force_status_sync and not try_acquire_dispatch_dedup(ticket_no, sync_scene, snapshot_hash):
             logger.info(
                 f"外部工单延后后处理重复投递已跳过: ticket_no={ticket_no or '-'}, "
                 f"sync_scene={sync_scene}, snapshot_hash={snapshot_hash or '-'}, "

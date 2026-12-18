@@ -511,3 +511,49 @@ class TestPayloadLevelGuard:
         )
         assert again["status"] == "handle_one"
         assert again["extra_data"]["statusEvent"]["entered"] is True
+
+
+class TestForceStatusSync:
+    """强制状态同步（任务参数 forceStatusSync）守卫放行测试（2026-12-18 订正场景）。"""
+
+    def test_main_flow_force_allows_unchanged_text(self):
+        """文本未变化但 force=true → 放行，审计记录 force 与 force_status_sync 原因。"""
+        decision = TicketSyncStatusGuardService.evaluate_main_flow(
+            ticket=_ticket_with_mapping(ticket_status_text="Complete"),
+            sync_object=_sync_object_with_mapping(ticket_status_text="Complete"),
+            incoming_mapped_status="closed",
+            sync_scene="snow_pull",
+            force_status_sync=True,
+        )
+        assert decision.keep_internal is False
+        assert decision.reason == "force_status_sync"
+        assert decision.audit["kept"] is False
+        assert decision.audit["force"] is True
+        assert decision.audit["incomingStatusText"] == "Complete"
+        assert decision.audit["previousStatusText"] == "Complete"
+
+    def test_main_flow_force_off_keeps_unchanged(self):
+        """force 缺省（false）→ 维持既有拦截口径。"""
+        decision = TicketSyncStatusGuardService.evaluate_main_flow(
+            ticket=_ticket_with_mapping(ticket_status_text="Complete"),
+            sync_object=_sync_object_with_mapping(ticket_status_text="Complete"),
+            incoming_mapped_status="closed",
+            sync_scene="snow_pull",
+        )
+        assert decision.keep_internal is True
+        assert decision.reason == "snow_status_text_unchanged"
+
+    def test_reconcile_flow_force_allows_unchanged_state(self):
+        """对账 legacy 链路 force=true → 放行（返回不拦截）。"""
+        ticket = SimpleNamespace(
+            status="wait_user",
+            extra_data={"snowReconcile": {"lastSnState": "Complete"}},
+        )
+        keep, reason, previous_state = TicketSyncStatusGuardService.evaluate_reconcile_flow(
+            ticket=ticket,
+            sn_state_text="Complete",
+            force_status_sync=True,
+        )
+        assert keep is False
+        assert reason == "force_status_sync"
+        assert previous_state == "Complete"

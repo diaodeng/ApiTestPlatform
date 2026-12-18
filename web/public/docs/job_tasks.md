@@ -125,6 +125,7 @@
 | overrideApplyWindow / override_apply_window | 布尔 | 本次是否在 `tables[].queryOverride` 基础条件上叠加自动 UTC 更新时间窗；临时任务覆盖，不保存到同步配置 |
 | commentSync | 对象 | 评论同步覆盖：`{"enabled": true, "includeWorkNotes": false}` |
 | forceSync | 布尔 | 跳过快照增量判断强制同步 |
+| forceStatusSync | 布尔 | 强制状态同步（订正开关）：绕过快照去重与状态复写保护，内部状态与回写状态列按 SN 最新状态正确映射写入 |
 | automation | 对象 | 同步后自动化配置覆盖 |
 
 - **参数示例**：
@@ -133,7 +134,7 @@
 {"enabled": true, "windowMinutes": 30, "pageSize": 200, "forceSync": false}
 ```
 
-- **注意**：每张表的 `queryOverride` 是该表基础待处理条件，主拉取按 `windowMinutes × windowOverlapMultiplier` 在条件上叠加 UTC 更新时间窗（例如 `120×1` 为 120 分钟）；表间状态值不可互换。`overrideApplyWindow` 可控制本次覆盖条件是否叠加自动时间窗，未提供时沿用自动拉取窗口行为。全量补数时可临时放宽 `tables[].queryOverride` 并传 `overrideApplyWindow: false`，跑完恢复任务参数。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。评论同步启用时读取 ServiceNow 工单本体备注字段（`comments`/可选 `work_notes`）幂等同步，不动工单版本；`work_notes` 默认不同步。内部人工改过状态的工单，SN 状态文本未变化时同步会保留内部状态不复写（状态复写保护，详见[工单同步配置](ticket-sync-automation.md)）；SN 状态文本变化（如关闭/取消）仍会按映射正常覆盖。详见[工单同步配置](ticket-sync-automation.md)。
+- **注意**：每张表的 `queryOverride` 是该表基础待处理条件，主拉取按 `windowMinutes × windowOverlapMultiplier` 在条件上叠加 UTC 更新时间窗（例如 `120×1` 为 120 分钟）；表间状态值不可互换。`overrideApplyWindow` 可控制本次覆盖条件是否叠加自动时间窗，未提供时沿用自动拉取窗口行为。全量补数时可临时放宽 `tables[].queryOverride` 并传 `overrideApplyWindow: false`，跑完恢复任务参数。任务日志的 skipReasons 含 `snapshot_not_changed`（快照未变化）与 `snow_conflict_bitable_owner`（与多维表格拉取来源冲突跳过）。评论同步启用时读取 ServiceNow 工单本体备注字段（`comments`/可选 `work_notes`）幂等同步，不动工单版本；`work_notes` 默认不同步。内部人工改过状态的工单，SN 状态文本未变化时同步会保留内部状态不复写（状态复写保护，详见[工单同步配置](ticket-sync-automation.md)）；SN 状态文本变化（如关闭/取消）仍会按映射正常覆盖；同一判定同时约束回写状态列（未变化时 `status` 状态列跳过不写，变化时按最新外部状态正确映射写入）。`forceStatusSync=true` 是一次性状态订正开关：绕过快照去重与状态复写保护，把查询窗口内全部工单的内部状态与位表状态列按 SN 当前状态正确映射重写，影响面大，确认订正后再关闭。详见[工单同步配置](ticket-sync-automation.md)。
 
 ### ServiceNow Resolution SLA 刷新
 
@@ -178,6 +179,7 @@
 | maxCandidates | 数字 | 每张表单轮候选上限（1-5000，默认500）；按最早lastCheckedAt轮转，避免固定前缀长期饿死后续工单 |
 | terminalStatuses | 数组 | 内部终态码列表（默认 closed/rejected）；命中后按终态复查间隔降频 |
 | terminalRecheckHours | 数字 | 终态候选重查间隔小时（1-720，默认24），用于发现SN侧重开 |
+| forceStatusSync | 布尔 | 强制状态同步（订正开关）：状态复写保护放行全部状态回刷，内部状态与回写状态列按 SN 最新状态正确映射写入 |
 
 - **参数示例**：
 
@@ -185,7 +187,7 @@
 {"enabled": true, "dryRun": true, "candidateStatuses": ["processing", "wait_dev"], "missingStatus": "wait_user"}
 ```
 
-- **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。legacy 终态回刷带状态复写保护：SN state 文本与上次对账沉淀值相同（内部状态可能被人工改过）时跳过回刷，任务日志 skipReasons 计 `legacy_guard_keep_internal`。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
+- **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。legacy 终态回刷带状态复写保护：SN state 文本与上次对账沉淀值相同（内部状态可能被人工改过）时跳过回刷，任务日志 skipReasons 计 `legacy_guard_keep_internal`。`forceStatusSync=true` 为一次性状态订正开关：状态复写保护放行全部状态回刷（SN 拉取来源单与 legacy 单双轨同口径），订正确认后请关闭。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
 
 ### SG 工单拉取
 

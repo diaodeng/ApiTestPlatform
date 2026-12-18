@@ -5607,3 +5607,13 @@ updated: 2026-12-18
 - 口径提醒：模块专属规则与商家规则并存时按规则表顺序首条命中即停，若期望某商家单走商家规则需在模块规则条件里排除该商家或调整顺序（配置语义问题，待拍板）。
 - 部署欠账：仅服务端重启（纯 server 改动，无 SQL/dist/Agent）。
 - 历史清理：本日另将 12-18 凌晨两条含业务数据处理细节的 wiki 提交（930876f0+29374783）rebase 剔除并强推远端，原稿存 server/scripts/wiki_git_rollback_backup_20261218.md。
+
+## 2026-12-18 SN/SG 回写状态列口径修复（闸门防无变化复写 + 值源改最新外部文本映射）
+
+- 现象：某 sc_task 单 SN 侧上午关闭（Complete），下午位表 (RD)工單狀態 被系统复写回旧状态映射文本；完整链路取证（拉取查询/对账/守卫审计/回写留痕/并行脚本痕迹/位表实查）确认三层叠加：①主拉取查询排除 sc_task 终态 → 关闭永不经主拉取进入；②并行会话外部状态脚本在"SN 关闭后、下轮对账同步前"把守卫基准键 external_field_mapping.ticketStatus 提前写成真实状态（脚本口径只动外部快照不动内部 status，本身合法）→ 对账触发的同步被守卫误判"文本未变化"拦截，closed 映射结果作废；③回写链路不消费守卫判定，把库内滞留的旧状态经 valueMap 扩散到位表。业务细节（工单号/时间线/脚本明细）见本地记忆 inc650874-stale-status-restomp-rca-20261218。
+- 设计口径（用户两轮拍板）：闸门只防"无变化重复写"，绝不牺牲正确性——守得住→内部状态不写+回写状态列跳过；守不住→内部状态按 statusMappings 写入（现状）+ 回写状态列用最新外部状态文本经 statusMappings→valueMap 换算写入（值源不是内部列）；映射不到跳过留痕，绝不写旧值；快照键不清洗（脚本写基准键合法）；新建行豁免"未变化"闸门但取值同口径。
+- 修法：回写 _build_write_fields_async 对 ticketField=="status" 映射（snow_pull/sg_pull）读 external_sync.statusGuard 审计做闸门（kept 且 reason=snow_status_text_unchanged → 跳过留痕），值源 _resolve_external_status_write_context（快照 ticketStatus 优先、审计 incomingStatusText 兜底 → resolve_status_by_external_value 复用同步链路同一映射函数 → 未配置映射=解析结果仍是原文且 valueMap 无该键 → 跳过）；forceStatusSync 任务参数（SN拉取/SN对账）穿透 pull/sync/payload/守卫/对账 legacy 双轨 + 投递去重绕过，守卫强制放行审计 reason=force_status_sync 使回写闸门自然打开（回写无需单独穿参）。
+- 边界：非 status 映射不受影响；无审计存量数据维持原口径（读内部列）；客户状态列/transfered 派生不动；SG 场景审计同构同口径；投递去重仅在 force 轮绕过（正常轮幂等保持）。
+- 验证：新增回写状态列 8 用例（未变化跳过/变化映射写入/未配置映射跳过/建行豁免/force 联动/无审计旧口径/非状态列不受影响/SG 同口径）+ 守卫 force 3 用例；test_job_doc_contracts 契约通过；相关 5 文件 217 passed，全量 2359 passed（唯一 deselect 为存量失败 test_ticket_sync_module_guard::test_other_fields_still_updated_when_kept，stash 验证 HEAD 即失败非本次引入）；ruff 本次改动文件净（sync 目录其余 E501/F811 为存量）。
+- 教训：守卫类"变化判定"的基准键若有多个写入方（同步链路 vs 旁路脚本/探查落库），判定前提会被静默破坏——基准键语义必须单一（谁写=谁负责同步更新关联状态），下游消费判定结果时不能依赖"基准与关联状态一致"的隐含不变量；回写类投影链路的值源要显式对齐事实源，不能借用中间列的巧合一致。
+- 部署欠账：仅服务端重启 fastapi+celery-worker（纯 server 改动，无 SQL/dist/Agent）；重启前确认无任务执行中。该单位表状态列人工改一次即可，闸门防再覆写；批量订正可手动执行 SN拉取/对账任务传 {"forceStatusSync": true}。

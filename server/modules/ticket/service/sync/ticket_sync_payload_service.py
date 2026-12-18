@@ -257,6 +257,7 @@ class TicketSyncPayloadService:
         current_user: CurrentUserModel,
         sync_scene: str = "external_sync",
         sync_config: dict[str, Any] | None = None,
+        force_status_sync: bool = False,
     ) -> tuple[dict[str, Any], dict[str, Any], int]:
         """
         构造 Ticket 创建或更新使用的 payload。
@@ -268,6 +269,8 @@ class TicketSyncPayloadService:
         :param sync_scene: 同步场景，支持 external_sync/remote_pull。
         :param sync_config: 同步全局配置（模块未命中留空开关 moduleNameKeepRawOnMiss 等）；
             空时按默认口径（true 保留原始文本）处理，兼容既有调用与测试桩。
+        :param force_status_sync: 强制状态同步（SN/SG 任务参数 forceStatusSync）：守卫跳过
+            "文本未变化"拦截，内部状态按本次映射结果落库（订正/修复场景用）。
         :return: (payload, meta, revision)。
         """
         now = datetime.now()
@@ -279,6 +282,7 @@ class TicketSyncPayloadService:
             sync_object=sync_object,
             incoming_mapped_status=str((detected or {}).get("status") or "").strip(),
             sync_scene=sync_scene,
+            force_status_sync=force_status_sync,
         )
         # 模块未命中守卫：SN/SG 拉取场景库内已有定案模块（人工/AI/回填产物）时，
         # 映射未命中不清空不覆写模块三字段（判定只读 ORM 列，无时序要求）。

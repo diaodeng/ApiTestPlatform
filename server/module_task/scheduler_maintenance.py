@@ -441,6 +441,7 @@ def _build_service_now_pull_config_override(kwargs: dict[str, Any]) -> dict[str,
         "tables": ("tables", "tableConfigs", "table_configs"),
         "commentSync": ("commentSync", "comment_sync"),
         "forceSync": ("forceSync", "force_sync"),
+        "forceStatusSync": ("forceStatusSync", "force_status_sync"),
         "overrideApplyWindow": ("overrideApplyWindow", "override_apply_window"),
         "automation": ("automation",),
     }
@@ -481,6 +482,7 @@ def pull_service_now_ticket_sync(
     | tables / tableConfigs / table_configs | 数组 | 否 | 配置中心 | 按表逐字段覆盖，保留未提供的原配置 |
     | commentSync / comment_sync | 对象 | 否 | 配置中心 | 评论覆盖（enabled、includeWorkNotes） |
     | forceSync / force_sync | 布尔 | 否 | false | 强制同步，不改变查询范围 |
+    | forceStatusSync / force_status_sync | 布尔 | 否 | false | 强制状态同步订正开关，语义与影响面见注意事项 |
     | overrideApplyWindow / override_apply_window | 布尔 | 否 | true | 是否追加更新时间窗 |
     | credentialBinding | 字符串 | 否 | 配置中心 | credentialBindingId 的别名 |
     | automation | 对象 | 否 | 无 | 同步后自动化配置覆盖 |
@@ -498,6 +500,8 @@ def pull_service_now_ticket_sync(
     - 日常按每表待处理条件叠加 UTC 更新时间窗；终态变化由独立对账任务按号反查闭环。
     - 单次历史拉取可传 tables[].queryOverride 和 overrideApplyWindow=false，不修改已保存配置。
     - false 时完全按覆盖条件执行；无覆盖查询仍使用默认窗口。查询有自带相对时间时注意避免重复叠加。
+    - forceStatusSync=true 为一次性状态订正开关：绕过快照去重与状态守卫，把查询窗口内全部
+      工单的内部状态与位表状态列按 SN 当前状态正确映射重写；确认订正后再关闭，避免常态使用。
     - 拉取结果（recordCount/syncedCount/skippedCount/failedCount）见任务日志；
       skipReasons 含 snapshot_not_changed（快照未变化跳过）与 snow_conflict_bitable_owner（多维表格来源冲突跳过）。
     - commentSync 启用时任务摘要额外输出 commentSync（queriedTickets/journalCount/created/updated/skipped）。
@@ -689,6 +693,7 @@ def _build_service_now_reconcile_config_override(kwargs: dict[str, Any]) -> dict
         "maxCandidates": ("maxCandidates", "max_candidates"),
         "terminalStatuses": ("terminalStatuses", "terminal_statuses"),
         "terminalRecheckHours": ("terminalRecheckHours", "terminal_recheck_hours"),
+        "forceStatusSync": ("forceStatusSync", "force_status_sync"),
     }
     override: dict[str, Any] = {}
     for target_key, aliases in field_aliases.items():
@@ -781,6 +786,7 @@ def reconcile_service_now_ticket_sync(
     | maxCandidates / max_candidates | 数字 | 否 | 500 | 每表候选上限（1-5000），按上次检查最早优先 |
     | terminalStatuses / terminal_statuses | 数组 | 否 | ["closed", "rejected"] | 降频复查的内部终态码 |
     | terminalRecheckHours / terminal_recheck_hours | 数字 | 否 | 24 | 终态重查间隔小时数（1-720） |
+    | forceStatusSync / force_status_sync | 布尔 | 否 | false | 强制状态同步订正开关，语义与影响面见注意事项 |
 
     **参数示例：**
 
@@ -793,6 +799,8 @@ def reconcile_service_now_ticket_sync(
     - 上线先保持 dryRun=true 观察差集，确认无误杀后再关闭演练。
     - legacy 来源单默认只认终态（closed），是为了防止 SN 标准状态把多维表格维护的
       细粒度状态（如"客户验收 Pending"→wait_verify）打粗；如需放宽改 legacyFinalStatuses。
+    - forceStatusSync=true 为一次性状态订正开关：状态守卫放行全部状态回刷，仅订正场景使用，
+      确认订正后再关闭，避免常态使用。
     - 对账结果（probedCount/syncedCount/legacyClosedCount/missingSetCount）见任务日志。
 
     详细文档：web/public/docs/job_tasks.md 的「ServiceNow 工单对账」小节

@@ -87,6 +87,16 @@ class TicketServiceNowReconcileService:
             )
             merged = {**reconcile_config, **(nested or {})}
             reconcile_config = TicketSyncConfigService.normalize_service_now_reconcile_config(merged)
+        # 强制状态同步（任务参数 forceStatusSync）：不入 reconcile 归一化白名单，单独从覆盖里读，
+        # 守卫跳过"文本未变化"拦截（订正/修复场景，snow_pull 来源单与 legacy 单双轨同口径）
+        override_force = service_now_reconcile_override.get("forceStatusSync") if isinstance(
+            service_now_reconcile_override, dict
+        ) else None
+        if override_force is None and isinstance(service_now_reconcile_override, dict) and isinstance(
+            service_now_reconcile_override.get("reconcile"), dict
+        ):
+            override_force = service_now_reconcile_override["reconcile"].get("forceStatusSync")
+        force_status_sync = SyncUtil.to_bool(override_force, False)
 
         summary: dict[str, Any] = {
             "triggerSource": trigger_source,
@@ -179,6 +189,7 @@ class TicketServiceNowReconcileService:
                     deferred_current_user_payload=deferred_current_user_payload,
                     summary=summary,
                     config=config,
+                    force_status_sync=force_status_sync,
                 )
                 cls._merge_summary(summary, table_summary)
             except Exception as exc:
@@ -230,6 +241,7 @@ class TicketServiceNowReconcileService:
         deferred_current_user_payload: dict[str, Any],
         summary: dict[str, Any],
         config: dict[str, Any] | None = None,
+        force_status_sync: bool = False,
     ) -> dict[str, Any]:
         """
         对账单张 SN 表：收集候选单 → 分批 numberIN 反查 → 按来源双轨回刷。
@@ -324,6 +336,7 @@ class TicketServiceNowReconcileService:
                             table_config=table_config, automation_model=None, required_fields=required_fields,
                             fallback_user=fallback_user, deferred_current_user_payload=deferred_current_user_payload,
                             force_sync=False, summary=table_summary, request_headers=request_headers,
+                            force_status_sync=force_status_sync,
                         )
                         # 完整管线会捕获异常并写摘要，调用方仍必须结束失败事务。
                         if table_summary["failedCount"] > failures_before:
@@ -334,6 +347,7 @@ class TicketServiceNowReconcileService:
                     cls._apply_legacy_final_status(
                         db, candidate=candidate, record=record, reconcile_config=reconcile_config,
                         status_mappings=status_mappings, dry_run=dry_run, summary=table_summary,
+                        force_status_sync=force_status_sync,
                     )
                 if not dry_run:
                     snapshot = cls._persist_probe(db, candidate=candidate, record=record, table=table)
@@ -640,6 +654,7 @@ class TicketServiceNowReconcileService:
         status_mappings: list[dict[str, Any]],
         dry_run: bool,
         summary: dict[str, Any],
+        force_status_sync: bool = False,
     ) -> None:
         """
         legacy 来源单（多维表格等历史链路）的终态回刷：
@@ -681,6 +696,7 @@ class TicketServiceNowReconcileService:
                 TicketSyncStatusGuardService.evaluate_reconcile_flow(
                     ticket=guard_ticket,
                     sn_state_text=state_text,
+                    force_status_sync=force_status_sync,
                 )
             )
         if guard_keep:

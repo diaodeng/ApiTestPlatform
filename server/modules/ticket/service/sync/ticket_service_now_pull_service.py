@@ -171,6 +171,9 @@ class TicketServiceNowPullService:
             }
 
         force_sync = SyncUtil.to_bool(pull_config.get("forceSync"), False)
+        # 强制状态同步（任务参数 forceStatusSync）：守卫跳过"文本未变化"拦截、回写状态列按
+        # 最新外部文本映射写入（订正/修复场景）；同时隐含绕过快照去重重跑同步。
+        force_status_sync = SyncUtil.to_bool(pull_config.get("forceStatusSync"), False)
         # 必填字段优先级：模型"SN必填"开关（snowRequired）派生 > 模型"默认必填"（required）派生 >
         # 内置兜底。未配置任何 SN 必填字段时回落现有链（行为不变）。
         required_fields = TicketSyncConfigService.derive_snow_required_fields_from_external_field_model(
@@ -180,6 +183,7 @@ class TicketServiceNowPullService:
             "triggerSource": trigger_source,
             "skipped": False,
             "forceSync": force_sync,
+            "forceStatusSync": force_status_sync,
             "conflictPolicy": pull_config.get("conflictPolicy"),
             "recordCount": 0,
             "syncedCount": 0,
@@ -234,6 +238,7 @@ class TicketServiceNowPullService:
                 fallback_user=fallback_user,
                 deferred_current_user_payload=deferred_current_user_payload,
                 force_sync=force_sync,
+                force_status_sync=force_status_sync,
             )
             cls._merge_table_summary(summary, table_summary)
 
@@ -275,6 +280,7 @@ class TicketServiceNowPullService:
         fallback_user: CurrentUserModel,
         deferred_current_user_payload: dict[str, Any],
         force_sync: bool,
+        force_status_sync: bool = False,
     ) -> dict[str, Any]:
         """
         拉取单张 ServiceNow 表并逐条入库。
@@ -350,6 +356,7 @@ class TicketServiceNowPullService:
                             fallback_user=fallback_user,
                             deferred_current_user_payload=deferred_current_user_payload,
                             force_sync=force_sync,
+                            force_status_sync=force_status_sync,
                             summary=table_summary,
                             ack_write_candidates=ack_write_candidates,
                             request_headers=request_headers,
@@ -434,8 +441,9 @@ class TicketServiceNowPullService:
         deferred_current_user_payload: dict[str, Any],
         force_sync: bool,
         summary: dict[str, Any],
+        force_status_sync: bool = False,
         ack_write_candidates: list[dict[str, Any]] | None = None,
-        request_headers: dict[str, str] | None = None,
+        request_headers: dict[str, Any] | None = None,
     ) -> None:
         """
         单条 ServiceNow 记录的转换、去重、冲突检查与入库（异常兜底到 failures，不中断整批）。
@@ -444,6 +452,8 @@ class TicketServiceNowPullService:
             由表级拉取结束后统一执行接单回写段。
         :param request_headers: SN 请求头（含 Authorization）；透传给转换函数供
             sc_task 描述为空时二段拉取父单表单变量。
+        :param force_status_sync: 强制状态同步：绕过快照去重与状态守卫，内部状态与回写状态列
+            都按最新外部文本正确映射写入（订正/修复场景用）。
         """
         summary["recordCount"] = summary.get("recordCount", 0)
         sys_id = str(record.get("sys_id") or "").strip()
@@ -472,7 +482,7 @@ class TicketServiceNowPullService:
         if lookup_note:
             # 改号分支已把旧工单号更新为新号；此处记录强告警供人工审计
             logger.warning(f"ServiceNow 工单改号分支: {lookup_note}")
-        if not force_sync:
+        if not (force_sync or force_status_sync):
             should_skip, skip_reason = cls.should_skip_service_now_pull_record(
                 existing_ticket=existing_ticket,
                 sync_object=sync_object,
@@ -495,6 +505,7 @@ class TicketServiceNowPullService:
                 sync_object,
                 fallback_user,
                 cls.SYNC_SCENE,
+                force_status_sync=force_status_sync,
             )
             if result.is_success:
                 summary["syncedCount"] += 1
@@ -519,11 +530,12 @@ class TicketServiceNowPullService:
                         ack_config=pull_config.get("ackWrite") or {},
                     )
                     ack_write_candidates.append(candidate)
-                deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
-                    sync_object.model_dump(),
-                    deferred_current_user_payload,
-                    cls.SYNC_SCENE,
-                )
+                    deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
+                        sync_object.model_dump(),
+                        deferred_current_user_payload,
+                        cls.SYNC_SCENE,
+                        force_status_sync=force_status_sync,
+                    )
                 if deferred_dispatch.get("mode") != TicketSyncPostProcessService.CELERY_DISPATCH_MODE:
                     TicketSyncPostProcessService.run_deferred_sync_post_process(
                         sync_object.model_dump(),

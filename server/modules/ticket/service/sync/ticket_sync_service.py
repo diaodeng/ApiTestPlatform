@@ -62,6 +62,7 @@ class TicketSyncService:
         sync_object: TicketExternalSyncUpsertModel,
         current_user: CurrentUserModel,
         sync_scene: str = "external_sync",
+        force_status_sync: bool = False,
     ) -> CrudResponseModel:
         """
         外部工单同步入库（纯数据交付），AI 与自动化统一交由延后后处理执行。
@@ -70,6 +71,8 @@ class TicketSyncService:
         :param sync_object: 外部同步入参。
         :param current_user: 当前登录用户。
         :param sync_scene: 同步触发场景，支持 external_sync/remote_pull/bitable_pull。
+        :param force_status_sync: 强制状态同步（SN/SG 任务参数 forceStatusSync）：守卫跳过
+            "文本未变化"拦截，内部状态按本次映射结果落库（订正/修复场景用）。
         :return: 同步结果，AI 与自动化已转后台处理。
         """
         ticket = TicketDao.get_ticket_by_no_sync(db, sync_object.ticket_no)
@@ -178,6 +181,7 @@ class TicketSyncService:
             current_user,
             sync_scene=sync_scene,
             sync_config=config,
+            force_status_sync=force_status_sync,
         )
         if external_classification_match:
             payload["classification_source"] = "external_mapping"
