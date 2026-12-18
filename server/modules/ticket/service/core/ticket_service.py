@@ -134,6 +134,84 @@ def _normalize_ticket_update_assignee_pairs(query_db: Session, data: dict[str, A
         )
 
 
+# 人工编辑的槽位（snake）→ 身份快照键（camel）映射（人员所有权接管共用）
+_TICKET_ROLE_IDENTITY_KEYS = {
+    "current_assignee": "currentAssignee",
+    "first_line_assignee": "firstLine",
+    "internal_owner": "internalOwner",
+}
+
+
+def _collect_manual_person_changes(ticket: Any, data: dict[str, Any]) -> dict[str, tuple[int | None, str]]:
+    """识别人工编辑中实际变更的人员槽位（与库内现值比对，值有变化才算人工接管）。
+
+    仅按请求实际携带的字段比对：正常编辑链路经 _dump_ticket_update_fields 后 ID/名称
+    成对出现；未携带的字段沿用库内现值，避免"只传 ID 重保存"误判为接管。
+    """
+    changed: dict[str, tuple[int | None, str]] = {}
+    for role in ("current_assignee", "first_line_assignee", "internal_owner"):
+        id_key, name_key = f"{role}_id", f"{role}_name"
+        id_present, name_present = id_key in data, name_key in data
+        if not id_present and not name_present:
+            continue
+        current_fallback_id = getattr(ticket, id_key, None) or None
+        new_id = (SyncUtil.safe_int(data.get(id_key)) or None) if id_present else current_fallback_id
+        new_name = (
+            str(data.get(name_key) or "").strip()
+            if name_present
+            else str(getattr(ticket, name_key, "") or "").strip()
+        )
+        current_id = getattr(ticket, id_key, None) or None
+        current_name = str(getattr(ticket, name_key, "") or "").strip()
+        if (new_id or None) != (current_id or None) or new_name != current_name:
+            changed[role] = (new_id, new_name)
+    return changed
+
+
+def _rebuild_manual_identity(
+    extra_data: dict[str, Any], role_key: str, user_id: Any, user_name: Any, email: str
+) -> None:
+    """人工/流转变更人员后重建该槽位身份快照（userId/姓名/邮箱与主表人员保持一致）。"""
+    identities = dict(extra_data.get("assignment_identity") or {})
+    identities[role_key] = {
+        "userId": SyncUtil.safe_int(user_id) or None,
+        "name": str(user_name or ""),
+        "email": str(email or ""),
+    }
+    extra_data["assignment_identity"] = identities
+
+
+def _apply_manual_person_ownership(
+    ticket: Any, data: dict[str, Any], query_db: Session, extra_data: dict[str, Any]
+) -> bool:
+    """人工编辑变更人员槽位时接管人员所有权：清规则留痕并重建身份快照。
+
+    留痕（assignment_rule_mark）是"当前人员由人员规则写入"的所有权凭证；人工改人
+    后清除留痕，人员规则解析守卫据此跳过"库内已有人且无有效留痕"的槽位（人工值
+    不被同步规则覆写）。身份快照同步重建，保证飞书圈人/邮箱类消费不指向旧人。
+    值无变化（重复保存同一人）不接管，避免误清池粘性。
+    :return: 是否发生了人员接管（True 时需把 extra_data 写回保存 payload）。
+    """
+    changed = _collect_manual_person_changes(ticket, data)
+    if not changed:
+        return False
+    extra_data.pop("assignment_rule_mark", None)
+    identities = extra_data.get("assignment_identity") or {}
+    for role, (new_id, new_name) in changed.items():
+        role_key = _TICKET_ROLE_IDENTITY_KEYS[role]
+        email = ""
+        if new_id:
+            user = TicketDao.get_user_by_id_sync(query_db, new_id)
+            email = str(getattr(user, "email", "") or "").strip() if user else ""
+        else:
+            # 纯外部人（仅姓名）：姓名未变沿用旧邮箱，姓名变了旧邮箱不再可信
+            old = identities.get(role_key) or {}
+            if new_name and str(old.get("name") or "").strip() == new_name:
+                email = str(old.get("email") or "").strip()
+        _rebuild_manual_identity(extra_data, role_key, new_id, new_name, email)
+    return True
+
+
 def _normalize_int_list(value: Any) -> list[int]:
     """
     将前端多选参数归一化为整数列表。
@@ -1155,6 +1233,18 @@ class TicketService:
             )
             update_data["current_assignee_id"] = target_assignee_id
             update_data["current_assignee_name"] = target_assignee_name
+            # 流转自动指派同样接管人员所有权（2026-12-18 口径）：清规则留痕并重建身份
+            # 快照，防止人员规则把流转指派值覆写回规则人
+            transition_extra = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+            transition_email = ""
+            if target_assignee_id:
+                transition_user = TicketDao.get_user_by_id_sync(query_db, target_assignee_id)
+                transition_email = str(getattr(transition_user, "email", "") or "").strip() if transition_user else ""
+            _rebuild_manual_identity(
+                transition_extra, "currentAssignee", target_assignee_id, target_assignee_name, transition_email
+            )
+            transition_extra.pop("assignment_rule_mark", None)
+            update_data["extra_data"] = transition_extra or None
             if not ticket.first_response_at:
                 update_data["first_response_at"] = now
             TicketDao.add_event_sync(
@@ -1499,6 +1589,9 @@ class TicketService:
             extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
             form_extra_data = data.get("extra_data") if isinstance(data.get("extra_data"), dict) else {}
             extra_data.update(form_extra_data)
+            # 人员所有权接管（2026-12-18 口径）：编辑实际变更了人员槽位 → 清规则留痕并
+            # 重建身份快照，此后同步人员规则不再覆写该单人员
+            person_ownership_changed = _apply_manual_person_ownership(ticket, data, query_db, extra_data)
             manual_automation = (
                 dict(extra_data.get("manual_automation") or {})
                 if isinstance(extra_data.get("manual_automation"), dict)
@@ -1536,7 +1629,13 @@ class TicketService:
                         extra_data["ai_translation_provider_code"] = translation_meta.get("provider_code")
                     if translation_meta.get("prompt_code"):
                         extra_data["ai_translation_prompt_code"] = translation_meta.get("prompt_code")
-            if "extra_data" in data or auto_translate_requested or log_pull_config_requested:
+            extra_data_write_needed = (
+                "extra_data" in data
+                or auto_translate_requested
+                or log_pull_config_requested
+                or person_ownership_changed
+            )
+            if extra_data_write_needed:
                 data["extra_data"] = extra_data or None
             data.pop("auto_translate", None)
             relation_fields = {}
@@ -1783,6 +1882,18 @@ class TicketService:
                 "update_by": _user_name(current_user),
                 "update_time": now,
             }
+            # 人工指派接管人员所有权（2026-12-18 口径）：清规则留痕并重建身份快照，
+            # 此后同步人员规则不覆写指派值
+            extra_data = dict(ticket.extra_data or {}) if isinstance(ticket.extra_data, dict) else {}
+            assignee_email = ""
+            if assign_object.to_user_id:
+                assignee_user = await TicketDao.get_user_by_id(query_db, assign_object.to_user_id)
+                assignee_email = str(getattr(assignee_user, "email", "") or "").strip() if assignee_user else ""
+            _rebuild_manual_identity(
+                extra_data, "currentAssignee", assign_object.to_user_id, assign_object.to_user_name, assignee_email
+            )
+            extra_data.pop("assignment_rule_mark", None)
+            update_data["extra_data"] = extra_data or None
             if not ticket.started_at:
                 update_data["started_at"] = now
             if not ticket.first_response_at:

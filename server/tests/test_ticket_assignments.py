@@ -564,22 +564,38 @@ class TestPoolStickyKeep:
         assert result["roles"]["currentAssignee"] == picked
         assert result["poolSelections"] == {"currentAssignee": picked}
 
-    def test_no_mark_pool_reselected(self):
-        """无留痕（历史单/首派）：池正常选人。"""
+    def test_no_mark_with_system_user_protected(self):
+        """无留痕且库内有系统用户（历史单/人工值）：所有权守卫保护，池不重选。
+
+        2026-12-18 口径更新：留痕是人员所有权凭证，库内有系统用户且无留痕视为人工
+        值（改人时清留痕），规则不重选；无留痕的"首派"场景是库内无人，走正常选人。
+        """
         existing = self._existing_ticket(mark_rule="")
-        picked = {"userId": 33, "name": "新选丙", "email": "", "source": "pool_least_pending"}
+        rules = _config(
+            rules=[
+                {
+                    "name": "SN未指派",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [1, 2], "lowThreshold": 1, "highThreshold": 3},
+                }
+            ]
+        )["rules"]
+
+        def _must_not_resolve(db, slot):
+            raise AssertionError("守卫应跳过，不应触发池选")
+
         with patch(
             "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
-            return_value=picked,
-        ):
+            side_effect=_must_not_resolve,
+        ) as mock_resolve:
             result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(),
                 condition_fields={},
-                rules=self._rules_pool_current(),
+                rules=rules,
                 existing_ticket=existing,
             )
-        assert "stickyKept" not in result
-        assert result["roles"]["currentAssignee"] == picked
+        mock_resolve.assert_not_called()
+        assert result is None
 
     def test_empty_assignee_not_sticky(self):
         """库内该槽位无人（人工清空）→ 不粘，池重选补位。"""
@@ -998,6 +1014,118 @@ class TestPoolCascadeAndMarkedRuleFirst:
         assert result["matchedRule"]["name"] == "溢出规则"
         assert result["statusOverride"] == "handle_one"
         assert result["roles"]["firstLine"]["userId"] == 14
+
+
+class TestManualPersonOwnershipGuard:
+    """人员所有权守卫测试（2026-12-18 拍板口径）。
+
+    口径：留痕（assignment_rule_mark）="当前人员由人员规则写入"的所有权凭证。
+    库内槽位持有系统用户(id>0)且无有效留痕（人工编辑/指派/流转自动指派改人时清留痕）
+    → 规则跳过该槽位不解析不写入；库内无人（人工清空）= 显式要求重新分配；纯姓名值
+    （外部邮箱人）不拦截（规则邮箱兜底纠错语义保留）；留痕有效 → 按既有语义求值
+    （池粘性/静态幂等复写/异规则纠错）。
+    """
+
+    def _rules_static_first_line(self):
+        """静态一线规则（含前置池规则对照让位场景）。"""
+        return _config(
+            rules=[
+                {"name": "规则A", "condition": "", "firstLine": {"userId": 14, "email": ""}},
+            ]
+        )["rules"]
+
+    def _rules_pool_current(self):
+        """池处理人规则。"""
+        return _config(
+            rules=[
+                {
+                    "name": "规则A",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9], "lowThreshold": 1, "highThreshold": 3},
+                }
+            ]
+        )["rules"]
+
+    def _existing(self, *, mark=None, **person_fields):
+        """库内存量工单桩：留痕与人员现值可自由组合。"""
+        fields = {
+            "current_assignee_id": None,
+            "current_assignee_name": "",
+            "first_line_assignee_id": None,
+            "first_line_assignee_name": "",
+            "internal_owner_id": None,
+            "internal_owner_name": "",
+            "extra_data": {"assignment_rule_mark": mark} if mark is not None else {},
+        }
+        fields.update(person_fields)
+        return SimpleNamespace(ticket_id=1, **fields)
+
+    def test_manual_value_without_mark_skipped(self):
+        """库内有人且无留痕（人工改过）：静态槽位跳过，规则选人不执行、无人员产出。"""
+        existing = self._existing(first_line_assignee_id=15, first_line_assignee_name="人工改的")
+        with self._patch_resolve_raises():
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_static_first_line(),
+                existing_ticket=existing,
+            )
+        assert result is None
+
+    def test_manual_value_pool_not_selected(self):
+        """库内有人且无留痕：池槽位跳过，全程不触发池选。"""
+        existing = self._existing(current_assignee_id=15, current_assignee_name="人工指派")
+        with self._patch_resolve_raises() as mock_resolve:
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_pool_current(),
+                existing_ticket=existing,
+            )
+        mock_resolve.assert_not_called()
+        assert result is None
+
+    def test_valid_mark_allows_rewrite(self):
+        """留痕有效（规则所写）：异规则/同规则纠错复写语义保留。"""
+        existing = self._existing(
+            first_line_assignee_id=15,
+            first_line_assignee_name="规则旧人",
+            mark={"rule": "规则A", "semanticKey": "x"},
+        )
+        person14 = {"userId": 14, "name": "规则新人", "email": "", "source": "system_user"}
+        with self._patch_resolve_raises(lambda db, slot: person14):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_static_first_line(),
+                existing_ticket=existing,
+            )
+        assert result is not None
+        assert result["roles"]["firstLine"]["userId"] == 14
+
+    def test_cleared_person_reassigned(self):
+        """库内无人（人工清空=显式要求重新分配）：规则正常选人补位。"""
+        existing = self._existing()
+        person14 = {"userId": 14, "name": "补位人", "email": "", "source": "system_user"}
+        with self._patch_resolve_raises(lambda db, slot: person14):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={},
+                rules=self._rules_static_first_line(),
+                existing_ticket=existing,
+            )
+        assert result is not None
+        assert result["roles"]["firstLine"]["userId"] == 14
+
+    def _patch_resolve_raises(self, fn=None):
+        """打桩槽位解析：默认任何调用即失败（守卫场景不应触达解析），可传合法实现。"""
+        def _raise(db, slot):
+            raise AssertionError("守卫应跳过该槽位，不应触发人员解析")
+
+        return patch(
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
+            side_effect=fn or _raise,
+        )
 
 
 class TestPoolSharedSelection:

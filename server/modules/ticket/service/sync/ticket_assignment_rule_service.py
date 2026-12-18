@@ -16,6 +16,13 @@ from utils.log_util import logger
 class TicketAssignmentRuleService:
     """按规则语义确定三槽位。"""
 
+    # 三槽位 → 库内主表列映射（粘性守卫与人员所有权守卫共用）
+    _ASSIGNMENT_SLOT_COLUMNS = {
+        "currentAssignee": ("current_assignee_id", "current_assignee_name"),
+        "firstLine": ("first_line_assignee_id", "first_line_assignee_name"),
+        "internalOwner": ("internal_owner_id", "internal_owner_name"),
+    }
+
     # --- 工单→人员映射（ticketAssignments）解析 ---
 
     @classmethod
@@ -71,6 +78,14 @@ class TicketAssignmentRuleService:
         命中或规则已被删除/改动（semanticKey 失配）时不让位，按正常顺序求值（规则
         切换的纠错语义）；纯状态规则产生的留痕不触发让位。主链路与 replay 共用本
         方法，两链路语义天然一致。
+
+        人员所有权守卫（2026-12-18 拍板口径）：留痕（assignment_rule_mark）是"当前
+        人员由人员规则写入"的所有权凭证。库内槽位持有系统用户(id>0)且无有效留痕
+        （人工编辑/指派/流转自动指派改人时清留痕，或历史单无留痕）→ 该槽位视为人工
+        槽位，规则跳过不解析不写入（人工值不被同步规则覆写）；库内无人（人工清空）
+        = 显式要求重新分配，规则正常选人补位；纯姓名值（外部邮箱人）不拦截（规则
+        邮箱兜底纠错语义保留）；留痕有效 → 按既有语义求值（池粘性/静态幂等复写/
+        异规则纠错重算）。
         """
         legacy_status = None
         # 留痕规则下标（含条件仍命中预判）：非 None 时其前面的池规则让位（静态规则不拦）
@@ -156,6 +171,22 @@ class TicketAssignmentRuleService:
                     and not (SyncUtil.safe_int(raw_slot.get("userId")) or str(raw_slot.get("email") or "").strip())
                 ):
                     continue
+                # 人员所有权守卫（2026-12-18 拍板口径）：库内该槽位有系统用户(id>0)且无
+                # 有效规则留痕 → 人工/流转改过人员（改人时清留痕），人工值优先，规则跳过
+                # 该槽位不解析不写入；库内无人（人工清空）= 显式要求重新分配，规则正常
+                # 选人补位；纯姓名值（外部邮箱人）不拦截——规则邮箱兜底人的纠错复写
+                # （固化治理）语义保留，人工换人主场景是系统用户互切（与粘性守卫
+                # "库内有系统用户"判定口径一致）
+                if existing_ticket is not None and not cls._has_valid_assignment_mark(existing_ticket):
+                    id_col, name_col = cls._ASSIGNMENT_SLOT_COLUMNS[role_key]
+                    held_id = SyncUtil.safe_int(getattr(existing_ticket, id_col, None)) or 0
+                    if held_id > 0:
+                        held_name = str(getattr(existing_ticket, name_col, "") or "").strip()
+                        logger.info(
+                            f"人员所有权守卫跳过规则槽位: rule={rule.get('name') or '-'}, "
+                            f"slot={role_key}, heldUser={held_id}({held_name})（库内系统用户且无规则留痕，不覆写）"
+                        )
+                        continue
                 # 统一选人：本槽位是池形态、共享开关开启且已有首选结果 → 直接复用（不再池选）
                 if (
                     TicketSyncConfigService._is_assignment_pool_slot(raw_slot)
@@ -224,6 +255,20 @@ class TicketAssignmentRuleService:
             TicketSyncConfigService._is_assignment_pool_slot(rule.get(key))
             for key in ("currentAssignee", "firstLine", "internalOwner")
         )
+
+    @staticmethod
+    def _has_valid_assignment_mark(existing_ticket: Any) -> bool:
+        """
+        判断库内人员是否持有有效规则留痕（留痕=人员所有权凭证，2026-12-18 拍板口径）。
+
+        留痕存在即视为"当前人员由人员规则写入"；人工编辑/指派/流转自动指派变更人员
+        时会清除留痕（core 服务人员接管口径），此后规则不得覆写该单人员。
+        """
+        extra_data = getattr(existing_ticket, "extra_data", None)
+        rule_mark = extra_data.get("assignment_rule_mark") if isinstance(extra_data, dict) else None
+        if not isinstance(rule_mark, dict):
+            return False
+        return bool(str(rule_mark.get("rule") or "").strip() or str(rule_mark.get("semanticKey") or "").strip())
 
     @classmethod
     def _resolve_marked_rule_index(
@@ -321,11 +366,7 @@ class TicketAssignmentRuleService:
                 return {}
         elif not marked_rule or marked_rule != matched_rule_name:
             return {}
-        slot_columns = {
-            "currentAssignee": ("current_assignee_id", "current_assignee_name"),
-            "firstLine": ("first_line_assignee_id", "first_line_assignee_name"),
-            "internalOwner": ("internal_owner_id", "internal_owner_name"),
-        }
+        slot_columns = cls._ASSIGNMENT_SLOT_COLUMNS
         sticky: dict[str, dict[str, Any]] = {}
         for role_key, (id_col, name_col) in slot_columns.items():
             # 条件③：规则必须配置了该槽位且为池形态（静态槽位不守卫；未配置槽位不粘）

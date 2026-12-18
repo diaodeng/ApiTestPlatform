@@ -203,11 +203,14 @@ class TicketSyncService:
                     }
             assignment_extra["assignment_identity"] = identities
             rule = assignment_result.get("matchedRule") or {}
-            assignment_extra["assignment_rule_mark"] = {
-                "rule": str(rule.get("name") or "").strip(),
-                "semanticKey": str(rule.get("semanticKey") or "").strip(),
-                "appliedAt": SyncUtil.now_iso(),
-            }
+            # 留痕=人员所有权凭证（2026-12-18 口径）：仅真实落了人员槽位才写留痕；
+            # 纯状态命中（roles 空）不留痕，避免无人员语义的留痕解锁所有权守卫
+            if assignment_result.get("roles"):
+                assignment_extra["assignment_rule_mark"] = {
+                    "rule": str(rule.get("name") or "").strip(),
+                    "semanticKey": str(rule.get("semanticKey") or "").strip(),
+                    "appliedAt": SyncUtil.now_iso(),
+                }
             payload["extra_data"] = assignment_extra
         # 状态快照与发布状态占位：延后后处理按 sourceStatusBefore 判断状态变化类触发，
         # 群推送在 AI/自动化完成前不对外发布。
