@@ -3,10 +3,19 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # 操作日志
+
+## [2026-12-18] FIX | ①.5 人员映射规则拖拽排序联动错乱修复
+
+- 现象：工单同步配置 ①.5 工单→人员映射规则表拖动一行时联动两行、落点不确定，与 930f6641 新增拖拽排序当日反馈。
+- 根因（两缺陷叠加，均在 Sortable 操作 DOM 与 Vue 响应式重渲染的衔接处）：①`row-key="__dragRowKey"` 指向行对象上不存在的字段，所有行渲染 key 全为 undefined，Vue diff 对全 undefined key 列表按位置就地复用 patch，数组一变相邻行内容被连带改写（"拖一个联动两个"）；②Sortable onEnd 触发时已把被拖行 DOM 物理移动到新位置，onEnd 内再 splice 数组触发重渲染，Vue diff 以"DOM 仍在拖动前顺序"为基准打补丁，基准与实际 DOM 错位，patch 落点不可预测（"位置乱动"）。
+- 修法（仅 TabInboundFlow.vue，两处必改缺一不可）：①row-key 改为按对象引用分配的稳定函数 key（WeakMap+自增序号）——规则行无业务主键，拖拽只挪数组位置对象引用不变，key 天然稳定，且不往行对象注入字段避免污染保存数据（el-table row-key 支持 `(row)=>key` 函数形式）；②onEnd 先 `removeChild` 被拖行再按 oldIndex `insertBefore`/末行 `appendChild` 还原 DOM 到拖动前顺序，然后才 splice 数组交给 Vue 按正确基准重排。
+- 边界确认：该表无 fixed 列/展开行/合计行，`evt.oldIndex/newIndex` 与数组下标一一对应；`.el-table__body tbody` 选择器在 el-scrollbar 结构下有效；删除行仍走 `$index` splice 与拖拽共享数组顺序，自洽无冲突；弹窗 destroy-on-close 每次重开重绑，WeakMap 计数器跨弹窗递增无害。
+- 验证：`npm run build:prod` 通过；拖拽行为验证（拖中间/首/末行、拖后编辑不串内容、保存重开顺序保持）待部署后页面实测。
+- 教训：①el-table + SortableJS 拖拽排序的标准姿势是"DOM 还原 + 改数组"两段式，只改数组不复位 DOM 必然与 Vue diff 错位；②row-key 必须指向行上真实存在的稳定字段，指向不存在字段比不设 row-key（默认按引用）更糟；③同页 fieldRules 表后续若加拖拽必须套用同一套修法。
 
 ## [2026-12-17] FEAT | 模块回填覆盖模式+回填后自动群推送+回写仅填空（表格↔系统模块双向口径定案）
 

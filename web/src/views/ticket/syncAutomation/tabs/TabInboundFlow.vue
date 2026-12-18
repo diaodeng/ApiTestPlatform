@@ -404,7 +404,7 @@
                       :data="form.ticketAssignments.rules"
                       border
                       size="small"
-                      row-key="__dragRowKey"
+                      :row-key="getAssignmentRuleKey"
                     >
                       <el-table-column :label="$t('ticketSyncInbound.common.dragSort')" width="44" align="center" class-name="drag-sort-column">
                         <template #default>
@@ -3307,6 +3307,19 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
   let assignmentRulesSortable = null;
   const assignmentRulesTableRef = ref(null);
 
+  // 规则行无稳定业务主键，用 WeakMap 按对象引用分配自增序号作为渲染 key：
+  // 拖拽排序只挪数组位置、对象引用不变，key 天然稳定；不往行对象注入字段，避免随保存写入配置。
+  // 若用不存在的字段名做 row-key，所有行 key 均为 undefined，Vue 会按位置就地复用错位 patch，拖动时行内容联动错乱。
+  const assignmentRuleKeyMap = new WeakMap();
+  let assignmentRuleKeySeq = 0;
+  function getAssignmentRuleKey(row) {
+    if (!assignmentRuleKeyMap.has(row)) {
+      assignmentRuleKeySeq += 1;
+      assignmentRuleKeyMap.set(row, assignmentRuleKeySeq);
+    }
+    return assignmentRuleKeyMap.get(row);
+  }
+
   function destroyAssignmentRulesSortable() {
     if (assignmentRulesSortable) {
       assignmentRulesSortable.destroy();
@@ -3327,11 +3340,18 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
       sort: true,
       onEnd: (evt) => {
         const rules = form?.ticketAssignments?.rules;
-        if (!Array.isArray(rules)) {
+        if (!Array.isArray(rules) || evt.oldIndex === undefined || evt.newIndex === undefined || evt.oldIndex === evt.newIndex) {
           return;
         }
-        if (evt.oldIndex === evt.newIndex || evt.oldIndex === undefined || evt.newIndex === undefined) {
-          return;
+        // Sortable 触发 onEnd 前已把被拖行 DOM 物理移动到新位置；必须先还原到拖动前顺序，
+        // 再 splice 数组交给 Vue 按正确基准重渲染，否则虚拟 DOM 与实际 DOM 错位导致行位置乱跳、内容联动。
+        evt.from.removeChild(evt.item);
+        // 其余行未被 Sortable 移动，还原后 oldIndex 处即原本的后继行；拖的是末行时后继不存在，追加到末尾即可
+        const refNode = evt.from.children[evt.oldIndex];
+        if (refNode) {
+          evt.from.insertBefore(evt.item, refNode);
+        } else {
+          evt.from.appendChild(evt.item);
         }
         const moved = rules.splice(evt.oldIndex, 1)[0];
         rules.splice(evt.newIndex, 0, moved);
