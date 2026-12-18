@@ -668,6 +668,338 @@ class TestPoolStickyKeep:
         assert result["roles"] == {}  # R1 无人员槽位 → 人员不动
 
 
+class TestPoolCascadeAndMarkedRuleFirst:
+    """池满兜底无人向下流 + 留痕规则优先（2026-12-18 拍板口径）。
+
+    口径：命中规则的全部已配置人员槽位解析失败（池满未配兜底/兜底或静态人解析失败）
+    且未配置 status → 级联继续向下求值（只向下不回头）；任一槽位解析成功或配置了
+    status 仍按命中处理（部分成功不级联）。库内留痕规则条件仍命中时其前面的人员规则
+    让位（防级联落定单被前面的池规则重选洗牌）；留痕规则条件不再命中或 semanticKey
+    失配不让位（规则切换纠错）；纯状态规则产生的留痕不触发让位。
+    """
+
+    def _existing(self, mark_rule="", mark_semantic="", assignee_id=None, assignee_name=""):
+        """库内存量工单桩：含留痕与人员现值。"""
+        mark = {"rule": mark_rule}
+        if mark_semantic:
+            mark["semanticKey"] = mark_semantic
+        return SimpleNamespace(
+            ticket_id=1,
+            current_assignee_id=assignee_id,
+            current_assignee_name=assignee_name,
+            first_line_assignee_id=None,
+            first_line_assignee_name="",
+            internal_owner_id=None,
+            internal_owner_name="",
+            extra_data={"assignment_rule_mark": mark},
+        )
+
+    def _patch_resolve(self, fake_resolve):
+        """打桩槽位解析入口（池满/静态失败均在该层模拟）。"""
+        return patch(
+            "modules.ticket.service.sync.ticket_assignment_rule_service.TicketAssignmentRuleService.resolve_ticket_assignment_person",
+            side_effect=fake_resolve,
+        )
+
+    def test_pool_exhausted_no_fallback_cascades_to_next_rule(self):
+        """池满未配兜底：规则1 无人员产出 → 级联到规则2 静态兜底落人。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS池",
+                    "condition": "contains(module_name,'POS')",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9], "cap": 5},
+                },
+                {
+                    "name": "POS溢出",
+                    "condition": "contains(module_name,'POS')",
+                    "firstLine": {"userId": 14, "email": ""},
+                },
+            ]
+        )["rules"]
+        static = {"userId": 14, "name": "溢出人", "email": "", "source": "system_user"}
+
+        def _fake_resolve(db, slot):
+            # 池槽位模拟池满且未配兜底返回 None；静态槽位正常解析
+            return None if isinstance(slot, dict) and slot.get("mode") == "pool" else static
+
+        with self._patch_resolve(_fake_resolve):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={"module_name": "POS-客户端"},
+                rules=rules,
+                existing_ticket=None,
+            )
+        assert result is not None
+        assert result["matchedRule"]["name"] == "POS溢出"
+        assert result["roles"]["firstLine"]["userId"] == 14
+        assert "currentAssignee" not in result["roles"]
+
+    def test_partial_slot_success_no_cascade(self):
+        """部分槽位成功仍算命中：规则1 只落成功槽位，不级联到规则2。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "混合槽位",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                    "firstLine": {"userId": 9, "email": ""},
+                },
+                {"name": "后续规则", "condition": "", "firstLine": {"userId": 15, "email": ""}},
+            ]
+        )["rules"]
+        static9 = {"userId": 9, "name": "静态九", "email": "", "source": "system_user"}
+
+        def _fake_resolve(db, slot):
+            return None if isinstance(slot, dict) and slot.get("mode") == "pool" else static9
+
+        with self._patch_resolve(_fake_resolve):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={}, rules=rules, existing_ticket=None
+            )
+        assert result["matchedRule"]["name"] == "混合槽位"
+        assert result["roles"]["firstLine"]["userId"] == 9
+        assert "currentAssignee" not in result["roles"]
+
+    def test_status_slot_hits_even_when_person_all_failed(self):
+        """池满但规则配置了 status：仍按命中返回状态，不级联（状态口径不变）。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "池满带状态",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                    "status": "handle_one",
+                }
+            ]
+        )["rules"]
+        with self._patch_resolve(lambda db, slot: None):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={}, rules=rules, existing_ticket=None
+            )
+        assert result is not None
+        assert result["matchedRule"]["name"] == "池满带状态"
+        assert result["statusOverride"] == "handle_one"
+        assert result["roles"] == {}
+
+    def test_all_rules_produce_nothing_returns_none(self):
+        """所有规则人员槽位都解析失败且无 status：级联走完后返回 None。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS池",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                },
+                {"name": "POS溢出", "condition": "", "firstLine": {"userId": 14, "email": ""}},
+            ]
+        )["rules"]
+        with self._patch_resolve(lambda db, slot: None):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={}, rules=rules, existing_ticket=None
+            )
+        assert result is None
+
+    def test_marked_rule_takes_precedence_over_earlier_pool_rule(self):
+        """留痕规则条件仍命中：前面池规则让位，按留痕规则落人（防池重选洗牌）。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS池",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                },
+                {"name": "POS溢出", "condition": "", "firstLine": {"userId": 14, "email": ""}},
+            ]
+        )["rules"]
+        existing = self._existing(mark_rule="POS溢出")
+        picked = {"userId": 99, "name": "池重选人", "email": "", "source": "pool_least_pending"}
+        static = {"userId": 14, "name": "溢出人", "email": "", "source": "system_user"}
+
+        def _fake_resolve(db, slot):
+            return static if isinstance(slot, dict) and slot.get("userId") == 14 else picked
+
+        with self._patch_resolve(_fake_resolve):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={}, rules=rules, existing_ticket=existing
+            )
+        assert result["matchedRule"]["name"] == "POS溢出"
+        assert result["roles"]["firstLine"]["userId"] == 14
+        # 池规则已让位：池选人结果不出现在任何槽位
+        assert all(person.get("userId") != 99 for person in result["roles"].values())
+
+    def test_marked_pool_rule_sticky_kept_without_reselection(self):
+        """留痕池规则条件仍命中：粘性保留库内现值，全程不触发池选。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS池",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                },
+                {
+                    "name": "溢出池",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [14, 15]},
+                },
+            ]
+        )["rules"]
+        existing = self._existing(mark_rule="溢出池", assignee_id=14, assignee_name="池选十四")
+
+        def _must_not_resolve(db, slot):
+            raise AssertionError("粘性保留不应触发池选")
+
+        with self._patch_resolve(_must_not_resolve) as mock_resolve:
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={}, rules=rules, existing_ticket=existing
+            )
+        mock_resolve.assert_not_called()
+        assert result["stickyKept"] is True
+        kept = result["roles"]["currentAssignee"]
+        assert kept["userId"] == 14 and kept["name"] == "池选十四"
+        assert kept["source"] == "pool_sticky_kept"
+
+    def test_marked_rule_condition_gone_reselects_in_order(self):
+        """留痕规则条件不再命中：不让位（纠错语义），按正常顺序池重选。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS池",
+                    "condition": "contains(module_name,'POS')",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                },
+                {
+                    "name": "溢出规则",
+                    "condition": "merchant_name in ['X']",
+                    "firstLine": {"userId": 14, "email": ""},
+                },
+            ]
+        )["rules"]
+        existing = self._existing(mark_rule="溢出规则")
+        picked = {"userId": 99, "name": "池重选人", "email": "", "source": "pool_least_pending"}
+        with self._patch_resolve(lambda db, slot: picked):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={"module_name": "POS-客户端", "merchant_name": "Y"},
+                rules=rules,
+                existing_ticket=existing,
+            )
+        assert result["matchedRule"]["name"] == "POS池"
+        assert result["roles"]["currentAssignee"] == picked
+
+    def test_marked_semantic_mismatch_no_yield(self):
+        """留痕含 semanticKey 但无规则匹配（规则被改动）：不让位，正常顺序求值。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS池",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                },
+                {"name": "POS溢出", "condition": "", "firstLine": {"userId": 14, "email": ""}},
+            ]
+        )["rules"]
+        existing = self._existing(mark_rule="POS溢出", mark_semantic="deleted-hash")
+        picked = {"userId": 99, "name": "池重选人", "email": "", "source": "pool_least_pending"}
+        with self._patch_resolve(lambda db, slot: picked):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={"module_name": "POS"}, rules=rules, existing_ticket=existing
+            )
+        assert result["matchedRule"]["name"] == "POS池"
+        assert result["roles"]["currentAssignee"] == picked
+
+    def test_earlier_static_rule_not_yielded_correction_preserved(self):
+        """前置纯静态规则不被让位：留痕规则条件仍命中时更精确的前置规则仍可接管（模块回填纠错）。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS模块",
+                    "condition": "contains(module_name,'POS')",
+                    "currentAssignee": {"userId": 3},
+                },
+                {"name": "兜底", "condition": "", "currentAssignee": {"userId": 5}},
+            ]
+        )["rules"]
+        existing = self._existing(mark_rule="兜底", assignee_id=5, assignee_name="旧兜底人")
+        user3 = {"userId": 3, "name": "panda", "email": "", "source": "system_user"}
+        with self._patch_resolve(lambda db, slot: user3):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(),
+                condition_fields={"module_name": "POS-销售回传"},
+                rules=rules,
+                existing_ticket=existing,
+            )
+        # 前置静态规则确定性落人不让位：模块回填后可从兜底纠错切换到 POS 规则
+        assert result["matchedRule"]["name"] == "POS模块"
+        assert result["roles"]["currentAssignee"]["userId"] == 3
+
+    def test_marked_rule_failed_cascades_downward_only(self):
+        """留痕规则命中但人员解析失败：级联只向下（前面的池规则不让回、不重选）。"""
+        rules = _config(
+            rules=[
+                {
+                    "name": "POS池",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                },
+                {
+                    "name": "中间静态",
+                    "condition": "merchant_name in ['X']",
+                    "firstLine": {"userId": 11, "email": ""},
+                },
+                {"name": "溢出规则", "condition": "", "firstLine": {"userId": 15, "email": ""}},
+                {"name": "末端规则", "condition": "", "firstLine": {"userId": 16, "email": ""}},
+            ]
+        )["rules"]
+        existing = self._existing(mark_rule="溢出规则")
+        person16 = {"userId": 16, "name": "末端人", "email": "", "source": "system_user"}
+        calls: list = []
+
+        def _fake_resolve(db, slot):
+            calls.append(slot)
+            if isinstance(slot, dict) and slot.get("mode") == "pool":
+                raise AssertionError("池规则应已让位，不应触发池选")
+            # 溢出规则静态人解析失败（如已停用）；末端规则正常落人
+            return None if isinstance(slot, dict) and slot.get("userId") == 15 else person16
+
+        with self._patch_resolve(_fake_resolve):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={"merchant_name": "Y"}, rules=rules, existing_ticket=existing
+            )
+        assert result["matchedRule"]["name"] == "末端规则"
+        assert result["roles"]["firstLine"]["userId"] == 16
+        # 池槽位全程未被解析（让位），只解析了溢出规则与末端规则的静态槽位
+        assert len(calls) == 2
+
+    def test_legacy_status_recorded_despite_yield(self):
+        """留痕让位不影响其前面的纯状态规则：statusOverride 仍合并进结果。"""
+        rules = _config(
+            rules=[
+                {"name": "R1只改状态", "condition": "", "status": "handle_one"},
+                {
+                    "name": "POS池",
+                    "condition": "",
+                    "currentAssignee": {"mode": "pool", "members": [8, 9]},
+                },
+                {"name": "溢出规则", "condition": "", "firstLine": {"userId": 14, "email": ""}},
+            ]
+        )["rules"]
+        existing = self._existing(mark_rule="溢出规则")
+        picked = {"userId": 99, "name": "池重选人", "email": "", "source": "pool_least_pending"}
+        static = {"userId": 14, "name": "溢出人", "email": "", "source": "system_user"}
+
+        def _fake_resolve(db, slot):
+            return static if isinstance(slot, dict) and slot.get("userId") == 14 else picked
+
+        with self._patch_resolve(_fake_resolve):
+            result = TicketAssignmentRuleService.resolve_ticket_assignment(
+                MagicMock(), condition_fields={}, rules=rules, existing_ticket=existing
+            )
+        assert result["matchedRule"]["name"] == "溢出规则"
+        assert result["statusOverride"] == "handle_one"
+        assert result["roles"]["firstLine"]["userId"] == 14
+
+
 class TestPoolSharedSelection:
     """池槽位统一选人测试（2026-12-14 sharedSelection 开关口径）。
 

@@ -56,9 +56,26 @@ class TicketAssignmentRuleService:
         池槽位（三槽位人员一致，如 POS 单当前处理人/一线/内部负责人都是同一人）；
         关闭时各池槽位独立随机选人（原口径不变）。粘性保留优先于统一选人：粘住的槽位
         用库内现值不算首选，其余池槽位仍会触发一次池选并作为共享源。
+
+        池满兜底无人向下流（2026-12-18 拍板口径）：命中规则的全部已配置人员槽位都解析
+        失败（池满 cap 剔除光且未配兜底人/兜底人解析失败/静态人解析失败）且规则未配置
+        status 时，本规则视作未产出人员，级联继续向下求值后续规则（只向下不回头）；
+        任一槽位解析成功或规则配置了 status 仍按命中处理（部分成功不级联）。
+
+        留痕规则优先（2026-12-18 拍板口径，仅拦截池重选）：库内留痕规则
+        （assignment_rule_mark）的条件仍命中时，留痕规则前面的**含池槽位**的人员规则
+        让位——防止级联落定到后面规则的单，下一轮同步又被前面的池规则重新选人洗牌
+        （只有池重选是不确定结果）；前置纯静态规则确定性落人不拦截，模块回填等纠错
+        场景仍可切换到更精确的前置规则。留痕规则本身正常求值（粘性保留继续生效）；
+        留痕规则未产出人员时级联继续向下（不回头给前面的池规则）。留痕规则条件不再
+        命中或规则已被删除/改动（semanticKey 失配）时不让位，按正常顺序求值（规则
+        切换的纠错语义）；纯状态规则产生的留痕不触发让位。主链路与 replay 共用本
+        方法，两链路语义天然一致。
         """
         legacy_status = None
-        for rule in rules or []:
+        # 留痕规则下标（含条件仍命中预判）：非 None 时其前面的池规则让位（静态规则不拦）
+        marked_rule_index = cls._resolve_marked_rule_index(rules, existing_ticket, condition_fields)
+        for idx, rule in enumerate(rules or []):
             if not isinstance(rule, dict):
                 continue
             condition = str(rule.get("condition") or "").strip()
@@ -90,6 +107,19 @@ class TicketAssignmentRuleService:
                         },
                         "roles": {}, "statusOverride": str(rule["status"]).strip(),
                     }
+                continue
+            # 留痕规则让位（2026-12-18 口径，仅拦截池重选）：库内留痕规则条件仍命中时，
+            # 其前面含池槽位的人员规则不参与命中（池重选是不确定结果，防洗牌）；前置纯
+            # 静态规则确定性落人不拦截（模块回填等纠错可切换到更精确的前置规则）
+            if (
+                marked_rule_index is not None
+                and idx < marked_rule_index
+                and cls._rule_has_pool_slot(rule)
+            ):
+                logger.info(
+                    f"留痕规则条件仍命中，前置池规则让位: rule={rule.get('name') or '-'}, "
+                    f"markedRuleIndex={marked_rule_index}"
+                )
                 continue
             roles: dict[str, dict[str, Any]] = {}
             pool_selections: dict[str, dict[str, Any]] = {}
@@ -156,7 +186,14 @@ class TicketAssignmentRuleService:
             # 不做枚举硬校验，允许扩展状态码（与 statusMappings 透传口径一致）
             status_override = str(rule.get("status") or "").strip()
             if not roles and not status_override:
-                return None
+                # 池满兜底无人向下流（2026-12-18 口径）：全部已配置槽位解析失败（池满
+                # cap 剔除光且未配兜底/兜底人解析失败/静态人解析失败）→ 本规则视作未
+                # 产出人员，级联继续向下求值；只向下不回头
+                logger.info(
+                    f"人员映射规则未产出任何人员，级联继续向下求值: rule={rule.get('name') or '-'}, "
+                    f"reason=全部人员槽位解析失败(池满未配兜底或兜底/静态人解析失败)"
+                )
+                continue
             result = {
                 "matchedRule": {
                     "name": str(rule.get("name") or "").strip(),
@@ -179,6 +216,78 @@ class TicketAssignmentRuleService:
                 result["stickySlots"] = list(sticky_slots.keys())
             return result
         return legacy_status
+
+    @staticmethod
+    def _rule_has_pool_slot(rule: dict[str, Any]) -> bool:
+        """判断规则是否配置了池形态槽位（含池规则才参与留痕让位，静态规则确定性不拦截）。"""
+        return any(
+            TicketSyncConfigService._is_assignment_pool_slot(rule.get(key))
+            for key in ("currentAssignee", "firstLine", "internalOwner")
+        )
+
+    @classmethod
+    def _resolve_marked_rule_index(
+        cls,
+        rules: list[dict[str, Any]] | None,
+        existing_ticket: Any,
+        condition_fields: dict[str, Any],
+    ) -> int | None:
+        """
+        解析留痕规则下标（留痕规则优先口径，2026-12-18 拍板）。
+
+        库内留痕规则的条件仍命中时，其前面含池槽位的人员规则让位——防止级联落定到
+        后面规则的单，下一轮同步又被前面的池规则重新选人洗牌（前置纯静态规则确定性
+        落人不拦截）。匹配口径与粘性守卫一致：留痕含
+        semanticKey 时按 semanticKey 精确匹配（显示名重名/改名不误配），无 semanticKey
+        的历史留痕按规则名匹配；仅人员规则（至少一个真实槽位）参与让位，纯状态规则
+        产生的留痕不触发。条件求值异常按不命中处理（不让位）。
+
+        :param rules: 规则列表。
+        :param existing_ticket: 库内存量工单（None 无留痕，返回 None）。
+        :param condition_fields: 条件求值字段字典。
+        :return: 留痕规则下标（条件仍命中）；未找到/条件不命中返回 None（正常顺序求值）。
+        """
+        if existing_ticket is None:
+            return None
+        extra_data = getattr(existing_ticket, "extra_data", None)
+        rule_mark = extra_data.get("assignment_rule_mark") if isinstance(extra_data, dict) else None
+        if not isinstance(rule_mark, dict):
+            return None
+        marked_semantic = str(rule_mark.get("semanticKey") or "").strip()
+        marked_name = str(rule_mark.get("rule") or "").strip()
+        if not marked_semantic and not marked_name:
+            return None
+        for idx, rule in enumerate(rules or []):
+            if not isinstance(rule, dict):
+                continue
+            # 纯状态规则不参与让位（其留痕来自状态命中，与人员分派无关）
+            if not any(
+                cls.is_configured_slot(rule.get(key))
+                for key in ("currentAssignee", "firstLine", "internalOwner")
+            ):
+                continue
+            if marked_semantic:
+                if cls.semantic_key(rule) != marked_semantic:
+                    continue
+            elif str(rule.get("name") or "").strip() != marked_name:
+                continue
+            # 找到留痕规则：条件仍命中才让位（条件不再命中走正常顺序=纠错语义）
+            condition = str(rule.get("condition") or "").strip()
+            try:
+                if bool(evaluate_ticket_condition(condition, condition_fields)):
+                    return idx
+            except SyntaxError as exc:
+                logger.warning(
+                    f"留痕规则条件语法错误，按不命中处理不让位: rule={rule.get('name') or '-'}, error={exc}"
+                )
+                return None
+            except Exception as exc:
+                logger.error(
+                    f"留痕规则条件求值异常，按不命中处理不让位: rule={rule.get('name') or '-'}, error={exc}"
+                )
+                return None
+            return None
+        return None
 
     @classmethod
     def _resolve_pool_sticky_slots(
