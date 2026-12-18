@@ -228,6 +228,107 @@ class TestResolveTicketAssignment:
         assert fields["module_name"] == "CSSVDR Dmall Support"
         assert fields["module_id"] is None
 
+    def test_condition_fields_builder_sg_miss_injects_db_module_and_merchant(self):
+        """SG 拉取映射未命中：求值用库内定案模块/商家替换透传原文（SG 拉取实例修复）。
+
+        SG 每轮同步映射未命中时队列原文（如 'SG-DEMO-QUEUE'）透传进识别值，非空会
+        顶掉"识别值为空才注入库内定案模块"的兜底：contains(module_name,"POS") 与
+        merchant in [...] 规则全不命中，兜底规则每轮复写人员并发变更通知。
+        修复后与模块守卫口径对齐——库内已有定案值时求值改用库内定案值。
+        """
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="SG-DEMO-QUEUE", module_id=None, status="processing",
+            ticket_no="00099901", title="t",
+            extra_data={"external_sync": {"system": "sg_pull"}},
+        )
+        existing = SimpleNamespace(
+            module_name="POS-DEMO", module_id=2039000000001234, module_code="pos_demo",
+            merchant_name="DEMO-MERCH",
+            current_assignee_id=None, first_line_assignee_id=None, internal_owner_id=None,
+            extra_data={},
+        )
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object,
+            {"module_name": "SG-DEMO-QUEUE", "merchant_name": "SG-DEMO-QUEUE"},
+            existing_ticket=existing,
+            module_mapping_hit=False,
+            vendor_mapping_hit=False,
+        )
+        # 模块三键/商家被库内定案值替换，POS 专属与商家规则恢复命中能力
+        assert fields["module_name"] == "POS-DEMO"
+        assert fields["module_id"] == 2039000000001234
+        assert fields["module_code"] == "pos_demo"
+        assert fields["merchant_name"] == "DEMO-MERCH"
+
+    def test_condition_fields_builder_mapping_hit_keeps_detected_values(self):
+        """映射命中（hit=True）时维持识别值优先，库内定案值不覆盖（配置意志不变）。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="POS-DEMO", module_id=None, status="processing",
+            ticket_no="00099902", title="t",
+            extra_data={"external_sync": {"system": "sg_pull"}},
+        )
+        existing = SimpleNamespace(
+            module_name="POS-DEMO-B", module_id=2039000000001234, module_code="pos_demo",
+            merchant_name="DEMO-MERCH",
+            current_assignee_id=None, first_line_assignee_id=None, internal_owner_id=None,
+            extra_data={},
+        )
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object,
+            {"module_name": "POS-DEMO", "merchant_name": "DEMO-MERCH-B"},
+            existing_ticket=existing,
+            module_mapping_hit=True,
+            vendor_mapping_hit=True,
+        )
+        assert fields["module_name"] == "POS-DEMO"
+        assert fields["merchant_name"] == "DEMO-MERCH-B"
+
+    def test_condition_fields_builder_hit_none_keeps_legacy_behavior(self):
+        """hit 未判定（None，字段归属规则等旧调用方）→ 注入分支不介入，透传原文保持旧口径。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="SG-DEMO-QUEUE", module_id=None, status="processing",
+            ticket_no="00099903", title="t",
+            extra_data={"external_sync": {"system": "sg_pull"}},
+        )
+        existing = self._sync_with_db_module("POS-DEMO")
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object,
+            {"module_name": "SG-DEMO-QUEUE"},
+            existing_ticket=existing,
+        )
+        assert fields["module_name"] == "SG-DEMO-QUEUE"
+
+    def test_condition_fields_builder_db_merchant_missing_keeps_passthrough(self):
+        """库内商家也为空时商家注入不触发，透传原文保持（模块注入不受影响）。"""
+        from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService
+
+        sync_object = SimpleNamespace(
+            module_name="SG-DEMO-QUEUE", module_id=None, status="processing",
+            ticket_no="00099904", title="t",
+            extra_data={"external_sync": {"system": "sg_pull"}},
+        )
+        existing = SimpleNamespace(
+            module_name="POS-DEMO", module_id=2039000000001234, module_code="pos_demo",
+            merchant_name="",
+            current_assignee_id=None, first_line_assignee_id=None, internal_owner_id=None,
+            extra_data={},
+        )
+        fields = TicketSyncAutomationService._build_assignment_condition_fields(
+            sync_object,
+            {"module_name": "SG-DEMO-QUEUE", "merchant_name": "SG-DEMO-QUEUE"},
+            existing_ticket=existing,
+            module_mapping_hit=False,
+            vendor_mapping_hit=False,
+        )
+        assert fields["module_name"] == "POS-DEMO"
+        assert fields["merchant_name"] == "SG-DEMO-QUEUE"
+
     def test_condition_fields_builder_db_module_without_name_only_id(self):
         """库内只有 module_id 无名称时同样注入（名称/ID 任一有值即视为已定案）。"""
         from modules.ticket.service.sync.ticket_sync_automation_service import TicketSyncAutomationService

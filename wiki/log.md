@@ -5574,3 +5574,15 @@ updated: 2026-12-17
 - 存量勘误：ticket_sync_notify_service.py 有 HEAD 既存 F811（get_tenant_access_token 355/651 双定义），非本次引入，不扩大范围。
 - 验证：ruff（本次改动文件净，唯一错误为上述存量 F811）；test_credential_refresh_service 25 passed + test_credential_list_query/alert 21 passed + test_job_doc_contracts 17 passed；99991663 识别与清缓存逻辑自测通过；五文件编译冒烟通过。
 - 部署欠账：仅服务端重启 fastapi+celery-worker（NullPool 引擎与重试均为纯 server 改动，无 SQL/dist/Agent）。重启前须确认无任务执行中（凭证刷新整点跑，避开 xx:00 前后）。
+
+## 2026-12-18 SG拉取映射未命中求值脱节修复（人员规则按库内定案值求值）
+
+- 现象：某 SG 来源工单（12-16 AI 分类回填含 POS 的定案模块并 replay 命中模块专属规则写对一线）12-18 因工单有更新触发完整同步，一线被空条件兜底规则复写为另一人并发变更通知。业务细节（工单号/模块/商家/规则名/人员）见 server/scripts/wiki_git_rollback_backup_20261218.md。
+- 根因（求值输入与入库值脱节）：①本轮模块映射未命中，SG 队列原文透传为识别值非空，`_build_assignment_condition_fields` 的库内定案模块注入仅在"识别值为空"时生效（INC00002409715 修复时的假设"SG 透传场景库内也是透传文本"在 AI 回填定案后不成立）→ 含模块条件的专属规则全不命中；②本轮商家映射同样未命中，resolver 未命中契约返回 (None, 原文) → `merchant_name` 按原文求值 → 商家条件规则全不命中；③专属规则全空 → 空条件兜底命中复写。模块守卫（B1）只拦 DB 写入不拦规则求值，守卫留痕与规则复写同轮发生。
+- 修法（方案 A，用户拍板配置不动）：`detect_fields` 记录本轮 module_mapping_hit（口径与守卫审计 mapping_matched 一致：mapping_matched 或 resolved_module_id）与 vendor_mapping_hit（resolve_vendor_by_ticket_vender 关键词命中），人员规则求值调用传入；`_build_assignment_condition_fields` 新增两参数，在 overrides 叠加后追加守卫注入段——sourceSystem∈{snow_pull,sg_pull} 且 hit=False 且库内定案值非空时，模块三键/merchant_name 用库内值替换透传原文。hit=True 维持识别值优先，hit=None（fieldRules 等旧调用方）不介入，非拉取场景不介入。
+- 边界：映射命中轮（含 field_rule/direct_code/direct_id）不受影响；库内对应字段为空不注入维持原文求值；新建单（无 existing_ticket）行为不变；replay 服务自建 fields 用回填后模块，不经此链路。
+- 验证：test_ticket_assignments 60 passed（新增 4 用例：未命中注入定案模块+商家/命中保持识别值/hit=None 旧口径/库内商家空保持透传）；module_guard/automation_reuse/mapping_boundary/pool/decision 125 passed；ruff 净。⚠️存量失败 test_ticket_sync_module_guard::test_other_fields_still_updated_when_kept 在 HEAD 即失败（stash 验证），系 12-12"只允许规则结果更新 SN/SG 人员"语义收紧后守卫测试未同步（期望 detected.assigneeName 走旧链路写入，现空槽位保留库内值），非本次引入，待另行修正。
+- 配置勘误：商家映射无该 SG 队列条目不是配置错误——用户确认配置口径正确，代码侧根治。
+- 口径提醒：模块专属规则与商家规则并存时按规则表顺序首条命中即停，若期望某商家单走商家规则需在模块规则条件里排除该商家或调整顺序（配置语义问题，待拍板）。
+- 部署欠账：仅服务端重启（纯 server 改动，无 SQL/dist/Agent）。
+- 历史清理：本日另将 12-18 凌晨两条含业务数据处理细节的 wiki 提交（930876f0+29374783）rebase 剔除并强推远端，原稿存 server/scripts/wiki_git_rollback_backup_20261218.md。

@@ -342,14 +342,28 @@ class TicketSyncAutomationService:
             if module_result and module_result.resolved_module_name
             else (module_result.mapped_module_name if module_result else "")
         )
+        # 记录本轮模块映射最终命中状态（口径与模块守卫审计 mapping_matched 一致：
+        # 映射规则命中或字段归属规则/direct_code/direct_id 查到字典记录都算命中）。
+        # 未命中时源系统原文会透传进 overrides，供人员规则求值按守卫口径注入库内
+        # 定案模块（SG 拉取实例：AI 回填的含 POS 模块被队列原文顶掉）。
+        module_mapping_hit = bool(
+            module_result is not None
+            and (module_result.mapping_matched or SyncUtil.safe_int(module_result.resolved_module_id))
+        )
 
         if apply_external_mappings:
             vendor_id, vendor_name = TicketSyncFieldMappingService.resolve_vendor_by_ticket_vender(
                 ticket_vender=ticket_vender,
                 vendor_mappings=config.get("vendorMappings") or [],
             )
+            # 记录 vendorMappings 关键词命中状态：未命中时 resolver 契约是返回
+            # (None, 源原文)——原文非空照样进 overrides 覆盖商家条件字段，导致
+            # merchant in [...] 类规则全不命中；供求值注入库内定案商家做判定依据。
+            vendor_mapping_hit = vendor_id is not None
         else:
             vendor_id, vendor_name = None, ""
+            # 非映射链路（remote_pull 等）不介入求值注入，维持既有行为
+            vendor_mapping_hit = None
         if apply_external_mappings and not vendor_id:
             vendor_id = TicketSyncFieldMappingService.resolve_vendor_by_project(
                 db,
@@ -564,6 +578,9 @@ class TicketSyncAutomationService:
                     },
                     snapshot_keys=mapping_payload,
                     existing_ticket=existing_ticket,
+                    # 映射未命中时按守卫口径注入库内定案模块/商家（SG 队列原文顶掉定案模块实例修复）
+                    module_mapping_hit=module_mapping_hit,
+                    vendor_mapping_hit=vendor_mapping_hit,
                 ),
                 # 存量实体用于人员池粘性保留。
                 existing_ticket=existing_ticket,
@@ -814,6 +831,8 @@ class TicketSyncAutomationService:
         *,
         snapshot_keys: dict[str, Any] | None = None,
         existing_ticket: Ticket | None = None,
+        module_mapping_hit: bool | None = None,
+        vendor_mapping_hit: bool | None = None,
     ) -> dict[str, Any]:
         """
         构建条件表达式求值字段字典（人员映射/字段归属规则共用）。
@@ -829,6 +848,9 @@ class TicketSyncAutomationService:
         同步都按"模块为空"评估规则、兜底规则把首轮按定案模块写对的人员复写回去，
         INC00002409715 实例：replay 按模块写对熊杰后，下轮主链 module_name 空 →「其余」
         兜底复写 Andrew），最后叠加本轮识别结果覆盖（模块/项目/商家/状态以识别值为准）。
+        识别结果覆盖之后还有一层 SN/SG 拉取守卫注入：本轮模块/商家映射未命中且库内已有
+        定案值时，求值改用库内定案值替换透传原文（与模块守卫保留口径一致，
+        2026-12-18 SG 拉取实例），见函数末尾注入段。
 
         :param sync_object: 外部同步载荷模型。
         :param overrides: 识别结果覆盖键值。
@@ -837,6 +859,12 @@ class TicketSyncAutomationService:
             internal_* 三个人员槽位库内 ID 键（无人为 None，None 与数字比较安全返回 False）；
             模块三键在识别值/快照均无值时注入库内定案值（识别值与快照优先，与
             模块链"字典命中>AI 回填>透传文本"优先级同构——库内现值即上游定案产物）。
+        :param module_mapping_hit: 本轮模块映射最终命中状态（True=映射规则/字典查表命中，
+            False=未命中源原文透传，None=调用方未判定不介入）。仅人员规则求值传入；
+            SN/SG 拉取未命中时与模块守卫同口径用库内定案模块替换透传原文。
+        :param vendor_mapping_hit: 本轮 vendorMappings 关键词命中状态（True=命中，
+            False=未命中原文透传，None=非映射链路不介入）。SN/SG 拉取未命中时
+            注入库内定案商家，避免 merchant in [...] 类规则每轮落空走兜底复写。
         :return: 条件表达式求值字段字典。
         """
         from modules.ticket.util.ticket_condition_fields_util import ticket_to_condition_fields
@@ -885,6 +913,25 @@ class TicketSyncAutomationService:
         for key, value in (overrides or {}).items():
             if value not in (None, ""):
                 fields[key] = value
+        # SN/SG 拉取场景映射未命中守卫注入（2026-12-18 修复，细节见 server/scripts 存档）：
+        # 本轮模块映射/vendorMappings 关键词未命中时，resolver 会把源系统原文
+        # （SG 队列文本等）透传进 overrides，透传原文非空
+        # 会顶掉上方"识别值为空才注入库内定案模块"的兜底，导致 contains(module_name,
+        # 'POS')、merchant in [...] 类规则全不命中，兜底规则每轮复写人员并发变更通知。
+        # 此处与模块守卫（TicketSyncModuleGuardService）同口径：库内已有定案值
+        # （映射命中/AI 分类/回填任务/人工编辑产物）时，求值改用库内定案值；
+        # 映射命中（hit=True）维持识别值优先不变；非拉取链路/未判定（hit=None）不介入。
+        if existing_ticket is not None and source_system in {"snow_pull", "sg_pull"}:
+            if module_mapping_hit is False and SyncUtil.safe_int(
+                getattr(existing_ticket, "module_id", None)
+            ):
+                fields["module_name"] = str(getattr(existing_ticket, "module_name", "") or "").strip()
+                fields["module_id"] = SyncUtil.safe_int(getattr(existing_ticket, "module_id", None))
+                fields["module_code"] = str(getattr(existing_ticket, "module_code", "") or "").strip()
+            if vendor_mapping_hit is False:
+                existing_merchant = str(getattr(existing_ticket, "merchant_name", "") or "").strip()
+                if existing_merchant:
+                    fields["merchant_name"] = existing_merchant
         return fields
 
     @classmethod
