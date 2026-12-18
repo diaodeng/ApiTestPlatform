@@ -274,6 +274,8 @@
             append-to-body
             destroy-on-close
             v-bind="configDialogAttrs"
+            @opened="initAssignmentRulesSortable"
+            @closed="destroyAssignmentRulesSortable"
           >
             <el-form :model="form.ticketAssignments" label-width="150px">
               <el-row :gutter="16">
@@ -396,7 +398,19 @@
                 </el-col>
                 <el-col :span="24">
                   <el-form-item :label="$t('ticketSyncInbound.inbound.assignment.rulesLabel')">
-                    <el-table :data="form.ticketAssignments.rules" border size="small">
+                    <!-- 规则按数组顺序从上到下首条命中即生效：行首拖拽把手支持拖动排序，便于在中间插入规则 -->
+                    <el-table
+                      ref="assignmentRulesTableRef"
+                      :data="form.ticketAssignments.rules"
+                      border
+                      size="small"
+                      row-key="__dragRowKey"
+                    >
+                      <el-table-column :label="$t('ticketSyncInbound.common.dragSort')" width="44" align="center" class-name="drag-sort-column">
+                        <template #default>
+                          <el-icon class="rule-drag-handle" :title="$t('ticketSyncInbound.common.dragSortTip')"><Rank /></el-icon>
+                        </template>
+                      </el-table-column>
                       <el-table-column :label="$t('ticketSyncInbound.common.ruleName')" width="120">
                         <template #default="scope">
                           <el-input v-model="scope.row.name" :placeholder="$t('ticketSyncInbound.common.optional')" />
@@ -3281,9 +3295,49 @@
 <script setup name="TicketSyncInboundFlow">
   import { inject, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
+import Sortable from 'sortablejs';
+import { Rank } from '@element-plus/icons-vue';
 import UserSelect from '@/views/ticket/components/UserSelect.vue';
 import MentionRuleEditor from '../components/MentionRuleEditor.vue';
 import HelpTip from '@/views/ticket/components/HelpTip.vue';
+
+  // === ①.5 人员映射规则拖动排序：行首拖拽把手（Sortable 绑定规则表 tbody，拖动即改 rules 数组顺序） ===
+  // 规则引擎按数组顺序从上到下首条命中即停，此处排序直接决定判定优先级；保存层按数组原序提交，无需额外字段。
+  // 弹窗 destroy-on-close：每次打开重新绑定，关闭时销毁实例，避免 tbody 失效后拖拽句柄悬空。
+  let assignmentRulesSortable = null;
+  const assignmentRulesTableRef = ref(null);
+
+  function destroyAssignmentRulesSortable() {
+    if (assignmentRulesSortable) {
+      assignmentRulesSortable.destroy();
+      assignmentRulesSortable = null;
+    }
+  }
+
+  function initAssignmentRulesSortable() {
+    destroyAssignmentRulesSortable();
+    const tableEl = assignmentRulesTableRef.value?.$el;
+    const tbody = tableEl?.querySelector?.('.el-table__body tbody');
+    if (!tbody) {
+      return;
+    }
+    assignmentRulesSortable = new Sortable(tbody, {
+      animation: 150,
+      handle: '.rule-drag-handle',
+      sort: true,
+      onEnd: (evt) => {
+        const rules = form?.ticketAssignments?.rules;
+        if (!Array.isArray(rules)) {
+          return;
+        }
+        if (evt.oldIndex === evt.newIndex || evt.oldIndex === undefined || evt.newIndex === undefined) {
+          return;
+        }
+        const moved = rules.splice(evt.oldIndex, 1)[0];
+        rules.splice(evt.newIndex, 0, moved);
+      },
+    });
+  }
 
   // === 配置卡片收敛（摘要卡 + 设置弹窗）：本页签弹窗可见性状态 ===
   // 弹窗 destroy-on-close 惰性渲染，表单值仍存在共享 form 对象中，弹窗开关不丢值

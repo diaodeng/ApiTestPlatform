@@ -36,6 +36,8 @@ export default {
       jsonMappingPlaceholder: "Enter a JSON array, e.g. [{'{'}\"source\":\"A\",\"target\":\"B\"{'}'}]",
       enabledStatus: 'Enabled',
       addRule: 'Add Rule',
+      dragSort: 'Order',
+      dragSortTip: 'Drag to reorder rules: rules are evaluated top-down and the first match wins, so higher rules take precedence',
       noWrite: 'Do not write',
       ruleName: 'Rule Name',
       optional: 'Optional',

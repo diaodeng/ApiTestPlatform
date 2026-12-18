@@ -36,6 +36,8 @@ export default {
       jsonMappingPlaceholder: "请输入 JSON 数组，例如 [{'{'}\"source\":\"A\",\"target\":\"B\"{'}'}]",
       enabledStatus: '启用状态',
       addRule: '新增规则',
+      dragSort: '排序',
+      dragSortTip: '拖动调整规则顺序：规则按从上到下首条命中即停，靠前的规则优先判定',
       noWrite: '不写',
       ruleName: '规则名',
       optional: '选填',

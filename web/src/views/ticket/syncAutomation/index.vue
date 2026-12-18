@@ -3099,6 +3099,24 @@
     }
   }
 
+  /* ①.5 人员映射规则拖动排序：行首把手光标与悬浮态；弹窗 append-to-body，scoped 样式经 :global 穿透 */
+  :global(.rule-drag-handle) {
+    cursor: grab;
+    color: var(--el-text-color-secondary);
+
+    &:hover {
+      color: var(--el-color-primary);
+    }
+
+    &:active {
+      cursor: grabbing;
+    }
+  }
+
+  :global(.drag-sort-column .cell) {
+    padding: 0;
+  }
+
   .priority-route-list {
     display: grid;
     gap: 10px;
