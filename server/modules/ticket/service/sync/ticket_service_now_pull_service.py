@@ -1175,6 +1175,9 @@ class TicketServiceNowPullService:
         工单范围 = 本轮窗口拉到的记录对应的内部工单（不要求工单本次有字段变化——
         评论追加会推高 sys_updated_on 使记录进窗口，而工单哈希不含评论，所以
         快照跳过的单也要走评论同步）。仅处理 snow_pull 来源的工单。
+        提交时机（2026-12-18 根因修复）：本段插入为独立数据，段末立即 commit——
+        此后附件留痕段的防 1020 rollback 与任务结束的 session close 都不会再
+        波及本段已落库评论。
 
         :param db: 数据库会话。
         :param pull_config: 归一化后的 snowPull 配置。
@@ -1292,6 +1295,13 @@ class TicketServiceNowPullService:
                     )
                     action = str(action_result[1] or "skipped")
                     summary[action] = int(summary.get(action) or 0) + 1
+        # 评论段末尾独立提交（2026-12-18 根因修复）：本段插入此前全程只 flush 不 commit，
+        # 落库依赖同会话后续环节——附件留痕段为防 1020 行版本冲突会先 rollback 清整个
+        # 会话，把同轮已插入的评论一并回滚（日志 created 反复出现而 DB 零行的"写入即
+        # 蒸发"循环）；无附件上传且后续无任何 commit 的轮次则在任务结束 session close
+        # 时静默丢失。评论是独立数据，段末立即提交与附件留痕/SN回写留痕"分步落库"先例
+        # 一致；记录循环在此之前已按单 commit，此处不会连带未完成的半截数据。
+        db.commit()
         summary["commentCount"] = int(summary["created"]) + int(summary["updated"])
         logger.info(
             f"ServiceNow 评论同步完成(本体字段): table={table}, queried_tickets={summary['queriedTickets']}, "

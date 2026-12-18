@@ -5,7 +5,7 @@ ServiceNow 工单拉取（snowPull）服务测试。
 """
 
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
@@ -472,6 +472,10 @@ class TestSyncTableComments:
             extra_data={"external_sync": {"sourceSystem": "snow_pull"}},
         )
 
+    def _commit_db(self):
+        """轻量会话桩：DAO 全部被 patch，仅记录 commit 供断言评论段末尾独立提交（2026-12-18 修复）。"""
+        return SimpleNamespace(commit=Mock())
+
     def test_disabled_returns_empty(self):
         """评论同步未启用时应直接返回空摘要。"""
         config = TicketSyncConfigService.normalize_service_now_pull_config({})
@@ -534,8 +538,9 @@ class TestSyncTableComments:
             "modules.ticket.service.sync.ticket_service_now_pull_service.TicketCommentCoreService.upsert_synced_comment",
             return_value=(None, "created"),
         ) as upsert_mock:
+            db_stub = self._commit_db()
             result = TicketServiceNowPullService._sync_table_comments(
-                None,
+                db_stub,
                 pull_config=config,
                 table="incident",
                 instance_url="https://snow.example.com",
@@ -544,6 +549,8 @@ class TestSyncTableComments:
                 page_size=200,
             )
         assert result["created"] == 2
+        # 段末必须独立 commit（2026-12-18 修复：防附件留痕 rollback / 任务 close 吞评论）
+        db_stub.commit.assert_called_once()
         # 查询走本体表 incident（非 journal 底表），只取 comments 字段（includeWorkNotes 默认关）
         assert request_mock.call_args.kwargs["table"] == "incident"
         assert request_mock.call_args.kwargs["fields"] == "sys_id,comments"
@@ -593,7 +600,7 @@ class TestSyncTableComments:
             return_value=(None, "created"),
         ) as upsert_mock:
             TicketServiceNowPullService._sync_table_comments(
-                None,
+                self._commit_db(),
                 pull_config=config,
                 table="incident",
                 instance_url="https://snow.example.com",
@@ -634,7 +641,7 @@ class TestSyncTableComments:
             return_value=(None, "created"),
         ) as upsert_mock:
             result = TicketServiceNowPullService._sync_table_comments(
-                None,
+                self._commit_db(),
                 pull_config=config,
                 table="incident",
                 instance_url="https://snow.example.com",
@@ -668,7 +675,7 @@ class TestSyncTableComments:
             return_value=(None, "skipped"),
         ) as upsert_mock:
             result = TicketServiceNowPullService._sync_table_comments(
-                None,
+                self._commit_db(),
                 pull_config=config,
                 table="incident",
                 instance_url="https://snow.example.com",
@@ -701,7 +708,7 @@ class TestSyncTableComments:
             return_value=([], False),
         ) as request_mock:
             TicketServiceNowPullService._sync_table_comments(
-                None,
+                self._commit_db(),
                 pull_config=config,
                 table="incident",
                 instance_url="https://snow.example.com",

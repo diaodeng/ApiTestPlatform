@@ -333,7 +333,7 @@ SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接�
 
 23 个单测（`tests/test_ticket_service_now_ack_write.py`：归一化夹取/无候选/未启用/缺 assignTo/assigned_to 非空跳过/已接单跳过/演练模式/三态分类矩阵/403 探测分支/值形态参数/写凭据回退与失败/标记读写）+ SN 拉取/对账回归 49 过 + 前端 vite build 过 + ruff 新文件零问题。部署 = 服务端重启 + dist，无 SQL 无新定时任务。
 
-## 16. 评论换源 + 附件同步（2026-12-14 实施）
+## 16. 评论换源 + 附件同步（2026-12-14 实施；16.4 落库可靠性修复 2026-12-18）
 
 ### 16.1 评论数据源换源（journal 底表 → 工单本体字段）
 
@@ -357,7 +357,17 @@ SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接�
 
 ### 16.3 验证与部署
 
-60 个单测过（解析 util 11 + SN 拉取 39 + 附件同步 10）+ ruff 新文件零问题（config service 存量超长行非本次引入）+ 前端 vite build 过 + i18n zh/en 键齐全。前端 SN 拉取卡片摘要行第 4 开关 + 设置弹窗附件两配置项；`useSyncConfig.js` 默认/回显/保存 payload 三处 attachmentSync 键同步。部署 = 服务端重启（fastapi+celery）+ dist 重建；存量补数 = 任务参数 `{"maxTickets":500,"disableTimeWindow":true}`。
+60 个单测过（解析 util 11 + SN 拉取 39 + 附件同步 10）+ ruff 新文件零问题（config service 存量超长行非本次引入）+ 前端 vite build 过 + i18n zh/en 键齐全。前端 SN 拉取卡片摘要行第 4 开关 + 设置弹窗附件两配置项；`useSyncConfig.js` 默认/回显/保存 payload 三处 attachmentSync 键同步。部署 = 服务端重启（fastapi+celery）+ dist 重建；存量补数 = 任务参数加大窗口 `{"snowPull": {"windowMinutes": <覆盖存量跨度的值>}}`（⚠️ 2026-12-18 勘误：SN 拉取任务不支持 `maxTickets`/`disableTimeWindow`，原句参数属 SG 拉取任务别名表，两任务别名表已分别核实）。
+
+### 16.4 评论段落库可靠性修复（2026-12-18）
+
+**现象（生产实锤）**：SN 工单有备注但平台评论列表为空；任务日志"评论同步完成"每轮 `created=N` 重复出现，DB 对应时段零行——评论"写入即蒸发"。
+
+**根因**：`_sync_table_comments` 插入评论全程只 flush 不 commit（upsert→`add_comment_sync` 仅 flush），落库依赖同会话后续环节：①附件留痕段 `_persist_attachment_state` 为防 1020 **先 `db.rollback()` 清整个会话**再行锁重读——同轮全部评论插入被连带回滚，随后只 commit 附件留痕；②无附件上传且后续无任何 commit（sc_task 记录段无新增）的轮次，任务结束 `with SessionLocal()` close 时未提交事务静默回滚。评论行只在"同轮后续恰好有其他环节 commit"时侥幸落库，凡"同轮有附件上传成功"的批次评论全灭（实测 290 张 snow_pull 单仅 73 张落过评论，56 张有附件留痕但 0 条评论）。窗口过期（SN 记录 `sys_updated_on` 冻结即滑出 120 分钟窗口）使丢失永久化。
+
+**修复（最小改动）**：`_sync_table_comments` 处理循环结束后、返回 summary 前 `db.commit()`——评论是独立数据，段末立即提交，与附件留痕/SN回写留痕"分步落库"先例一致；记录循环此前已按单 commit，此处不连带半截数据。此后附件留痕的 rollback 与任务收尾 close 均不再波及已落库评论。附件留痕 rollback 会话级清场的设计风险另行评估（其自身所需数据已随段内 commit 落库，不受影响）。
+
+**验证**：SN 拉取测试 40 过（含新增"段末必须独立 commit"断言，5 例 None 桩换 commit 记录桩）+ 附件同步 16 过；ruff 改动文件净。部署 = 服务端重启（fastapi+celery）；补数 = 修复部署后按 16.3 勘误后的大窗口参数跑一轮，评论段对窗口内全部 snow_pull 单幂等补齐。
 
 ## 17. Resolution SLA 候选范围与刷新保留策略
 
