@@ -25,7 +25,11 @@ class TestBuildTicketFieldOptions:
         result = TicketSnowWritebackOptionService.build_ticket_field_options()
         # 全量列数 = ORM 列数 + 扩展键数
         orm_column_count = len(Ticket.__table__.columns)
-        assert result["totalCount"] == orm_column_count + len(TicketSnowWritebackOptionService.EXTRA_DATA_OPTIONS)
+        assert result["totalCount"] == (
+            orm_column_count
+            + len(TicketSnowWritebackOptionService.EXTRA_DATA_OPTIONS)
+            + len(TicketSnowWritebackOptionService.SLA_SOURCE_EXTRA_OPTIONS)
+        )
         # 常用列必须存在且带中文注释标签
         all_values = {
             option["value"]
@@ -36,13 +40,17 @@ class TestBuildTicketFieldOptions:
             assert expected in all_values
         # 扩展键分组存在
         assert "taskEffectiveNumber" in all_values
+        # 工单类型/SLA/来源分组（2026-12-20 补登记）必须存在
+        for expected in ("ticketType", "slaRemainingSeconds", "resolutionSlaDueAt", "sourceSystem"):
+            assert expected in all_values
 
     def test_group_labels_order_and_time_flag(self):
         """分组标题按预定义顺序输出；时间列带 isDatetime 标记。"""
         result = TicketSnowWritebackOptionService.build_ticket_field_options()
         group_keys = [group["key"] for group in result["groups"]]
-        # extra 组必须存在且在最后
-        assert group_keys[-1] == "extra"
+        # extra 组与 sla_source 组必须存在，sla_source（最后追加）在 extra 之后
+        assert group_keys[-1] == "sla_source"
+        assert "extra" in group_keys
         # 时间列 resolved_at 应标记 isDatetime
         time_group = next(group for group in result["groups"] if group["key"] == "time")
         time_values = {option["value"]: option for option in time_group["options"]}

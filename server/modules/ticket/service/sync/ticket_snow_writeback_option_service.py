@@ -38,6 +38,7 @@ class TicketSnowWritebackOptionService:
         "result": "处理结论与根因",
         "time": "时间字段",
         "extra": "SN 扩展字段（extra_data）",
+        "sla_source": "工单类型/SLA/来源（外部映射层）",
         "other": "其他",
     }
 
@@ -114,6 +115,22 @@ class TicketSnowWritebackOptionService:
         {"value": "resolutionBusinessTimeLeft", "label": "Resolution Business Time Left（resolutionBusinessTimeLeft）"},
     ]
 
+    # 工单类型/SLA/来源类扩展键（external_field_mapping / external_sync 嵌套层；
+    # 回写读取口径 read_ticket_field_value 第三/四层回退可取到，这里只做下拉提示）
+    # - SN：resolutionSlaDueAt/resolutionSlaRemainingSeconds 由 SN SLA 刷新任务写入 external_field_mapping；
+    # - SG：ticketType/slaName/slaDueTime/slaCountdown/slaRemainingSeconds 由 SG 拉取映射写入 external_field_mapping；
+    # - sourceSystem：external_sync.sourceSystem（snow_pull/sg_pull），工单来源（ServiceNow/OTRS）。
+    SLA_SOURCE_EXTRA_OPTIONS = [
+        {"value": "ticketType", "label": "工单类型（ticketType，SG：Incident/Service Request 等）"},
+        {"value": "slaName", "label": "SLA 名称（slaName，SG）"},
+        {"value": "slaDueTime", "label": "SLA 解决到期时间（slaDueTime，SG）"},
+        {"value": "slaCountdown", "label": "SLA 倒计时文本（slaCountdown，SG）"},
+        {"value": "slaRemainingSeconds", "label": "SLA 剩余秒（slaRemainingSeconds，SG，超期为负）"},
+        {"value": "resolutionSlaDueAt", "label": "SLA 截止时刻（resolutionSlaDueAt，SN，估算）"},
+        {"value": "resolutionSlaRemainingSeconds", "label": "SLA 剩余秒（resolutionSlaRemainingSeconds，SN）"},
+        {"value": "sourceSystem", "label": "工单来源（sourceSystem，snow_pull=ServiceNow / sg_pull=OTRS）"},
+    ]
+
     # 飞书字段类型 → 写入类型建议（与回写子服务支持的 valueType 枚举对齐；
     # Attachment=飞书附件列 type=17，SG 拉取附件经现取现传写入）
     FEISHU_TYPE_TO_VALUE_TYPE = {
@@ -136,7 +153,8 @@ class TicketSnowWritebackOptionService:
         1. 反射 Ticket 实体全部列，取列名/中文注释/类型；
         2. 按 COLUMN_GROUP_MAP 分组，未命中列归 other；
         3. 时间类型列带 isDatetime 标记，供前端建议写入类型=date；
-        4. 追加 SN 扩展字段分组（extra_data 常用键白名单）。
+        4. 追加 SN 扩展字段分组（extra_data 常用键白名单）；
+        5. 追加工单类型/SLA/来源分组（external_field_mapping / external_sync 嵌套键）。
 
         :return: 分组选项结构 {groups: [{key, label, options: [{value, label, isDatetime}]}], totalCount}。
         """
@@ -169,9 +187,15 @@ class TicketSnowWritebackOptionService:
             "label": cls.GROUP_LABELS["extra"],
             "options": [dict(item, isDatetime=False) for item in cls.EXTRA_DATA_OPTIONS],
         })
+        # 工单类型/SLA/来源分组：external_field_mapping / external_sync 嵌套键（2026-12-20 补登记）
+        result_groups.append({
+            "key": "sla_source",
+            "label": cls.GROUP_LABELS["sla_source"],
+            "options": [dict(item, isDatetime=False) for item in cls.SLA_SOURCE_EXTRA_OPTIONS],
+        })
         return {
             "groups": result_groups,
-            "totalCount": total_count + len(cls.EXTRA_DATA_OPTIONS),
+            "totalCount": total_count + len(cls.EXTRA_DATA_OPTIONS) + len(cls.SLA_SOURCE_EXTRA_OPTIONS),
         }
 
     @classmethod

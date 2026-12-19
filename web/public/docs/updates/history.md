@@ -3,6 +3,10 @@
 本文件按时间倒序收录平台功能变更的一句话摘要，便于快速了解"最近改了什么"；技术实现细节与根因分析不再在此展开。
 
 
+## 2026-12-20
+
+- 回写字段映射「内部字段」下拉新增「工单类型/SLA/来源」分组：收录 SG/SN 类型与 SLA 字段（ticketType/slaName/slaDueTime/slaCountdown/slaRemainingSeconds/resolutionSlaDueAt/resolutionSlaRemainingSeconds）与工单来源 sourceSystem，修复这些字段在回写下拉中选不到的问题；部署需重启服务端，无前端/SQL 改动。（说明：[工单同步配置](../ticket-sync-automation.md)）
+
 ## 2026-12-19
 
 - SN Resolution SLA 新增剩余秒 `resolutionSlaRemainingSeconds`（business_time_left 换算，business 日历口径超期恒 0 无负数）与 SLA 刷新配置页新增「SLA截止时刻回写列」输入项（dueAtBitableField，带问号说明近似推算口径与跨非工作时段偏晚风险）；SG/SN 现各有倒计时文本/剩余秒/截止时刻三类 SLA 字段，回写下拉与说明列已同步覆盖；部署需重启服务端并重建前端，无 SQL。（说明：[工单同步配置](../ticket-sync-automation.md)）

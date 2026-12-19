@@ -3,10 +3,19 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-19
+updated: 2026-12-20
 ---
 
 # 操作日志
+
+## [2026-12-20] FIX | 回写「内部字段」下拉补登记 SLA/来源新键（前日部署后仍选不到的真根因）
+
+- 用户反馈（12-20）：部署后配置页仍没有新下拉项——SG/SN 回写「内部字段」下拉依然选不到 ticketType/sla*/sourceSystem。
+- 排查定案两条线：①SG 提取字段映射下拉走 externalFieldModelOptions（字段模型），后端归一化增量合并已验通，重启后端即出现——该线此前判断正确；②**回写「内部字段」下拉走的是另一个数据源** `/snow-writeback/ticket-fields` 接口（TicketSnowWritebackOptionService.build_ticket_field_options），其扩展键白名单 EXTRA_DATA_OPTIONS 是硬编码 7 项旧键，前日新增的 8 个键（ticketType/slaName/slaDueTime/slaCountdown/slaRemainingSeconds/resolutionSlaDueAt/resolutionSlaRemainingSeconds/sourceSystem）从未登记——这是真代码缺口，部署解决不了，前日"下拉选不到=纯部署欠账"的判断只对了一半（教训：同一页面名相似的下拉有多个数据源，必须逐个核实选项来源再下结论）。
+- 修复：选项服务新增 SLA_SOURCE_EXTRA_OPTIONS 白名单并单独成组（key=sla_source，label=工单类型/SLA/来源（外部映射层）），追加在 SN 扩展字段组之后；SN 侧键落 external_field_mapping（SLA 任务写入）、SG 侧键落 external_field_mapping（拉取映射写入）、sourceSystem 落 external_sync 嵌套层——均经 read_ticket_field_value 第三/四层回退可取到，登记只为下拉提示，回写取值链路无改动。
+- 另确认 SN SLA「SLA截止时刻回写列」（dueAtBitableField）输入框在 `v-if="form.resolutionSla.enabled"` 门控内——SN 拉取高级设置里 Resolution SLA 刷新开关未开时整个 SLA 区块（含新输入框）不显示，属设计内；本地 dist 已含新前端代码（grep 命中），若页面仍旧需强刷浏览器缓存（chunk 文件名已变）。
+- 验证：选项服务 86 项含 8 新键；test_ticket_snow_writeback_option 两条断言同步更新（totalCount 计入新组/sla_source 组在末尾），99 passed；ruff 净。
+- 部署欠账：服务端重启（选项接口是后端反射实现，重启即生效，无需改 dist）。
 
 ## [2026-12-19] FEAT | SLA 数值化二期：SN business 剩余秒 + 配置页说明补齐 + 下拉可用性收口
 
