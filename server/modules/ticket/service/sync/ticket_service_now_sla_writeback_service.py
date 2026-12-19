@@ -139,9 +139,12 @@ class TicketServiceNowSlaWritebackService:
                 if len(metadata) != 1:
                     cls._fill_skip(result, requests, "metadata", "target_field_missing")
                     return result
-                if str(metadata[0].get("type")) != "1":
-                    cls._fill_skip(result, requests, "metadata", "target_field_not_text")
+                # 列类型校验：文本(1)写文本、数字(2)写数字值（秒数列场景），其余类型跳过告警
+                column_type = str(metadata[0].get("type") or "").strip()
+                if column_type not in {"1", "2"}:
+                    cls._fill_skip(result, requests, "metadata", "target_field_not_text_or_number")
                     return result
+                is_number_column = column_type == "2"
 
                 phase = "lookup"
                 lookup_config = cls._lookup_config(config)
@@ -164,7 +167,8 @@ class TicketServiceNowSlaWritebackService:
                 )
                 result.request_count += located.request_count
                 pending, matches = cls._apply_lookup_results(
-                    db, target, field_name, requests, located, result, dry_run
+                    db, target, field_name, requests, located, result, dry_run,
+                    is_number_column=is_number_column,
                 )
                 cls._check_stop(stop_checker)
                 phase = "writeback"
@@ -179,6 +183,7 @@ class TicketServiceNowSlaWritebackService:
                     dry_run=dry_run,
                     lookup_config=lookup_config,
                     stop_checker=stop_checker,
+                    is_number_column=is_number_column,
                 )
                 result.request_count = service.request_count
                 logger.info(
@@ -232,8 +237,10 @@ class TicketServiceNowSlaWritebackService:
         located: BitableRecordLookupResult,
         result: TicketServiceNowSlaWritebackBatchResult,
         dry_run: bool,
+        *,
+        is_number_column: bool = False,
     ) -> tuple[list[TicketServiceNowSlaWritebackRequest], dict[int, str]]:
-        """处理定位结果并保留待写票到 recordId 的映射。"""
+        """处理定位结果并保留待写票到 recordId 的映射（数值列时现值比较按数字口径归一）。"""
         matches_by_record: dict[str, list[TicketServiceNowSlaWritebackRequest]] = {}
         pending: list[TicketServiceNowSlaWritebackRequest] = []
         pending_record_ids: dict[int, str] = {}
@@ -279,7 +286,7 @@ class TicketServiceNowSlaWritebackService:
                     ticket_id=item.ticket_id, skipped=True, reason=reason, phase="lookup"
                 )
                 continue
-            if cell_text(match.fields.get(field_name)) == item.value:
+            if cls._cell_value_equals(match.fields.get(field_name), item.value, is_number_column):
                 result.no_diff_count += 1
                 if not dry_run:
                     cls._save_cache(db, item, target, match.record_id)
@@ -296,6 +303,28 @@ class TicketServiceNowSlaWritebackService:
             pending_record_ids[item.ticket_id] = match.record_id
         return pending, pending_record_ids
 
+    @staticmethod
+    def _cell_value_equals(cell_value: Any, item_value: str, is_number_column: bool) -> bool:
+        """
+        目标列现值与待写值相等性判断（纯函数）。
+
+        实现过程：
+        - 文本列：沿用 cell_text 文本比较（原口径不变）；
+        - 数值列：现值转 float 与待写值转 float 比较，规避 "5230" vs 5230.0 文本不等造成的重复写；
+          任一侧无法转数字时退回文本比较。
+
+        :param cell_value: 位表单元格现值。
+        :param item_value: 待写值（字符串形态）。
+        :param is_number_column: 目标列是否数字类型。
+        :return: 是否视为无差异。
+        """
+        if not is_number_column:
+            return cell_text(cell_value) == item_value
+        try:
+            return float(cell_value) == float(str(item_value).strip())
+        except (TypeError, ValueError):
+            return cell_text(cell_value) == item_value
+
     @classmethod
     async def _write_pending_async(
         cls,
@@ -310,8 +339,9 @@ class TicketServiceNowSlaWritebackService:
         dry_run: bool,
         lookup_config: dict[str, Any],
         stop_checker: Callable[[], bool] | None,
+        is_number_column: bool = False,
     ) -> None:
-        """只提交差异更新；dryRun 仅返回预览，不调用写 API。"""
+        """只提交差异更新；dryRun 仅返回预览，不调用写 API（数值列写数字值）。"""
         if not pending:
             return
         if dry_run:
@@ -324,7 +354,20 @@ class TicketServiceNowSlaWritebackService:
                     lookup=True,
                 )
             return
-        updates = [BitableUpdate(matches[item.ticket_id], {field_name: item.value}) for item in pending]
+
+        def _write_value(value: str) -> Any:
+            """按目标列类型产出写入值：数值列写 float（空串写 0，表示明确清空），文本列原样。"""
+            if not is_number_column:
+                return value
+            try:
+                return float(str(value).strip())
+            except (TypeError, ValueError):
+                return 0.0
+
+        updates = [
+            BitableUpdate(matches[item.ticket_id], {field_name: _write_value(item.value)})
+            for item in pending
+        ]
         owners = {matches[item.ticket_id]: item for item in pending}
         for item in pending:
             cls._save_cache(db, item, target, matches[item.ticket_id])
@@ -363,6 +406,7 @@ class TicketServiceNowSlaWritebackService:
                 result=result,
                 lookup_config=lookup_config,
                 stop_checker=stop_checker,
+                is_number_column=is_number_column,
             )
 
     @classmethod
@@ -377,8 +421,9 @@ class TicketServiceNowSlaWritebackService:
         result: TicketServiceNowSlaWritebackBatchResult,
         lookup_config: dict[str, Any],
         stop_checker: Callable[[], bool] | None,
+        is_number_column: bool = False,
     ) -> None:
-        """缺失回执仅清缓存并重新定位一次，随后再次核对差异再写入。"""
+        """缺失回执仅清缓存并重新定位一次，随后再次核对差异再写入（数值列按数字口径）。"""
         cls._check_stop(stop_checker)
         for item in items:
             cls._save_cache(db, item, target, "")
@@ -414,14 +459,21 @@ class TicketServiceNowSlaWritebackService:
                     phase="retry_lookup",
                 )
                 continue
-            if cell_text(match.fields.get(field_name)) == item.value:
+            if cls._cell_value_equals(match.fields.get(field_name), item.value, is_number_column):
                 result.no_diff_count += 1
                 cls._save_cache(db, item, target, match.record_id)
                 result.by_ticket_id[item.ticket_id] = TicketServiceNowSlaWritebackResult(
                     ticket_id=item.ticket_id, no_diff=True, reason="no_diff", phase="retry_compare"
                 )
                 continue
-            updates.append(BitableUpdate(match.record_id, {field_name: item.value}))
+            retry_write_value = item.value
+            if is_number_column:
+                # 数值列重试同样写数字值；空值写 0（与主链路 _write_pending_async 口径一致）
+                try:
+                    retry_write_value = float(str(item.value).strip())
+                except (TypeError, ValueError):
+                    retry_write_value = 0.0
+            updates.append(BitableUpdate(match.record_id, {field_name: retry_write_value}))
             owners[match.record_id] = item
         if not updates:
             return

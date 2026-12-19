@@ -226,3 +226,35 @@ def test_conflicting_tickets_sharing_record_are_skipped(monkeypatch):
     assert result.by_ticket_id[1].conflict is True
     assert result.by_ticket_id[2].conflict is True
     assert FakeBitableService.instance.update_calls == []
+
+
+async def _list_fields_with_type(self, column_type):
+    """按指定飞书列类型返回元数据（async 方法桩）。"""
+    return [{"field_name": FIELD, "type": column_type}]
+
+
+def test_number_column_no_diff_and_numeric_write(monkeypatch):
+    """数字列（type=2）：文本现值 5230.0 与待写 "5230" 数字口径视为无差异；差异时写 float。"""
+    # 第一轮：现值相同 → no_diff 不写
+    _patch_batch(monkeypatch, [lambda requests: _located(requests, current=5230.0)])
+    monkeypatch.setattr(FakeBitableService, "list_fields", lambda self: _list_fields_with_type(self, "2"))
+    result = _run([_input(1, value="5230")])
+    assert result.by_ticket_id[1].no_diff is True
+    assert FakeBitableService.instance.update_calls == []
+    # 第二轮：现值不同 → 写 float
+    _patch_batch(monkeypatch)
+    monkeypatch.setattr(FakeBitableService, "list_fields", lambda self: _list_fields_with_type(self, "2"))
+    result = _run([_input(1, value="42")])
+    updates = FakeBitableService.instance.update_calls
+    assert updates and updates[0][0].fields == {FIELD: 42.0}
+    assert result.by_ticket_id[1].updated is True
+
+
+def test_number_column_unsupported_type_still_rejected(monkeypatch):
+    """数字以外的非文本类型（如 17）仍拒绝并跳过。"""
+    _patch_batch(monkeypatch)
+    monkeypatch.setattr(FakeBitableService, "list_fields", lambda self: _list_fields_with_type(self, "17"))
+    result = _run([_input(1)])
+    assert result.by_ticket_id[1].skipped is True
+    assert result.by_ticket_id[1].reason == "target_field_not_text_or_number"
+    assert FakeBitableService.instance.update_calls == []

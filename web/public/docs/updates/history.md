@@ -5,6 +5,7 @@
 
 ## 2026-12-20
 
+- SLA 刷新任务回写配置改为「字段→位表列映射清单」：可选剩余工作时间文本/截止时刻/剩余秒三字段映射到任意位表列（文本列或数字列均可，数字列写数值并按数字去重），一行一条、可只配一行，旧「飞书目标列」「SLA截止时刻回写列」两个配置兼容生效；同列多写入方语义不同会互相覆盖，请保持一列一口径。部署需重启服务端并重建前端，无 SQL。（说明：[工单同步配置](../ticket-sync-automation.md)）
 - 回写字段映射「内部字段」下拉新增「工单类型/SLA/来源」分组：收录 SG/SN 类型与 SLA 字段（ticketType/slaName/slaDueTime/slaCountdown/slaRemainingSeconds/resolutionSlaDueAt/resolutionSlaRemainingSeconds）与工单来源 sourceSystem，修复这些字段在回写下拉中选不到的问题；部署需重启服务端，无前端/SQL 改动。（说明：[工单同步配置](../ticket-sync-automation.md)）
 
 ## 2026-12-19

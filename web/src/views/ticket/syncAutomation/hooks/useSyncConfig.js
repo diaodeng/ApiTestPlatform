@@ -326,6 +326,9 @@ export function useSyncConfig(proxy) {
         conflictPolicy: 'skip', forceSync: false,
         overrideApplyWindow: true,
         priorityMappings: [],
+        // 解决时间（resolved_at）终态名单：状态映射结果落在名单内=无需处理补解决时间，
+        // 不在名单内清空（reopen）；置空数组=关闭能力（与后端 default_resolved_statuses 同构）
+        resolvedStatuses: ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
       commentSync: { enabled: false, includeWorkNotes: false },
       // 附件同步段：SN 附件上传飞书位表附件列（与后端 default_service_now_pull_config.attachmentSync 同构）
       attachmentSync: { enabled: false, bitableField: '(IT)工单附件' },
@@ -335,6 +338,8 @@ export function useSyncConfig(proxy) {
         enabled: false, dryRun: true, batchSize: 50, maxTickets: 500,
         slaNameKeywords: ['Resolution'], bitableField: 'Resolution Business Time Left',
         dueAtBitableField: '',
+        // 字段→位表列映射清单（旧 bitableField/dueAtBitableField 仍兼容生效）
+        writebackFields: [],
       },
       statusEvents: {
         enabled: false, status: 'handle_one', groupNameKeywords: [], tables: ['incident', 'sc_task'],
@@ -418,6 +423,8 @@ export function useSyncConfig(proxy) {
         conflictPolicy: 'skip',
         fieldMappings: [],
         attachmentMode: 'auto',
+        // 解决时间（resolved_at）终态名单：与 snowPull.resolvedStatuses 同构，SG 侧独立可配
+        resolvedStatuses: ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
         bitableWriteback: {
           enabled: false,
           dryRun: true,
@@ -963,6 +970,10 @@ export function useSyncConfig(proxy) {
       forceSync: Boolean(snowPull.forceSync),
       overrideApplyWindow: snowPull.overrideApplyWindow !== false,
       priorityMappings: snowPriorityRows,
+      // 解决时间终态名单回显（后端归一化后的数组；缺失时按默认终态兜底防旧配置误关能力）
+      resolvedStatuses: Array.isArray(snowPull.resolvedStatuses)
+        ? snowPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
+        : ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
       commentSync: {
         enabled: Boolean(snowPull.commentSync?.enabled),
         includeWorkNotes: Boolean(snowPull.commentSync?.includeWorkNotes),
@@ -981,6 +992,12 @@ export function useSyncConfig(proxy) {
           ? [...snowPull.resolutionSla.slaNameKeywords] : ['Resolution'],
         bitableField: String(snowPull.resolutionSla?.bitableField ?? 'Resolution Business Time Left'),
         dueAtBitableField: String(snowPull.resolutionSla?.dueAtBitableField ?? ''),
+        // 字段→位表列映射清单回显（行结构 {field, bitableField}）
+        writebackFields: Array.isArray(snowPull.resolutionSla?.writebackFields)
+          ? snowPull.resolutionSla.writebackFields.map(item => ({
+              field: String(item?.field ?? '').trim(),
+              bitableField: String(item?.bitableField ?? '').trim(),
+            })) : [],
       },
       statusEvents: {
         enabled: Boolean(snowPull.statusEvents?.enabled),
@@ -1054,6 +1071,8 @@ export function useSyncConfig(proxy) {
                 emailField: String(item?.emailField || '').trim(),
                 // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
                 fillIfEmpty: Boolean(item?.fillIfEmpty),
+                // 空值清空开关：内部字段无值且目标列有值时清空表格单元格（解决时间 reopen 撤回口径）
+                clearWhenEmpty: Boolean(item?.clearWhenEmpty),
               }
             })
           : [],
@@ -1120,6 +1139,10 @@ export function useSyncConfig(proxy) {
           }))
         : [],
       attachmentMode: sgPull.attachmentMode === 'always_upload' ? 'always_upload' : 'auto',
+      // 解决时间终态名单回显（后端归一化后的数组；缺失时按默认终态兜底防旧配置误关能力）
+      resolvedStatuses: Array.isArray(sgPull.resolvedStatuses)
+        ? sgPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
+        : ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
       bitableWriteback: {
         enabled: Boolean(sgPull.bitableWriteback?.enabled),
         dryRun: sgPull.bitableWriteback?.dryRun !== false,
@@ -1151,6 +1174,8 @@ export function useSyncConfig(proxy) {
                 emailField: String(item?.emailField || '').trim(),
                 // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
                 fillIfEmpty: Boolean(item?.fillIfEmpty),
+                // 空值清空开关：内部字段无值且目标列有值时清空表格单元格（解决时间 reopen 撤回口径）
+                clearWhenEmpty: Boolean(item?.clearWhenEmpty),
               }
             })
           : [],
@@ -1978,6 +2003,10 @@ export function useSyncConfig(proxy) {
         conflictPolicy: payload.snowPull?.conflictPolicy === 'overwrite' ? 'overwrite' : 'skip',
         overrideApplyWindow: payload.snowPull?.overrideApplyWindow !== false,
         priorityMappings: snowPriorityMappings,
+        // 解决时间终态名单保存：仅保留非空状态码（空数组=关闭能力，与后端归一化同口径）
+        resolvedStatuses: Array.isArray(payload.snowPull?.resolvedStatuses)
+          ? payload.snowPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
+          : [],
         tables: Object.keys(snowDefaultTables)
           .map((tableName) => {
             const row = snowTableRows[tableName] || {}
@@ -2029,6 +2058,12 @@ export function useSyncConfig(proxy) {
             : ['Resolution'],
           bitableField: String(payload.snowPull?.resolutionSla?.bitableField ?? '').trim() || 'Resolution Business Time Left',
           dueAtBitableField: String(payload.snowPull?.resolutionSla?.dueAtBitableField ?? '').trim(),
+          // 字段→位表列映射清单保存（两键均非空才保留，与后端归一化白名单过滤同口径）
+          writebackFields: Array.isArray(payload.snowPull?.resolutionSla?.writebackFields)
+            ? payload.snowPull.resolutionSla.writebackFields
+              .map(item => ({ field: String(item?.field ?? '').trim(), bitableField: String(item?.bitableField ?? '').trim() }))
+              .filter(item => item.field && item.bitableField)
+            : [],
         },
         statusEvents: {
           enabled: Boolean(payload.snowPull?.statusEvents?.enabled),
@@ -2109,6 +2144,8 @@ export function useSyncConfig(proxy) {
                     emailField: String(item?.emailField || '').trim(),
                     // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
                     fillIfEmpty: Boolean(item?.fillIfEmpty),
+                    // 空值清空开关：内部字段无值且目标列有值时写 null 清空（解决时间 reopen 撤回口径）
+                    clearWhenEmpty: Boolean(item?.clearWhenEmpty),
                   }
                 })
                 // 附件从专用附件来源取值，不要求配置内部字段。
@@ -2161,6 +2198,10 @@ export function useSyncConfig(proxy) {
               }))
               .filter((item) => item.sourceField && item.targetField)
           : [],
+        // 解决时间终态名单保存：仅保留非空状态码（空数组=关闭能力，与后端归一化同口径）
+        resolvedStatuses: Array.isArray(payload.sgPull?.resolvedStatuses)
+          ? payload.sgPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
+          : [],
         bitableWriteback: {
           enabled: Boolean(payload.sgPull?.bitableWriteback?.enabled),
           dryRun: payload.sgPull?.bitableWriteback?.dryRun !== false,
@@ -2197,6 +2238,8 @@ export function useSyncConfig(proxy) {
                     emailField: String(item?.emailField || '').trim(),
                     // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
                     fillIfEmpty: Boolean(item?.fillIfEmpty),
+                    // 空值清空开关：内部字段无值且目标列有值时写 null 清空（解决时间 reopen 撤回口径）
+                    clearWhenEmpty: Boolean(item?.clearWhenEmpty),
                   }
                 })
                 // 附件从专用附件来源取值，不要求配置内部字段。
@@ -2789,6 +2832,8 @@ export function useSyncConfig(proxy) {
       emailField: '',
       // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
       fillIfEmpty: false,
+      // 空值清空开关（默认关）：内部字段无值且目标列有值时清空表格单元格
+      clearWhenEmpty: false,
     })
   }
 
@@ -2813,6 +2858,8 @@ export function useSyncConfig(proxy) {
       emailField: '',
       // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
       fillIfEmpty: false,
+      // 空值清空开关（默认关）：内部字段无值且目标列有值时清空表格单元格
+      clearWhenEmpty: false,
     })
   }
 

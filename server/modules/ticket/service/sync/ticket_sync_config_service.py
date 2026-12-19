@@ -615,6 +615,9 @@ class TicketSyncConfigService:
             "bitableField": "Resolution Business Time Left",
             # SLA 截止时刻回写列（近似推算值，business 时间跨非工作时段偏晚）；空=不回写该列
             "dueAtBitableField": "",
+            # 字段→位表列映射清单（2026-12-20 起）：支持把 SLA 任务维护的任意键直写任意列，
+            # 可写键白名单见 SLA_WRITEBACK_FIELD_KEYS；与旧 bitableField/dueAtBitableField 合并存效
+            "writebackFields": [],
         }
 
     @classmethod
@@ -647,7 +650,45 @@ class TicketSyncConfigService:
         )
         # SLA 截止时刻回写列：留空=只落库不回写（默认空，开启需用户在位表建列后填列名）
         merged["dueAtBitableField"] = str(merged.get("dueAtBitableField") or "").strip()
+        # 字段→位表列映射清单归一化：白名单过滤 + 去重（同一内部字段只保留最后一条）；
+        # 与旧 bitableField/dueAtBitableField 在 SLA 服务运行时合并生效，旧键无需迁移
+        merged["writebackFields"] = cls._normalize_sla_writeback_fields(merged.get("writebackFields"))
         return merged
+
+    # SLA 任务允许直写位表的内部字段白名单：只开放任务自身维护的三个键，防止误配写脏其他字段
+    SLA_WRITEBACK_FIELD_KEYS = (
+        "resolutionBusinessTimeLeft",
+        "resolutionSlaDueAt",
+        "resolutionSlaRemainingSeconds",
+    )
+
+    @classmethod
+    def _normalize_sla_writeback_fields(cls, value: Any) -> list[dict[str, str]]:
+        """
+        归一化 SLA 字段→位表列映射清单（纯函数）。
+
+        实现过程：
+        1. 逐条校验结构（field/bitabiField 均为非空文本）；
+        2. field 只允许 SLA_WRITEBACK_FIELD_KEYS 白名单内的键；
+        3. 同一 field 重复时保留最后一条（后配覆盖先配）。
+
+        :param value: 原始映射清单。
+        :return: 归一化后的清单 [{field, bitableField}]，保持配置顺序。
+        """
+        rows = value if isinstance(value, list) else []
+        normalized: dict[str, str] = {}
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            field_name = str(row.get("field") or "").strip()
+            bitable_field = str(row.get("bitableField") or "").strip()
+            if not field_name or not bitable_field or field_name not in cls.SLA_WRITEBACK_FIELD_KEYS:
+                continue
+            normalized[field_name] = bitable_field
+        return [
+            {"field": field_name, "bitableField": bitable_field}
+            for field_name, bitable_field in normalized.items()
+        ]
 
     @classmethod
     def normalize_service_now_status_events_config(cls, value: Any) -> dict[str, Any]:

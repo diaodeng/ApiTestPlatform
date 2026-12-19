@@ -40,12 +40,48 @@ class TicketServiceNowSlaService:
         "maxTickets": 500,
         "slaNameKeywords": ["Resolution"],
         "bitableField": "Resolution Business Time Left",
-        # SLA 截止时刻回写列（近似口径：task_sla.sys_updated_on + business_time_left，
-        # business 时间跨非工作时段时偏晚）；留空=只落库不回写该列
         "dueAtBitableField": "",
+        # 字段→位表列映射清单（2026-12-20 起）：field→bitableField，白名单见配置服务
+        # SLA_WRITEBACK_FIELD_KEYS；与上面两个旧键运行时合并，旧键仍生效无需迁移
+        "writebackFields": [],
+    }
+    # 旧单值键 → 映射清单内部字段名的对应关系（用于运行时合并成统一映射清单）
+    LEGACY_FIELD_KEY_MAP = {
+        "bitableField": "resolutionBusinessTimeLeft",
+        "dueAtBitableField": "resolutionSlaDueAt",
     }
     MAX_QUERY_PAGES = 200
     QUERY_PAGE_SIZE = 200
+
+    @classmethod
+    def _build_writeback_field_mappings(cls, sla_config: dict[str, Any]) -> list[dict[str, str]]:
+        """
+        合并旧单值键与新映射清单为统一回写映射（纯函数）。
+
+        实现过程：
+        1. 旧键 bitableField/dueAtBitableField 非空时转换为对应内部字段的映射条目；
+        2. 新清单 writebackFields 归一化过滤（白名单+非空列名）；
+        3. 新清单对同一内部字段的配置覆盖旧键（后配优先），同列名冲突保留最后一条。
+
+        :param sla_config: 合并后的 SLA 配置。
+        :return: [{field, bitableField}] 映射清单，按内部字段名去重保序。
+        """
+        mappings: dict[str, str] = {}
+        for legacy_key, field_name in cls.LEGACY_FIELD_KEY_MAP.items():
+            column = str(sla_config.get(legacy_key) or "").strip()
+            if column:
+                mappings[field_name] = column
+        rows = sla_config.get("writebackFields") if isinstance(sla_config.get("writebackFields"), list) else []
+        allowed_keys = set(TicketSyncConfigService.SLA_WRITEBACK_FIELD_KEYS)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            field_name = str(row.get("field") or "").strip()
+            column = str(row.get("bitableField") or "").strip()
+            # 白名单防御：直接构造配置（绕过归一化，如测试桩/任务参数）也不允许写白名单外字段
+            if field_name and column and field_name in allowed_keys:
+                mappings[field_name] = column
+        return [{"field": field_name, "bitableField": column} for field_name, column in mappings.items()]
 
     @classmethod
     def run_refresh_services(
@@ -171,100 +207,51 @@ class TicketServiceNowSlaService:
                     break
                 if not refreshed_rows:
                     continue
-                try:
-                    writeback_requests = [
-                        TicketServiceNowSlaWritebackRequest(
-                            ticket_id=tracked.ticket_id,
-                            tracked=refreshed,
-                            value="" if value is None else str(value),
-                            lookup=TicketServiceNowSlaWritebackService.build_lookup_request(
-                                tracked, refreshed, str(tracked.ticket_id)
-                            ),
-                        )
-                        for tracked, refreshed, value in refreshed_rows
-                    ]
-                    outcomes = asyncio.run(
-                        TicketServiceNowSlaWritebackService.write_batch_async(
-                            db=db,
-                            config=config,
-                            requests=writeback_requests,
-                            bitable_field=str(sla_config.get("bitableField") or "").strip(),
-                            dry_run=summary["dryRun"],
-                            stop_checker=stop_checker,
-                        )
-                    )
-                    for tracked, _, _ in refreshed_rows:
-                        outcome = outcomes.by_ticket_id.get(tracked.ticket_id)
-                        if outcome is None:
-                            cls._record_failure(
-                                db, tracked, RuntimeError("批量写回结果缺少工单"), summary,
-                                phase="bitable_batch_result_incomplete",
-                            )
-                            continue
-                        if outcome.stopped:
-                            summary["stopped"] = True
-                            continue
-                        if outcome.failed:
-                            cls._record_failure(
-                                db,
-                                tracked,
-                                RuntimeError(outcome.error or outcome.reason),
-                                summary,
-                                phase=outcome.phase or "bitable_writeback_failed",
-                            )
-                            continue
-                        if outcome.updated or (summary["dryRun"] and outcome.reason == "would_update"):
-                            summary["writebackCount"] += 1
-                        if outcome.skipped:
-                            summary["writebackSkippedCount"] += 1
-                            reason = outcome.reason or "unknown"
-                            summary["writebackSkipReasons"][reason] = summary["writebackSkipReasons"].get(reason, 0) + 1
-                            logger.info(f"SN SLA 定向回写跳过: ticket_no={tracked.ticket_no}, reason={reason}")
-                except InterruptedError:
-                    summary["stopped"] = True
-                except Exception as exc:
-                    for tracked, _, _ in refreshed_rows:
-                        cls._record_failure(db, tracked, exc, summary, phase="bitable_batch_writeback_failed")
-                # 第二列：SLA 截止时刻（近似推算值）可选回写；列名留空=只落库不回写。
-                # 复用同批 refreshed_rows 与定位缓存（recordId 缓存在回写服务内按 appToken/tableId 维度），
-                # 值空（无 SLA）同样传空串由回写服务按"明确清空"口径处理。
-                due_at_field = str(sla_config.get("dueAtBitableField") or "").strip()
-                if due_at_field and not summary.get("stopped"):
+                # 字段→列映射清单：旧 bitableField/dueAtBitableField 与新 writebackFields 合并去重，
+                # 逐列各跑一轮批量定向回写（同批 refreshed_rows，recordId 定位缓存跨列复用）。
+                # 值空（无 SLA）传空串由回写服务按"明确清空"口径处理。
+                field_mappings = cls._build_writeback_field_mappings(sla_config)
+                for mapping in field_mappings:
+                    if summary.get("stopped"):
+                        break
+                    field_name = mapping["field"]
+                    column_name = mapping["bitableField"]
                     try:
-                        due_at_requests = [
+                        column_requests = [
                             TicketServiceNowSlaWritebackRequest(
                                 ticket_id=tracked.ticket_id,
                                 tracked=refreshed,
-                                value="" if due_at is None else str(due_at),
+                                value="" if value is None else str(value),
                                 lookup=TicketServiceNowSlaWritebackService.build_lookup_request(
                                     tracked, refreshed, str(tracked.ticket_id)
                                 ),
                             )
-                            for tracked, refreshed, due_at in (
+                            for tracked, refreshed, value in (
                                 (
                                     tracked,
                                     refreshed,
-                                    refreshed.extra_data.get("external_field_mapping", {}).get("resolutionSlaDueAt"),
+                                    refreshed.extra_data.get("external_field_mapping", {}).get(field_name),
                                 )
                                 for tracked, refreshed, _ in refreshed_rows
                             )
                         ]
-                        due_at_outcomes = asyncio.run(
+                        outcomes = asyncio.run(
                             TicketServiceNowSlaWritebackService.write_batch_async(
                                 db=db,
                                 config=config,
-                                requests=due_at_requests,
-                                bitable_field=due_at_field,
+                                requests=column_requests,
+                                bitable_field=column_name,
                                 dry_run=summary["dryRun"],
                                 stop_checker=stop_checker,
                             )
                         )
+                        phase_prefix = "bitable" if field_name == "resolutionBusinessTimeLeft" else "bitable_due_at"
                         for tracked, _, _ in refreshed_rows:
-                            outcome = due_at_outcomes.by_ticket_id.get(tracked.ticket_id)
+                            outcome = outcomes.by_ticket_id.get(tracked.ticket_id)
                             if outcome is None:
                                 cls._record_failure(
                                     db, tracked, RuntimeError("批量写回结果缺少工单"), summary,
-                                    phase="bitable_due_at_batch_result_incomplete",
+                                    phase=f"{phase_prefix}_batch_result_incomplete",
                                 )
                                 continue
                             if outcome.stopped:
@@ -276,23 +263,25 @@ class TicketServiceNowSlaService:
                                     tracked,
                                     RuntimeError(outcome.error or outcome.reason),
                                     summary,
-                                    phase=outcome.phase or "bitable_due_at_writeback_failed",
+                                    phase=outcome.phase or f"{phase_prefix}_writeback_failed",
                                 )
                                 continue
                             if outcome.updated or (summary["dryRun"] and outcome.reason == "would_update"):
-                                summary["dueAtWritebackCount"] = summary.get("dueAtWritebackCount", 0) + 1
+                                summary["writebackCount"] += 1
                             if outcome.skipped:
+                                summary["writebackSkippedCount"] += 1
                                 reason = outcome.reason or "unknown"
-                                summary["writebackSkipReasons"][reason] = (
-                                    summary["writebackSkipReasons"].get(reason, 0) + 1
+                                skip_reasons = summary["writebackSkipReasons"]
+                                skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
+                                logger.info(
+                                    f"SN SLA 定向回写跳过: ticket_no={tracked.ticket_no}, "
+                                    f"field={field_name}, column={column_name}, reason={reason}"
                                 )
                     except InterruptedError:
                         summary["stopped"] = True
                     except Exception as exc:
                         for tracked, _, _ in refreshed_rows:
-                            cls._record_failure(
-                                db, tracked, exc, summary, phase="bitable_due_at_batch_writeback_failed"
-                            )
+                            cls._record_failure(db, tracked, exc, summary, phase="bitable_batch_writeback_failed")
             logger.info(
                 f"SN SLA 刷新结束: refreshed={summary['refreshedCount']}, noSla={summary['noSlaCount']}, "
                 f"failed={summary['failedCount']}, writebacks={summary['writebackCount']}, "

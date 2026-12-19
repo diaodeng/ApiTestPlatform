@@ -18,6 +18,7 @@ from modules.ticket.service.sync.ticket_service_now_sla_writeback_service import
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import (
     TicketSnowBitableWritebackService as Writeback,
 )
+from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.ticket_service_now_sla_util import (
     SlaCandidateSelection,
@@ -580,3 +581,41 @@ def test_table_api_display_all_preserves_boolean_modes(monkeypatch, display, exp
         display_value=display,
     )
     assert request.call_args.kwargs["params"]["sysparm_display_value"] == expected
+
+
+def test_writeback_field_mappings_merge_legacy_and_new():
+    """旧单值键与新映射清单合并：新清单覆盖旧键同字段配置，白名单外键被过滤。"""
+    config = {
+        "bitableField": "倒计时列",
+        "dueAtBitableField": "截止列",
+        "writebackFields": [
+            {"field": "resolutionBusinessTimeLeft", "bitableField": "新倒计时列"},
+            {"field": "resolutionSlaRemainingSeconds", "bitableField": "秒列"},
+            {"field": "notAllowedField", "bitableField": "忽略"},
+            {"field": "resolutionSlaDueAt", "bitableField": ""},
+        ],
+    }
+    mappings = Service._build_writeback_field_mappings(config)
+    by_field = {item["field"]: item["bitableField"] for item in mappings}
+    # 新清单覆盖旧 bitableField 的同字段配置
+    assert by_field["resolutionBusinessTimeLeft"] == "新倒计时列"
+    # 旧 dueAtBitableField 仍生效
+    assert by_field["resolutionSlaDueAt"] == "截止列"
+    # 新增秒数字段
+    assert by_field["resolutionSlaRemainingSeconds"] == "秒列"
+    # 白名单外字段与空列名被过滤
+    assert "notAllowedField" not in by_field
+    assert len(mappings) == 3
+
+
+def test_normalize_sla_config_filters_writeback_fields():
+    """配置归一化：writebackFields 白名单过滤 + 同字段去重保最后一条。"""
+    normalized = TicketSyncConfigService.normalize_service_now_resolution_sla_config({
+        "writebackFields": [
+            {"field": "resolutionSlaRemainingSeconds", "bitableField": "列A"},
+            {"field": "resolutionSlaRemainingSeconds", "bitableField": "列B"},
+            {"field": "bad", "bitableField": "列C"},
+        ],
+    })
+    fields = normalized["writebackFields"]
+    assert fields == [{"field": "resolutionSlaRemainingSeconds", "bitableField": "列B"}]

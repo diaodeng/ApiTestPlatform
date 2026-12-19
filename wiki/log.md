@@ -8,6 +8,15 @@ updated: 2026-12-20
 
 # 操作日志
 
+## [2026-12-20] FEAT | SLA 刷新回写改字段→列映射清单（writebackFields，用户单列需求）
+
+- 需求：用户不想被迫配两列——SLA 任务与回写字段映射共用一列时文本/秒数两种口径互相覆盖（值恒不等→no_diff 去重失效→谁最后跑谁说了算）；拍板方向=把 SLA 回写从写死槽位改成映射清单，配几条都行、不配不写。
+- 实现：`resolutionSla.writebackFields` 映射清单 `[{field, bitableField}]`，白名单 `SLA_WRITEBACK_FIELD_KEYS`（resolutionBusinessTimeLeft/resolutionSlaDueAt/resolutionSlaRemainingSeconds 三键，防误配写脏）；归一化过滤+同字段去重保最后；SLA 服务 `_build_writeback_field_mappings` 把旧 bitableField/dueAtBitableField 运行时合并进清单（旧键零迁移继续生效，新清单同字段覆盖旧键），回写主循环改为逐映射一轮批量定向回写。回写服务列类型校验放宽为文本(1)+数字(2)：数字列写 float、比较走 `_cell_value_equals` 数字口径（规避 "5230" vs 5230.0 文本不等重复写）、空值写 0.0；重试链路 `_retry_absent_async` 同口径。
+- 前端：SnowPullAdvancedSettings SLA 段两个单值输入换成映射表格（内部字段下拉三选项+列名输入+增删行），hooks 三处（默认/回显/保存）补 writebackFields；i18n 两侧补 10 键（含 HelpTip 三段说明：单列即可/字段口径/同列一口径警告）。
+- ⚠️工作区并行改动提醒：ticket_processing_metric_service.py / ticket_sync_payload_service.py / config_service 的 resolvedStatuses·apply_resolved_at_sync 是另一会话的未提交改动（同步解决时间功能），与本次 SLA 改动无关，提交时按文件粒度拆分，勿混入。
+- 验证：SLA 53 + 批量回写 7（新增数字列 no_diff/float 写入/类型 17 拒绝 3 例）= 60 passed；映射合并+归一化纯函数 2 例新测；ruff 本次文件净（config_service E501 14 处全存量）。
+- 部署欠账：服务端重启 + dist（本期已构建）；用户配置示例=只配一行 `resolutionSlaRemainingSeconds → SLA 剩余秒列`，删除回写字段映射里的同名列行即可。
+
 ## [2026-12-20] FIX | 回写「内部字段」下拉补登记 SLA/来源新键（前日部署后仍选不到的真根因）
 
 - 用户反馈（12-20）：部署后配置页仍没有新下拉项——SG/SN 回写「内部字段」下拉依然选不到 ticketType/sla*/sourceSystem。

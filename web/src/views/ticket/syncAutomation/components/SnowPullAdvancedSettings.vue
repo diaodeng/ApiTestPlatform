@@ -30,6 +30,12 @@
           {{ form.ackWrite.enabled && form.ackWrite.recoveryEnabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}
         </div>
       </div>
+      <div class="card-summary-item">
+        <div class="card-summary-item__label">{{ $t('ticketSyncPanels.source.resolvedAtSync') }}</div>
+        <div class="card-summary-item__value">
+          {{ (form.resolvedStatuses || []).length ? form.resolvedStatuses.join(', ') : $t('ticketSyncPanels.source.resolvedAtSyncOff') }}
+        </div>
+      </div>
     </div>
   </el-card>
 
@@ -74,17 +80,66 @@
             <el-option v-for="keyword in form.resolutionSla.slaNameKeywords" :key="keyword" :label="keyword" :value="keyword" />
           </el-select>
         </el-form-item>
-        <el-form-item :label="$t('ticketSyncPanels.source.slaBitableField')">
-          <el-input v-model="form.resolutionSla.bitableField" />
-        </el-form-item>
         <el-form-item>
           <template #label>
-            {{ $t('ticketSyncPanels.source.slaDueAtBitableField') }}
-            <HelpTip :width="420"><p>{{ $t('ticketSyncPanels.source.slaDueAtHelp') }}</p></HelpTip>
+            {{ $t('ticketSyncPanels.source.slaWritebackFields') }}
+            <HelpTip :width="460">
+              <div>
+                <p>{{ $t('ticketSyncPanels.source.slaWritebackFieldsHelp') }}</p>
+                <p>{{ $t('ticketSyncPanels.source.slaWritebackFieldsHelp2') }}</p>
+                <p>{{ $t('ticketSyncPanels.source.slaWritebackFieldsHelp3') }}</p>
+              </div>
+            </HelpTip>
           </template>
-          <el-input v-model="form.resolutionSla.dueAtBitableField" :placeholder="$t('ticketSyncPanels.source.slaDueAtPlaceholder')" />
+          <!-- 字段→列名映射清单：一行为一条直写映射，行数不限；旧 bitableField/dueAtBitableField 仍兼容生效 -->
+          <el-table :data="form.resolutionSla.writebackFields" size="small" border style="width: 100%">
+            <el-table-column :label="$t('ticketSyncPanels.source.slaWritebackField')" width="280">
+              <template #default="scope">
+                <el-select v-model="scope.row.field" filterable allow-create default-first-option style="width: 100%">
+                  <el-option
+                    v-for="item in slaWritebackFieldOptions"
+                    :key="`sla-wb-field-${item.value}`"
+                    :label="`${item.value} - ${$t('ticketSyncPanels.source.' + item.labelKey)}`"
+                    :value="item.value"
+                  />
+                </el-select>
+              </template>
+            </el-table-column>
+            <el-table-column :label="$t('ticketSyncPanels.source.slaWritebackColumn')">
+              <template #default="scope">
+                <el-input v-model="scope.row.bitableField" :placeholder="$t('ticketSyncPanels.source.slaWritebackColumnPlaceholder')" />
+              </template>
+            </el-table-column>
+            <el-table-column width="60" align="center">
+              <template #default="scope">
+                <el-button type="danger" link @click="form.resolutionSla.writebackFields.splice(scope.$index, 1)">
+                  {{ $t('ticketSyncPanels.common.delete') }}
+                </el-button>
+              </template>
+            </el-table-column>
+          </el-table>
+          <el-button
+            link
+            type="primary"
+            style="margin-top: 6px"
+            @click="form.resolutionSla.writebackFields.push({ field: '', bitableField: '' })"
+          >
+            {{ $t('ticketSyncPanels.source.slaWritebackFieldAdd') }}
+          </el-button>
         </el-form-item>
       </template>
+
+      <el-divider content-position="left">{{ $t('ticketSyncPanels.source.resolvedAtSync') }}</el-divider>
+      <el-form-item>
+        <template #label>
+          {{ $t('ticketSyncPanels.source.resolvedStatuses') }}
+          <HelpTip :width="440"><p>{{ $t('ticketSyncPanels.source.resolvedStatusesHelp') }}</p></HelpTip>
+        </template>
+        <el-select v-model="form.resolvedStatuses" multiple filterable allow-create default-first-option :reserve-keyword="false" style="width: 100%">
+          <el-option v-for="item in workflowStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
+        </el-select>
+        <div class="switch-inline-desc__text">{{ $t('ticketSyncPanels.source.resolvedStatusesHint') }}</div>
+      </el-form-item>
 
       <el-divider content-position="left">{{ $t('ticketSyncPanels.source.statusEvents') }}</el-divider>
       <el-form-item>
@@ -147,4 +202,12 @@ const props = defineProps({
 // 父级加载配置会替换 snowPull，响应式属性引用保证回显与保存始终操作同一对象。
 const { form, configDialogAttrs, workflowStatusOptions } = toRefs(props)
 const dialogVisible = ref(false)
+
+// SLA 任务允许直写位表的内部字段选项（与后端 SLA_WRITEBACK_FIELD_KEYS 白名单一致）；
+// value 为逻辑值不参与翻译，label 走 i18n
+const slaWritebackFieldOptions = [
+  { value: 'resolutionBusinessTimeLeft', labelKey: 'slaFieldBusinessTimeLeft' },
+  { value: 'resolutionSlaDueAt', labelKey: 'slaFieldDueAt' },
+  { value: 'resolutionSlaRemainingSeconds', labelKey: 'slaFieldRemainingSeconds' },
+]
 </script>
