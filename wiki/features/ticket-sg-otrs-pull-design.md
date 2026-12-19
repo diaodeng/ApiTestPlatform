@@ -51,6 +51,19 @@ TicketSgPullService.run_sg_pull_services（service/sync/ticket_sg_pull_service.p
 | Queue | ticketModle | 模块归属入口 → 公共映射链 |
 | Site | ticketVender | 商家原值直传（vendorMappings/项目映射归一） |
 | State | ticketStatus | 状态 → 公共 statusMappings |
+| Type | ticketType | 工单类型枚举文本（2026-12-19 新增，实测 label 精确拼写，当前均为 Incident） |
+| Service Level Agreement | slaName | SLA 名称（与 Service 同值如 P3 INC；未绑定 SLA 的单该行不显示取值为空） |
+| Solution Time Due | slaDueTime | 解决期限绝对时间（从页面 Solution Time 合成键拆分，如 12/17/2026 15:55，稳定值） |
+| Solution Time Countdown | slaCountdown | 剩余/超期倒计时原样（合成键拆分，页面渲染动态计算，落库即失真不推荐） |
+
+**Solution Time 拆分（2026-12-19，`split_otrs_solution_time` 纯函数）**：页面原样文本形如
+`-2 d 0 h 54 m 12/17/2026 15:55 (Asia/Hong_Kong)`，前段为动态倒计时、后段为绝对期限；
+转换层把页面 label `Solution Time` 之外再合成 `Solution Time Due`（绝对时间）与
+`Solution Time Countdown`（倒计时）两个键，三个键（原样/绝对时间/倒计时）均可在
+fieldMappings 中任选其一映射入库。解决期限行只在工单非终态时显示，已关闭/已解决单为空。
+`slaCountdown` 不纳入快照哈希（每轮必变会误判变化），`ticketType`/`slaName`/`slaDueTime` 纳入。
+四个新 target 键同步登记进 `DEFAULT_EXTERNAL_FIELD_MODEL_FIELDS`（存量配置经归一化增量合并自动补齐），
+前端字段映射表格新增「说明」列（`sgFieldDesc` 语言包键，source/target 双向匹配展示取值口径）。
 
 优先级：`Service` P 码（兜底 `Priority` 首位数字）→ `priorityMappings`（默认 P1→P0…P4→P3）→ `complete_ticket_priority_pair` 成对补齐。
 

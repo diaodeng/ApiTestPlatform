@@ -73,3 +73,35 @@ def parse_otrs_datetime(value: Any) -> datetime | None:
         except ValueError:
             continue
     return None
+
+
+def split_otrs_solution_time(value: Any) -> dict[str, str]:
+    """
+    拆分 OTRS Solution Time 文本为倒计时与绝对时间两个键（纯函数，无副作用）。
+
+    OTRS Ticket Information 的 Solution Time 形如
+    "-2 d 0 h 54 m 12/17/2026 15:55 (Asia/Hong_Kong)"：
+    - 前段为相对倒计时（负值=已超期），是页面渲染时动态计算的，落库即失真；
+    - 后段为 SLA 解决期限绝对时间点，可作为稳定值入库。
+
+    :param value: Solution Time 原始文本（未配置 SLA 的单该行为空或键不存在）。
+    :return: {"countdown": 相对倒计时文本或 "", "dueTime": 绝对时间文本或 ""}。
+    """
+    text = str(value or "").strip()
+    if not text:
+        return {"countdown": "", "dueTime": ""}
+    # 倒计时前段：形如 "-2 d 0 h 54 m"（正负号、d/h/m 单位组合均可）
+    countdown = ""
+    countdown_match = re.match(
+        r"^\s*(-?\s*\d+\s*d(?:\s*\d+\s*h)?(?:\s*\d+\s*m)?)",
+        text,
+        flags=re.IGNORECASE,
+    )
+    if countdown_match:
+        countdown = re.sub(r"\s+", " ", countdown_match.group(1)).strip()
+    # 绝对时间后段：取文本中的日期时间片段（与 parse_otrs_datetime 同款正则）
+    due_time = ""
+    due_match = re.search(r"(\d{1,2}/\d{1,2}/\d{4}\s+\d{1,2}:\d{2}(?::\d{2})?)", text)
+    if due_match:
+        due_time = due_match.group(1).strip()
+    return {"countdown": countdown, "dueTime": due_time}

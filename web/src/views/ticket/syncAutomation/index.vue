@@ -1278,6 +1278,7 @@
   ];
   // SG（OTRS/Znuny）字段映射下拉候选：sourceField 与后端 TicketSgPullService 抓取结果键一致
   // （Ticket Information 页面 label 原文 + 少量 Customer Information 合成键），支持手动输入扩展。
+  // Solution Time 三键：原样文本 + 拆分的绝对时间/倒计时（后端合成键）。
   const sgFieldOptions = [
     'Ticket No',
     'Title',
@@ -1288,6 +1289,11 @@
     'State',
     'Service',
     'Priority',
+    'Type',
+    'Service Level Agreement',
+    'Solution Time',
+    'Solution Time Due',
+    'Solution Time Countdown',
     'Customer Email',
     'Customer Name',
     'Customer City',

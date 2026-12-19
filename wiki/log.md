@@ -3,10 +3,21 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-18
+updated: 2026-12-19
 ---
 
 # 操作日志
+
+## [2026-12-19] FEAT | SG 工单提取新增类型/SLA/解决时间字段（探查定案 + 默认映射 + 前端说明列）
+
+- 需求：SG（OTRS/Znuny）详情页已有 Type（类型）、Service Level Agreement（SLA）、Solution Time（解决时间）等 label，此前链路未映射入库；用户要求类型/SLA/解决时间可配置映射到位表，解决时间需支持原样保留 + 拆分两键（绝对时间/倒计时）任选其一配置，且配置页能看到全部可配置枚举与作用说明。
+- 探查定案（只读脚本，4 张真实工单英文界面实测）：Ticket Information widget 实际 label 精确拼写为 `Type`/`Age`/`Created`/`State`/`Priority`/`Queue`/`Service`/`Service Level Agreement`/`Solution Time`/`Customer ID`/`Owner`/`Responsible`/`Channel`/`Region`/`Site`/`Vendor Name`/`Locked`/`Accounted time`；`Solution Time` 值形态 `-2 d 0 h 54 m 12/17/2026 15:55 (Asia/Hong_Kong)`（前段动态倒计时+后段绝对期限）；解决期限行只在非终态单显示；Type 全量枚举下拉因 Helpdesk 会话无 Type 编辑权限抓不到（FreeText/Edit/Move/Service/Compose/搜索页均无该下拉，ACL 设计内），但每单当前值直接可读且 AgentTicketHistory 的 TypeUpdate 留痕含 name+id，落表用每单当前值即可无需预抓枚举集。
+- ⚠️探查教训：OTRS「Session per user limit reached!」——探查登录与生产 sgPull 常驻会话互踢，连续登录被拒；后续对 OTRS 做探查必须避开生产拉取会话（换探查专用账号或停任务窗口），本轮为保生产主动收手未继续抢会话。
+- 实现：`ticket_sg_otrs_field_util.split_otrs_solution_time` 纯函数拆分倒计时/绝对时间；`TicketSgPullService` 默认映射追加 `Type→ticketType`、`Service Level Agreement→slaName`、`Solution Time Due→slaDueTime`、`Solution Time Countdown→slaCountdown` 四条，转换层把页面 `Solution Time` 拆成两个合成键（原样键保留全文本），快照哈希白名单补 `ticketType`/`slaName`/`slaDueTime`（`slaCountdown` 每轮必变不纳入防误判）；`DEFAULT_EXTERNAL_FIELD_MODEL_FIELDS` 登记四个新 target 键（存量配置归一化增量合并自动补齐，前端 target 下拉自动出现）。
+- 前端：`sgFieldOptions` 补 `Type`/`Service Level Agreement`/`Solution Time`/`Solution Time Due`/`Solution Time Countdown`；SG 字段映射表格新增「说明」列（`resolveSgFieldMappingDesc` source/target 双向匹配，选中即展示该字段取值口径），语言包 zh/en 同步补 `fieldMappingDesc` + `sgFieldDesc` 全量键；`sgDefaultMappingHint` 更新含新默认映射。
+- 文档：`web/public/docs/ticket-sync-automation.md` 6.9 节补字段说明与位表落列指引；`updates/history.md` 补一条；本 wiki 设计文档字段映射表更新。
+- 验证：`split_otrs_solution_time` 5 组单测（负超期/正剩余/空/纯时间无倒计时/带秒）通过；`build_sg_pull_sync_object` 端到端打桩验证四键全部落 `external_field_mapping` 快照与默认映射；ruff/pytest 见后续全量验证。
+- 部署欠账：服务端重启 + 重建 dist；位表侧需用户在 SG 回写字段映射中把目标列映射到 `ticketType`/`slaName`/`slaDueTime`（或 `slaCountdown`）后随回写落表。
 
 ## [2026-12-18] FIX | SN 评论同步"写入即蒸发"：评论段末尾独立提交
 

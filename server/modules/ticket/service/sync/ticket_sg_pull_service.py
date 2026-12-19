@@ -47,6 +47,7 @@ from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pa
 from modules.ticket.util.ticket_sg_otrs_field_util import (
     extract_priority_level,
     parse_otrs_datetime,
+    split_otrs_solution_time,
 )
 from utils.log_util import logger
 
@@ -85,6 +86,14 @@ class TicketSgPullService:
         # Responsible=内部责任组映射 internalOwner（组名文本，与 SN assignment_group 同口径）
         ("Owner", "currentAssigneeName"),
         ("Responsible", "internalOwner"),
+        # 2026-12-19 补抓：类型/SLA/解决时间三个页面 label（实测英文界面精确拼写）。
+        # Type=工单类型枚举文本（如 Incident）；Service Level Agreement=SLA 名称
+        # （如 "P3 INC"，未绑定 SLA 的单该行不显示）；Solution Time 合成键拆分为
+        # 倒计时+绝对时间两个键（见下方 display_values 组装处），可按需任意映射。
+        ("Type", "ticketType"),
+        ("Service Level Agreement", "slaName"),
+        ("Solution Time Due", "slaDueTime"),
+        ("Solution Time Countdown", "slaCountdown"),
     ]
 
     # Service P1-P4 → 内部优先级码（P 码）；可通过 sgPull.priorityMappings 覆盖
@@ -118,6 +127,11 @@ class TicketSgPullService:
         "createTime",
         "ticketUrl",
         "stepReason",
+        # 2026-12-19 新增：类型/SLA/解决时间（SLA 名称与解决期限变化会触发重入库）；
+        # slaCountdown 是页面渲染时动态计算的倒计时，不纳入哈希防每轮误判变化
+        "ticketType",
+        "slaName",
+        "slaDueTime",
         "attachmentMeta",
     )
 
@@ -514,6 +528,16 @@ class TicketSgPullService:
         }
         for key, value in info.items():
             display_values[str(key)] = str(value or "").strip()
+
+        # Solution Time 合成键拆分：页面原样文本 "-2 d 0 h 54 m 12/17/2026 15:55 (...)"
+        # 拆为倒计时（动态值）与绝对时间（稳定值）两个键，均可配置映射入库；
+        # 页面原样键 "Solution Time" 保留全文本，三种取值任选其一。
+        solution_time_raw = str(info.get("Solution Time") or "").strip()
+        if solution_time_raw:
+            solution_split = split_otrs_solution_time(solution_time_raw)
+            display_values["Solution Time"] = solution_time_raw
+            display_values["Solution Time Due"] = solution_split["dueTime"]
+            display_values["Solution Time Countdown"] = solution_split["countdown"]
 
         # 2. 内置默认映射 + 配置覆盖（成对替换/追加，SN 同款）
         mapping_pairs: list[tuple[str, str]] = list(cls.DEFAULT_FIELD_MAPPINGS)

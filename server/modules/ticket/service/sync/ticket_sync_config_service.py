@@ -83,6 +83,12 @@ class TicketSyncConfigService:
         {"fieldName": "reason", "label": "原因说明", "required": False, "category": "basic"},
         {"fieldName": "stepReason", "label": "排查过程", "required": False, "category": "basic"},
         {"fieldName": "l1Response", "label": "一线回复", "required": False, "category": "basic"},
+        # 2026-12-19 SG 拉取新增：类型/SLA/解决时间（SG 页面 label 与拆分键，
+        # 默认映射已产出，此处登记供字段映射 target 下拉与回写列配置选择）
+        {"fieldName": "ticketType", "label": "工单类型(SG)", "required": False, "category": "mapping"},
+        {"fieldName": "slaName", "label": "SLA名称(SG)", "required": False, "category": "mapping"},
+        {"fieldName": "slaDueTime", "label": "SLA解决时间(SG)", "required": False, "category": "time"},
+        {"fieldName": "slaCountdown", "label": "SLA倒计时(SG)", "required": False, "category": "time"},
         {"fieldName": "ticketAttachments", "label": "工单附件", "required": False, "category": "attachment"},
         {"fieldName": "replyAttachments", "label": "答复附件", "required": False, "category": "attachment"},
     ]

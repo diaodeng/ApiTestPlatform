@@ -2144,6 +2144,11 @@
                           </el-select>
                         </template>
                       </el-table-column>
+                      <el-table-column :label="$t('ticketSyncPanels.source.fieldMappingDesc')" min-width="180">
+                        <template #default="{ row }">
+                          <span class="switch-inline-desc__text">{{ resolveSgFieldMappingDesc(row) }}</span>
+                        </template>
+                      </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.common.actions')" width="80">
                         <template #default="{ $index }">
                           <el-button type="danger" link @click="form.sgPull.fieldMappings.splice($index, 1)">{{ $t('ticketSyncPanels.common.delete') }}</el-button>
@@ -2789,6 +2794,66 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
   { label: i18n.global.t('ticketSyncPanels.source.groupSg'), value: 'sg' },
   { label: i18n.global.t('ticketSyncPanels.source.groupBackendLog'), value: 'backendLog' },
   ];
+
+  // === SG 字段映射说明列 ===
+  // OTRS source 字段说明：键为页面 label / 后端合成键（逻辑值，禁止翻译）；
+  // value 走 i18n 展示文案。未登记的键回退空串（用户手动输入的自由字段无预设说明）。
+  const sgSourceFieldDescMap = {
+    'Ticket No': 'sgFieldDesc.ticketNo',
+    Title: 'sgFieldDesc.title',
+    'Email Content': 'sgFieldDesc.emailContent',
+    Created: 'sgFieldDesc.created',
+    Queue: 'sgFieldDesc.queue',
+    Site: 'sgFieldDesc.site',
+    State: 'sgFieldDesc.state',
+    Service: 'sgFieldDesc.service',
+    Priority: 'sgFieldDesc.priority',
+    Type: 'sgFieldDesc.type',
+    'Service Level Agreement': 'sgFieldDesc.sla',
+    'Solution Time': 'sgFieldDesc.solutionTime',
+    'Solution Time Due': 'sgFieldDesc.solutionTimeDue',
+    'Solution Time Countdown': 'sgFieldDesc.solutionTimeCountdown',
+    'Customer Email': 'sgFieldDesc.customerEmail',
+    'Customer Name': 'sgFieldDesc.customerName',
+    'Customer City': 'sgFieldDesc.customerCity',
+    'Customer Country': 'sgFieldDesc.customerCountry',
+  };
+
+  // 内部 target 字段说明：键为模型字段名（逻辑值，禁止翻译）；value 走 i18n 展示文案。
+  const sgTargetFieldDescMap = {
+    ticketNo: 'sgFieldDesc.tTicketNo',
+    title: 'sgFieldDesc.tTitle',
+    description: 'sgFieldDesc.tDescription',
+    createTime: 'sgFieldDesc.tCreateTime',
+    ticketModle: 'sgFieldDesc.tTicketModle',
+    ticketVender: 'sgFieldDesc.tTicketVender',
+    ticketStatus: 'sgFieldDesc.tTicketStatus',
+    reporterName: 'sgFieldDesc.tReporterName',
+    reporterEmail: 'sgFieldDesc.tReporterEmail',
+    firstLineAssigneeName: 'sgFieldDesc.tFirstLineAssigneeName',
+    currentAssigneeName: 'sgFieldDesc.tCurrentAssigneeName',
+    internalOwner: 'sgFieldDesc.tInternalOwner',
+    customerPriority: 'sgFieldDesc.tCustomerPriority',
+    internalPriority: 'sgFieldDesc.tInternalPriority',
+    ticketType: 'sgFieldDesc.tTicketType',
+    slaName: 'sgFieldDesc.tSlaName',
+    slaDueTime: 'sgFieldDesc.tSlaDueTime',
+    slaCountdown: 'sgFieldDesc.tSlaCountdown',
+  };
+
+  /**
+   * 解析 SG 字段映射行说明文案（source 与 target 双向匹配，优先 source 侧）。
+   * @param {object} row 映射行（sourceField/targetField）。
+   * @returns {string} 说明文案；两侧均未登记时返回空串（不占位）。
+   */
+  function resolveSgFieldMappingDesc(row) {
+    if (!row) return '';
+    const sourceKey = sgSourceFieldDescMap[String(row.sourceField || '').trim()];
+    const targetKey = sgTargetFieldDescMap[String(row.targetField || '').trim()];
+    if (sourceKey) return i18n.global.t(sourceKey);
+    if (targetKey) return i18n.global.t(targetKey);
+    return '';
+  }
 </script>
 
 <style scoped>
