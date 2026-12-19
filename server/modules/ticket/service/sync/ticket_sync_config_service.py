@@ -89,6 +89,10 @@ class TicketSyncConfigService:
         {"fieldName": "slaName", "label": "SLA名称(SG)", "required": False, "category": "mapping"},
         {"fieldName": "slaDueTime", "label": "SLA解决时间(SG)", "required": False, "category": "time"},
         {"fieldName": "slaCountdown", "label": "SLA倒计时(SG)", "required": False, "category": "time"},
+        # 2026-12-19 工单来源：external_sync.sourceSystem（snow_pull/sg_pull），
+        # 回写取值经 read_ticket_field_value 第四层回退穿透 external_sync 嵌套层，
+        # 位表侧用单选 + valueMap 把内部码映射为展示文本（如 snow_pull→ServiceNow）
+        {"fieldName": "sourceSystem", "label": "工单来源", "required": False, "category": "source"},
         {"fieldName": "ticketAttachments", "label": "工单附件", "required": False, "category": "attachment"},
         {"fieldName": "replyAttachments", "label": "答复附件", "required": False, "category": "attachment"},
     ]

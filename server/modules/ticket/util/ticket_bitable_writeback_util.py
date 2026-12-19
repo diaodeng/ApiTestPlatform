@@ -39,10 +39,13 @@ def resolve_ticket_bitable_writeback_runtime_config(
 
 
 def read_ticket_field_value(ticket: Any, field_name: str) -> Any:
-    """读内部工单字段值：ORM 列名 → extra_data 顶层键 → external_field_mapping 嵌套键。
+    """读内部工单字段值：ORM 列名 → extra_data 顶层键 → external_field_mapping 嵌套键 → external_sync 嵌套键。
 
     第三层回退依据：SN/SG 拉取把 currentAssigneeEmail/firstLineAssigneeEmail 等映射快照
     统一存在 external_field_mapping 嵌套层，回写/附件链路按该键取值必须穿透嵌套层。
+    第四层回退依据（2026-12-19）：SN/SG 拉取的来源标识落在外部同步元数据
+    `extra_data.external_sync.sourceSystem`（snow_pull/sg_pull），工单来源列回写按该键取值
+    需穿透 external_sync 嵌套层；放在最后保证业务快照键优先、不被元数据同名键遮蔽。
     """
     field_name = str(field_name or "").strip()
     if not field_name:
@@ -55,6 +58,9 @@ def read_ticket_field_value(ticket: Any, field_name: str) -> Any:
     external_mapping = extra_data.get("external_field_mapping")
     if isinstance(external_mapping, dict) and field_name in external_mapping:
         return external_mapping.get(field_name)
+    external_sync = extra_data.get("external_sync")
+    if isinstance(external_sync, dict) and field_name in external_sync:
+        return external_sync.get(field_name)
     return None
 
 

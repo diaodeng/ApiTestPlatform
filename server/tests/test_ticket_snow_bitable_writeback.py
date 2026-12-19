@@ -540,6 +540,77 @@ class TestMultiSelectWrap:
         assert notes == []
 
 
+class TestSourceSystemFieldRead:
+    """工单来源取值（external_sync.sourceSystem 第四层回退，2026-12-19）测试。"""
+
+    def test_read_source_system_from_external_sync(self):
+        """SN/SG 拉取单：sourceSystem 经 external_sync 嵌套层第四层回退取值。"""
+        from modules.ticket.util.ticket_bitable_writeback_util import read_ticket_field_value
+
+        sn_ticket = SimpleNamespace(
+            extra_data={
+                "external_sync": {"sourceSystem": "snow_pull", "sourceRecordId": "INC001"},
+                "external_field_mapping": {"snowTable": "incident"},
+            }
+        )
+        assert read_ticket_field_value(sn_ticket, "sourceSystem") == "snow_pull"
+
+        sg_ticket = SimpleNamespace(
+            extra_data={
+                "external_sync": {"sourceSystem": "sg_pull"},
+                "external_field_mapping": {"ticketType": "Incident"},
+            }
+        )
+        assert read_ticket_field_value(sg_ticket, "sourceSystem") == "sg_pull"
+
+    def test_mapping_layer_takes_priority_over_external_sync(self):
+        """同名键优先级：external_field_mapping 优先于 external_sync，不被元数据遮蔽。"""
+        from modules.ticket.util.ticket_bitable_writeback_util import read_ticket_field_value
+
+        ticket = SimpleNamespace(
+            extra_data={
+                "external_sync": {"recordId": "from_meta"},
+                "external_field_mapping": {"recordId": "from_mapping"},
+            }
+        )
+        assert read_ticket_field_value(ticket, "recordId") == "from_mapping"
+
+    def test_missing_source_system_returns_none(self):
+        """非拉取来源（bitable_pull/手工单等）无 sourceSystem 返回 None（回写留痕跳过）。"""
+        from modules.ticket.util.ticket_bitable_writeback_util import read_ticket_field_value
+
+        ticket = SimpleNamespace(extra_data={"external_field_mapping": {"sgRecordId": 1}})
+        assert read_ticket_field_value(ticket, "sourceSystem") is None
+
+    @pytest.mark.asyncio
+    async def test_build_write_fields_source_system_with_value_map(self):
+        """端到端：工单来源映射经 valueMap 把内部码转展示文本写入。"""
+        ticket = SimpleNamespace(
+            ticket_no="INC00002500001",
+            extra_data={"external_sync": {"sourceSystem": "snow_pull"}},
+        )
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "工单来源",
+                    "ticketField": "sourceSystem",
+                    "valueType": "single_select",
+                    "valueMap": {"snow_pull": "ServiceNow", "sg_pull": "OTRS"},
+                },
+            ]
+        }
+        field_meta = {"工单来源": {"type": 3, "property": {"options": [{"name": "ServiceNow"}, {"name": "OTRS"}]}}}
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta=field_meta,
+        )
+        assert write_fields == {"工单来源": "ServiceNow"}
+        assert notes == []
+
+
 class TestFillIfEmptyMapping:
     """仅填空映射（模块列等对端人工维护口径，2026-12-17 拍板）测试。"""
 

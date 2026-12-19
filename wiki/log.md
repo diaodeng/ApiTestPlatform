@@ -8,6 +8,16 @@ updated: 2026-12-19
 
 # 操作日志
 
+## [2026-12-19] FEAT | 工单来源/工单类型回写位表（external_sync 嵌套层回退 + SN 类型区分口径定案）
+
+- 需求：回写位表需带「工单来源」（区分 ServiceNow/OTRS）与「工单类型」（区分 Incident/Service Request），且 SN 单也要能区分类型。
+- 可行性定案：工单类型 SG 侧上一轮已通（ticketType 落 external_field_mapping 快照，回写第三层回退可达）；SN 侧无 Type 概念但拉取按表落 `external_field_mapping.snowTable`（incident/sc_task，2026-12-10 起已有），可作 SN 类型区分口径（incident→Incident、sc_task→Service Request 经 valueMap 换算）；工单来源两侧都落了 `external_sync.sourceSystem`（snow_pull/sg_pull）但 `read_ticket_field_value` 三层查找（ORM 列→extra_data 顶层→external_field_mapping）不穿透 external_sync 嵌套层，取不到值，需要代码。
+- 修法（约 10 行）：`ticket_bitable_writeback_util.read_ticket_field_value` 增加第四层回退 external_sync 嵌套键（放在最后保证业务快照键优先不被元数据遮蔽）；`DEFAULT_EXTERNAL_FIELD_MODEL_FIELDS` 登记 `sourceSystem`（label 工单来源，category source），存量配置归一化增量合并自动补齐、前端回写「内部字段」下拉自动出现。
+- 配置口径（用户侧，零代码）：位表「工单来源」列=单选，SN 回写字段映射加 `sourceSystem→工单来源` + valueMap `snow_pull→ServiceNow`/`sg_pull→OTRS`（SG 回写同款）；「工单类型」列 SN 场景映射 `snowTable` + valueMap `incident→Incident`/`sc_task→Service Request`，SG 场景映射 `ticketType` 原文直写（单选列需 valueMap 或列选项含 Incident）。
+- 边界：bitable_pull/手工单无 sourceSystem/snowTable/ticketType，留痕"无值跳过"不写列（符合"只标拉取单"预期）；同名键优先级 external_field_mapping > external_sync 不遮蔽。
+- 验证：read_ticket_field_value 四场景单测（SN/SG 取值/优先级不遮蔽/无值 None）+ 回写端到端 valueMap 用例；test_ticket_snow_bitable_writeback + test_ticket_snow_writeback_option 99 passed；ruff stash 对照无新增错误（config_service 14 条 E501 全存量）。
+- 部署欠账：仅服务端重启（纯 server 改动，无 dist/SQL），可与上一轮 SG SLA 字段改动合并部署。
+
 ## [2026-12-19] FEAT | SG 工单提取新增类型/SLA/解决时间字段（探查定案 + 默认映射 + 前端说明列）
 
 - 需求：SG（OTRS/Znuny）详情页已有 Type（类型）、Service Level Agreement（SLA）、Solution Time（解决时间）等 label，此前链路未映射入库；用户要求类型/SLA/解决时间可配置映射到位表，解决时间需支持原样保留 + 拆分两键（绝对时间/倒计时）任选其一配置，且配置页能看到全部可配置枚举与作用说明。

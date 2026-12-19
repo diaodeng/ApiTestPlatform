@@ -5,6 +5,7 @@
 
 ## 2026-12-19
 
+- 回写取值链路新增 `external_sync` 嵌套层回退（工单来源）：SN/SG 回写字段映射「内部字段」可选 `sourceSystem`（工单来源，snow_pull/sg_pull，配 valueMap 映射为 ServiceNow/OTRS 展示文本）与 SN 表名 `snowTable`（incident/sc_task 区分 SN 单类型）；工单类型 SG 单用 `ticketType`、SN 单用 `snowTable` 区分；部署需重启服务端，无前端/SQL 改动，位表落列需在 SN/SG 回写字段映射中自行配置。（说明：[工单同步配置](../ticket-sync-automation.md)）
 - SG 工单提取新增类型/SLA/解决时间字段：默认映射内置 `Type→ticketType`、`Service Level Agreement→slaName`、`Solution Time Due→slaDueTime`，并支持 `Solution Time`（原样）与 `Solution Time Countdown`（倒计时）两个可选来源键，解决时间三种取值任选其一配置；字段映射表格新增「说明」列（选中字段即展示取值口径，中英双语）；部署需重启服务端并重建前端，无 SQL，位表落列需在 SG 回写字段映射中自行配置目标列。（说明：[工单同步配置](../ticket-sync-automation.md)）
 
 ## 2026-12-18
