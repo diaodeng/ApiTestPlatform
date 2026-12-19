@@ -8,6 +8,25 @@ updated: 2026-12-19
 
 # 操作日志
 
+## [2026-12-19] FEAT | SLA 数值化二期：SN business 剩余秒 + 配置页说明补齐 + 下拉可用性收口
+
+- 需求：SN 也要"剩余秒"字段（对齐 SG slaRemainingSeconds），使两侧各有倒计时文本/剩余秒/截止时刻三形态；同时确认所有新字段在配置处说明可见、回写下拉可选（用户反馈 ticketType 在下拉选不到）。
+- 定案：SN business_time_left_to_seconds 解析函数一期已就绪，本期只在 SLA 刷新 `_persist_result` 挂上落 `external_field_mapping.resolutionSlaRemainingSeconds`——⚠️口径与 SG 不同源：SN 是 business 时间秒（工作日历计），超期恒 0 无负数；SG 是自然时间秒（dueTime-now），超期负数。文档明确"两侧秒值不宜直接混排比较"。
+- 下拉选不到 ticketType 根因=部署欠账非代码缺陷：回写下拉选项来自后端归一化后的字段模型清单（externalFieldModel.fields），增量合并逻辑完整归一化链实测会把新字段自动补齐（36 字段全通过），但 60fae3fc/6ee19df2 均只推送未部署，存量环境归一化还是旧清单——部署（重启+重建 dist）后自动出现，无需改代码。顺带补漏：`snowTable` 此前只落快照未登记字段模型，本期补登记。
+- 前端：SN 拉取高级设置 SLA 段新增「SLA截止时刻回写列」输入项（dueAtBitableField，HelpTip 说明近似推算口径/跨非工作时段偏晚/超期=采集时刻/留空只落库），hooks 默认表单/加载/保存三处补键；SG 字段映射 source 下拉补 `Solution Time Remaining Seconds`，说明列（sgFieldDesc）补 `solutionTimeRemainingSeconds`/`tSlaRemainingSeconds` 中英键。
+- 文档：ticket-sync-automation.md 补 SN 剩余秒段与 SN/SG 三形态字段对照表（倒计时文本/剩余秒/截止时刻，各自口径与超期行为）；history 补一条；本节复盘。
+- 验证：SLA+SG 相关 53 passed；ruff 本次文件净（config_service E501 全存量）；前端 build:prod 无报错。
+- 部署欠账：服务端重启 + 重建 dist（本期已构建），与本日各提交合并部署一次；SN 侧 SLA 截止时刻回写需位表建列后填 dueAtBitableField。
+
+## [2026-12-19] FEAT | SLA 数值化：SG 剩余秒 + SN 截止时刻近似推算
+
+- 需求：SG/SN 统一"剩余时间数值化"口径——SG 可算超期负数秒；SN business_time_left 超期恒为 0 无负数，用户问能否在 SLA 刷新时按时间算一个截止时刻，使两侧都有可比字段。
+- 定案口径：SG 用 `slaDueTime`（绝对时刻）对抓取时刻求差得 `slaRemainingSeconds`（超期负数），不解析页面倒计时文本（渲染时刻快照，抓取延迟必失真）；SN 用「task_sla.sys_updated_on + business_time_left 秒」推算 `resolutionSlaDueAt`——⚠️近似口径：business time 按工作日历计（如周一至五 9:00-18:00），跨非工作时段偏晚；SN 不暴露真实截止时刻（task_sla 无 ends_at/due 字段已核实）且不给负数剩余（超期恒 0），精确口径需 SN 侧支持，文档已标注误差。
+- 实现：`ticket_sg_otrs_field_util.solution_time_remaining_seconds` 纯函数（due-now，naive 同口径不引入时区换算，与 OTRS 时间"按原值入库"一致）；`ticket_service_now_sla_util.business_time_left_to_seconds`（display "x d x h x m" 与 duration "1970-01-01 HH:MM:SS" 双形态解析）+ `compute_sla_due_at`（剩余不可解析按 0 处理=SN 超期单口径，不猜）；SG 转换层合成键 `Solution Time Remaining Seconds → slaRemainingSeconds`（默认映射内置，秒值随抓取时刻变化不纳入快照哈希防误判）；SLA 刷新 `_persist_result` 落 `external_field_mapping.resolutionSlaDueAt`，回写第二列 `dueAtBitableField`（默认空=只落库不回写，非空时复用同批 refreshed_rows 独立一轮批量定向回写，值空按明确清空口径）。
+- 配置：`resolutionSla` 段新增 `dueAtBitableField`（默认空，归一化 strip）；字段模型登记 `slaRemainingSeconds`（SG）/`resolutionSlaDueAt`（SN），前端回写"内部字段"下拉自动出现。
+- 验证：三纯函数 13 组断言（未来/超期/空/垃圾/双形态 duration/零/坏 base）；SG 端到端 slaRemainingSeconds=-200087 落快照；SLA+SG 相关 92 passed；ruff 本次文件净（config_service E501 stash 对照全存量）。
+- 部署欠账：仅服务端重启（无 dist/SQL），与本日两提交合并部署；SN 侧启用截止时刻回写需用户在位表建列（如 Resolution Due At）后配置 dueAtBitableField；SG 侧位表落列需在 SG 回写字段映射映射 `slaRemainingSeconds`。
+
 ## [2026-12-19] FEAT | 工单来源/工单类型回写位表（external_sync 嵌套层回退 + SN 类型区分口径定案）
 
 - 需求：回写位表需带「工单来源」（区分 ServiceNow/OTRS）与「工单类型」（区分 Incident/Service Request），且 SN 单也要能区分类型。

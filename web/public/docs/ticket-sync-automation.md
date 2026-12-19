@@ -613,6 +613,12 @@ POS/SCO 建议在自定义提示词中明确写成“收银机机台编号”，
 
 SN incident/sc_task 主表不提供 Business time left；该值来自 `task_sla` 关联记录。平台提供独立定时任务按 SN 基础待处理条件查询候选，关联已有本地工单后读取对应 Resolution SLA，并写入内部扩展 JSON `external_field_mapping.resolutionBusinessTimeLeft` 与采集时间 `resolutionSlaFetchedAt`。飞书目标文本列需预先创建，默认名称为 `Resolution Business Time Left`。
 
+**SLA 截止时刻（2026-12-19 起，近似推算）**：刷新任务在落库 `resolutionBusinessTimeLeft` 的同时按「task_sla.sys_updated_on + business_time_left 秒数」推算截止时刻落 `external_field_mapping.resolutionSlaDueAt`（UTC 文本）。⚠️该值是**近似口径**：SN 的 business time 按工作日历（如周一至五 9:00-18:00）计时，剩余时长跨非工作时段时推算值比真实截止时刻**偏晚**；business_time_left=0（已超期/到期）的推算值=sys_updated_on 本身。回写位表需在「工单同步配置 → ServiceNow 拉取 → Resolution SLA 刷新」新增 `dueAtBitableField` 列名（如 `Resolution Due At`，需在位表预建文本列，配置项带问号说明）；留空=只落库不回写。SN 不暴露真实截止时刻、也不给负数剩余（超期恒为 0），如需精确工作日历口径需 SN 侧支持。
+
+**SLA 剩余秒（2026-12-19 起）**：刷新任务同时把 business_time_left 解析为秒数落 `external_field_mapping.resolutionSlaRemainingSeconds`（business 时间口径：按工作日历计的剩余秒，**超期恒为 0 无负数**——与 SG 的自然时间负数剩余不同源）。回写位表与截止时刻列一样通过 SN 回写字段映射把目标列映射到 `resolutionSlaRemainingSeconds`（回写取值经 external_field_mapping 快照层）。
+
+**SN/SG SLA 三形态字段对照**：两侧现在各有三类值——倒计时文本（SN `resolutionBusinessTimeLeft` 超期恒 0 / SG `slaCountdown` 超期负数但动态失真）、剩余秒（SN `resolutionSlaRemainingSeconds` business 口径超期 0 / SG `slaRemainingSeconds` 自然时间口径超期负数）、截止/到期时刻（SN `resolutionSlaDueAt` 近似推算 / SG `slaDueTime` 页面原生精确）。SN business 秒与 SG 自然秒不宜直接混排比较（日历口径不同）；跨来源的超期判定建议各自用各自字段。
+
 | 配置项 | 说明 | 默认值 |
 |---|---|---|
 | 启用 Resolution SLA 刷新 | 独立开关，不依赖主 SN 拉取开关 | 关 |
@@ -766,7 +772,7 @@ ServiceNow 直连单（INC/SCTASK 号段）同步进系统时，部分工单解�
 **链路口径**：
 
 - **字段映射**：内置默认映射 + 可配置覆盖（OTRS 字段名 → 内部标准外部字段）：`Ticket No→ticketNo`、`Title→title`、`Email Content→description`、`Created→createTime`、`Customer Email→reporterEmail`、`Customer Name→reporterName/firstLineAssigneeName`、`Queue→ticketModle`、`Site→ticketVender`、`State→ticketStatus`、`Owner→currentAssigneeName`（**2026-12-13 起新增**：SG 工单有了处理人信号，此前 SG 单恒无处理人导致规则空判断全命中）、`Responsible→internalOwner`（内部责任组，组名文本与 SN assignment_group 同口径）；`Service` 的 P1-P4 经优先级映射（默认 P1→P0…P4→P3）成对补齐内部优先级；**2026-12-19 起新增类型/SLA/解决时间**：默认映射内置 `Type→ticketType`（工单类型枚举文本，如 Incident）、`Service Level Agreement→slaName`（SLA 名称，未绑定 SLA 的单该行为空）、`Solution Time Due→slaDueTime`（解决期限绝对时间，从页面 Solution Time 拆分）；另有 `Solution Time`（原样全文本）与 `Solution Time Countdown`（剩余/超期倒计时，页面动态计算、落库即失真不推荐）两个可选来源键，三个解决时间取值（原样/绝对时间/倒计时）可在字段映射中任选其一配置；字段映射表格新增「说明」列，选中 OTRS 字段或内部字段后自动展示该字段的取值口径说明（OTRS 字段=页面 label 含义，内部字段=落库口径）；
-- **类型/SLA/解决时间字段说明**：`ticketType`（工单类型，OTRS 建单时派发的枚举文本，当前均为 Incident）、`slaName`（SLA 名称，与 Service 同值如 P3 INC）、`slaDueTime`（解决期限绝对时间，如 `12/17/2026 15:55`，稳定值）、`slaCountdown`（倒计时原样如 `-2 d 0 h 54 m`，负值=已超期，动态值不推荐）；解决期限只在工单处于非终态时显示，已关闭/已解决的单取值为空属正常；这四个字段默认不写位表，需在「回写字段映射」中把目标表格列映射到对应内部字段后随回写落表；
+- **类型/SLA/解决时间字段说明**：`ticketType`（工单类型，OTRS 建单时派发的枚举文本，当前均为 Incident）、`slaName`（SLA 名称，与 Service 同值如 P3 INC）、`slaDueTime`（解决期限绝对时间，如 `12/17/2026 15:55`，稳定值）、`slaCountdown`（倒计时原样如 `-2 d 0 h 54 m`，负值=已超期，动态值不推荐）、`slaRemainingSeconds`（**2026-12-19 起新增**：按 `slaDueTime` 对抓取时刻计算的剩余秒数，超期负数，数值可比可排序，落库为静态快照由拉取轮刷新）；解决期限只在工单处于非终态时显示，已关闭/已解决的单取值为空属正常；这些字段默认不写位表，需在「回写字段映射」中把目标表格列映射到对应内部字段后随回写落表；
 - **工单来源与工单类型回写（2026-12-19 起）**：SN 与 SG 回写字段映射的「内部字段」下拉新增两个来源字段——`sourceSystem`（工单来源，取自工单外部同步元数据 `external_sync.sourceSystem`，SN 拉取单=`snow_pull`、SG 提取单=`sg_pull`，位表拉取/手工单无该值会留痕跳过）与 SN 侧 `snowTable`（SN 拉取表名，`incident`/`sc_task`，SG 单无该值）；工单类型 SN 单的区分口径：SN 拉取按表落 `snowTable`（incident=sc_task 的天然区分），SG 单用 `ticketType`（OTRS Type 文本）——两列可并存，建议位表「工单来源」列配单选 + valueMap（`snow_pull→ServiceNow`、`sg_pull→OTRS`、可选 `bitable_pull→多维表格`），「工单类型」列 SN 场景映射 `snowTable`（valueMap 如 `incident→Incident`、`sc_task→Service Request`）或 SG 场景映射 `ticketType` 原文直写；
 - **幂等与冲突**：入库前按工单号（权威）+ OTRS 内部 TicketID（辅助）双层查存量；快照哈希（映射后业务字段白名单 + 附件清单签名）未变化跳过；存量单属多维表格拉取来源时默认让位跳过（可配覆盖）；
 - **附件（全类型，2026-12-14 起）**：邮件正文内嵌图与附件区文件（xlsx/log/word/pdf 等真附件）统一采集入库——内嵌图匿名可直连时存直连链接，否则与真附件一并保存到飞书 IM 文件资源（记录 mediaKey）；**工单详情页「附件」区可直接查看/下载**（图片缩略图点击预览，文件点击下载）；附件清单参与快照哈希，OTRS 侧新增/删除附件会触发重入库补附件；SG 保存到 IM 的单文件限制为 **30 MiB**，回写多维表格素材另限 **20 MiB**，两阶段分别判断；可配「一律传飞书」；

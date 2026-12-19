@@ -47,6 +47,7 @@ from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pa
 from modules.ticket.util.ticket_sg_otrs_field_util import (
     extract_priority_level,
     parse_otrs_datetime,
+    solution_time_remaining_seconds,
     split_otrs_solution_time,
 )
 from utils.log_util import logger
@@ -94,6 +95,7 @@ class TicketSgPullService:
         ("Service Level Agreement", "slaName"),
         ("Solution Time Due", "slaDueTime"),
         ("Solution Time Countdown", "slaCountdown"),
+        ("Solution Time Remaining Seconds", "slaRemainingSeconds"),
     ]
 
     # Service P1-P4 → 内部优先级码（P 码）；可通过 sgPull.priorityMappings 覆盖
@@ -128,7 +130,8 @@ class TicketSgPullService:
         "ticketUrl",
         "stepReason",
         # 2026-12-19 新增：类型/SLA/解决时间（SLA 名称与解决期限变化会触发重入库）；
-        # slaCountdown 是页面渲染时动态计算的倒计时，不纳入哈希防每轮误判变化
+        # slaCountdown 是页面渲染时动态计算的倒计时，不纳入哈希防每轮误判变化；
+        # slaRemainingSeconds 随抓取时刻自然变化，同样不纳入哈希（变化本身无业务含义）
         "ticketType",
         "slaName",
         "slaDueTime",
@@ -531,13 +534,17 @@ class TicketSgPullService:
 
         # Solution Time 合成键拆分：页面原样文本 "-2 d 0 h 54 m 12/17/2026 15:55 (...)"
         # 拆为倒计时（动态值）与绝对时间（稳定值）两个键，均可配置映射入库；
-        # 页面原样键 "Solution Time" 保留全文本，三种取值任选其一。
+        # 页面原样键 "Solution Time" 保留全文本；另按绝对时刻对当前时刻计算剩余秒数
+        # （超期负数、无期限空），数值可比可排序，落库为静态快照由拉取轮刷新。
         solution_time_raw = str(info.get("Solution Time") or "").strip()
         if solution_time_raw:
             solution_split = split_otrs_solution_time(solution_time_raw)
             display_values["Solution Time"] = solution_time_raw
             display_values["Solution Time Due"] = solution_split["dueTime"]
             display_values["Solution Time Countdown"] = solution_split["countdown"]
+            remaining_seconds = solution_time_remaining_seconds(solution_split["dueTime"])
+            if remaining_seconds is not None:
+                display_values["Solution Time Remaining Seconds"] = str(remaining_seconds)
 
         # 2. 内置默认映射 + 配置覆盖（成对替换/追加，SN 同款）
         mapping_pairs: list[tuple[str, str]] = list(cls.DEFAULT_FIELD_MAPPINGS)

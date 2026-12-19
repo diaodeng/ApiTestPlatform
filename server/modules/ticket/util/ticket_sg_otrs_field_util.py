@@ -105,3 +105,28 @@ def split_otrs_solution_time(value: Any) -> dict[str, str]:
     if due_match:
         due_time = due_match.group(1).strip()
     return {"countdown": countdown, "dueTime": due_time}
+
+
+def solution_time_remaining_seconds(due_time_text: Any, now: datetime | None = None) -> int | None:
+    """
+    按 SLA 解决期限绝对时刻计算剩余秒数（纯函数）。
+
+    实现过程：dueTime（页面绝对时刻，当地时间）与当前时刻之差取整秒；
+    超期为负数、无期限返回 None。之所以不用页面倒计时文本换算，是因为该文本
+    是 OTRS 渲染时刻的快照，抓取延迟会让它失真；用绝对时刻对 now 计算反而精确。
+    注意：落库后秒值是静态快照，下一轮拉取才刷新（与 slaDueTime 同性质）。
+
+    时区口径：due_time_text 是页面渲染的当地时刻（Asia/Hong_Kong），parse_otrs_datetime
+    返回 naive datetime；now 未传时取本地 now（naive），两侧同为 naive 相减不引入时区换算，
+    与平台既有 OTRS 时间字段"按原值入库不做时区换算"的口径一致（服务器时区须与页面时区一致，
+    当前部署在 Asia/Hong_Kong）。
+
+    :param due_time_text: SLA 解决期限文本（如 "12/17/2026 15:55"）。
+    :param now: 当前时刻（可注入便于测试）；缺省取本地当前时间。
+    :return: 剩余秒数（int，超期负数）；期限不可解析或为空返回 None。
+    """
+    due = parse_otrs_datetime(due_time_text)
+    if due is None:
+        return None
+    current = now or datetime.now()
+    return int((due - current).total_seconds())

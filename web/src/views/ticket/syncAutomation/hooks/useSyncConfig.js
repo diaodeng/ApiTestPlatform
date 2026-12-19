@@ -334,6 +334,7 @@ export function useSyncConfig(proxy) {
       resolutionSla: {
         enabled: false, dryRun: true, batchSize: 50, maxTickets: 500,
         slaNameKeywords: ['Resolution'], bitableField: 'Resolution Business Time Left',
+        dueAtBitableField: '',
       },
       statusEvents: {
         enabled: false, status: 'handle_one', groupNameKeywords: [], tables: ['incident', 'sc_task'],
@@ -979,6 +980,7 @@ export function useSyncConfig(proxy) {
         slaNameKeywords: Array.isArray(snowPull.resolutionSla?.slaNameKeywords)
           ? [...snowPull.resolutionSla.slaNameKeywords] : ['Resolution'],
         bitableField: String(snowPull.resolutionSla?.bitableField ?? 'Resolution Business Time Left'),
+        dueAtBitableField: String(snowPull.resolutionSla?.dueAtBitableField ?? ''),
       },
       statusEvents: {
         enabled: Boolean(snowPull.statusEvents?.enabled),
@@ -2026,6 +2028,7 @@ export function useSyncConfig(proxy) {
             ? [...new Set(payload.snowPull.resolutionSla.slaNameKeywords.map(item => String(item).trim()).filter(Boolean))]
             : ['Resolution'],
           bitableField: String(payload.snowPull?.resolutionSla?.bitableField ?? '').trim() || 'Resolution Business Time Left',
+          dueAtBitableField: String(payload.snowPull?.resolutionSla?.dueAtBitableField ?? '').trim(),
         },
         statusEvents: {
           enabled: Boolean(payload.snowPull?.statusEvents?.enabled),

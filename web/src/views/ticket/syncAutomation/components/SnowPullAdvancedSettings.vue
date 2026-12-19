@@ -77,6 +77,13 @@
         <el-form-item :label="$t('ticketSyncPanels.source.slaBitableField')">
           <el-input v-model="form.resolutionSla.bitableField" />
         </el-form-item>
+        <el-form-item>
+          <template #label>
+            {{ $t('ticketSyncPanels.source.slaDueAtBitableField') }}
+            <HelpTip :width="420"><p>{{ $t('ticketSyncPanels.source.slaDueAtHelp') }}</p></HelpTip>
+          </template>
+          <el-input v-model="form.resolutionSla.dueAtBitableField" :placeholder="$t('ticketSyncPanels.source.slaDueAtPlaceholder')" />
+        </el-form-item>
       </template>
 
       <el-divider content-position="left">{{ $t('ticketSyncPanels.source.statusEvents') }}</el-divider>

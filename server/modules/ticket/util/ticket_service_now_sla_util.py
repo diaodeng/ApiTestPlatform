@@ -147,3 +147,85 @@ def select_resolution_sla(rows: list[ResolutionSla], keywords: list[str]) -> Res
         and any(keyword.casefold() in row.name.casefold() for keyword in keywords)
     ]
     return max(candidates, key=lambda row: (row.active, row.start_time, row.updated_time, row.sys_id), default=None)
+
+
+def business_time_left_to_seconds(business_time_left: str) -> int | None:
+    """
+    解析 SN business_time_left 文本为秒数（纯函数）。
+
+    支持两种 SN 自带形态（task_sla 查询 display_value="all" 返回）：
+    - 显示文本 "x d x h x m x s"（落库口径，normalize_business_time_left 归一零为 "0"）；
+    - duration 原始值 "1970-01-01 00:00:xx" / "HH:MM:SS"（value 口径，1970 原点=零）。
+
+    :param business_time_left: business_time_left 文本（"0"/"1 d 2 h 3 m"/"1970-01-01 00:05:00" 等）。
+    :return: 剩余秒数（int）；无法解析返回 None。
+    """
+    text = str(business_time_left or "").strip()
+    if not text:
+        return None
+    if text == "0":
+        return 0
+    # 形态一：display 文本 "x d x h x m [x s]"（单位可缺省组合）
+    total = 0
+    matched = False
+    for amount, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([dhms])\b", text, flags=re.IGNORECASE):
+        matched = True
+        multiplier = {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit.lower()]
+        total += float(amount) * multiplier
+    if matched:
+        return int(total)
+    # 形态二：duration 原始值 "1970-01-01 HH:MM:SS"（1970 原点）或纯 "HH:MM:SS"
+    duration_match = re.search(
+        r"(?:1970-01-01\s+)?(\d{1,2}):(\d{2}):(\d{2})$",
+        text,
+    )
+    if duration_match:
+        hours, minutes, seconds = (int(part) for part in duration_match.groups())
+        return hours * 3600 + minutes * 60 + seconds
+    return None
+
+
+def compute_sla_due_at(
+    updated_time: str,
+    business_time_left: str,
+    now: Any = None,
+) -> str | None:
+    """
+    按"采集时刻 + business 剩余时长"推算 SLA 截止时刻（纯函数，近似口径）。
+
+    实现过程：SN task_sla 不暴露截止时刻字段（business calendar 动态计算），用
+    SLA 记录最后更新时刻（sys_updated_on，SN 每次重算 business_time_left 时刷新）
+    加上 business_time_left 秒数推算截止点。⚠️business time 按工作日历计（如周一至五
+    9:00-18:00），跨非工作时段时推算结果比真实截止时刻偏晚，字段说明必须标注该误差。
+
+    :param updated_time: task_sla.sys_updated_on（UTC "YYYY-MM-DD HH:MM:SS"）。
+    :param business_time_left: business 倒计时文本（解析失败视为 0）。
+    :param now: 当前时刻（可注入便于测试）；仅用于校验推算时刻异常久远时返回 None。
+    :return: 截止时刻 ISO 文本（UTC）；入参不可解析返回 None。
+    """
+    from datetime import datetime, timedelta
+
+    base_text = str(updated_time or "").strip()
+    if not base_text:
+        return None
+    try:
+        base = datetime.strptime(base_text, "%Y-%m-%d %H:%M:%S")
+    except ValueError:
+        try:
+            base = datetime.fromisoformat(base_text)
+        except ValueError:
+            return None
+    remaining = business_time_left_to_seconds(business_time_left)
+    if remaining is None:
+        # 倒计时不可解析时不猜：按 0 处理（SN 超期单 business_time_left 恒为 0，同口径）
+        remaining = 0
+    due_at = base + timedelta(seconds=remaining)
+    # 防御：入参给了 now 且推算时刻偏离当前超过 10 年，判定数据异常不落值
+    if now is not None:
+        try:
+            current = now if isinstance(now, datetime) else datetime.fromisoformat(str(now))
+            if abs((due_at - current).days) > 3650:
+                return None
+        except ValueError:
+            pass
+    return due_at.strftime("%Y-%m-%d %H:%M:%S")

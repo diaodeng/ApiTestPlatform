@@ -22,6 +22,8 @@ from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNot
 from modules.ticket.util.ticket_service_now_sla_util import (
     SlaCandidateSelection,
     TrackedSlaTicket,
+    business_time_left_to_seconds,
+    compute_sla_due_at,
     parse_resolution_sla,
     select_resolution_sla,
 )
@@ -157,6 +159,26 @@ def environment(monkeypatch):
 def test_display_preserved_and_zero_normalized(display, raw, expected):
     """显示文本原样保留，零字符串与负值不被 truthiness 误判。"""
     assert parse_resolution_sla(_row(value=raw, display=display)).business_time_left == expected
+
+
+def test_business_time_left_to_seconds_parses_display_duration_and_zero():
+    """business 倒计时秒解析：display 文本/duration 原始值/零/垃圾输入。"""
+    assert business_time_left_to_seconds("1 d 2 h 3 m") == 93780
+    assert business_time_left_to_seconds("0") == 0
+    assert business_time_left_to_seconds("1970-01-01 00:05:00") == 300
+    assert business_time_left_to_seconds("00:30:00") == 1800
+    assert business_time_left_to_seconds("") is None
+    assert business_time_left_to_seconds("not-a-duration") is None
+
+
+def test_compute_sla_due_at_adds_business_remaining_to_updated_time():
+    """截止时刻推算：sys_updated_on + business 剩余秒；零剩余=base 本身；坏入参 None。"""
+    assert compute_sla_due_at("2026-12-19 10:00:00", "1 d 2 h 3 m") == "2026-12-20 12:03:00"
+    assert compute_sla_due_at("2026-12-19 10:00:00", "0") == "2026-12-19 10:00:00"
+    # 倒计时不可解析按 0 处理（SN 超期单恒为 0，同口径不猜）
+    assert compute_sla_due_at("2026-12-19 10:00:00", "weird") == "2026-12-19 10:00:00"
+    assert compute_sla_due_at("bad-time", "1 h") is None
+    assert compute_sla_due_at("", "1 h") is None
 
 
 def test_selection_active_rehung_time_and_id_are_deterministic():

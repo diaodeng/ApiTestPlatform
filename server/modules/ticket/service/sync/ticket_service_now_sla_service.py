@@ -20,6 +20,8 @@ from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_service_now_sla_util import (
     ResolutionSla,
     TrackedSlaTicket,
+    business_time_left_to_seconds,
+    compute_sla_due_at,
     parse_resolution_sla,
     select_resolution_sla,
     validate_sla_identity,
@@ -38,6 +40,9 @@ class TicketServiceNowSlaService:
         "maxTickets": 500,
         "slaNameKeywords": ["Resolution"],
         "bitableField": "Resolution Business Time Left",
+        # SLA 截止时刻回写列（近似口径：task_sla.sys_updated_on + business_time_left，
+        # business 时间跨非工作时段时偏晚）；留空=只落库不回写该列
+        "dueAtBitableField": "",
     }
     MAX_QUERY_PAGES = 200
     QUERY_PAGE_SIZE = 200
@@ -220,6 +225,74 @@ class TicketServiceNowSlaService:
                 except Exception as exc:
                     for tracked, _, _ in refreshed_rows:
                         cls._record_failure(db, tracked, exc, summary, phase="bitable_batch_writeback_failed")
+                # 第二列：SLA 截止时刻（近似推算值）可选回写；列名留空=只落库不回写。
+                # 复用同批 refreshed_rows 与定位缓存（recordId 缓存在回写服务内按 appToken/tableId 维度），
+                # 值空（无 SLA）同样传空串由回写服务按"明确清空"口径处理。
+                due_at_field = str(sla_config.get("dueAtBitableField") or "").strip()
+                if due_at_field and not summary.get("stopped"):
+                    try:
+                        due_at_requests = [
+                            TicketServiceNowSlaWritebackRequest(
+                                ticket_id=tracked.ticket_id,
+                                tracked=refreshed,
+                                value="" if due_at is None else str(due_at),
+                                lookup=TicketServiceNowSlaWritebackService.build_lookup_request(
+                                    tracked, refreshed, str(tracked.ticket_id)
+                                ),
+                            )
+                            for tracked, refreshed, due_at in (
+                                (
+                                    tracked,
+                                    refreshed,
+                                    refreshed.extra_data.get("external_field_mapping", {}).get("resolutionSlaDueAt"),
+                                )
+                                for tracked, refreshed, _ in refreshed_rows
+                            )
+                        ]
+                        due_at_outcomes = asyncio.run(
+                            TicketServiceNowSlaWritebackService.write_batch_async(
+                                db=db,
+                                config=config,
+                                requests=due_at_requests,
+                                bitable_field=due_at_field,
+                                dry_run=summary["dryRun"],
+                                stop_checker=stop_checker,
+                            )
+                        )
+                        for tracked, _, _ in refreshed_rows:
+                            outcome = due_at_outcomes.by_ticket_id.get(tracked.ticket_id)
+                            if outcome is None:
+                                cls._record_failure(
+                                    db, tracked, RuntimeError("批量写回结果缺少工单"), summary,
+                                    phase="bitable_due_at_batch_result_incomplete",
+                                )
+                                continue
+                            if outcome.stopped:
+                                summary["stopped"] = True
+                                continue
+                            if outcome.failed:
+                                cls._record_failure(
+                                    db,
+                                    tracked,
+                                    RuntimeError(outcome.error or outcome.reason),
+                                    summary,
+                                    phase=outcome.phase or "bitable_due_at_writeback_failed",
+                                )
+                                continue
+                            if outcome.updated or (summary["dryRun"] and outcome.reason == "would_update"):
+                                summary["dueAtWritebackCount"] = summary.get("dueAtWritebackCount", 0) + 1
+                            if outcome.skipped:
+                                reason = outcome.reason or "unknown"
+                                summary["writebackSkipReasons"][reason] = (
+                                    summary["writebackSkipReasons"].get(reason, 0) + 1
+                                )
+                    except InterruptedError:
+                        summary["stopped"] = True
+                    except Exception as exc:
+                        for tracked, _, _ in refreshed_rows:
+                            cls._record_failure(
+                                db, tracked, exc, summary, phase="bitable_due_at_batch_writeback_failed"
+                            )
             logger.info(
                 f"SN SLA 刷新结束: refreshed={summary['refreshedCount']}, noSla={summary['noSlaCount']}, "
                 f"failed={summary['failedCount']}, writebacks={summary['writebackCount']}, "
@@ -300,10 +373,21 @@ class TicketServiceNowSlaService:
             "error": None,
         }
         mapping = extra.get("external_field_mapping") if isinstance(extra.get("external_field_mapping"), dict) else {}
+        # slaDueAt=SLA 截止时刻近似推算（task_sla.sys_updated_on + business_time_left）；
+        # business 时间按工作日历计，跨非工作时段时该值比真实截止时刻偏晚（字段说明已标注）。
+        # business_time_left=0 的单（超期/到期）推算值=sys_updated_on 本身，语义为"最迟该时刻解决"。
+        sla_due_at = compute_sla_due_at(sla.updated_time, sla.business_time_left) if sla else None
+        # resolutionSlaRemainingSeconds=business 倒计时秒数（SN 口径：business 时间按工作日历计，
+        # 超期恒为 0 无负数——SN 侧与 SG 的负数剩余秒不同源，字段说明已标注）；解析失败留空不猜。
+        sla_remaining_seconds = (
+            business_time_left_to_seconds(sla.business_time_left) if sla and sla.business_time_left else None
+        )
         extra["external_field_mapping"] = {
             **mapping,
             "resolutionBusinessTimeLeft": sla.business_time_left if sla else None,
             "resolutionSlaFetchedAt": refreshed_at,
+            "resolutionSlaDueAt": sla_due_at,
+            "resolutionSlaRemainingSeconds": sla_remaining_seconds,
         }
         result = replace(tracked, extra_data=extra)
         if dry_run:

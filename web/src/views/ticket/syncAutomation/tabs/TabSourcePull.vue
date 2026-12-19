@@ -2813,6 +2813,7 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     'Solution Time': 'sgFieldDesc.solutionTime',
     'Solution Time Due': 'sgFieldDesc.solutionTimeDue',
     'Solution Time Countdown': 'sgFieldDesc.solutionTimeCountdown',
+    'Solution Time Remaining Seconds': 'sgFieldDesc.solutionTimeRemainingSeconds',
     'Customer Email': 'sgFieldDesc.customerEmail',
     'Customer Name': 'sgFieldDesc.customerName',
     'Customer City': 'sgFieldDesc.customerCity',
@@ -2839,6 +2840,7 @@ import HelpTip from '@/views/ticket/components/HelpTip.vue';
     slaName: 'sgFieldDesc.tSlaName',
     slaDueTime: 'sgFieldDesc.tSlaDueTime',
     slaCountdown: 'sgFieldDesc.tSlaCountdown',
+    slaRemainingSeconds: 'sgFieldDesc.tSlaRemainingSeconds',
   };
 
   /**

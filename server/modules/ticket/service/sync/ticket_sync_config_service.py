@@ -89,10 +89,20 @@ class TicketSyncConfigService:
         {"fieldName": "slaName", "label": "SLA名称(SG)", "required": False, "category": "mapping"},
         {"fieldName": "slaDueTime", "label": "SLA解决时间(SG)", "required": False, "category": "time"},
         {"fieldName": "slaCountdown", "label": "SLA倒计时(SG)", "required": False, "category": "time"},
+        # 2026-12-19 SLA 数值化：SG 剩余秒（dueTime-now 超期负数，拉取轮刷新静态快照）、
+        # SN 截止时刻（task_sla.sys_updated_on+business_time_left 近似推算，独立 SLA 任务落库，
+        # business 时间跨非工作时段偏晚；回写需在 SN Resolution SLA 配置 dueAtBitableField 列名）、
+        # SN business 剩余秒（business_time_left 换算秒，超期恒 0 无负数——business 日历口径与 SG 不同源）
+        {"fieldName": "slaRemainingSeconds", "label": "SLA剩余秒(SG)", "required": False, "category": "time"},
+        {"fieldName": "resolutionSlaDueAt", "label": "SLA截止时刻(SN)", "required": False, "category": "time"},
+        {"fieldName": "resolutionSlaRemainingSeconds", "label": "SLA剩余秒(SN)", "required": False, "category": "time"},
         # 2026-12-19 工单来源：external_sync.sourceSystem（snow_pull/sg_pull），
         # 回写取值经 read_ticket_field_value 第四层回退穿透 external_sync 嵌套层，
         # 位表侧用单选 + valueMap 把内部码映射为展示文本（如 snow_pull→ServiceNow）
         {"fieldName": "sourceSystem", "label": "工单来源", "required": False, "category": "source"},
+        # SN 拉取表名（external_field_mapping.snowTable，incident/sc_task）：SN 单类型区分口径，
+        # 位表侧用单选 + valueMap（incident→Incident、sc_task→Service Request）
+        {"fieldName": "snowTable", "label": "SN表名", "required": False, "category": "source"},
         {"fieldName": "ticketAttachments", "label": "工单附件", "required": False, "category": "attachment"},
         {"fieldName": "replyAttachments", "label": "答复附件", "required": False, "category": "attachment"},
     ]
@@ -603,6 +613,8 @@ class TicketSyncConfigService:
             "maxTickets": 500,
             "slaNameKeywords": ["Resolution"],
             "bitableField": "Resolution Business Time Left",
+            # SLA 截止时刻回写列（近似推算值，business 时间跨非工作时段偏晚）；空=不回写该列
+            "dueAtBitableField": "",
         }
 
     @classmethod
@@ -633,6 +645,8 @@ class TicketSyncConfigService:
             str(merged.get("bitableField") or "Resolution Business Time Left").strip()
             or "Resolution Business Time Left"
         )
+        # SLA 截止时刻回写列：留空=只落库不回写（默认空，开启需用户在位表建列后填列名）
+        merged["dueAtBitableField"] = str(merged.get("dueAtBitableField") or "").strip()
         return merged
 
     @classmethod

@@ -5,6 +5,8 @@
 
 ## 2026-12-19
 
+- SN Resolution SLA 新增剩余秒 `resolutionSlaRemainingSeconds`（business_time_left 换算，business 日历口径超期恒 0 无负数）与 SLA 刷新配置页新增「SLA截止时刻回写列」输入项（dueAtBitableField，带问号说明近似推算口径与跨非工作时段偏晚风险）；SG/SN 现各有倒计时文本/剩余秒/截止时刻三类 SLA 字段，回写下拉与说明列已同步覆盖；部署需重启服务端并重建前端，无 SQL。（说明：[工单同步配置](../ticket-sync-automation.md)）
+- SLA 数值化两字段：SG 拉取新增 `slaRemainingSeconds`（按解决期限绝对时刻对抓取时刻计算剩余秒，超期负数，静态快照随拉取轮刷新）；SN Resolution SLA 刷新新增 `resolutionSlaDueAt` 截止时刻推算落库（task_sla.sys_updated_on + business_time_left，business 时间跨非工作时段偏晚的近似口径），位表回写需在 SLA 刷新配置新增 `dueAtBitableField` 列名（留空不回写该列）；部署需重启服务端，无 SQL，位表列自行配置。（说明：[工单同步配置](../ticket-sync-automation.md)）
 - 回写取值链路新增 `external_sync` 嵌套层回退（工单来源）：SN/SG 回写字段映射「内部字段」可选 `sourceSystem`（工单来源，snow_pull/sg_pull，配 valueMap 映射为 ServiceNow/OTRS 展示文本）与 SN 表名 `snowTable`（incident/sc_task 区分 SN 单类型）；工单类型 SG 单用 `ticketType`、SN 单用 `snowTable` 区分；部署需重启服务端，无前端/SQL 改动，位表落列需在 SN/SG 回写字段映射中自行配置。（说明：[工单同步配置](../ticket-sync-automation.md)）
 - SG 工单提取新增类型/SLA/解决时间字段：默认映射内置 `Type→ticketType`、`Service Level Agreement→slaName`、`Solution Time Due→slaDueTime`，并支持 `Solution Time`（原样）与 `Solution Time Countdown`（倒计时）两个可选来源键，解决时间三种取值任选其一配置；字段映射表格新增「说明」列（选中字段即展示取值口径，中英双语）；部署需重启服务端并重建前端，无 SQL，位表落列需在 SG 回写字段映射中自行配置目标列。（说明：[工单同步配置](../ticket-sync-automation.md)）
 
