@@ -694,6 +694,20 @@ class TicketSyncPayloadService:
             )
         elif (detected or {}).get("statusEventObserved"):
             extra_data["statusEvent"] = {"active": False}
+        # SN/SG 同步工单解决时间（resolved_at）按状态定稿写/清（2026-12-20）：
+        # 状态映射/人员规则状态/状态事件/守卫全部定稿后取 payload["status"] 终值判定；
+        # 终态名单来自 snowPull/sgPull.resolvedStatuses（置空=关闭）；仅同步拉取场景生效，
+        # bitable 等其他来源的 payload 不携带 pull 配置段，天然跳过。
+        if sync_scene in {"snow_pull", "sg_pull"} and isinstance(sync_config, dict):
+            pull_config = sync_config.get("snowPull" if sync_scene == "snow_pull" else "sgPull")
+            if isinstance(pull_config, dict):
+                TicketProcessingMetricService.apply_resolved_at_sync(
+                    ticket=ticket,
+                    to_status=str(payload.get("status") or ""),
+                    resolved_statuses=pull_config.get("resolvedStatuses") or [],
+                    update_data=payload,
+                    now=now,
+                )
         if ticket:
             TicketProcessingMetricService.apply_status_time_fields(
                 ticket=ticket,

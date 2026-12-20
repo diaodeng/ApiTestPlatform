@@ -1632,6 +1632,16 @@
                           <span v-else class="mapping-desc">-</span>
                         </template>
                       </el-table-column>
+                      <el-table-column :label="$t('ticketSyncPanels.source.clearWhenEmpty')" width="100" align="center">
+                        <template #default="scope">
+                          <el-switch
+                            v-if="scope.row.valueType !== 'attachment'"
+                            v-model="scope.row.clearWhenEmpty"
+                            :disabled="!form.snowPull.bitableWriteback.enabled"
+                          />
+                          <span v-else class="mapping-desc">-</span>
+                        </template>
+                      </el-table-column>
                       <el-table-column :label="$t('ticketSyncPanels.common.actions')" width="80" align="center">
                         <template #default="scope">
                           <el-button
@@ -2104,6 +2114,18 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
+                  <el-form-item>
+                    <template #label>
+                      {{ $t('ticketSyncPanels.source.resolvedStatuses') }}
+                      <HelpTip :width="440"><p>{{ $t('ticketSyncPanels.source.resolvedStatusesHelp') }}</p></HelpTip>
+                    </template>
+                    <el-select v-model="form.sgPull.resolvedStatuses" multiple filterable allow-create default-first-option :reserve-keyword="false" style="width: 100%">
+                      <el-option v-for="item in workflowStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
+                    </el-select>
+                    <div class="switch-inline-desc__text">{{ $t('ticketSyncPanels.source.resolvedStatusesHint') }}</div>
+                  </el-form-item>
+                </el-col>
+                <el-col :span="24">
                   <el-form-item :label="$t('ticketSyncPanels.source.fieldMappingOverride')">
                     <el-table :data="form.sgPull.fieldMappings" size="small" border>
                       <el-table-column :label="$t('ticketSyncPanels.source.otrsField')" width="220">
@@ -2357,6 +2379,16 @@
                           <el-switch
                             v-if="scope.row.valueType !== 'attachment'"
                             v-model="scope.row.fillIfEmpty"
+                            :disabled="!form.sgPull.bitableWriteback.enabled"
+                          />
+                          <span v-else class="mapping-desc">-</span>
+                        </template>
+                      </el-table-column>
+                      <el-table-column :label="$t('ticketSyncPanels.source.clearWhenEmpty')" width="100" align="center">
+                        <template #default="scope">
+                          <el-switch
+                            v-if="scope.row.valueType !== 'attachment'"
+                            v-model="scope.row.clearWhenEmpty"
                             :disabled="!form.sgPull.bitableWriteback.enabled"
                           />
                           <span v-else class="mapping-desc">-</span>

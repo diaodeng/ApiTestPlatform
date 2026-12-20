@@ -507,6 +507,17 @@ class TicketSnowBitableWritebackService:
             if value_type != "attachment" and (
                 raw_value is None or (isinstance(raw_value, str) and not raw_value.strip())
             ):
+                # 空值清空开关（clearWhenEmpty，2026-12-20）：内部字段无值且目标列有值时写 null
+                # 清空表格单元格（解决时间 reopen 清空等"表格随 DB 撤回"口径）；目标列本就无值时
+                # 无事可做跳过。仅 date/text 类型支持；新增行豁免（新行目标列尚不存在，无需清）。
+                if (
+                    bool(mapping.get("clearWhenEmpty"))
+                    and value_type in {"date", "text"}
+                    and not is_create
+                    and cls._scalar_text((current_fields or {}).get(bitable_field))
+                ):
+                    write_pairs.append((bitable_field, None))
+                    continue
                 notes.append(f"{bitable_field}: 内部字段 {ticket_field} 无值跳过")
                 continue
             # 仅填空映射：目标列现值非空（系统值已回写过或人工已填）时跳过，不覆盖对端值。

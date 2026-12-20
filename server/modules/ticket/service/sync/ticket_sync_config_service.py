@@ -498,6 +498,42 @@ class TicketSyncConfigService:
         }
 
     @classmethod
+    def default_resolved_statuses(cls) -> list[str]:
+        """
+        构建同步工单解决时间（resolved_at）终态名单默认值。
+
+        与人工链路 _is_end_status 同口径：状态映射结果落在名单内视为"无需处理"，
+        解决时间为空则补当前时间；不在名单内视为"需要处理"，有解决时间则清空（reopen 场景）。
+
+        :return: 默认终态状态码列表（与人工链路 _is_end_status 同口径的 7 个状态码）。
+        """
+        return [
+            "resolved",
+            "closed",
+            "rejected",
+            "non_problem",
+            "design_as_expected",
+            "user_misoperation",
+            "duplicated",
+        ]
+
+    @classmethod
+    def normalize_resolved_statuses(cls, value: Any) -> list[str]:
+        """
+        归一化解决时间终态名单配置（snowPull/sgPull.resolvedStatuses 通用）。
+
+        :param value: 原始配置（字符串逗号分隔或数组均可）。
+        :return: 非空状态码列表；空数组=关闭解决时间同步能力（保留空不回填默认值）。
+        """
+        if isinstance(value, str):
+            items = value.split(",")
+        elif isinstance(value, list):
+            items = value
+        else:
+            items = []
+        return [str(item or "").strip() for item in items if str(item or "").strip()]
+
+    @classmethod
     def default_service_now_pull_config(cls) -> dict[str, Any]:
         """
         构建 ServiceNow 工单拉取（snowPull）默认配置。
@@ -521,6 +557,9 @@ class TicketSyncConfigService:
             "overrideApplyWindow": True,
             # SN 优先级数字编码 → 内部 P 码映射
             "priorityMappings": {"1": "P0", "2": "P1", "3": "P2", "4": "P3", "5": "P3"},
+            # 解决时间（resolved_at）终态名单：状态映射结果落在名单内=无需处理，无解决时间则补当前时间；
+            # 不在名单内（视为需要处理，如 reopen）且有解决时间则清空。置空数组=关闭该能力。
+            "resolvedStatuses": cls.default_resolved_statuses(),
             # 各表独立开关与查询覆盖
             "tables": [
                 {
@@ -924,6 +963,9 @@ class TicketSyncConfigService:
                 # 仅填空开关（默认关）：开启后目标列已有值时跳过写入（系统不覆盖表格人工值，
                 # 仅目标列为空时写系统值；模块列等对端人工维护口径使用）
                 "fillIfEmpty": SyncUtil.to_bool(item.get("fillIfEmpty"), False),
+                # 空值清空开关（默认关，仅 date/text 类型生效）：开启后内部字段无值且目标列有值时，
+                # 写 null 清空表格单元格（解决时间 reopen 清空等"DB 值随之撤回"口径使用）
+                "clearWhenEmpty": SyncUtil.to_bool(item.get("clearWhenEmpty"), False),
             })
         merged["fieldMappings"] = normalized_mappings
         return merged
@@ -2142,6 +2184,8 @@ class TicketSyncConfigService:
         }
         config["priorityMappings"] = priority_mappings or {"1": "P0", "2": "P1", "3": "P2", "4": "P3", "5": "P3"}
         config["tables"] = cls.normalize_service_now_pull_tables(config.get("tables"))
+        # 解决时间终态名单归一化（置空数组=关闭能力，不回填默认值防误开）
+        config["resolvedStatuses"] = cls.normalize_resolved_statuses(config.get("resolvedStatuses"))
         config["forceSync"] = SyncUtil.to_bool(config.get("forceSync"), False)
         raw_comment_sync = config.get("commentSync") if isinstance(config.get("commentSync"), dict) else {}
         config["commentSync"] = {
@@ -2219,6 +2263,8 @@ class TicketSyncConfigService:
             "fieldMappings": [],
             # Service P1-P4 → 内部优先级码映射（与 SN priorityMappings 同口径）
             "priorityMappings": {"P1": "P0", "P2": "P1", "P3": "P2", "P4": "P3"},
+            # 解决时间（resolved_at）终态名单：与 snowPull.resolvedStatuses 同口径，SG 侧独立可配
+            "resolvedStatuses": cls.default_resolved_statuses(),
             # 附件策略：邮件图片 URL 可匿名直连时存直连链接；否则传飞书 im 文件（mediaKey）
             # （attachmentMode 预留：auto=直连优先/always_upload=一律传飞书）
             "attachmentMode": "auto",
@@ -2275,6 +2321,8 @@ class TicketSyncConfigService:
         config["conflictPolicy"] = conflict_policy if conflict_policy in {"skip", "overwrite"} else "skip"
         # 字段映射覆盖：复用 bitable/SN 同款行归一（sourceField/targetField/默认值/拼接符）
         config["fieldMappings"] = cls.normalize_bitable_field_mappings(config.get("fieldMappings"))
+        # 解决时间终态名单归一化（与 snowPull 同口径，置空数组=关闭能力）
+        config["resolvedStatuses"] = cls.normalize_resolved_statuses(config.get("resolvedStatuses"))
         # 优先级映射：只保留非空字符串键值对（P 码大写）
         raw_priority_map = config.get("priorityMappings") if isinstance(config.get("priorityMappings"), dict) else {}
         config["priorityMappings"] = {

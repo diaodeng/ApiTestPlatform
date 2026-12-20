@@ -31,6 +31,7 @@ from modules.credential.service.credential_resolve_service import CredentialReso
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.dao.ticket_service_now_reconcile_dao import TicketServiceNowReconcileDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
+from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
@@ -321,6 +322,7 @@ class TicketServiceNowReconcileService:
                     cls._apply_missing_status(
                         db, candidate=candidate, reconcile_config=reconcile_config,
                         dry_run=dry_run, summary=table_summary,
+                        resolved_statuses=pull_config.get("resolvedStatuses") or [],
                     )
                 elif candidate["source"] == "snow_pull":
                     # 演练不进入会提交、派发后处理或外部回写的同步管线，只记录同步意图。
@@ -348,6 +350,7 @@ class TicketServiceNowReconcileService:
                         db, candidate=candidate, record=record, reconcile_config=reconcile_config,
                         status_mappings=status_mappings, dry_run=dry_run, summary=table_summary,
                         force_status_sync=force_status_sync,
+                        resolved_statuses=pull_config.get("resolvedStatuses") or [],
                     )
                 if not dry_run:
                     snapshot = cls._persist_probe(db, candidate=candidate, record=record, table=table)
@@ -597,6 +600,7 @@ class TicketServiceNowReconcileService:
         reconcile_config: dict[str, Any],
         dry_run: bool,
         summary: dict[str, Any],
+        resolved_statuses: list[str] | None = None,
     ) -> None:
         """
         反查不到工单的处理：置配置的兜底状态（missingStatus，留空则跳过）。
@@ -630,7 +634,8 @@ class TicketServiceNowReconcileService:
             return
         # missing 置态不走状态守卫（SN 侧查不到工单本身即状态信号）；沉淀空 state 保持口径连续
         cls._apply_direct_status_update(
-            db, candidate=candidate, new_status=missing_status, reason=reason, sn_state_text=""
+            db, candidate=candidate, new_status=missing_status, reason=reason, sn_state_text="",
+            resolved_statuses=resolved_statuses,
         )
         # 状态与事实由表级编排在同一短事务提交，失败时逐单回滚。
         summary["missingSetCount"] += 1
@@ -655,6 +660,7 @@ class TicketServiceNowReconcileService:
         dry_run: bool,
         summary: dict[str, Any],
         force_status_sync: bool = False,
+        resolved_statuses: list[str] | None = None,
     ) -> None:
         """
         legacy 来源单（多维表格等历史链路）的终态回刷：
@@ -727,6 +733,7 @@ class TicketServiceNowReconcileService:
             new_status=resolved_status,
             reason=reason,
             sn_state_text=state_text,
+            resolved_statuses=resolved_statuses,
         )
         summary["legacyClosedCount"] += 1
         summary["samples"].append(
@@ -750,6 +757,7 @@ class TicketServiceNowReconcileService:
         reason: str,
         sn_state_text: str = "",
         status_guard_kept: bool = False,
+        resolved_statuses: list[str] | None = None,
     ) -> None:
         """
         对账直改状态（不走入库管线）：更新 status + 审计 extra_data.snowReconcile +
@@ -758,6 +766,8 @@ class TicketServiceNowReconcileService:
         :param sn_state_text: 本次对账读到的 SN state 文本，沉淀进 snowReconcile.lastSnState
             供下次守卫比较（SN 状态文本变更守卫的判定依据）。
         :param status_guard_kept: 本次守卫是否拦截（missing 置态场景恒为 False）。
+        :param resolved_statuses: 解决时间终态名单（snowPull.resolvedStatuses）；
+            非 None 时按名单写/清 resolved_at 与主链路（payload 服务）口径一致。
         """
         ticket = TicketServiceNowReconcileDao.get_latest_for_update(db, candidate["ticketId"])
         if ticket is None:
@@ -780,7 +790,17 @@ class TicketServiceNowReconcileService:
             kept_internal=status_guard_kept,
         )
         extra_data["snowReconcile"] = reconcile_audit
-        TicketDao.update_ticket_sync(db, ticket.ticket_id, {"status": new_status, "extra_data": extra_data})
+        update_data: dict[str, Any] = {"status": new_status, "extra_data": extra_data}
+        # 解决时间按终态名单写/清（名单传 None=旧调用方兼容，不触碰 resolved_at）
+        if resolved_statuses is not None:
+            TicketProcessingMetricService.apply_resolved_at_sync(
+                ticket=ticket,
+                to_status=new_status,
+                resolved_statuses=resolved_statuses,
+                update_data=update_data,
+                now=now,
+            )
+        TicketDao.update_ticket_sync(db, ticket.ticket_id, update_data)
         # 状态历史：先关闭当前未结束段（结算停留时长），再写入对账置态新段（operator=system）
         TicketDao.close_open_status_history_sync(db, ticket.ticket_id, now)
         TicketDao.add_status_history_sync(

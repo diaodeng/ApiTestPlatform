@@ -158,6 +158,60 @@ class TicketProcessingMetricService:
         if "submit_time" in data or (not getattr(ticket, "submit_time", None) and submit_time):
             data["submit_time"] = submit_time
 
+    # SN/SG 同步工单解决时间（resolved_at）默认终态名单：与人工链路 _is_end_status 同口径。
+    # 同步链路的终态由配置 snowPull/sgPull.resolvedStatuses 决定，此处仅作配置默认值。
+    SYNC_DEFAULT_RESOLVED_STATUSES = {
+        TicketStatus.RESOLVED.value,
+        TicketStatus.CLOSED.value,
+        TicketStatus.REJECTED.value,
+        TicketStatus.NON_PROBLEM.value,
+        TicketStatus.DESIGN_AS_EXPECTED.value,
+        TicketStatus.USER_MISOPERATION.value,
+        TicketStatus.DUPLICATED.value,
+    }
+
+    @classmethod
+    def apply_resolved_at_sync(
+        cls,
+        *,
+        ticket: "Ticket | None",
+        to_status: str,
+        resolved_statuses: set[str] | list[str] | tuple[str, ...],
+        update_data: dict[str, Any],
+        now: datetime,
+    ) -> None:
+        """
+        SN/SG 同步链路按状态定稿结果写/清解决时间（resolved_at）。
+
+        口径（2026-12-20 定稿）：
+        - 目标状态落在 resolvedStatuses（配置的"无需处理"终态名单）内：
+          resolved_at 有值则不动（幂等，防止每轮同步刷新覆盖首记时间），无值补当前时间；
+        - 目标状态不在名单内（视为需要处理，如 reopen）：resolved_at 有值则清空，无值不动；
+        - resolvedStatuses 为空 = 关闭本能力（既不写也不清）。
+
+        :param ticket: 库内工单实体（新单首轮为 None，按无值口径处理）。
+        :param to_status: 本轮状态定稿结果（映射后的内部状态码）。
+        :param resolved_statuses: 配置的终态名单（snowPull/sgPull.resolvedStatuses）。
+        :param update_data: 待更新字段字典。
+        :param now: 当前时间。
+        :return: 无，直接修改 update_data。
+        """
+        status_set = {
+            str(item or "").strip()
+            for item in (resolved_statuses if isinstance(resolved_statuses, (list, tuple, set)) else [])
+        }
+        status_set.discard("")
+        # 配置置空视为关闭：不写不清，避免误把全部状态当作终态。
+        if not status_set:
+            return
+        current_resolved_at = getattr(ticket, "resolved_at", None) if ticket is not None else None
+        if str(to_status or "").strip() in status_set:
+            if not current_resolved_at:
+                update_data["resolved_at"] = now
+        elif current_resolved_at:
+            # reopen 回到处理中：清空解决时间，与"需要处理则清空"口径一致。
+            update_data["resolved_at"] = None
+
     @classmethod
     def apply_status_time_fields(
         cls,

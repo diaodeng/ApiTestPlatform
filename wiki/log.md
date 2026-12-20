@@ -8,6 +8,16 @@ updated: 2026-12-20
 
 # 操作日志
 
+## [2026-12-20] FEAT | SN/SG 同步工单解决时间（resolved_at）按终态名单自动写/清+回写空值清空
+
+- 需求：SN/SG 同步单解决后 `resolved_at` 恒空（同步链路从不写该字段，只有人工改状态/导入/事件三处会写）；用户口径=状态映射结果"无需处理"则无值补当前时间/有值不动，"需要处理"（reopen）则有值清空/无值不动，且表格与数据库要随之同步变更；终态集合由配置决定不由代码写死。
+- 实现：①`TicketProcessingMetricService.apply_resolved_at_sync(ticket, to_status, resolved_statuses, update_data, now)`——终态名单内置默认 7 个（与人工链路 `_is_end_status` 同口径），置空=关闭（既不写也不清）；②调用点一=payload 服务 `build_upsert_payload` 状态定稿后（规则状态/状态事件/守卫全走完后取 `payload["status"]` 终值判定，仅 snow_pull/sg_pull 场景，从 `snowPull/sgPull.resolvedStatuses` 取名单，守卫 keep_internal 时 payload.status 已回退库内值天然幂等）；③调用点二=SN 对账 `_apply_direct_status_update` 补 `resolved_statuses` 参数（missing 置态与 legacy 终态回刷两条路都传，名单传 None=旧调用兼容），否则对账回刷 closed 的单 DB 有值但表格不一致；④配置=两侧 pull 默认键+`normalize_resolved_statuses`（逗号文本/数组双形态，空数组不回填默认防误开）；⑤回写表格清空=`fieldMappings` 新增 `clearWhenEmpty`（默认关，仅 date/text）：内部字段无值且目标列有值→写 None 清空飞书单元格，目标列本就无值→跳过留痕，新增行豁免；diff 既有 `_bitable_value_equal(None, 现值)` 恒不等故清空动作能进差异提交，飞书侧 null 清列语义沿 SLA 回写"明确清空"先例（date 列 null=清空）。
+- 前端：SN 高级设置弹窗新增「解决时间同步」段（摘要卡+多选下拉，选项来自 workflowStatusOptions 可手输）+SG 拉取设置弹窗同款；回写字段映射表格 SN/SG 两侧各加「空值清空」开关列；hooks 六处（两侧默认/回显/保存）+语言包两侧 8 键。
+- 用户侧配套（零代码）：回写字段映射加一行 `resolved_at → 日期列` 并开启「空值清空」即可表格随 DB 写/清。
+- ⚠️教训：会话中两次 `git stash`/`pop` 对照 + 并行会话提交 96ca5da0（SLA 映射清单）收编了部分未提交文件——config_service 与 web 四文件改动一度"消失"，实为被并行提交收编进 HEAD；重做前先 `git show` 核对提交内容再补，避免重复实现。
+- 验证：156 passed（metrics 6 新例=写/幂等/清/处理态不动/空名单关断/新单无实体；pull 配置 2 例默认+归一化+置空关断+SG 同款；writeback 4 例=清空/列空跳过/关断保旧口径/新增豁免+归一化 1 例；reconcile/guard 61 回归）；ruff 本次文件净（config_service 14 处 E501 全存量）。
+- 部署欠账：服务端重启 + dist；无 SQL。
+
 ## [2026-12-20] FEAT | SLA 刷新回写改字段→列映射清单（writebackFields，用户单列需求）
 
 - 需求：用户不想被迫配两列——SLA 任务与回写字段映射共用一列时文本/秒数两种口径互相覆盖（值恒不等→no_diff 去重失效→谁最后跑谁说了算）；拍板方向=把 SLA 回写从写死槽位改成映射清单，配几条都行、不配不写。

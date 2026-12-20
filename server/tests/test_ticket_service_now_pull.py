@@ -425,6 +425,32 @@ class TestNormalizeServiceNowPullConfig:
         assert tables["sc_task"]["enabled"] is False
         assert tables["u_custom"]["enabled"] is True
 
+    def test_resolved_statuses_default_and_normalize(self):
+        """解决时间终态名单：默认 7 个终态，逗号分隔文本与数组均归一化，置空=关闭。"""
+        config = TicketSyncConfigService.normalize_service_now_pull_config({})
+        assert config["resolvedStatuses"] == [
+            "resolved", "closed", "rejected", "non_problem",
+            "design_as_expected", "user_misoperation", "duplicated",
+        ]
+        config = TicketSyncConfigService.normalize_service_now_pull_config(
+            {"resolvedStatuses": "closed, resolved , , non_problem"}
+        )
+        assert config["resolvedStatuses"] == ["closed", "resolved", "non_problem"]
+        config = TicketSyncConfigService.normalize_service_now_pull_config({"resolvedStatuses": []})
+        assert config["resolvedStatuses"] == []
+
+    def test_sg_resolved_statuses_normalize(self):
+        """SG 拉取配置同款终态名单归一化。"""
+        config = TicketSyncConfigService.normalize_sg_otrs_pull_config(
+            {"resolvedStatuses": ["Closed", ""]}
+        )
+        assert config["resolvedStatuses"] == ["Closed"]
+        config = TicketSyncConfigService.normalize_sg_otrs_pull_config({})
+        assert config["resolvedStatuses"] == [
+            "resolved", "closed", "rejected", "non_problem",
+            "design_as_expected", "user_misoperation", "duplicated",
+        ]
+
 
 class TestCommentSegmentKey:
     """SN 评论幂等键测试（v2：本体字段拆条哈希口径）。"""

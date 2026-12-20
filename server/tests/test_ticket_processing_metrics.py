@@ -486,3 +486,115 @@ def test_snapshot_business_week_trend_no_longer_returns_not_supported_warning(mo
     )
 
     assert result == {"granularity": "week", "series": []}
+
+
+# ==== SN/SG 同步工单解决时间（resolved_at）写/清口径（2026-12-20） ====
+
+
+def test_sync_resolved_at_written_when_status_in_list():
+    """状态落终态名单且无解决时间：补当前时间。"""
+    now = datetime(2026, 12, 20, 10, 0, 0)
+    ticket = SimpleNamespace(resolved_at=None)
+    update_data = {}
+
+    TicketProcessingMetricService.apply_resolved_at_sync(
+        ticket=ticket,
+        to_status="closed",
+        resolved_statuses=["resolved", "closed"],
+        update_data=update_data,
+        now=now,
+    )
+
+    assert update_data["resolved_at"] == now
+
+
+def test_sync_resolved_at_kept_when_already_set():
+    """状态落终态名单但已有解决时间：不动（防每轮同步刷新覆盖首记时间）。"""
+    existing = datetime(2026, 12, 19, 9, 0, 0)
+    now = datetime(2026, 12, 20, 10, 0, 0)
+    ticket = SimpleNamespace(resolved_at=existing)
+    update_data = {}
+
+    TicketProcessingMetricService.apply_resolved_at_sync(
+        ticket=ticket,
+        to_status="closed",
+        resolved_statuses=["closed"],
+        update_data=update_data,
+        now=now,
+    )
+
+    assert "resolved_at" not in update_data
+
+
+def test_sync_resolved_at_cleared_when_reopened():
+    """reopen（状态离开终态名单）且有解决时间：清空。"""
+    ticket = SimpleNamespace(resolved_at=datetime(2026, 12, 19, 9, 0, 0))
+    update_data = {}
+
+    TicketProcessingMetricService.apply_resolved_at_sync(
+        ticket=ticket,
+        to_status="processing",
+        resolved_statuses=["closed"],
+        update_data=update_data,
+        now=datetime(2026, 12, 20, 10, 0, 0),
+    )
+
+    assert update_data["resolved_at"] is None
+
+
+def test_sync_resolved_at_untouched_when_processing_without_value():
+    """需要处理状态且无解决时间：不动。"""
+    ticket = SimpleNamespace(resolved_at=None)
+    update_data = {}
+
+    TicketProcessingMetricService.apply_resolved_at_sync(
+        ticket=ticket,
+        to_status="processing",
+        resolved_statuses=["closed"],
+        update_data=update_data,
+        now=datetime(2026, 12, 20, 10, 0, 0),
+    )
+
+    assert "resolved_at" not in update_data
+
+
+def test_sync_resolved_at_disabled_when_list_empty():
+    """配置置空=关闭能力：不写不清。"""
+    now = datetime(2026, 12, 20, 10, 0, 0)
+    ticket_with_value = SimpleNamespace(resolved_at=now)
+    update_write = {}
+    update_clear = {}
+
+    TicketProcessingMetricService.apply_resolved_at_sync(
+        ticket=SimpleNamespace(resolved_at=None),
+        to_status="closed",
+        resolved_statuses=[],
+        update_data=update_write,
+        now=now,
+    )
+    TicketProcessingMetricService.apply_resolved_at_sync(
+        ticket=ticket_with_value,
+        to_status="processing",
+        resolved_statuses=[],
+        update_data=update_clear,
+        now=now,
+    )
+
+    assert "resolved_at" not in update_write
+    assert "resolved_at" not in update_clear
+
+
+def test_sync_resolved_at_new_ticket_without_entity():
+    """新单首轮（无实体）落终态名单：按无值口径补当前时间。"""
+    now = datetime(2026, 12, 20, 10, 0, 0)
+    update_data = {}
+
+    TicketProcessingMetricService.apply_resolved_at_sync(
+        ticket=None,
+        to_status="closed",
+        resolved_statuses=["closed"],
+        update_data=update_data,
+        now=now,
+    )
+
+    assert update_data["resolved_at"] == now

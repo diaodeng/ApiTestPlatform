@@ -129,6 +129,22 @@ class TestNormalizeWritebackConfig:
         )
         assert config["lookup"]["mode"] == "field_match"
 
+    def test_clear_when_empty_normalized(self):
+        """clearWhenEmpty 布尔归一化：缺省 False，显式 True 保留。"""
+        config = TicketSyncConfigService.normalize_service_now_bitable_writeback_config(
+            {
+                "fieldMappings": [
+                    {
+                        "bitableField": "解决时间", "ticketField": "resolved_at",
+                        "valueType": "date", "clearWhenEmpty": True,
+                    },
+                    {"bitableField": "标题", "ticketField": "title"},
+                ],
+            }
+        )
+        assert config["fieldMappings"][0]["clearWhenEmpty"] is True
+        assert config["fieldMappings"][1]["clearWhenEmpty"] is False
+
 
 class TestWritebackGuards:
     """回写跳过口径测试。"""
@@ -538,6 +554,106 @@ class TestMultiSelectWrap:
         )
         assert write_fields == {"(IT)商家": ["SG FOOD"]}
         assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_clear_when_empty_writes_null_when_column_has_value(self):
+        """clearWhenEmpty：内部字段无值且目标列有值 → 写 None 清空。"""
+        ticket = _ticket(resolved_at=None)
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "(IT)解决时间",
+                    "ticketField": "resolved_at",
+                    "valueType": "date",
+                    "clearWhenEmpty": True,
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields={"(IT)解决时间": 1716000000000},
+        )
+        assert write_fields == {"(IT)解决时间": None}
+        assert notes == []
+
+    @pytest.mark.asyncio
+    async def test_clear_when_empty_skips_when_column_already_empty(self):
+        """clearWhenEmpty：目标列本就无值 → 无事可做跳过留痕。"""
+        ticket = _ticket(resolved_at=None)
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "(IT)解决时间",
+                    "ticketField": "resolved_at",
+                    "valueType": "date",
+                    "clearWhenEmpty": True,
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields={"(IT)解决时间": None},
+        )
+        assert write_fields == {}
+        assert notes == ["(IT)解决时间: 内部字段 resolved_at 无值跳过"]
+
+    @pytest.mark.asyncio
+    async def test_clear_when_empty_off_keeps_skip_semantics(self):
+        """clearWhenEmpty 关闭（默认）：维持原"无值跳过"口径，绝不清空。"""
+        ticket = _ticket(resolved_at=None)
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "(IT)解决时间",
+                    "ticketField": "resolved_at",
+                    "valueType": "date",
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields={"(IT)解决时间": 1716000000000},
+        )
+        assert write_fields == {}
+        assert notes == ["(IT)解决时间: 内部字段 resolved_at 无值跳过"]
+
+    @pytest.mark.asyncio
+    async def test_clear_when_empty_skips_on_create(self):
+        """新增行豁免：创建路径不产生清空写入。"""
+        ticket = _ticket(resolved_at=None)
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "(IT)解决时间",
+                    "ticketField": "resolved_at",
+                    "valueType": "date",
+                    "clearWhenEmpty": True,
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+            current_fields={"(IT)解决时间": 1716000000000},
+            is_create=True,
+        )
+        assert write_fields == {}
+        assert notes == ["(IT)解决时间: 内部字段 resolved_at 无值跳过"]
 
 
 class TestSourceSystemFieldRead:
