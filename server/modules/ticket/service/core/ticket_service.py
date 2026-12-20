@@ -2011,7 +2011,8 @@ class TicketService:
                 now=now,
             )
             if _is_end_status(status_object.to_status):
-                update_data["resolved_at"] = ticket.resolved_at or now
+                if not TicketProcessingMetricService.external_resolution_enabled(ticket):
+                    update_data["resolved_at"] = ticket.resolved_at or now
                 if status_object.to_status == TicketStatus.CLOSED.value:
                     update_data["closed_at"] = now
                 start_time = ticket.started_at or ticket.create_time

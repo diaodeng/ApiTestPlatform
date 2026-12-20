@@ -16,6 +16,22 @@ import { validateRulesSyntax, validateConditionSyntax } from '../utils/condition
 // i18n：本文件为纯 js composable，统一走 i18n.global.t 取当前语言文案
 import i18n from '@/language/i18n'
 
+// 拉取、回显和保存走同一规则，显式清空名单时不要补默认选项。
+function handlingSettings(source = {}) {
+  return {
+    handlingMode: source.handlingMode === 'external' ? 'external' : 'mapped',
+    requiredExternalStatuses: [...(source.requiredExternalStatuses ?? [])],
+    resolvedExternalStatuses: [...(source.resolvedExternalStatuses ?? ['transfered'])]
+  }
+}
+
+// 每个直连角色独立选择自动分派方式。
+function assignmentPolicies(source = {}) {
+  return Object.fromEntries(['currentAssignee', 'firstLine', 'internalOwner'].map(
+    role => [role, source.rolePolicies?.[role] || 'fill_empty']
+  ))
+}
+
 export function useSyncConfig(proxy) {
   const loading = ref(false)
   const saving = ref(false)
@@ -328,6 +344,7 @@ export function useSyncConfig(proxy) {
         priorityMappings: [],
         // 解决时间（resolved_at）终态名单：状态映射结果落在名单内=无需处理补解决时间，
         // 不在名单内清空（reopen）；置空数组=关闭能力（与后端 default_resolved_statuses 同构）
+        ...handlingSettings(),
         resolvedStatuses: ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
       commentSync: { enabled: false, includeWorkNotes: false },
       // 附件同步段：SN 附件上传飞书位表附件列（与后端 default_service_now_pull_config.attachmentSync 同构）
@@ -417,6 +434,8 @@ export function useSyncConfig(proxy) {
         windowMinutes: 30,
         windowOverlapMultiplier: 3,
         disableTimeWindow: false,
+        reconcileEnabled: false,
+        reconcileLimit: 50,
         searchStates: [],
         maxRetries: 3,
         retryDelaySec: 2,
@@ -424,6 +443,7 @@ export function useSyncConfig(proxy) {
         fieldMappings: [],
         attachmentMode: 'auto',
         // 解决时间（resolved_at）终态名单：与 snowPull.resolvedStatuses 同构，SG 侧独立可配
+        ...handlingSettings(),
         resolvedStatuses: ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
         bitableWriteback: {
           enabled: false,
@@ -441,6 +461,7 @@ export function useSyncConfig(proxy) {
       // 工单→人员映射（ticketAssignments）：规则行含 UI 辅助字段 mode（user/email），保存时剥离。
       ticketAssignments: {
         enabled: false,
+        rolePolicies: assignmentPolicies(),
         notifyOnAssign: false,
         createThreadIfMissing: false,
         notificationChatIds: [],
@@ -971,6 +992,7 @@ export function useSyncConfig(proxy) {
       overrideApplyWindow: snowPull.overrideApplyWindow !== false,
       priorityMappings: snowPriorityRows,
       // 解决时间终态名单回显（后端归一化后的数组；缺失时按默认终态兜底防旧配置误关能力）
+      ...handlingSettings(snowPull),
       resolvedStatuses: Array.isArray(snowPull.resolvedStatuses)
         ? snowPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
         : ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
@@ -1140,6 +1162,9 @@ export function useSyncConfig(proxy) {
         : [],
       attachmentMode: sgPull.attachmentMode === 'always_upload' ? 'always_upload' : 'auto',
       // 解决时间终态名单回显（后端归一化后的数组；缺失时按默认终态兜底防旧配置误关能力）
+      ...handlingSettings(sgPull),
+      reconcileEnabled: Boolean(sgPull?.reconcileEnabled),
+      reconcileLimit: Number(sgPull?.reconcileLimit || 50),
       resolvedStatuses: Array.isArray(sgPull.resolvedStatuses)
         ? sgPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
         : ['resolved', 'closed', 'rejected', 'non_problem', 'design_as_expected', 'user_misoperation', 'duplicated'],
@@ -1233,6 +1258,7 @@ export function useSyncConfig(proxy) {
     }
     form.ticketAssignments = {
       enabled: Boolean(ticketAssignments.enabled),
+      rolePolicies: assignmentPolicies(ticketAssignments),
       notifyOnAssign: Boolean(ticketAssignments.notifyOnAssign),
       createThreadIfMissing: Boolean(ticketAssignments.createThreadIfMissing),
       notificationChatIds: Array.isArray(ticketAssignments.notificationChatIds)
@@ -2004,6 +2030,7 @@ export function useSyncConfig(proxy) {
         overrideApplyWindow: payload.snowPull?.overrideApplyWindow !== false,
         priorityMappings: snowPriorityMappings,
         // 解决时间终态名单保存：仅保留非空状态码（空数组=关闭能力，与后端归一化同口径）
+        ...handlingSettings(payload.snowPull),
         resolvedStatuses: Array.isArray(payload.snowPull?.resolvedStatuses)
           ? payload.snowPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
           : [],
@@ -2199,6 +2226,9 @@ export function useSyncConfig(proxy) {
               .filter((item) => item.sourceField && item.targetField)
           : [],
         // 解决时间终态名单保存：仅保留非空状态码（空数组=关闭能力，与后端归一化同口径）
+        ...handlingSettings(payload.sgPull),
+        reconcileEnabled: Boolean(payload.sgPull?.reconcileEnabled),
+        reconcileLimit: Number(payload.sgPull?.reconcileLimit || 50),
         resolvedStatuses: Array.isArray(payload.sgPull?.resolvedStatuses)
           ? payload.sgPull.resolvedStatuses.map(item => String(item || '').trim()).filter(Boolean)
           : [],
@@ -2302,6 +2332,7 @@ export function useSyncConfig(proxy) {
       }
       payload.ticketAssignments = {
         enabled: Boolean(payload.ticketAssignments?.enabled),
+        rolePolicies: assignmentPolicies(payload.ticketAssignments),
         notifyOnAssign: Boolean(payload.ticketAssignments?.notifyOnAssign),
         createThreadIfMissing: Boolean(payload.ticketAssignments?.createThreadIfMissing),
         notificationChatIds: Array.isArray(payload.ticketAssignments?.notificationChatIds)

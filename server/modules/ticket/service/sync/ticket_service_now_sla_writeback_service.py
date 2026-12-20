@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from datetime import datetime, timezone
 from time import perf_counter
 from typing import Any
 
@@ -139,12 +140,14 @@ class TicketServiceNowSlaWritebackService:
                 if len(metadata) != 1:
                     cls._fill_skip(result, requests, "metadata", "target_field_missing")
                     return result
-                # 列类型校验：文本(1)写文本、数字(2)写数字值（秒数列场景），其余类型跳过告警
+                # 日期列转毫秒后复用数字比较，错误格式抛出，避免将无效值写为 0。
                 column_type = str(metadata[0].get("type") or "").strip()
-                if column_type not in {"1", "2"}:
+                if column_type not in {"1", "2", "5"}:
                     cls._fill_skip(result, requests, "metadata", "target_field_not_text_or_number")
                     return result
-                is_number_column = column_type == "2"
+                is_number_column = column_type in {"2", "5"}
+                if column_type == "5":
+                    requests = [replace(item, value=cls.date_millis(item.value)) for item in requests]
 
                 phase = "lookup"
                 lookup_config = cls._lookup_config(config)
@@ -304,6 +307,16 @@ class TicketServiceNowSlaWritebackService:
         return pending, pending_record_ids
 
     @staticmethod
+    def date_millis(value: str) -> str:
+        """SN 原始时间按 UTC 解释，标准 ISO 时间尊重其自身偏移。"""
+        if not value:
+            return ""
+        parsed = datetime.fromisoformat(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return str(int(parsed.timestamp() * 1000))
+
+    @staticmethod
     def _cell_value_equals(cell_value: Any, item_value: str, is_number_column: bool) -> bool:
         """
         目标列现值与待写值相等性判断（纯函数）。
@@ -356,13 +369,10 @@ class TicketServiceNowSlaWritebackService:
             return
 
         def _write_value(value: str) -> Any:
-            """按目标列类型产出写入值：数值列写 float（空串写 0，表示明确清空），文本列原样。"""
+            """空值写 null，保留真正的零秒。"""
             if not is_number_column:
                 return value
-            try:
-                return float(str(value).strip())
-            except (TypeError, ValueError):
-                return 0.0
+            return float(value) if value else None
 
         updates = [
             BitableUpdate(matches[item.ticket_id], {field_name: _write_value(item.value)})
@@ -468,11 +478,7 @@ class TicketServiceNowSlaWritebackService:
                 continue
             retry_write_value = item.value
             if is_number_column:
-                # 数值列重试同样写数字值；空值写 0（与主链路 _write_pending_async 口径一致）
-                try:
-                    retry_write_value = float(str(item.value).strip())
-                except (TypeError, ValueError):
-                    retry_write_value = 0.0
+                retry_write_value = float(item.value) if item.value else None
             updates.append(BitableUpdate(match.record_id, {field_name: retry_write_value}))
             owners[match.record_id] = item
         if not updates:

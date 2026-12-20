@@ -300,7 +300,7 @@ class TestPayloadLevelGuard:
         assert meta["moduleGuard"]["keepRawOnMiss"] is False
 
     def test_other_fields_still_updated_when_kept(self):
-        """拦截只保护模块：其他字段（处理人/状态）照常按本轮更新。"""
+        """模块、人员分别受保护，外部未命中的姓名不能直接写成内部人员。"""
         ticket = _existing_ticket_with_module()
         sync_object = _build_full_sync_object(module_name="CSSVDR Dmall Support")
         payload, meta = self._build_payload(
@@ -309,4 +309,4 @@ class TestPayloadLevelGuard:
             detected={"status": "resolved", "assigneeName": "新处理人"},
         )
         assert payload["module_name"] == "POS - 促销"
-        assert payload["current_assignee_name"] == "新处理人"
+        assert payload["current_assignee_name"] == ticket.current_assignee_name

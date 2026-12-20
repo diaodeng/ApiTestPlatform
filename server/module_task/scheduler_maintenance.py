@@ -563,6 +563,8 @@ def _build_sg_otrs_pull_config_override(kwargs: dict[str, Any]) -> dict[str, Any
         "windowOverlapMultiplier": ("windowOverlapMultiplier", "window_overlap_multiplier"),
         "disableTimeWindow": ("disableTimeWindow", "disable_time_window"),
         "searchStates": ("searchStates", "search_states"),
+        "reconcileEnabled": ("reconcileEnabled", "reconcile_enabled"),
+        "reconcileLimit": ("reconcileLimit", "reconcile_limit"),
         "maxRetries": ("maxRetries", "max_retries"),
         "retryDelaySec": ("retryDelaySec", "retry_delay_sec"),
         "conflictPolicy": ("conflictPolicy", "conflict_policy"),
@@ -608,6 +610,8 @@ def pull_sg_otrs_ticket_sync(
     | windowOverlapMultiplier | 数字 | 否 | 3 | 窗口重叠倍数，覆盖调度间隔与时钟偏差 |
     | disableTimeWindow | 布尔 | 否 | false | 关闭时间窗全量拉取（全量补数用，注意限量） |
     | searchStates | 字符串/数组 | 否 | 空（全部状态） | 状态过滤覆盖，如 "Closed" 或 ["Closed","Resolved"] |
+    | reconcileEnabled / reconcile_enabled | 布尔 | 否 | false | 按号核验 SG 存量非终态、未转出工单，沿用 dryRun |
+    | reconcileLimit / reconcile_limit | 整数 | 否 | 50 | 存量核验和本地倒计时刷新的各自上限，范围 1–500 |
     | maxRetries | 数字 | 否 | 3 | 瞬态错误最大尝试次数 |
     | retryDelaySec | 数字 | 否 | 2 | 瞬态错误基础退避秒数（等待=该值×尝试次数） |
     | conflictPolicy | 字符串 | 否 | skip | 来源冲突策略：skip 遇多维表格来源单跳过 / overwrite 覆盖 |
@@ -768,7 +772,7 @@ def reconcile_service_now_ticket_sync(
 
     按工单号（numberIN 分批）反查 ServiceNow 真实状态，回刷"已离开拉取过滤范围"的
     失联工单：snowPull 来源单全量状态回刷（走完整入库管线）；多维表格等 legacy 来源单
-    仅终态回刷（防 SN 标准状态打粗业务细粒度状态）；反查不到的置兜底状态。
+    仅终态回刷。直连在办单按号核验确认不可见时仅标记客户状态 transfered，历史单仍按配置兜底。
     与拉取任务独立调度，建议低频（每天 1 次或数小时 1 次）。
 
     **参数：**
@@ -778,7 +782,7 @@ def reconcile_service_now_ticket_sync(
     | enabled | 布尔 | 否 | 配置中心 | 是否启用对账 |
     | dryRun | 布尔 | 否 | true | 演练模式：只记录将对账出的动作不写库 |
     | candidateStatuses | 数组 | 否 | 配置中心 | 参与对账的内部状态白名单 |
-    | missingStatus | 字符串 | 否 | wait_user | SN 反查不到工单时置入的状态，留空跳过 |
+    | missingStatus | 字符串 | 否 | wait_user | 仅历史单查不到时的兜底状态，留空跳过。直连在办单确认不可见时标记 transfered |
     | batchSize | 数字 | 否 | 50 | numberIN 单批工单号数（1-200） |
     | minAgeMinutes | 数字 | 否 | 30 | 保护期（分钟），最近更新过的单跳过本轮 |
     | legacyEnabled | 布尔 | 否 | true | legacy 来源单（无 service_now_pull 标记）是否参与 |

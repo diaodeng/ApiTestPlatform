@@ -33,7 +33,7 @@
       <div class="card-summary-item">
         <div class="card-summary-item__label">{{ $t('ticketSyncPanels.source.resolvedAtSync') }}</div>
         <div class="card-summary-item__value">
-          {{ (form.resolvedStatuses || []).length ? form.resolvedStatuses.join(', ') : $t('ticketSyncPanels.source.resolvedAtSyncOff') }}
+          {{ form.handlingMode === 'external' ? $t('ticketSyncPanels.source.externalLists') : (form.resolvedStatuses || []).length ? form.resolvedStatuses.join(', ') : $t('ticketSyncPanels.source.resolvedAtSyncOff') }}
         </div>
       </div>
     </div>
@@ -130,16 +130,7 @@
       </template>
 
       <el-divider content-position="left">{{ $t('ticketSyncPanels.source.resolvedAtSync') }}</el-divider>
-      <el-form-item>
-        <template #label>
-          {{ $t('ticketSyncPanels.source.resolvedStatuses') }}
-          <HelpTip :width="440"><p>{{ $t('ticketSyncPanels.source.resolvedStatusesHelp') }}</p></HelpTip>
-        </template>
-        <el-select v-model="form.resolvedStatuses" multiple filterable allow-create default-first-option :reserve-keyword="false" style="width: 100%">
-          <el-option v-for="item in workflowStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
-        </el-select>
-        <div class="switch-inline-desc__text">{{ $t('ticketSyncPanels.source.resolvedStatusesHint') }}</div>
-      </el-form-item>
+      <HandlingRules :form="form" :options="workflowStatusOptions" />
 
       <el-divider content-position="left">{{ $t('ticketSyncPanels.source.statusEvents') }}</el-divider>
       <el-form-item>
@@ -192,6 +183,7 @@
 
 <script setup>
 import { ref, toRefs } from 'vue'
+import HandlingRules from './HandlingRules.vue'
 import HelpTip from '@/views/ticket/components/HelpTip.vue'
 
 const props = defineProps({
@@ -206,6 +198,9 @@ const dialogVisible = ref(false)
 // SLA 任务允许直写位表的内部字段选项（与后端 SLA_WRITEBACK_FIELD_KEYS 白名单一致）；
 // value 为逻辑值不参与翻译，label 走 i18n
 const slaWritebackFieldOptions = [
+  { value: 'slaCountdown', labelKey: 'commonCountdown' },
+  { value: 'slaDueAt', labelKey: 'commonDueAt' },
+  { value: 'slaRemainingSeconds', labelKey: 'commonRemaining' },
   { value: 'resolutionBusinessTimeLeft', labelKey: 'slaFieldBusinessTimeLeft' },
   { value: 'resolutionSlaDueAt', labelKey: 'slaFieldDueAt' },
   { value: 'resolutionSlaRemainingSeconds', labelKey: 'slaFieldRemainingSeconds' },

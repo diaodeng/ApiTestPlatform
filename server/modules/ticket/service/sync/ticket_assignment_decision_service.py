@@ -37,6 +37,7 @@ class TicketAssignmentDecisionService:
         assignment_config: dict[str, Any] | None,
         condition_fields: dict[str, Any],
         existing_ticket: Any | None = None,
+        direct_pull: bool = False,
     ) -> TicketAssignmentDecision:
         """人员规则首条命中与状态事件并行求值，事件不截断人员规则。"""
         config = assignment_config if isinstance(assignment_config, dict) else {}
@@ -47,6 +48,7 @@ class TicketAssignmentDecisionService:
                 condition_fields=condition_fields,
                 rules=config.get("rules") or [],
                 existing_ticket=existing_ticket,
+                role_policies=(config.get("rolePolicies") or {}) if direct_pull else None,
             )
         event = cls._resolve_status_event(config.get("statusEvents"), condition_fields)
         return TicketAssignmentDecision(assignment=assignment, status_event=event)

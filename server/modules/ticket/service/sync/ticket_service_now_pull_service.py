@@ -39,7 +39,9 @@ from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncCon
 from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
 from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
+from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.ticket_external_sla_util import ticket_type_fields
 from modules.ticket.util.ticket_person_alias_util import complete_assignee_alias_pair
 from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pair
 from modules.ticket.util.ticket_service_now_query_util import ServiceNowQueryUtil
@@ -488,6 +490,8 @@ class TicketServiceNowPullService:
                 sync_object=sync_object,
             )
             if should_skip:
+                if existing_ticket and skip_reason == "snapshot_not_changed":
+                    TicketPullSnapshotService.refresh(db, existing_ticket, cls.SYNC_SCENE, sync_object.extra_data, pull_config)
                 summary["skippedCount"] += 1
                 summary["skipReasons"][skip_reason] = int(summary["skipReasons"].get(skip_reason) or 0) + 1
                 return
@@ -890,6 +894,7 @@ class TicketServiceNowPullService:
         external_field_mapping.update(mapping_payload)
         external_field_mapping["snowRecordId"] = sys_id
         external_field_mapping["snowTable"] = table
+        external_field_mapping.update(ticket_type_fields(table))
         raw_state = record.get("state")
         external_field_mapping["externalStateCode"] = (
             str(raw_state.get("value") or "").strip() if isinstance(raw_state, dict)

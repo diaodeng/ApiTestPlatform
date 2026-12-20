@@ -1602,6 +1602,7 @@
                             <el-option :label="$t('ticketSyncPanels.source.singleSelect')" value="single_select" />
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />
                             <el-option :label="$t('ticketSyncPanels.source.date')" value="date" />
+                            <el-option :label="$t('ticketSyncPanels.source.integerSeconds')" value="number" />
                             <el-option :label="$t('ticketSyncPanels.source.attachment')" value="attachment" />
                           </el-select>
                         </template>
@@ -2114,15 +2115,16 @@
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
+                  <HandlingRules :form="form.sgPull" :options="workflowStatusOptions" />
                   <el-form-item>
                     <template #label>
-                      {{ $t('ticketSyncPanels.source.resolvedStatuses') }}
-                      <HelpTip :width="440"><p>{{ $t('ticketSyncPanels.source.resolvedStatusesHelp') }}</p></HelpTip>
+                      {{ $t('ticketSyncPanels.source.checkVisibility') }}
+                      <HelpTip :width="380"><p>{{ $t('ticketSyncPanels.source.checkVisibilityHelp') }}</p></HelpTip>
                     </template>
-                    <el-select v-model="form.sgPull.resolvedStatuses" multiple filterable allow-create default-first-option :reserve-keyword="false" style="width: 100%">
-                      <el-option v-for="item in workflowStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
-                    </el-select>
-                    <div class="switch-inline-desc__text">{{ $t('ticketSyncPanels.source.resolvedStatusesHint') }}</div>
+                    <el-switch v-model="form.sgPull.reconcileEnabled" />
+                  </el-form-item>
+                  <el-form-item :label="$t('ticketSyncPanels.source.trackingLimit')">
+                    <el-input-number v-model="form.sgPull.reconcileLimit" :min="1" :max="500" />
                   </el-form-item>
                 </el-col>
                 <el-col :span="24">
@@ -2354,6 +2356,7 @@
                             <el-option :label="$t('ticketSyncPanels.source.singleSelect')" value="single_select" />
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />
                             <el-option :label="$t('ticketSyncPanels.source.date')" value="date" />
+                            <el-option :label="$t('ticketSyncPanels.source.integerSeconds')" value="number" />
                             <el-option :label="$t('ticketSyncPanels.source.attachment')" value="attachment" />
                           </el-select>
                         </template>
@@ -2584,6 +2587,7 @@
   import { inject, ref } from 'vue';
   import i18n from '@/language/i18n';
 import BackendLogConfigCard from '../components/BackendLogConfigCard.vue';
+import HandlingRules from '../components/HandlingRules.vue';
 import SnowPullAdvancedSettings from '../components/SnowPullAdvancedSettings.vue';
 import HelpTip from '@/views/ticket/components/HelpTip.vue';
 

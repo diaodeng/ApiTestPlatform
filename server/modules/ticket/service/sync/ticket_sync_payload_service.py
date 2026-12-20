@@ -20,6 +20,7 @@ from modules.ticket.enums.ticket_enums import TicketStatus
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
 from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
+from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
     ModuleMappingResult,
     TicketSyncFieldMappingService,
@@ -27,6 +28,7 @@ from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
 from modules.ticket.service.sync.ticket_sync_module_guard_service import TicketSyncModuleGuardService
 from modules.ticket.service.sync.ticket_sync_status_guard_service import TicketSyncStatusGuardService
 from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.ticket_external_sla_util import SN_SLA_KEYS
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
 from modules.ticket.util.ticket_common_util import user_id as _user_id
 from modules.ticket.util.ticket_common_util import user_name as _user_name
@@ -315,7 +317,7 @@ class TicketSyncPayloadService:
                 current_mapping = incoming_extra_data.get("external_field_mapping") or {}
                 mapping = dict(current_mapping)
                 # SLA 任务独立维护的字段保留显式 None，来源快照不得覆写。
-                for key in ("resolutionBusinessTimeLeft", "resolutionSlaFetchedAt"):
+                for key in SN_SLA_KEYS if sync_scene == "snow_pull" else ():
                     if key in previous_mapping:
                         mapping[key] = previous_mapping[key]
                 incoming_extra_data["external_field_mapping"] = mapping
@@ -325,8 +327,10 @@ class TicketSyncPayloadService:
         if sync_scene in {"snow_pull", "sg_pull"}:
             previous_mapping = source_extra.get("external_field_mapping") or {}
             mapping = extra_data.get("external_field_mapping") or {}
+            # 首次恢复可见时不能把上轮按号不可见派生出的转出状态带回来。
+            returned = (source_extra.get("snowReconcile") or {}).get("lastProbeFound") is False
             extra_data["external_field_mapping"] = TicketExternalFactsService.refresh_customer_status(
-                mapping, previous_mapping
+                mapping, {} if returned else previous_mapping
             )
         if str(getattr(sync_object, "step_reason", "") or "").strip():
             extra_data["step_reason"] = str(sync_object.step_reason or "").strip()
@@ -694,19 +698,13 @@ class TicketSyncPayloadService:
             )
         elif (detected or {}).get("statusEventObserved"):
             extra_data["statusEvent"] = {"active": False}
-        # SN/SG 同步工单解决时间（resolved_at）按状态定稿写/清（2026-12-20）：
-        # 状态映射/人员规则状态/状态事件/守卫全部定稿后取 payload["status"] 终值判定；
-        # 终态名单来自 snowPull/sgPull.resolvedStatuses（置空=关闭）；仅同步拉取场景生效，
-        # bitable 等其他来源的 payload 不携带 pull 配置段，天然跳过。
+        # 内部流转和外部处理范围彼此独立，状态守卫不参与解决时间判定。
         if sync_scene in {"snow_pull", "sg_pull"} and isinstance(sync_config, dict):
             pull_config = sync_config.get("snowPull" if sync_scene == "snow_pull" else "sgPull")
             if isinstance(pull_config, dict):
-                TicketProcessingMetricService.apply_resolved_at_sync(
-                    ticket=ticket,
-                    to_status=str(payload.get("status") or ""),
-                    resolved_statuses=pull_config.get("resolvedStatuses") or [],
-                    update_data=payload,
-                    now=now,
+                TicketHandlingService.apply(
+                    ticket, extra_data["external_field_mapping"], pull_config,
+                    sync_config.get("statusMappings") or [], payload, now,
                 )
         if ticket:
             TicketProcessingMetricService.apply_status_time_fields(

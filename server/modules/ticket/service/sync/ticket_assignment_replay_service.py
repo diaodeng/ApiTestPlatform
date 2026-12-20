@@ -71,11 +71,15 @@ class TicketAssignmentReplayService:
             source = "snow_pull"
         if not source and "sg_otrs_pull" in extra:
             source = "sg_pull"
-        tracked_empty = source in {"snow_pull", "sg_pull"} and current_id <= 0 and not current_name
-        if not mark and not tracked_empty and (current_id > 0 or not current_name) and not full_recompute:
+        direct_pull = source in {"snow_pull", "sg_pull"}
+        if not direct_pull and not mark and (current_id > 0 or not current_name) and not full_recompute:
             logger.info(f"人员规则重放跳过来源未知工单: ticket_id={ticket.ticket_id}, reason=assignment_origin_unknown")
             return None
         mapping = extra.get("external_field_mapping") or {}
+        if (direct_pull and mapping.get("handlingReason") not in (None, "disabled")
+                and mapping.get("handlingRequired") is not True):
+            logger.info(f"跳过人员重放: id={ticket.ticket_id}, 原因=无需处理或范围未知")
+            return None
         fields = {
             "module_id": getattr(ticket, "module_id", None),
             "module_name": str(getattr(ticket, "module_name", "") or ""),
@@ -95,6 +99,7 @@ class TicketAssignmentReplayService:
             fields[f"internal_{role}_id"] = SyncUtil.safe_int(getattr(ticket, id_col, None)) or None
         decision = TicketAssignmentDecisionService.decide(
             db,
+            direct_pull=direct_pull,
             assignment_config=config.get("ticketAssignments") or {},
             condition_fields=fields,
             existing_ticket=ticket,
@@ -120,6 +125,7 @@ class TicketAssignmentReplayService:
             if not isinstance(person, dict):
                 continue
             identity = {
+                "ruleKey": (result.get("matchedRule") or {}).get("semanticKey"),
                 "userId": SyncUtil.safe_int(person.get("userId")) or None,
                 "name": str(person.get("name") or ""),
                 "email": str(person.get("email") or ""),

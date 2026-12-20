@@ -20,6 +20,7 @@
 import asyncio
 import json
 import re
+from datetime import datetime, timezone
 from typing import Any
 
 import httpx
@@ -32,6 +33,7 @@ from modules.ticket.entity.vo.ticket_sg_otrs_vo import SgOtrsTicketData, SgOtrsT
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
+from modules.ticket.service.sync.ticket_sg_tracking_service import TicketSgTrackingService
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import (
     SgOtrsSessionInvalidError,
     TicketSgOtrsSessionService,
@@ -41,13 +43,15 @@ from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNot
 from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
 from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
+from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.ticket_external_sla_util import sla_fields, ticket_type_fields
 from modules.ticket.util.ticket_person_alias_util import complete_assignee_alias_pair
 from modules.ticket.util.ticket_priority_util import complete_ticket_priority_pair
 from modules.ticket.util.ticket_sg_otrs_field_util import (
     extract_priority_level,
     parse_otrs_datetime,
-    solution_time_remaining_seconds,
+    solution_time_zone,
     split_otrs_solution_time,
 )
 from utils.log_util import logger
@@ -327,6 +331,10 @@ class TicketSgPullService:
                 summary["failures"].append({"ticketNo": entry.ticket_no, "reason": str(exc)})
                 logger.error(f"SG 拉取工单处理失败: no={entry.ticket_no}, error={exc}")
 
+        summary["tracking"] = TicketSgTrackingService.run(
+            db, pull=pull_config, config=config, cookie=cookie, seen={entry.ticket_no for entry in effective_entries},
+        )
+        summary["failedCount"] += summary["tracking"]["failed"]
         logger.info(
             f"SG 工单拉取完成: trigger={trigger_source}, queried={summary.get('recordCount')} "
             f"synced={summary.get('syncedCount')} skipped={summary.get('skippedCount')} "
@@ -396,6 +404,8 @@ class TicketSgPullService:
                 sync_object=sync_object,
             )
             if should_skip:
+                if existing_ticket and not dry_run and skip_reason == "snapshot_not_changed":
+                    TicketPullSnapshotService.refresh(db, existing_ticket, cls.SYNC_SCENE, sync_object.extra_data, pull_config)
                 summary["skippedCount"] += 1
                 summary["skipReasons"][skip_reason] = int(summary["skipReasons"].get(skip_reason) or 0) + 1
                 return
@@ -537,12 +547,18 @@ class TicketSgPullService:
         # 页面原样键 "Solution Time" 保留全文本；另按绝对时刻对当前时刻计算剩余秒数
         # （超期负数、无期限空），数值可比可排序，落库为静态快照由拉取轮刷新。
         solution_time_raw = str(info.get("Solution Time") or "").strip()
+        fetched = datetime.now(timezone.utc)
+        due = remaining_seconds = None
         if solution_time_raw:
             solution_split = split_otrs_solution_time(solution_time_raw)
             display_values["Solution Time"] = solution_time_raw
             display_values["Solution Time Due"] = solution_split["dueTime"]
             display_values["Solution Time Countdown"] = solution_split["countdown"]
-            remaining_seconds = solution_time_remaining_seconds(solution_split["dueTime"])
+            local_due = parse_otrs_datetime(solution_split["dueTime"])
+            zone = solution_time_zone(solution_time_raw)
+            if local_due and zone:
+                due = local_due.replace(tzinfo=zone)
+                remaining_seconds = int((due - fetched).total_seconds())
             if remaining_seconds is not None:
                 display_values["Solution Time Remaining Seconds"] = str(remaining_seconds)
 
@@ -666,6 +682,11 @@ class TicketSgPullService:
             else {}
         )
         external_field_mapping.update(mapping_payload)
+        external_field_mapping.update(ticket_type_fields(mapping_payload.get("ticketType", "")))
+        external_field_mapping.update(sla_fields(
+            due=due, seconds=remaining_seconds, fetched=fetched, raw=solution_time_raw,
+            name=mapping_payload.get("slaName", ""), business=False,
+        ))
         external_field_mapping["externalAssignmentGroup"] = str(mapping_payload.get("internalOwner") or "").strip()
         external_field_mapping["externalAssignedTo"] = str(mapping_payload.get("currentAssigneeName") or "").strip()
         external_field_mapping["customerExternalStatus"] = str(mapping_payload.get("ticketStatus") or "").strip()

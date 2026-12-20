@@ -94,7 +94,9 @@ class TicketSnowBitableWritebackService:
             return executor.submit(lambda: asyncio.run(_run())).result(timeout=60)
 
     @classmethod
-    async def writeback_for_ticket_async(cls, db, ticket: Ticket, *, sync_scene: str) -> dict[str, Any]:
+    async def writeback_for_ticket_async(
+        cls, db, ticket: Ticket, *, sync_scene: str, only_fields: frozenset[str] | None = None,
+    ) -> dict[str, Any]:
         """
         对单张工单执行回写（延后后处理挂点入口）。
 
@@ -136,6 +138,10 @@ class TicketSnowBitableWritebackService:
         if not writeback.get("enabled"):
             return summary
         mappings = writeback.get("fieldMappings") or []
+        if only_fields is not None:
+            # 对账与时钟刷新只能更新已有行的指定列，不能触发建行、附件或消息。
+            mappings = [row for row in mappings if row.get("ticketField") in only_fields]
+            writeback = {**writeback, "fieldMappings": mappings, "createWhenMissing": False}
         if not mappings:
             summary["reason"] = "fieldMappings_empty"
             return summary
@@ -271,7 +277,7 @@ class TicketSnowBitableWritebackService:
                 summary["updated"] = True
                 summary["recordId"] = record_id
                 # 定位结果已携带分享链接；仅缺链接时补查，不重复读取记录字段。
-                if not summary.get("recordUrl"):
+                if only_fields is None and not summary.get("recordUrl"):
                     summary["recordUrl"] = await cls._resolve_record_shared_url_async(
                         runtime_config=runtime_config, record_id=record_id
                     )
@@ -309,9 +315,10 @@ class TicketSnowBitableWritebackService:
                 logger.info(f"SN回写新增成功: ticket_no={ticket.ticket_no}, record_id={new_record_id or '-'}")
             # 回写拿到飞书链接后话题内补发链接消息（幂等，失败不影响主链路）：
             # 首轮群推送先于回写时 feishuRecordUrl 必为空，这里兜底补一条直达链接
-            await cls._send_feishu_link_reply_async(
-                db, ticket, record_url=str(summary.get("recordUrl") or ""), summary=summary
-            )
+            if only_fields is None:
+                await cls._send_feishu_link_reply_async(
+                    db, ticket, record_url=str(summary.get("recordUrl") or ""), summary=summary
+                )
             return summary
         except Exception as exc:
             # 失败口径（用户拍板）：仅告警不重试，下轮快照变化自然重试
@@ -320,7 +327,7 @@ class TicketSnowBitableWritebackService:
             return summary
         finally:
             # 仅保存本轮定位或创建已确认的 ID；演练模式不写缓存和数据库。
-            if record_id and not dry_run:
+            if record_id and not dry_run and only_fields is None:
                 cls._attach_ticket_audit(db, ticket, summary, record_id=record_id, target=target)
 
     @classmethod
@@ -512,7 +519,7 @@ class TicketSnowBitableWritebackService:
                 # 无事可做跳过。仅 date/text 类型支持；新增行豁免（新行目标列尚不存在，无需清）。
                 if (
                     bool(mapping.get("clearWhenEmpty"))
-                    and value_type in {"date", "text"}
+                    and value_type in {"date", "text", "number"}
                     and not is_create
                     and cls._scalar_text((current_fields or {}).get(bitable_field))
                 ):
@@ -539,6 +546,8 @@ class TicketSnowBitableWritebackService:
                         mapping=mapping,
                         raw_value=raw_value,
                     )
+                elif value_type == "number":
+                    converted = int(raw_value)
                 elif value_type == "date":
                     converted = cls._convert_date(raw_value)
                 elif value_type == "attachment":
@@ -827,7 +836,7 @@ class TicketSnowBitableWritebackService:
         if not text:
             return None
         # 常见文本格式逐一尝试（ISO / 标准日期时间 / 纯日期）
-        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d"):
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%Y-%m-%d", "%m/%d/%Y %H:%M", "%m/%d/%Y %H:%M:%S"):
             try:
                 return int(dt.strptime(text, fmt).timestamp() * 1000)
             except Exception:
@@ -858,6 +867,8 @@ class TicketSnowBitableWritebackService:
         """
         if current is None:
             return False
+        if isinstance(target, (int, float)) and isinstance(current, (int, float)):
+            return target == current
         # 人员字段：现值 [{"id": ...}]，与目标 [{"id": ...}] 按 id 集合比较
         if isinstance(target, list) and target and isinstance(target[0], dict) and "id" in target[0]:
             if not isinstance(current, list):

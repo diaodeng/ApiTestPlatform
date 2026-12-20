@@ -109,6 +109,27 @@ class TicketSgOtrsOpenPullService:
         return payload
 
     @classmethod
+    def visible_by_number(cls, client: httpx.Client, cookie: str, host: str, ticket_no: str) -> bool:
+        """按号精确查当前账号可见性，无时间或状态限制。只接受合法 CSV 的明确结果。"""
+        body = cls._build_search_payload({"disableTimeWindow": True})
+        body.append(("TicketNumber", ticket_no))
+        response = client.post(
+            f"https://{host}/otrs/index.pl", content=urlencode(body),
+            headers={"Content-Type": "application/x-www-form-urlencoded", "X-Requested-With": "XMLHttpRequest"},
+            cookies=TicketSgOtrsSessionService.build_request_cookies(cookie),
+        )
+        if not cls._is_valid_search_response(response):
+            raise RuntimeError("SG 按号查询认证或请求异常")
+        rows = cls._parse_ticket_csv(response.text)
+        if rows is None or (not rows and len(response.text.strip().splitlines()) != 1):
+            raise RuntimeError("SG 按号查询返回非法 CSV")
+        if not rows:
+            return False
+        if any(row["ticket_no"].lstrip("0") == ticket_no.lstrip("0") for row in rows):
+            return True
+        raise RuntimeError("SG 按号查询返回非目标工单")
+
+    @classmethod
     def fetch_tickets_by_search(
         cls,
         cookie: str,

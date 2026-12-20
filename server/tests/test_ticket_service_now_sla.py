@@ -177,7 +177,7 @@ def test_compute_sla_due_at_adds_business_remaining_to_updated_time():
     assert compute_sla_due_at("2026-12-19 10:00:00", "1 d 2 h 3 m") == "2026-12-20 12:03:00"
     assert compute_sla_due_at("2026-12-19 10:00:00", "0") == "2026-12-19 10:00:00"
     # 倒计时不可解析按 0 处理（SN 超期单恒为 0，同口径不猜）
-    assert compute_sla_due_at("2026-12-19 10:00:00", "weird") == "2026-12-19 10:00:00"
+    assert compute_sla_due_at("2026-12-19 10:00:00", "weird") is None
     assert compute_sla_due_at("bad-time", "1 h") is None
     assert compute_sla_due_at("", "1 h") is None
 

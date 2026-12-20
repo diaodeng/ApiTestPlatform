@@ -33,6 +33,7 @@ class TicketAssignmentRuleService:
         condition_fields: dict[str, Any],
         rules: list[dict[str, Any]],
         existing_ticket: Any | None = None,
+        role_policies: dict[str, str] | None = None,
     ) -> dict[str, Any] | None:
         """
         工单→人员映射解析：按规则条件求值（首条命中即停），解析命中规则的三类人员槽位。
@@ -89,7 +90,10 @@ class TicketAssignmentRuleService:
         """
         legacy_status = None
         # 留痕规则下标（含条件仍命中预判）：非 None 时其前面的池规则让位（静态规则不拦）
-        marked_rule_index = cls._resolve_marked_rule_index(rules, existing_ticket, condition_fields)
+        marked_rule_index = (
+            cls._resolve_marked_rule_index(rules, existing_ticket, condition_fields)
+            if role_policies is None else None
+        )
         for idx, rule in enumerate(rules or []):
             if not isinstance(rule, dict):
                 continue
@@ -151,7 +155,16 @@ class TicketAssignmentRuleService:
             # 粘性保留优先于统一选人（粘住的槽位不算"首选"，其余槽位仍可触发一次池选）
             shared_selection_used: dict[str, dict[str, Any]] | None = None
             pool_primary_slot = ""
+            # 已保护的角色不是选人失败，禁止因保护而穿透到兜底规则。
+            protected = False
             for role_key in ("currentAssignee", "firstLine", "internalOwner"):
+                policy = role_policies.get(role_key, "fill_empty") if role_policies is not None else None
+                if policy and cls.is_configured_slot(rule.get(role_key)):
+                    sticky_slots.pop(role_key, None)
+                    if cls._protect_role(existing_ticket, role_key, policy, rule):
+                        protected = True
+                        logger.info(f"人员分派保留: role={role_key}, policy={policy}, rule={rule.get('name')}")
+                        continue
                 # 池槽位粘性保留：命中规则与库内留痕同名且库内有系统用户 → 用库内现值
                 # 替代池选人（不触发池统计查询），审计记 stickyKept/stickySlots 便于排查
                 if role_key in sticky_slots:
@@ -177,7 +190,7 @@ class TicketAssignmentRuleService:
                 # 选人补位；纯姓名值（外部邮箱人）不拦截——规则邮箱兜底人的纠错复写
                 # （固化治理）语义保留，人工换人主场景是系统用户互切（与粘性守卫
                 # "库内有系统用户"判定口径一致）
-                if existing_ticket is not None and not cls._has_valid_assignment_mark(existing_ticket):
+                if policy is None and existing_ticket is not None and not cls._has_valid_assignment_mark(existing_ticket):
                     id_col, name_col = cls._ASSIGNMENT_SLOT_COLUMNS[role_key]
                     held_id = SyncUtil.safe_int(getattr(existing_ticket, id_col, None)) or 0
                     if held_id > 0:
@@ -216,6 +229,8 @@ class TicketAssignmentRuleService:
             # 状态槽位（可选）：命中规则且配置了 status 时由调用方覆盖状态映射结果；
             # 不做枚举硬校验，允许扩展状态码（与 statusMappings 透传口径一致）
             status_override = str(rule.get("status") or "").strip()
+            if protected and not roles and not status_override:
+                return legacy_status
             if not roles and not status_override:
                 # 池满兜底无人向下流（2026-12-18 口径）：全部已配置槽位解析失败（池满
                 # cap 剔除光且未配兜底/兜底人解析失败/静态人解析失败）→ 本规则视作未
@@ -247,6 +262,30 @@ class TicketAssignmentRuleService:
                 result["stickySlots"] = list(sticky_slots.keys())
             return result
         return legacy_status
+
+    @classmethod
+    def _protect_role(cls, ticket: Any, role: str, policy: str, rule: dict[str, Any]) -> bool:
+        """直连单每个角色独立判断，人工及历史无来源值默认保留。"""
+        if policy == "disabled":
+            return True
+        if ticket is None:
+            return False
+        if policy == "create_only":
+            return True
+        id_col, name_col = cls._ASSIGNMENT_SLOT_COLUMNS[role]
+        extra = getattr(ticket, "extra_data", None) or {}
+        identity = (extra.get("assignment_identity") or {}).get(role) or {}
+        occupied = (
+            SyncUtil.safe_int(getattr(ticket, id_col, None))
+            or str(getattr(ticket, name_col, "") or "").strip()
+            or str(identity.get("email") or "").strip()
+        )
+        if not occupied or policy == "always":
+            return False
+        if policy == "rule_changed":
+            previous = identity.get("ruleKey")
+            return not previous or previous == cls.semantic_key(rule)
+        return True
 
     @staticmethod
     def _rule_has_pool_slot(rule: dict[str, Any]) -> bool:

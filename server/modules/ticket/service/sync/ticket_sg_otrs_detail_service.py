@@ -107,6 +107,22 @@ class TicketSgOtrsDetailService:
         return info
 
     @classmethod
+    def read_state(cls, client: httpx.Client, cookie: str, host: str, ticket_id: str, ticket_no: str) -> str:
+        """核验已存在工单，仅解析状态，不下载邮件、附件或人员信息。"""
+        if not ticket_id.isdigit():
+            raise ValueError("缺少 SG 记录 ID")
+        url = f"https://{host}/otrs/index.pl?Action=AgentTicketZoom;TicketID={ticket_id}"
+        response = cls._get(client, cookie, url)
+        response.raise_for_status()
+        cls._ensure_not_login_page(response, "SG 对账")
+        soup = BeautifulSoup(response.text, "html.parser")
+        number = cls.extract_ticket_number(soup)
+        state = cls.parse_ticket_information(soup).get("State", "").strip()
+        if not number or number.lstrip("0") != ticket_no.lstrip("0") or not state:
+            raise RuntimeError("SG 详情工单号不符或缺少状态")
+        return state
+
+    @classmethod
     def extract_ticket_number(cls, soup: BeautifulSoup) -> str:
         """
         从详情页 h1 提取显示工单号。

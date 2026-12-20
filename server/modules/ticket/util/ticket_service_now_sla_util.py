@@ -50,6 +50,7 @@ class ResolutionSla:
     start_time: str
     updated_time: str
     business_time_left: str
+    breached: bool | None = None
 
 
 def snow_source_identity(extra_data: dict[str, Any]) -> tuple[str, ...]:
@@ -124,6 +125,9 @@ def parse_resolution_sla(record: dict[str, Any]) -> ResolutionSla:
     if not sys_id or not task_id or not name.strip() or not stage or active not in {"true", "false", "1", "0"}:
         raise ValueError("task_sla 标识、名称或状态不可读")
     return ResolutionSla(
+        breached={"true": True, "1": True, "false": False, "0": False}.get(
+            read_sla_scalar(record.get("has_breached") if record.get("has_breached") is not None else "").strip().lower()
+        ),
         sys_id=sys_id,
         task_id=task_id,
         name=name,
@@ -168,9 +172,11 @@ def business_time_left_to_seconds(business_time_left: str) -> int | None:
     # 形态一：display 文本 "x d x h x m [x s]"（单位可缺省组合）
     total = 0
     matched = False
-    for amount, unit in re.findall(r"(\d+(?:\.\d+)?)\s*([dhms])\b", text, flags=re.IGNORECASE):
+    for amount, unit in re.findall(
+        r"(\d+(?:\.\d+)?)\s*(d(?:ays?)?|h(?:ours?)?|m(?:inutes?)?|s(?:econds?)?)\b", text, flags=re.IGNORECASE,
+    ):
         matched = True
-        multiplier = {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit.lower()]
+        multiplier = {"d": 86400, "h": 3600, "m": 60, "s": 1}[unit[0].lower()]
         total += float(amount) * multiplier
     if matched:
         return int(total)
@@ -199,7 +205,7 @@ def compute_sla_due_at(
     9:00-18:00），跨非工作时段时推算结果比真实截止时刻偏晚，字段说明必须标注该误差。
 
     :param updated_time: task_sla.sys_updated_on（UTC "YYYY-MM-DD HH:MM:SS"）。
-    :param business_time_left: business 倒计时文本（解析失败视为 0）。
+    :param business_time_left: 业务倒计时文本（解析失败返回空）。
     :param now: 当前时刻（可注入便于测试）；仅用于校验推算时刻异常久远时返回 None。
     :return: 截止时刻 ISO 文本（UTC）；入参不可解析返回 None。
     """
@@ -217,8 +223,8 @@ def compute_sla_due_at(
             return None
     remaining = business_time_left_to_seconds(business_time_left)
     if remaining is None:
-        # 倒计时不可解析时不猜：按 0 处理（SN 超期单 business_time_left 恒为 0，同口径）
-        remaining = 0
+        # 明确的 0 秒仍可计算，无法解释的文本不能当作到期。
+        return None
     due_at = base + timedelta(seconds=remaining)
     # 防御：入参给了 now 且推算时刻偏离当前超过 10 年，判定数据异常不落值
     if now is not None:

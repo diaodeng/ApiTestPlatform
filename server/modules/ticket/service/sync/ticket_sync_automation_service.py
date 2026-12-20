@@ -32,6 +32,7 @@ from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPul
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
+from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
 from modules.ticket.service.sync.ticket_store_cascade_service import TicketStoreCascadeService
 from modules.ticket.service.sync.ticket_sync_automation_input_service import TicketSyncAutomationInputService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
@@ -559,9 +560,21 @@ class TicketSyncAutomationService:
             config.get("ticketAssignments") if isinstance(config.get("ticketAssignments"), dict) else {}
         )
         assignment_config = dict(assignment_config)
+        if facts_only:
+            pull_key = "snowPull" if sync_object.source.system == "snow_pull" else "sgPull"
+            handling = TicketHandlingService.evaluate(
+                mapping_payload, config.get(pull_key) or {}, config.get("statusMappings") or [],
+            )
+            if handling.required is not True and handling.reason != "disabled":
+                # 只收紧人员写入，不改变特殊状态规则的匹配语义。
+                assignment_config["rolePolicies"] = dict.fromkeys(
+                    ("currentAssignee", "firstLine", "internalOwner"), "disabled",
+                )
+                logger.info(f"跳过自动派人: ticket_no={sync_object.ticket_no}, reason={handling.reason}")
         assignment_config["statusEvents"] = (config.get("snowPull") or {}).get("statusEvents", {})
         decision = TicketAssignmentDecisionService.decide(
                 db,
+            direct_pull=facts_only,
                 assignment_config=assignment_config,
                 condition_fields=cls._build_assignment_condition_fields(
                     sync_object,

@@ -12,8 +12,7 @@ snowPull 日常增量按 queryOverride 过滤 + sys_updated_on 窗口拉取，�
   人员规则（含状态槽位）全复用既有链路；
 - legacy 来源单（多维表格等历史链路入库，无 service_now_pull 标记）：持续刷新外部事实与客户状态，
   内部状态仍只允许 legacyFinalStatuses（默认 closed）终态回刷，避免打粗业务细粒度状态；
-- 反查不到（SN 侧被删等极端场景）：置 reconcile.missingStatus（默认 wait_user），
-  保留上次有效外部事实，不能据此推导 transfered。
+- 成功按号核验但不可见：直连在办单标记 transfered，历史单保留 missingStatus 兜底。
 
 候选按已跟踪 SN 标记与配置状态有界收集，并按 lastCheckedAt 轮转、对终态降频。
 
@@ -34,6 +33,8 @@ from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
+from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
+from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.service.sync.ticket_service_now_pull_service import TicketServiceNowPullService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
@@ -318,6 +319,32 @@ class TicketServiceNowReconcileService:
                         record, ticket_no=ticket_no, table_config={**table_config, "table": table},
                         instance_url=instance_url, request_headers=request_headers, batch_size=batch_size,
                     )
+                if record is None and candidate["source"] == "snow_pull":
+                    # 存量直连单确认不可见：仅派生客户状态，保留内部流转和上次外部原文。
+                    if (candidate["status"] in TicketSyncConfigService.default_resolved_statuses()
+                            or candidate["status"] in (reconcile_config.get("terminalStatuses") or [])):
+                        if not dry_run:
+                            cls._stamp_checked(db, candidate)
+                            committed = True
+                        logger.info(f"SN 已终结工单不可见，跳过转出: id={candidate['ticketId']}")
+                        continue
+                    if dry_run:
+                        table_summary["missingSetCount"] += 1
+                        table_summary["samples"].append({"ticketNo": ticket_no, "action": "transfered"})
+                    else:
+                        snapshot = cls._mark_transferred(
+                            db, candidate, pull_config, status_mappings, reconcile_config,
+                        )
+                        if snapshot:
+                            table_summary["missingSetCount"] += 1
+                            db.commit()
+                            committed = True
+                            TicketPullSnapshotService.write_fields(
+                                db, snapshot, "snow_pull", TicketPullSnapshotService.STATE_FIELDS, pull_config,
+                            )
+                        else:
+                            db.rollback()
+                    continue
                 if record is None:
                     cls._apply_missing_status(
                         db, candidate=candidate, reconcile_config=reconcile_config,
@@ -357,9 +384,13 @@ class TicketServiceNowReconcileService:
                     db.commit()
                     committed = True
                     if record is None or candidate["source"] == "legacy":
-                        # direct 分支只回写客户状态；失败不回滚已成功提交的本地变更。
+                        # 历史单按字段定向回写，不创建记录。
                         try:
                             cls._writeback_customer_status(ticket=snapshot, config=writeback_config)
+                            if record is not None:
+                                TicketPullSnapshotService.write_fields(
+                                    db, snapshot, "snow_pull", frozenset({"resolved_at"}), pull_config,
+                                )
                         except Exception as writeback_exc:
                             table_summary["failedCount"] += 1
                             table_summary["failures"].append(
@@ -383,6 +414,35 @@ class TicketServiceNowReconcileService:
                         db.rollback()
                         logger.warning(f"ServiceNow 对账探查时间留痕失败: ticket_no={ticket_no}, error={stamp_exc}")
         return table_summary
+
+    @classmethod
+    def _mark_transferred(
+        cls, db: Session, candidate: dict, pull: dict, mappings: list, reconcile: dict,
+    ) -> Ticket | None:
+        """锁内排除已完结、已转出、来源或工单号已变化的工单。"""
+        ticket = TicketServiceNowReconcileDao.get_latest_for_update(db, candidate["ticketId"])
+        extra = dict(getattr(ticket, "extra_data", None) or {})
+        fields = dict(extra.get("external_field_mapping") or {})
+        terminal = set(TicketSyncConfigService.default_resolved_statuses()) | set(reconcile.get("terminalStatuses") or [])
+        if (not ticket or ticket.ticket_no != candidate["ticketNo"] or ticket.status in terminal
+                or ticket.status == "transfered" or fields.get("customerExternalStatus") == "transfered"
+                or ("revision" in candidate and candidate["revision"] != (extra.get("external_sync") or {}).get("revision"))
+                or (extra.get("external_sync") or {}).get("sourceSystem") != "snow_pull"):
+            logger.info(f"SN 不可见工单跳过: id={candidate['ticketId']}, 原因=已终结、已转出或来源变化")
+            return None
+        now = datetime.now()
+        fields["customerExternalStatus"] = "transfered"
+        fields["externalGroupInScope"] = None
+        updates = {"extra_data": extra}
+        TicketHandlingService.apply(ticket, fields, pull, mappings, updates, now, missing=True)
+        extra["external_field_mapping"] = fields
+        extra["snowReconcile"] = {
+            **(extra.get("snowReconcile") or {}), "lastCheckedAt": now.isoformat(timespec="microseconds"),
+            "lastProbeFound": False, "lastError": "", "reason": "transfered",
+        }
+        TicketDao.update_ticket_sync(db, ticket.ticket_id, updates)
+        logger.info(f"SN 按号核验确认转出: id={ticket.ticket_id}")
+        return ticket
 
     @classmethod
     def _attach_external_group_scope(
@@ -549,7 +609,7 @@ class TicketServiceNowReconcileService:
         )
         return [
             {"ticketId": row.ticket_id, "ticketNo": row.ticket_no, "status": row.status,
-             "source": "snow_pull" if row.tracked else "legacy"}
+             "revision": getattr(row, "revision", None), "source": "snow_pull" if row.tracked else "legacy"}
             for row in rows
         ]
 
@@ -587,8 +647,11 @@ class TicketServiceNowReconcileService:
                 raise
             for record in records:
                 number = str(record.get("number") or "").strip()
-                if number:
-                    records_by_no[number] = record
+                if number not in batch or number in records_by_no:
+                    raise ValueError("SN 对账结果缺少有效工单号、重复或超出本批范围，禁止判定转出")
+                records_by_no[number] = record
+            if _has_more and not all(number in records_by_no for number in batch):
+                raise ValueError("SN 对账查询存在未读分页，禁止判定转出")
         return records_by_no
 
     @classmethod

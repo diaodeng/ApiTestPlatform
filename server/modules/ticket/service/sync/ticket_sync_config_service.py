@@ -88,12 +88,15 @@ class TicketSyncConfigService:
         {"fieldName": "ticketType", "label": "工单类型(SG)", "required": False, "category": "mapping"},
         {"fieldName": "slaName", "label": "SLA名称(SG)", "required": False, "category": "mapping"},
         {"fieldName": "slaDueTime", "label": "SLA解决时间(SG)", "required": False, "category": "time"},
-        {"fieldName": "slaCountdown", "label": "SLA倒计时(SG)", "required": False, "category": "time"},
+        {"fieldName": "slaCountdown", "label": "SLA倒计时", "required": False, "category": "time"},
+        {"fieldName": "slaDueAt", "label": "SLA截止时间", "required": False, "category": "time"},
+        {"fieldName": "externalTicketType", "label": "外部类型码", "required": False, "category": "basic"},
+        {"fieldName": "externalTicketTypeName", "label": "外部工单类型", "required": False, "category": "basic"},
         # 2026-12-19 SLA 数值化：SG 剩余秒（dueTime-now 超期负数，拉取轮刷新静态快照）、
         # SN 截止时刻（task_sla.sys_updated_on+business_time_left 近似推算，独立 SLA 任务落库，
         # business 时间跨非工作时段偏晚；回写需在 SN Resolution SLA 配置 dueAtBitableField 列名）、
         # SN business 剩余秒（business_time_left 换算秒，超期恒 0 无负数——business 日历口径与 SG 不同源）
-        {"fieldName": "slaRemainingSeconds", "label": "SLA剩余秒(SG)", "required": False, "category": "time"},
+        {"fieldName": "slaRemainingSeconds", "label": "SLA剩余秒", "required": False, "category": "time"},
         {"fieldName": "resolutionSlaDueAt", "label": "SLA截止时刻(SN)", "required": False, "category": "time"},
         {"fieldName": "resolutionSlaRemainingSeconds", "label": "SLA剩余秒(SN)", "required": False, "category": "time"},
         # 2026-12-19 工单来源：external_sync.sourceSystem（snow_pull/sg_pull），
@@ -534,6 +537,13 @@ class TicketSyncConfigService:
         return [str(item or "").strip() for item in items if str(item or "").strip()]
 
     @classmethod
+    def normalize_handling_rules(cls, config: dict[str, Any]) -> None:
+        """两侧独立保存外部状态名单，空名单不回填，兼容原有映射模式。"""
+        config["handlingMode"] = "external" if config.get("handlingMode") == "external" else "mapped"
+        for key, default in (("requiredExternalStatuses", []), ("resolvedExternalStatuses", ["transfered"])):
+            config[key] = list(dict.fromkeys(cls.normalize_resolved_statuses(config.get(key, default))))
+
+    @classmethod
     def default_service_now_pull_config(cls) -> dict[str, Any]:
         """
         构建 ServiceNow 工单拉取（snowPull）默认配置。
@@ -694,11 +704,12 @@ class TicketSyncConfigService:
         merged["writebackFields"] = cls._normalize_sla_writeback_fields(merged.get("writebackFields"))
         return merged
 
-    # SLA 任务允许直写位表的内部字段白名单：只开放任务自身维护的三个键，防止误配写脏其他字段
+    # SLA 任务可写原始和统一格式的三类字段。
     SLA_WRITEBACK_FIELD_KEYS = (
         "resolutionBusinessTimeLeft",
         "resolutionSlaDueAt",
         "resolutionSlaRemainingSeconds",
+        "slaDueAt", "slaCountdown", "slaRemainingSeconds",
     )
 
     @classmethod
@@ -779,7 +790,7 @@ class TicketSyncConfigService:
                 "wait_verify",
                 "wait_user",
             ],
-            # SN 反查不到工单（被删除等极端场景）时置入的状态；留空则跳过不置态
+        # 仅对非直连历史单使用，直连单不以内部状态表达不可见。
             "missingStatus": "wait_user",
             # numberIN 单批工单号数（控制 URL 长度）
             "batchSize": 50,
@@ -934,7 +945,7 @@ class TicketSyncConfigService:
         # attachment：SG 拉取附件写入飞书附件列（现取现传 + 按文件名幂等追加）
         raw_mappings = merged.get("fieldMappings") if isinstance(merged.get("fieldMappings"), list) else []
         normalized_mappings: list[dict[str, Any]] = []
-        value_types = {"text", "single_select", "user", "date", "attachment"}
+        value_types = {"text", "single_select", "user", "date", "number", "attachment"}
         for item in raw_mappings:
             if not isinstance(item, dict):
                 continue
@@ -2186,6 +2197,7 @@ class TicketSyncConfigService:
         config["tables"] = cls.normalize_service_now_pull_tables(config.get("tables"))
         # 解决时间终态名单归一化（置空数组=关闭能力，不回填默认值防误开）
         config["resolvedStatuses"] = cls.normalize_resolved_statuses(config.get("resolvedStatuses"))
+        cls.normalize_handling_rules(config)
         config["forceSync"] = SyncUtil.to_bool(config.get("forceSync"), False)
         raw_comment_sync = config.get("commentSync") if isinstance(config.get("commentSync"), dict) else {}
         config["commentSync"] = {
@@ -2323,6 +2335,9 @@ class TicketSyncConfigService:
         config["fieldMappings"] = cls.normalize_bitable_field_mappings(config.get("fieldMappings"))
         # 解决时间终态名单归一化（与 snowPull 同口径，置空数组=关闭能力）
         config["resolvedStatuses"] = cls.normalize_resolved_statuses(config.get("resolvedStatuses"))
+        cls.normalize_handling_rules(config)
+        config["reconcileEnabled"] = SyncUtil.to_bool(config.get("reconcileEnabled"), False)
+        config["reconcileLimit"] = min(max(SyncUtil.safe_int(config.get("reconcileLimit")) or 50, 1), 500)
         # 优先级映射：只保留非空字符串键值对（P 码大写）
         raw_priority_map = config.get("priorityMappings") if isinstance(config.get("priorityMappings"), dict) else {}
         config["priorityMappings"] = {
@@ -2356,6 +2371,7 @@ class TicketSyncConfigService:
             # 总开关：关闭时完全跳过人员映射（含通知）
             "enabled": False,
             # 分派通知开关：分派实际生效（新建或人员变化）时在飞书会话 @ 对应人
+            "rolePolicies": dict.fromkeys(("currentAssignee", "firstLine", "internalOwner"), "fill_empty"),
             "notifyOnAssign": False,
             # 无群话题锚点时是否先发工单信息消息新建话题（复用 AI 回帖 send_then_reply 模式）
             "createThreadIfMissing": False,
@@ -2455,6 +2471,13 @@ class TicketSyncConfigService:
         config = {**cls.default_ticket_assignments_config(), **source}
         config["enabled"] = bool(config.get("enabled"))
         config["notifyOnAssign"] = bool(config.get("notifyOnAssign"))
+        policies = source.get("rolePolicies")
+        policies = policies if isinstance(policies, dict) else {}
+        allowed = {"fill_empty", "create_only", "rule_changed", "always", "disabled"}
+        config["rolePolicies"] = {
+            role: mode if (mode := str(policies.get(role))) in allowed else "fill_empty"
+            for role in ("currentAssignee", "firstLine", "internalOwner")
+        }
         config["createThreadIfMissing"] = bool(config.get("createThreadIfMissing"))
         config["notificationChatIds"] = TicketSyncNotifyService._normalize_chat_ids(config.get("notificationChatIds"))
         config["template"] = str(config.get("template") or "").strip()

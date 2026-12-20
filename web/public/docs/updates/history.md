@@ -5,6 +5,8 @@
 
 ## 2026-12-20
 
+- SN/SG 工单支持按角色仅补空、按外部状态维护解决时间、不可见工单转出核验及统一类型和 SLA 字段，部署需重启服务端和任务进程并更新前端，无需 SQL，SG 存量对账需手动启用（[使用说明](../ticket-sync-automation.md)）。
+
 - SN/SG 同步工单解决时间（resolved_at）自动维护：新增「解决时间终态名单」配置（SN 高级设置/SG 拉取设置，状态映射结果落名单内=无值补当前时间、有值不动；名单外=有值清空（reopen）、无值不动；留空=关闭），对账 legacy 终态回刷同口径；回写字段映射新增「空值清空」开关（内部字段无值且目标列有值时清空表格单元格，仅日期/文本类型），把 `resolved_at` 配为日期映射并开启该开关即可让表格随数据库同步写入/清空解决时间；部署需重启服务端并重建前端，无 SQL。（说明：[工单同步配置](../ticket-sync-automation.md)）
 - SLA 刷新任务回写配置改为「字段→位表列映射清单」：可选剩余工作时间文本/截止时刻/剩余秒三字段映射到任意位表列（文本列或数字列均可，数字列写数值并按数字去重），一行一条、可只配一行，旧「飞书目标列」「SLA截止时刻回写列」两个配置兼容生效；同列多写入方语义不同会互相覆盖，请保持一列一口径。部署需重启服务端并重建前端，无 SQL。（说明：[工单同步配置](../ticket-sync-automation.md)）
 - 回写字段映射「内部字段」下拉新增「工单类型/SLA/来源」分组：收录 SG/SN 类型与 SLA 字段（ticketType/slaName/slaDueTime/slaCountdown/slaRemainingSeconds/resolutionSlaDueAt/resolutionSlaRemainingSeconds）与工单来源 sourceSystem，修复这些字段在回写下拉中选不到的问题；部署需重启服务端，无前端/SQL 改动。（说明：[工单同步配置](../ticket-sync-automation.md)）

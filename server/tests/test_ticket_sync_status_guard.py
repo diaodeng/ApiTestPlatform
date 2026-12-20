@@ -463,6 +463,8 @@ class TestPayloadLevelGuard:
                 "snowTable": "incident", "ticketStatus": "In Progress",
                 "externalGroupInScope": False, "externalAssignedTo": "",
                 "customerExternalStatus": "transfered", "resolutionBusinessTimeLeft": None,
+                "resolutionSlaDueAt": "2026-12-20 09:00:00", "resolutionSlaRemainingSeconds": 0,
+                "slaDueAt": "2026-12-20T09:00:00+00:00", "slaRemainingSeconds": 0,
                 "resolutionSlaFetchedAt": "recent",
             },
             "statusEvent": {"active": True, "fingerprint": "event-1"},
@@ -483,6 +485,9 @@ class TestPayloadLevelGuard:
         mapping = extra["external_field_mapping"]
         assert mapping["resolutionBusinessTimeLeft"] is None
         assert mapping["resolutionSlaFetchedAt"] == "recent"
+        assert mapping["resolutionSlaDueAt"] == "2026-12-20 09:00:00"
+        assert mapping["resolutionSlaRemainingSeconds"] == mapping["slaRemainingSeconds"] == 0
+        assert mapping["slaDueAt"] == "2026-12-20T09:00:00+00:00"
         assert mapping["customerExternalStatus"] == "transfered"
         assert "externalGroupInScope" not in mapping
         assert "externalAssignedTo" not in mapping

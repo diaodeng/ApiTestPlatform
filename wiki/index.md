@@ -79,6 +79,7 @@ updated: 2026-11-09
 - [工单AI诊断分层配置与MCP按需拉取方案](features/ticket-ai-diag-config-and-mcp.md)
 - [工单图片信息识别与AI分析注入（一期设计）](features/ticket-ai-image-recognition.md)
 - [ServiceNow 工单拉取（snowPull）完整设计](features/ticket-snow-pull-design.md)
+- [SN 与 SG 同步生命周期及分期清单](features/ticket-sync-lifecycle.md)
 - [工单→人员映射（ticketAssignments）设计](features/ticket-assignment-rules.md)
 - [工单字段归属规则（ticketFieldRules）设计](features/ticket-field-rules.md)
 - [工单处理演进方向分析（多源接入/知识沉淀/复盘机制）](features/ticket-process-evolution-analysis.md)

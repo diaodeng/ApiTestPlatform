@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import not_, or_
+from sqlalchemy import func, not_, or_
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
@@ -30,8 +30,15 @@ class TicketServiceNowReconcileDao:
             Ticket.extra_data["external_sync"]["sourceSystem"].as_string() == "snow_pull",
         )
         scope = or_(tracked, Ticket.status.in_(statuses)) if legacy_enabled and statuses else tracked
-        query = db.query(Ticket.ticket_id, Ticket.ticket_no, Ticket.status, tracked.label("tracked")).filter(
-            Ticket.del_flag == "0", Ticket.ticket_no.like(f"{prefix}%"), scope
+        query = db.query(
+            Ticket.ticket_id, Ticket.ticket_no, Ticket.status, tracked.label("tracked"),
+            Ticket.extra_data["external_sync"]["revision"].as_integer().label("revision"),
+        ).filter(
+            Ticket.del_flag == "0", Ticket.ticket_no.like(f"{prefix}%"), scope,
+            Ticket.status != "transfered",
+            func.coalesce(
+                Ticket.extra_data["external_field_mapping"]["customerExternalStatus"].as_string(), "",
+            ) != "transfered",
         )
         if cutoff is not None:
             query = query.filter(Ticket.update_time < cutoff)

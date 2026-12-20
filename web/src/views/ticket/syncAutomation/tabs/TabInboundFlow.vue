@@ -292,6 +292,20 @@
                     </div>
                   </el-form-item>
                 </el-col>
+                <el-col v-if="form.ticketAssignments.enabled" :span="24">
+                  <el-form-item v-for="role in ['currentAssignee', 'firstLine', 'internalOwner']" :key="role">
+                    <template #label>
+                      {{ $t('ticketSyncPanels.source.policy_' + role) }}
+                      <HelpTip :width="400"><p>{{ $t('ticketSyncPanels.source.rolePolicyHelp') }}</p></HelpTip>
+                    </template>
+                    <el-select v-model="form.ticketAssignments.rolePolicies[role]">
+                      <el-option
+                        v-for="mode in ['fill_empty', 'create_only', 'rule_changed', 'always', 'disabled']"
+                        :key="mode" :label="$t('ticketSyncPanels.source.policy_' + mode)" :value="mode"
+                      />
+                    </el-select>
+                  </el-form-item>
+                </el-col>
                 <el-col :xs="24" :md="12">
                   <el-form-item :label="$t('ticketSyncInbound.inbound.assignment.notifyLabel')">
                     <el-switch

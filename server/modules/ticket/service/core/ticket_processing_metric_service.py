@@ -245,6 +245,14 @@ class TicketProcessingMetricService:
         ):
             update_data["verified_at"] = now
 
+    @staticmethod
+    def external_resolution_enabled(ticket: "Ticket") -> bool:
+        """已由外部规则接管解决时间的工单不受内部操作影响。"""
+        extra = getattr(ticket, "extra_data", None) or {}
+        source = (extra.get("external_sync") or {}).get("sourceSystem")
+        reason = (extra.get("external_field_mapping") or {}).get("handlingReason")
+        return source in {"snow_pull", "sg_pull"} and reason not in (None, "disabled")
+
     @classmethod
     def apply_event_time_fields(
         cls,
@@ -277,7 +285,7 @@ class TicketProcessingMetricService:
                 update_data["released_version_id"] = version_id
         if event_type == TicketEventType.VERIFIED.value:
             update_data.setdefault("verified_at", getattr(ticket, "verified_at", None) or now)
-        if event_type == TicketEventType.RESOLVED.value:
+        if event_type == TicketEventType.RESOLVED.value and not cls.external_resolution_enabled(ticket):
             update_data.setdefault("resolved_at", getattr(ticket, "resolved_at", None) or now)
         if event_type == TicketEventType.CLOSED.value:
             update_data.setdefault("closed_at", getattr(ticket, "closed_at", None) or now)

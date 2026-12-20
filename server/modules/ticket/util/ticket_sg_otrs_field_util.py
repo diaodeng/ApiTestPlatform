@@ -7,6 +7,8 @@
 """
 
 import re
+from datetime import timedelta, timezone, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from datetime import datetime
 from typing import Any
 
@@ -105,6 +107,17 @@ def split_otrs_solution_time(value: Any) -> dict[str, str]:
     if due_match:
         due_time = due_match.group(1).strip()
     return {"countdown": countdown, "dueTime": due_time}
+
+
+def solution_time_zone(text: str) -> tzinfo | None:
+    """优先使用页面时区；无标记沿用 SG 历史东八区，未知标记不计算错误秒值。"""
+    match = re.search(r"\(([^()]+)\)\s*$", text)
+    if not match or match[1] == "Asia/Hong_Kong":
+        return timezone(timedelta(hours=8))
+    try:
+        return ZoneInfo(match[1])
+    except (ValueError, ZoneInfoNotFoundError):
+        return None
 
 
 def solution_time_remaining_seconds(due_time_text: Any, now: datetime | None = None) -> int | None:

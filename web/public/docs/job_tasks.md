@@ -139,7 +139,7 @@
 ### ServiceNow Resolution SLA 刷新
 
 - **调用方法**：`module_task.scheduler_maintenance.refresh_service_now_resolution_sla`
-- **功能**：独立按 SN 各表基础待处理条件分页查询当前待处理全集，关联已有本地工单后读取 Resolution SLA Business time left，更新扩展字段并定向回写已有飞书表格行的文本列；不套主拉取更新时间窗，不与内部非终态集合并集，外部终态仍按表条件过滤。不会触发主工单入库、人员分派、内部状态、AI、附件或群通知。
+- **功能**：独立按 SN 各表基础待处理条件分页查询当前待处理全集，关联已有本地工单后读取 Resolution SLA Business time left，更新扩展字段并定向回写已有飞书表格行的文本、数字或日期列；不套主拉取更新时间窗，不与内部非终态集合并集，外部终态仍按表条件过滤。不会触发主工单入库、人员分派、内部状态、AI、附件或群通知。
 - **参数**：均可选，留空使用「工单同步配置 → ServiceNow 拉取 → Resolution SLA 刷新」配置；支持 `resolutionSla` 嵌套对象或平铺字段。
 
 | 参数 | 类型 | 说明 |
@@ -171,7 +171,7 @@
 | enabled | 布尔 | 是否启用对账 |
 | dryRun | 布尔 | 演练模式：只记录将对账出的动作不写库（默认开） |
 | candidateStatuses | 数组 | 仅筛选无 SN 拉取标记的 legacy 历史单的内部状态；已跟踪 SN 来源单跨内部状态参与对账，不受此名单限制 |
-| missingStatus | 字符串 | SN 反查不到工单时置入的状态，留空跳过 |
+| missingStatus | 字符串 | 仅历史单查不到时的兜底状态，留空跳过。直连在办单确认不可见时标记 transfered |
 | batchSize | 数字 | numberIN 单批工单号数（1-200，默认 50） |
 | minAgeMinutes | 数字 | 保护期（分钟），最近更新过的单跳过本轮 |
 | legacyEnabled | 布尔 | 无 SN 拉取标记的历史单是否参与 |
@@ -190,6 +190,8 @@
 - **注意**：上线先保持 dryRun=true 观察差集，确认无误杀后再关演练。双轨口径：SN 拉取来源单全量状态回刷（走完整入库管线）；legacy 历史单（多维表格等）仅终态回刷（防 SN 标准状态把业务细粒度状态打粗）。对账直改状态会写工单状态历史（操作人 system）并在 `extra_data.snowReconcile` 留档。legacy 终态回刷带状态复写保护：SN state 文本与上次对账沉淀值相同（内部状态可能被人工改过）时跳过回刷，任务日志 skipReasons 计 `legacy_guard_keep_internal`。`forceStatusSync=true` 为一次性状态订正开关：状态复写保护放行全部状态回刷（SN 拉取来源单与 legacy 单双轨同口径），订正确认后请关闭。详见[工单同步配置](ticket-sync-automation.md)的"SN 工单对账"小节。
 
 ### SG 工单拉取
+
+存量对账随拉取执行。可用 `reconcileEnabled`（别名 `reconcile_enabled`，默认关闭）启用按号核验，沿用 `dryRun`。有效的空结果才表示转出，异常时保留原值。`reconcileLimit`（别名 `reconcile_limit`，默认 50，可选 1–500）分别限制每轮核验和本地倒计时刷新的数量。倒计时刷新无需开启对账。
 
 - **调用方法**：`module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync`
 - **功能**：从 SG helpdesk（OTRS/Znuny 前端）按更新时间窗增量抓取工单（所有状态进窗，含关闭单；关闭事件不丢失），经字段映射写入内部工单模型后走公共入库链路（模块归属/状态映射/人员映射/通知/AI 全走平台公共解析）；工单号幂等 + 快照哈希去重；邮件附件（图片/xlsx/log/word 等全类型）采集入库，详情页可查看，确认入库后才下载上传。适用 SG helpdesk 工单进平台场景。

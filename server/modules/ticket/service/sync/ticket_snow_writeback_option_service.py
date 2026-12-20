@@ -122,10 +122,20 @@ class TicketSnowWritebackOptionService:
     # - sourceSystem：external_sync.sourceSystem（snow_pull/sg_pull），工单来源（ServiceNow/OTRS）。
     SLA_SOURCE_EXTRA_OPTIONS = [
         {"value": "ticketType", "label": "工单类型（ticketType，SG：Incident/Service Request 等）"},
-        {"value": "slaName", "label": "SLA 名称（slaName，SG）"},
+        {"value": "slaName", "label": "SLA 名称（slaName）"},
         {"value": "slaDueTime", "label": "SLA 解决到期时间（slaDueTime，SG）"},
-        {"value": "slaCountdown", "label": "SLA 倒计时文本（slaCountdown，SG）"},
-        {"value": "slaRemainingSeconds", "label": "SLA 剩余秒（slaRemainingSeconds，SG，超期为负）"},
+        {"value": "slaCountdown", "label": "统一 SLA 倒计时文本（slaCountdown）"},
+        {"value": "externalTicketType", "label": "外部工单类型码（externalTicketType）"},
+        {"value": "externalTicketTypeName", "label": "外部工单类型（externalTicketTypeName）"},
+        {"value": "externalTicketTypeRaw", "label": "外部工单类型原文（externalTicketTypeRaw）"},
+        {"value": "handlingRequired", "label": "是否需要处理（handlingRequired）"},
+        {"value": "slaDueAt", "label": "统一 SLA 截止时间（slaDueAt）"},
+        {"value": "slaRemainingSeconds", "label": "统一 SLA 剩余秒（slaRemainingSeconds）"},
+        {"value": "slaTimeBasis", "label": "SLA 计时口径（slaTimeBasis）"},
+        {"value": "slaDueAtEstimated", "label": "是否估算期限（slaDueAtEstimated）"},
+        {"value": "slaRawText", "label": "SLA 原文（slaRawText）"},
+        {"value": "slaFetchedAt", "label": "SLA 刷新时间（slaFetchedAt）"},
+        {"value": "slaOverdue", "label": "是否超时（slaOverdue）"},
         {"value": "resolutionSlaDueAt", "label": "SLA 截止时刻（resolutionSlaDueAt，SN，估算）"},
         {"value": "resolutionSlaRemainingSeconds", "label": "SLA 剩余秒（resolutionSlaRemainingSeconds，SN）"},
         {"value": "sourceSystem", "label": "工单来源（sourceSystem，snow_pull=ServiceNow / sg_pull=OTRS）"},
@@ -134,6 +144,7 @@ class TicketSnowWritebackOptionService:
     # 飞书字段类型 → 写入类型建议（与回写子服务支持的 valueType 枚举对齐；
     # Attachment=飞书附件列 type=17，SG 拉取附件经现取现传写入）
     FEISHU_TYPE_TO_VALUE_TYPE = {
+        "Number": "number",
         "SingleSelect": "single_select",
         "MultiSelect": "single_select",
         "User": "user",

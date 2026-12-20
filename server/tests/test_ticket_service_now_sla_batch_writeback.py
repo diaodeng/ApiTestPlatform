@@ -250,6 +250,16 @@ def test_number_column_no_diff_and_numeric_write(monkeypatch):
     assert result.by_ticket_id[1].updated is True
 
 
+def test_date_column_and_number_null(monkeypatch):
+    """统一日期写毫秒，无 SLA 时清空数字，不把空误判为零。"""
+    _patch_batch(monkeypatch)
+    for kind, value, expected in [("5", "1970-01-01T00:00:01+00:00", 1000), ("2", "", None), ("2", "0", 0)]:
+        monkeypatch.setattr(FakeBitableService, "list_fields", lambda self, k=kind: _list_fields_with_type(self, k))
+        result = _run([_input(1, value=value)])
+        assert result.by_ticket_id[1].updated
+        assert FakeBitableService.instance.update_calls[0][0].fields == {FIELD: expected}
+
+
 def test_number_column_unsupported_type_still_rejected(monkeypatch):
     """数字以外的非文本类型（如 17）仍拒绝并跳过。"""
     _patch_batch(monkeypatch)

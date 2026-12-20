@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session
@@ -17,6 +17,7 @@ from modules.ticket.service.sync.ticket_service_now_sla_writeback_service import
 )
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.ticket_external_sla_util import sla_fields
 from modules.ticket.util.ticket_service_now_sla_util import (
     ResolutionSla,
     TrackedSlaTicket,
@@ -81,7 +82,9 @@ class TicketServiceNowSlaService:
             # 白名单防御：直接构造配置（绕过归一化，如测试桩/任务参数）也不允许写白名单外字段
             if field_name and column and field_name in allowed_keys:
                 mappings[field_name] = column
-        return [{"field": field_name, "bitableField": column} for field_name, column in mappings.items()]
+        # 旧列和新统一字段指向同列时只写一次，优先显式配置。
+        by_column = {column: name for name, column in mappings.items()}
+        return [{"field": name, "bitableField": column} for column, name in by_column.items()]
 
     @classmethod
     def run_refresh_services(
@@ -318,7 +321,7 @@ class TicketServiceNowSlaService:
                 page_size=cls.QUERY_PAGE_SIZE,
                 offset=page * cls.QUERY_PAGE_SIZE,
                 headers=headers,
-                fields="sys_id,task,sla,sla.name,active,stage,start_time,sys_updated_on,business_time_left",
+                fields="sys_id,task,sla,sla.name,active,stage,start_time,sys_updated_on,business_time_left,has_breached",
                 display_value="all",
             )
             for row in rows:
@@ -363,7 +366,7 @@ class TicketServiceNowSlaService:
         }
         mapping = extra.get("external_field_mapping") if isinstance(extra.get("external_field_mapping"), dict) else {}
         # slaDueAt=SLA 截止时刻近似推算（task_sla.sys_updated_on + business_time_left）；
-        # business 时间按工作日历计，跨非工作时段时该值比真实截止时刻偏晚（字段说明已标注）。
+        # 工作时间和自然时间口径不同，估算值不能作为是否超期的依据。
         # business_time_left=0 的单（超期/到期）推算值=sys_updated_on 本身，语义为"最迟该时刻解决"。
         sla_due_at = compute_sla_due_at(sla.updated_time, sla.business_time_left) if sla else None
         # resolutionSlaRemainingSeconds=business 倒计时秒数（SN 口径：business 时间按工作日历计，
@@ -371,8 +374,15 @@ class TicketServiceNowSlaService:
         sla_remaining_seconds = (
             business_time_left_to_seconds(sla.business_time_left) if sla and sla.business_time_left else None
         )
+        # Table API 的 sys_updated_on 原始时间为 UTC；工作时间推算只作为估算值。
+        due = datetime.fromisoformat(sla_due_at).replace(tzinfo=timezone.utc) if sla_due_at else None
         extra["external_field_mapping"] = {
             **mapping,
+            **sla_fields(
+                due=due, seconds=sla_remaining_seconds, fetched=datetime.now(timezone.utc),
+                raw=sla.business_time_left if sla else "", name=sla.name if sla else "", business=True,
+                overdue=sla.breached if sla else None,
+            ),
             "resolutionBusinessTimeLeft": sla.business_time_left if sla else None,
             "resolutionSlaFetchedAt": refreshed_at,
             "resolutionSlaDueAt": sla_due_at,

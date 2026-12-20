@@ -63,6 +63,8 @@ class TicketSyncService:
         current_user: CurrentUserModel,
         sync_scene: str = "external_sync",
         force_status_sync: bool = False,
+        *,
+        retry_insert: bool = True,
     ) -> CrudResponseModel:
         """
         外部工单同步入库（纯数据交付），AI 与自动化统一交由延后后处理执行。
@@ -70,6 +72,7 @@ class TicketSyncService:
         :param db: 数据库会话。
         :param sync_object: 外部同步入参。
         :param current_user: 当前登录用户。
+        :param retry_insert: 直连工单首次插入并发冲突时只允许重试一次。
         :param sync_scene: 同步触发场景，支持 external_sync/remote_pull/bitable_pull。
         :param force_status_sync: 强制状态同步（SN/SG 任务参数 forceStatusSync）：守卫跳过
             "文本未变化"拦截，内部状态按本次映射结果落库（订正/修复场景用）。
@@ -77,6 +80,9 @@ class TicketSyncService:
         """
         ticket = TicketDao.get_ticket_by_no_sync(db, sync_object.ticket_no)
         config = TicketSyncConfigService.load_sync_config_sync(db)
+        if ticket is not None and sync_scene in {"snow_pull", "sg_pull"}:
+            # 选人前重读最新行，避免同时拉取或人工改派后仍使用旧人员。
+            ticket = TicketDao.get_ticket_for_update_sync(db, ticket.ticket_id)
         if sync_scene in ("external_sync", "bitable_pull"):
             sync_object = TicketExternalBitableEmailService.enrich_person_emails(config, sync_object, ticket)
         apply_external_mappings = sync_scene != "remote_pull"
@@ -197,6 +203,7 @@ class TicketSyncService:
             for role, person in (assignment_result.get("roles") or {}).items():
                 if isinstance(person, dict):
                     identities[role] = {
+                        "ruleKey": (assignment_result.get("matchedRule") or {}).get("semanticKey"),
                         "userId": person.get("userId"),
                         "name": str(person.get("name") or "").strip(),
                         "email": str(person.get("email") or "").strip(),
@@ -250,6 +257,13 @@ class TicketSyncService:
                         f"scene={sync_scene}, error={exc}"
                     )
                     ticket = raced_ticket
+                    if sync_scene in {"snow_pull", "sg_pull"}:
+                        # 唯一键冲突时丢弃旧选人结果，在已创建的记录上重算。
+                        if not retry_insert:
+                            raise
+                        return cls.sync_external_ticket(
+                            db, sync_object, current_user, sync_scene, force_status_sync, retry_insert=False,
+                        )
                     created = False
                     TicketDao.update_ticket_sync(db, ticket.ticket_id, payload)
                     ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
