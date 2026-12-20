@@ -11,8 +11,10 @@ from sqlalchemy import create_engine
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from modules.ticket.dao.ticket_dao import _handling_scope_filter
+from modules.ticket.dao.ticket_service_now_reconcile_dao import TicketServiceNowReconcileDao
 from modules.ticket.dao.ticket_sg_tracking_dao import TicketSgTrackingDao
-from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
 from modules.ticket.service.sync import ticket_sync_service as sync
 from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
@@ -40,6 +42,7 @@ def db():
     """每次独立建表，关闭后不保留任何数据。"""
     engine = create_engine("sqlite://")
     Ticket.__table__.create(engine)
+    TicketStatusHistory.__table__.create(engine)
     with Session(engine) as session:
         yield session
     engine.dispose()
@@ -119,6 +122,9 @@ def test_transfer_and_same_snapshot_return(db, scene):
     with patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value={}):
         TicketPullSnapshotService.refresh(db, ticket, scene, incoming, RULES)
         assert ticket.resolved_at is None
+        assert ticket.status == "handle_one"
+        assert ticket.extra_data["internal_status_sync"]["reentryCount"] == 1
+        assert db.query(TicketStatusHistory).count() == 1
         assert ticket.extra_data["external_field_mapping"]["handlingRequired"] is True
         TicketPullSnapshotService.refresh(
             db, ticket, scene, incoming, {**RULES, "requiredExternalStatuses": [], "resolvedExternalStatuses": ["Open"]}
@@ -261,3 +267,28 @@ def test_create_and_concurrent_retry(collision):
         if collision:
             assert dao.update_ticket_sync.call_args.args[2]["current_assignee_id"] == 42
             dao.get_ticket_for_update_sync.assert_called_once()
+
+
+@pytest.mark.parametrize("scene", ["snow_pull", "sg_pull"])
+@pytest.mark.parametrize("required,scope", [(True, "required"), (False, "done"), (None, "unknown")])
+def test_scope_and_candidates_prefer_external_facts(db, scene, required, scope):
+    """内部已关闭但外部在办仍应入选，内部未关闭但无需处理的单应退出高频核验。"""
+    ticket = tracked(db, scene)
+    ticket.status = "closed" if required else "processing"
+    ticket.extra_data = {
+        **ticket.extra_data,
+        "external_field_mapping": {"handlingRequired": required},
+        "internal_status_sync": {"reentryCount": 1},
+        "snowReconcile": {"lastCheckedAt": "2026-01-01T10:00:00"},
+    }
+    db.commit()
+    for key in ("required", "done", "unknown", "returned"):
+        assert db.query(Ticket).filter(_handling_scope_filter(key)).count() == int(key in {scope, "returned"})
+    if scene == "sg_pull":
+        rows = TicketSgTrackingDao.candidates(db, terminal=["closed"], limit=2)
+    else:
+        rows = TicketServiceNowReconcileDao.list_candidates(
+            db, prefix="00", statuses=[], cutoff=None, legacy_enabled=False, limit=2,
+            terminal_statuses=["closed"], terminal_cutoff="2026-01-01T09:00:00",
+        )
+    assert bool(rows) == (required is not False)

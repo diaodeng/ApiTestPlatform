@@ -32,7 +32,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
 
   // === 查询参数 ===
   const queryParams = ref({
-    pageNum: 1, pageSize: 20, keyword: '', ticketNo: '',
+    pageNum: 1, pageSize: 20, keyword: '', ticketNo: '', handlingScope: undefined,
     statuses: [], processStatuses: [], projectIds: [], moduleIds: [],
     moduleCodes: [], issueTypeIds: [], rootCauseTypes: [], solutionTypes: [],
     resolutionCodes: [], problemPatternCodes: [], isProblems: [],
@@ -72,7 +72,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   const FILTER_CONFIG_KEY = 'ticket_list_filters'
   /** 参与默认筛选配置的查询字段白名单（与 queryParams 键一致，数组多选/字符串单值均允许） */
   const FILTER_CONFIG_FIELDS = [
-    'ticketNo', 'statuses', 'processStatuses', 'projectIds', 'moduleIds',
+    'ticketNo', 'handlingScope', 'statuses', 'processStatuses', 'projectIds', 'moduleIds',
     'moduleCodes', 'issueTypeIds', 'rootCauseTypes', 'solutionTypes',
     'resolutionCodes', 'problemPatternCodes', 'isProblems',
     'internalPriorities', 'sources', 'reporterNames', 'processingConclusionStatus',
@@ -207,6 +207,7 @@ export function useTicketList(proxy, standaloneDetailMode, router) {
   function buildTicketListQueryParams() {
     const params = {
       ...queryParams.value,
+      handlingScope: queryParams.value.handlingScope || undefined,
       statuses: joinQueryList(queryParams.value.statuses),
       processStatuses: joinQueryList(queryParams.value.processStatuses),
       projectIds: joinQueryList(queryParams.value.projectIds),

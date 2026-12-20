@@ -949,7 +949,7 @@ def _database(latest):
 @pytest.fixture
 def ordinary_env(bitable_service, monkeypatch):
     """单票编排和定位器真实执行，仅隔离网络和查询边界。"""
-    ticket = _ticket()
+    ticket = _ticket(extra_data={"internal_status_sync": {"writebackAllowed": True, "targetInternalStatus": "processing"}})
     latest = _ticket(extra_data={"concurrent_domain": {"version": 2}})
     config = _writeback_config(
         dryRun=False,
@@ -1020,7 +1020,7 @@ async def test_cache_is_validated_with_mode_and_scope(ordinary_env, mode, scoped
     cached = {"recordId": "rec_cached"}
     if scoped:
         cached.update(appToken="app_x", tableId="tbl_x")
-    env.ticket.extra_data = {"snow_bitable_writeback": cached}
+    env.ticket.extra_data["snow_bitable_writeback"] = cached
     env.config["lookup"]["mode"] = mode
     env.client.get_records.return_value = BitableReadResult(
         records={
@@ -1224,7 +1224,7 @@ def test_attach_ticket_audit_merges_latest_ticket_and_record_url():
 
 
 class TestExternalStatusWriteGate:
-    """SN/SG 状态列回写口径（2026-12-18 拍板）：闸门防无变化重复写，值源=最新外部文本映射。"""
+    """研发列服从统一决策，只有授权的事件才能覆盖已有值。"""
 
     @staticmethod
     def _status_writeback() -> dict:
@@ -1274,98 +1274,37 @@ class TestExternalStatusWriteGate:
         return {"statusMappings": status_mappings}
 
     @pytest.mark.asyncio
-    async def test_unchanged_gate_skips_status_column(self):
-        """守卫判定外部状态文本未变化 → 状态列跳过不写（旧内部值不得扩散到位表）。"""
-        ticket = self._snow_ticket(
-            audit={"kept": True, "reason": "snow_status_text_unchanged", "incomingStatusText": "Complete"}
+    @pytest.mark.parametrize("scene", ["snow_pull", "sg_pull"])
+    @pytest.mark.parametrize("allowed,occupied,expected", [
+        (False, True, {}), (True, True, {"(RD)工單狀態": "7. 关闭工单"}),
+        (False, False, {"(RD)工單狀態": "7. 关闭工单"}),
+    ])
+    async def test_final_status_is_the_only_source(self, scene, allowed, occupied, expected):
+        """不再按外部文本重算研发列；初次补空与事件回写分开。"""
+        ticket = self._snow_ticket(audit={"kept": True}, internal_status="closed", snapshot_status="Open")
+        ticket.extra_data["internal_status_sync"] = {"writebackAllowed": allowed, "targetInternalStatus": "closed"}
+        fields, _ = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None, runtime_config={}, ticket=ticket, sync_scene=scene,
+            current_fields={"(RD)工單狀態": "人工维护"} if occupied else {},
+            writeback=self._status_writeback(), field_meta=self._status_field_meta(),
+            sync_config=self._status_sync_config([{"keywords": ["Open"], "status": "pending"}]),
         )
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
-            db=None,
-            runtime_config={},
-            writeback=self._status_writeback(),
-            ticket=ticket,
-            field_meta=self._status_field_meta(),
-            sync_config=self._status_sync_config([{"keywords": ["complete"], "status": "closed"}]),
-            sync_scene="snow_pull",
-        )
-        assert write_fields == {}
-        assert any("外部状态未变化跳过" in note for note in notes)
+        assert fields == expected
 
     @pytest.mark.asyncio
-    async def test_changed_gate_writes_latest_text_mapped_value(self):
-        """外部状态变化 → 值源=最新外部文本经 statusMappings→valueMap 的选项文本（非内部列）。"""
-        ticket = self._snow_ticket(
-            audit={"kept": False, "reason": "", "incomingStatusText": "Complete"},
-            internal_status="pending",
+    async def test_consumed_decision_keeps_later_manual_value(self):
+        """同一回流决策已成功写入后，后续回写不得覆盖表格人工改动。"""
+        ticket = self._snow_ticket(audit={}, internal_status="closed", snapshot_status="Open")
+        ticket.extra_data["internal_status_sync"] = {
+            "writebackAllowed": True, "targetInternalStatus": "closed", "writebackId": "event-1",
+        }
+        ticket.extra_data["snow_bitable_writeback"] = {"statusDecisionId": "event-1"}
+        fields, _ = await TicketSnowBitableWritebackService._build_write_fields_async(
+            db=None, runtime_config={}, ticket=ticket, sync_scene="snow_pull",
+            current_fields={"(RD)工單狀態": "人工维护"},
+            writeback=self._status_writeback(), field_meta=self._status_field_meta(), sync_config={},
         )
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
-            db=None,
-            runtime_config={},
-            writeback=self._status_writeback(),
-            ticket=ticket,
-            field_meta=self._status_field_meta(),
-            sync_config=self._status_sync_config([{"keywords": ["complete"], "status": "closed"}]),
-            sync_scene="snow_pull",
-        )
-        assert write_fields == {"(RD)工單狀態": "7. 关闭工单"}
-        assert notes == []
-
-    @pytest.mark.asyncio
-    async def test_changed_but_unmapped_text_skips(self):
-        """最新外部文本未配置状态映射 → 跳过留痕（不猜测、不写旧内部值）。"""
-        ticket = self._snow_ticket(
-            audit={"kept": False, "reason": "", "incomingStatusText": "On Hold"},
-            snapshot_status="On Hold",
-        )
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
-            db=None,
-            runtime_config={},
-            writeback=self._status_writeback(),
-            ticket=ticket,
-            field_meta=self._status_field_meta(),
-            sync_config=self._status_sync_config([{"keywords": ["complete"], "status": "closed"}]),
-            sync_scene="snow_pull",
-        )
-        assert write_fields == {}
-        assert any("未配置状态映射跳过" in note for note in notes)
-
-    @pytest.mark.asyncio
-    async def test_create_path_exempt_from_gate_but_uses_mapped_value(self):
-        """新建行豁免"未变化"闸门（新行需要初始值），但取值同样按最新外部文本映射。"""
-        ticket = self._snow_ticket(
-            audit={"kept": True, "reason": "snow_status_text_unchanged", "incomingStatusText": "Complete"},
-        )
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
-            db=None,
-            runtime_config={},
-            writeback=self._status_writeback(),
-            ticket=ticket,
-            field_meta=self._status_field_meta(),
-            sync_config=self._status_sync_config([{"keywords": ["complete"], "status": "closed"}]),
-            sync_scene="snow_pull",
-            is_create=True,
-        )
-        assert write_fields == {"(RD)工單狀態": "7. 关闭工单"}
-        assert notes == []
-
-    @pytest.mark.asyncio
-    async def test_force_audit_opens_gate(self):
-        """强制同步轮（kept=false, reason=force_status_sync）→ 闸门打开，按最新文本映射写入。"""
-        ticket = self._snow_ticket(
-            audit={"kept": False, "reason": "force_status_sync", "incomingStatusText": "Complete"},
-            internal_status="pending",
-        )
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
-            db=None,
-            runtime_config={},
-            writeback=self._status_writeback(),
-            ticket=ticket,
-            field_meta=self._status_field_meta(),
-            sync_config=self._status_sync_config([{"keywords": ["complete"], "status": "closed"}]),
-            sync_scene="snow_pull",
-        )
-        assert write_fields == {"(RD)工單狀態": "7. 关闭工单"}
-        assert notes == []
+        assert not fields
 
     @pytest.mark.asyncio
     async def test_missing_audit_keeps_legacy_behavior(self):
@@ -1416,21 +1355,3 @@ class TestExternalStatusWriteGate:
         )
         assert write_fields == {"(IT)商家": "SG FOOD"}
         assert notes == []
-
-    @pytest.mark.asyncio
-    async def test_sg_scene_same_gate(self):
-        """sg_pull 场景同口径：未变化跳过。"""
-        ticket = self._snow_ticket(
-            audit={"kept": True, "reason": "snow_status_text_unchanged", "incomingStatusText": "Closed"},
-        )
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
-            db=None,
-            runtime_config={},
-            writeback=self._status_writeback(),
-            ticket=ticket,
-            field_meta=self._status_field_meta(),
-            sync_config=self._status_sync_config([{"keywords": ["complete"], "status": "closed"}]),
-            sync_scene="sg_pull",
-        )
-        assert write_fields == {}
-        assert any("外部状态未变化跳过" in note for note in notes)

@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 from module_hrm.entity.do.module_do import HrmModule
 from module_hrm.entity.do.project_do import HrmProject
 from module_hrm.enums.enums import QtrDataStatusEnum
+from modules.ticket.dao.ticket_module_backfill_dao import TicketModuleBackfillDao
 from modules.ticket.entity.do.ticket_log_pull_do import TicketLogPullProjectVendorMap, TicketLogPullStoreConfig
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.enums.ticket_enums import TicketStatus
@@ -637,6 +638,64 @@ class TicketSyncFieldMappingService:
 
         # 完全未命中
         return ModuleMappingResult(matched_by="unmatched")
+
+    @classmethod
+    def resolve_backfill_modules(
+        cls, db: Session, texts: set[str], module_mappings: list[dict[str, Any]],
+    ) -> dict[str, ModuleMappingResult]:
+        """批量解析无项目限制的回填模块，映射命中但无有效字典项时禁止猜测。"""
+        requests = {}
+        ids, codes, names = set(), set(), set()
+        for text in texts:
+            rule = cls._match_module_mapping_with_project(text, module_mappings, None)
+            if rule is None:
+                item = ModuleMappingResult(mapped_module_code=text, mapped_module_name=text)
+            else:
+                item = ModuleMappingResult(
+                    mapping_matched=True,
+                    mapped_module_id=SyncUtil.safe_int(rule.get("moduleId") or rule.get("module_id")),
+                    mapped_module_code=str(rule.get("moduleCode") or rule.get("module_code") or "").strip(),
+                    mapped_module_name=str(rule.get("moduleName") or rule.get("module_name") or "").strip(),
+                )
+            requests[text] = item
+            if item.mapped_module_id:
+                ids.add(item.mapped_module_id)
+            if item.mapped_module_code:
+                codes.add(item.mapped_module_code.lower())
+            if item.mapped_module_name:
+                names.add(item.mapped_module_name.lower())
+
+        by_id, by_code, by_name = {}, {}, {}
+        for module in TicketModuleBackfillDao.modules(db, ids, codes, names):
+            by_id[module.module_id] = module
+            if module.module_code:
+                by_code.setdefault(module.module_code.lower(), module)
+            if module.module_name:
+                by_name.setdefault(module.module_name.lower(), module)
+        results = {}
+        for text, item in requests.items():
+            # 与单条路径一致，先映射 ID，再编码、名称，无映射才直查原文。
+            match = by_id.get(item.mapped_module_id)
+            matched_by = "mapping_moduleId"
+            if not match:
+                match = by_code.get(item.mapped_module_code.lower())
+                matched_by = "mapping_moduleCode" if item.mapping_matched else "direct_code"
+            if not match:
+                match = by_name.get(item.mapped_module_name.lower())
+                matched_by = "mapping_moduleName" if item.mapping_matched else "direct_name"
+            if not match:
+                matched_by = "mapping_unresolved" if item.mapping_matched else "unmatched"
+            results[text] = ModuleMappingResult(
+                mapping_matched=item.mapping_matched,
+                mapped_module_id=item.mapped_module_id,
+                mapped_module_code=item.mapped_module_code if item.mapping_matched else "",
+                mapped_module_name=item.mapped_module_name if item.mapping_matched else "",
+                resolved_module_id=match.module_id if match else None,
+                resolved_module_code=str(match.module_code or "").strip() if match else "",
+                resolved_module_name=str(match.module_name or "").strip() if match else "",
+                matched_by=matched_by,
+            )
+        return results
 
     @classmethod
     def _match_module_mapping_with_project(

@@ -47,7 +47,7 @@ class TicketAssignmentRuleService:
         不重新池选——池选人是负载分层随机的不确定结果，同规则反复命中反复选人会在
         reopen/无关字段更新时换人；不同规则命中不粘（保留规则切换后的纠错重算语义）。
         守卫在池选人执行前判定（粘住的槽位根本不触发池统计查询）；静态槽位不守卫
-        （解析幂等且管理员改配置需生效）；状态槽位不守卫（每次命中照常应用）。
+        （解析幂等且管理员改配置需生效）。
 
         :param db: 数据库会话。
         :param condition_fields: 条件求值字段字典（由调用方按工单上下文构建）。
@@ -55,7 +55,7 @@ class TicketAssignmentRuleService:
         :param existing_ticket: 库内存量工单（更新场景由调用方传入，新建为 None）；
             None 时粘性守卫天然不生效（首派正常池选）。
         :return: 命中结果 {"matchedRule": {...}, "roles": {角色: {"userId","name","email","source"}},
-            "statusOverride": 状态槽位文本（可空）, "poolSelections": {角色: 池选人结果}（可空，审计用），
+            "poolSelections": {角色: 池选人结果}（可空，审计用），
             "sharedSelection": 是否发生统一选人复用（可空）, "sharedSlots": 复用槽位列表（可空），
             "stickyKept": 是否发生粘性保留（可空）}；未命中返回 None。
 
@@ -66,9 +66,8 @@ class TicketAssignmentRuleService:
         用库内现值不算首选，其余池槽位仍会触发一次池选并作为共享源。
 
         池满兜底无人向下流（2026-12-18 拍板口径）：命中规则的全部已配置人员槽位都解析
-        失败（池满 cap 剔除光且未配兜底人/兜底人解析失败/静态人解析失败）且规则未配置
-        status 时，本规则视作未产出人员，级联继续向下求值后续规则（只向下不回头）；
-        任一槽位解析成功或规则配置了 status 仍按命中处理（部分成功不级联）。
+        失败（池满且未配兜底人、兜底人或静态人解析失败）时，继续向下求值后续规则；
+        任一槽位解析成功 仍按命中处理（部分成功不级联）。
 
         留痕规则优先（2026-12-18 拍板口径，仅拦截池重选）：库内留痕规则
         （assignment_rule_mark）的条件仍命中时，留痕规则前面的**含池槽位**的人员规则
@@ -88,7 +87,6 @@ class TicketAssignmentRuleService:
         邮箱兜底纠错语义保留）；留痕有效 → 按既有语义求值（池粘性/静态幂等复写/
         异规则纠错重算）。
         """
-        legacy_status = None
         # 留痕规则下标（含条件仍命中预判）：非 None 时其前面的池规则让位（静态规则不拦）
         marked_rule_index = (
             cls._resolve_marked_rule_index(rules, existing_ticket, condition_fields)
@@ -112,20 +110,11 @@ class TicketAssignmentRuleService:
                 continue
             if not matched:
                 continue
-            # 旧纯状态规则独立求值，继续寻找首条有效人员规则。
+            # 无人员槽位的旧规则已迁移，忽略。
             if not any(
                 cls.is_configured_slot(rule.get(key))
                 for key in ("currentAssignee", "firstLine", "internalOwner")
             ):
-                if legacy_status is None and str(rule.get("status") or "").strip():
-                    legacy_status = {
-                        "matchedRule": {
-                            "name": str(rule.get("name") or "").strip(),
-                            "condition": condition,
-                            "semanticKey": cls.semantic_key(rule),
-                        },
-                        "roles": {}, "statusOverride": str(rule["status"]).strip(),
-                    }
                 continue
             # 留痕规则让位（2026-12-18 口径，仅拦截池重选）：库内留痕规则条件仍命中时，
             # 其前面含池槽位的人员规则不参与命中（池重选是不确定结果，防洗牌）；前置纯
@@ -143,8 +132,6 @@ class TicketAssignmentRuleService:
             roles: dict[str, dict[str, Any]] = {}
             pool_selections: dict[str, dict[str, Any]] = {}
             # 粘性槽位 = 库内留痕同名 + 库内有系统用户 + 规则实际配置了该池槽位。
-            # 纯状态规则（无人员槽位）粘性集合为空 → 人员零改动且不写 mark（保证
-            # "只改状态"的 R1 类规则不污染池规则留痕，同规则粘性判定不被打穿）
             sticky_slots = cls._resolve_pool_sticky_slots(
                 existing_ticket,
                 str(rule.get("name") or "").strip(),
@@ -226,12 +213,9 @@ class TicketAssignmentRuleService:
                                 if TicketSyncConfigService._is_assignment_pool_slot(rule.get(other) or {})
                             }
                             pool_primary_slot = role_key
-            # 状态槽位（可选）：命中规则且配置了 status 时由调用方覆盖状态映射结果；
-            # 不做枚举硬校验，允许扩展状态码（与 statusMappings 透传口径一致）
-            status_override = str(rule.get("status") or "").strip()
-            if protected and not roles and not status_override:
-                return legacy_status
-            if not roles and not status_override:
+            if protected and not roles:
+                return None
+            if not roles:
                 # 池满兜底无人向下流（2026-12-18 口径）：全部已配置槽位解析失败（池满
                 # cap 剔除光且未配兜底/兜底人解析失败/静态人解析失败）→ 本规则视作未
                 # 产出人员，级联继续向下求值；只向下不回头
@@ -247,11 +231,7 @@ class TicketAssignmentRuleService:
                     "semanticKey": cls.semantic_key(rule),
                 },
                 "roles": roles,
-                "statusOverride": status_override,
             }
-            if legacy_status:
-                result["statusOverride"] = legacy_status["statusOverride"]
-                result["legacyStatusRule"] = legacy_status["matchedRule"]
             if pool_selections:
                 result["poolSelections"] = pool_selections
             if shared_selection_used:
@@ -261,7 +241,7 @@ class TicketAssignmentRuleService:
                 result["stickyKept"] = True
                 result["stickySlots"] = list(sticky_slots.keys())
             return result
-        return legacy_status
+        return None
 
     @classmethod
     def _protect_role(cls, ticket: Any, role: str, policy: str, rule: dict[str, Any]) -> bool:
@@ -456,6 +436,8 @@ class TicketAssignmentRuleService:
         """只摘要规则行为，显示名和稳定标识改动均不引发人员池重派。"""
         semantic = {
             key: rule.get(key)
-            for key in ("condition", "status", "currentAssignee", "firstLine", "internalOwner")
+            for key in ("condition", "currentAssignee", "firstLine", "internalOwner")
         }
+        # 与旧版本的留痕格式兼容。新规则固定用空串，调整状态策略不会触发重新选人。
+        semantic["status"] = rule.get("identitySalt") or ""
         return hashlib.sha256(json.dumps(semantic, ensure_ascii=False, sort_keys=True).encode()).hexdigest()

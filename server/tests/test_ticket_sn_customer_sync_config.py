@@ -47,9 +47,7 @@ def test_event_and_reconcile_settings_survive_normalization():
         "statusEvents": {"enabled": True, "status": "handle_one", "tables": ["incident"]},
         "reconcile": {"maxCandidates": 100, "terminalRecheckHours": 48, "terminalStatuses": ["closed"]},
     })
-    assert result["statusEvents"]["enabled"] is True
-    assert result["statusEvents"]["groupNameKeywords"] == []
-    assert result["statusEvents"]["tables"] == ["incident"]
+    assert "statusEvents" not in result
     assert result["reconcile"]["maxCandidates"] == 100
     assert result["reconcile"]["terminalRecheckHours"] == 48
     assert result["reconcile"]["terminalStatuses"] == ["closed"]

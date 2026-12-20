@@ -30,7 +30,7 @@ class TicketSyncModuleGuardService:
     群推送 contains(module_name,'POS') 类条件路由随之不命中
     （工单 00012148 实锤：AI 归类 POS-促销被 SG 同步覆写回队列原文）。
 
-    判定口径（与状态守卫 TicketSyncStatusGuardService 同构）：
+    模块保护判定口径：
     - 仅 snow_pull / sg_pull 场景启用；external_sync 推送、bitable_pull、
       remote_pull 等其他场景不受守卫影响（直接放行且不写审计）；
     - 库内 module_id 非空（定案模块：映射命中/AI 分类/回填任务/人工编辑产物）

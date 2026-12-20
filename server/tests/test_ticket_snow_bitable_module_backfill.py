@@ -11,11 +11,14 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import MetaData, create_engine, event, update
 from sqlalchemy.orm import sessionmaker
 
 from config.database import Base
+from module_hrm.entity.do.module_do import HrmModule
+from modules.ticket.dao.ticket_module_backfill_dao import TicketModuleBackfillDao
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.sync.ticket_module_window_service import TicketModuleWindowService
 from modules.ticket.service.sync.ticket_snow_bitable_module_backfill_service import (
     EXTRA_MODULE_BACKFILL_KEY,
     TicketSnowBitableModuleBackfillService,
@@ -184,9 +187,9 @@ class TestBackfillGuards:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=3,
+            TicketModuleBackfillDao, "has_empty", return_value=3,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             side_effect=RuntimeError("api down"),
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
@@ -202,9 +205,9 @@ class TestBackfillGuards:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=3,
+            TicketModuleBackfillDao, "has_empty", return_value=3,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records", return_value=records,
+            TicketModuleWindowService, "iter_recent", return_value=records,
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
         assert summary["moduleRows"] == 0
@@ -224,9 +227,9 @@ class TestBackfillGuards:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=0,
+            TicketModuleBackfillDao, "has_empty", return_value=0,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records", side_effect=_scan_probe,
+            TicketModuleWindowService, "iter_recent", side_effect=_scan_probe,
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
         assert summary["skipped"] is True
@@ -242,11 +245,11 @@ class TestBackfillGuards:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+            TicketModuleBackfillDao, "has_empty", return_value=1,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records", return_value=records,
+            TicketModuleWindowService, "iter_recent", return_value=records,
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets", return_value=[],
+            TicketModuleBackfillDao, "candidates", return_value=[],
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
         assert summary["skipped"] is False
@@ -262,11 +265,11 @@ class TestBackfillGuards:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=3,
+            TicketModuleBackfillDao, "has_empty", return_value=3,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records", return_value=records,
+            TicketModuleWindowService, "iter_recent", return_value=records,
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=[],
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
@@ -301,13 +304,28 @@ class TestModuleMapBuilder:
         assert result["items"] == {"INC1": "POS-客户端", "INC3": "Data Management"}
 
 
+def _apply_one(db, ticket, result, text, *, overwrite_existing=False):
+    """用一张真实工单走同一批量链路，验证补空守卫、覆盖与留痕。"""
+    summary = {
+        "dryRun": False, "matchedTickets": 0, "resolved": 0, "backfilled": 0, "overwritten": 0,
+        "planned": 0, "details": [], "limitReached": False, "conflictSkipped": 0,
+    }
+    with patch.object(TicketSyncFieldMappingService, "resolve_backfill_modules", return_value={text: result}):
+        TicketSnowBitableModuleBackfillService._process_batch(
+            db, {ticket.ticket_no: text}, scene="snow_pull", config={}, summary=summary,
+            backfill=_backfill_config(replayAssignment=False, overrideExisting=overwrite_existing),
+        )
+    db.expire_all()
+    return summary["details"][0]["result"] if summary["details"] else "conflict"
+
+
 class TestModuleResolveAndBackfill:
     """模块解析与回填执行测试（真实 ORM 守卫）。"""
 
     def test_apply_backfill_updates_only_module_fields(self, sqlite_session):
         """定向回填只写模块三字段+留痕，其他字段不动。"""
         ticket = _make_ticket(sqlite_session, "INC00002500001", extra_data={"keep": "me"})
-        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+        outcome = _apply_one(
             sqlite_session, ticket, _resolved(), "POS-客户端"
         )
         sqlite_session.commit()
@@ -325,7 +343,7 @@ class TestModuleResolveAndBackfill:
         """乐观守卫：现值已有模块（并发/人工补）时返回 conflict 不覆盖。"""
         _make_ticket(sqlite_session, "INC00002500002", module_id=77)
         ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500002").one()
-        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+        outcome = _apply_one(
             sqlite_session, ticket, _resolved(), "POS-客户端"
         )
         assert outcome == "conflict"
@@ -337,7 +355,7 @@ class TestModuleResolveAndBackfill:
         """覆盖模式：现值非空时覆盖为新模块，留痕旧模块（mode=overwrite + previous*）。"""
         _make_ticket(sqlite_session, "INC00002500011", module_id=77, extra_data={"keep": "me"})
         ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500011").one()
-        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+        outcome = _apply_one(
             sqlite_session, ticket, _resolved(), "POS-客户端", overwrite_existing=True
         )
         sqlite_session.commit()
@@ -355,10 +373,10 @@ class TestModuleResolveAndBackfill:
         """覆盖模式幂等：解析出的模块与现值一致时返回 skipped_same_module 不写库。"""
         _make_ticket(sqlite_session, "INC00002500012", module_id=55)
         ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500012").one()
-        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+        outcome = _apply_one(
             sqlite_session, ticket, _resolved(module_id=55), "POS-客户端", overwrite_existing=True
         )
-        assert outcome == "skipped_same_module"
+        assert outcome == "same_module_skipped"
         sqlite_session.rollback()
         refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500012").one()
         assert refreshed.module_id == 55
@@ -369,7 +387,7 @@ class TestModuleResolveAndBackfill:
         """补空模式（overwrite_existing=False）对非空模块单依旧返回 conflict。"""
         _make_ticket(sqlite_session, "INC00002500013", module_id=77)
         ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500013").one()
-        outcome = TicketSnowBitableModuleBackfillService._apply_module_backfill(
+        outcome = _apply_one(
             sqlite_session, ticket, _resolved(), "POS-客户端", overwrite_existing=False
         )
         assert outcome == "conflict"
@@ -383,14 +401,14 @@ class TestModuleResolveAndBackfill:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             return_value=[_RECORD_POS],
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=[_fake_ticket(1, "INC00002500003")],
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_resolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _resolved() for text in texts},
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
         assert summary["dryRun"] is True
@@ -409,14 +427,14 @@ class TestModuleResolveAndBackfill:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500004", "系统模块": "不存在的模块"}}],
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=[_fake_ticket(2, "INC00002500004")],
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_unresolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _unresolved() for text in texts},
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
         assert summary["unresolved"] == 1
@@ -437,15 +455,15 @@ class TestModuleResolveAndBackfill:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=5,
+            TicketModuleBackfillDao, "has_empty", return_value=5,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records", return_value=records,
+            TicketModuleWindowService, "iter_recent", return_value=records,
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=tickets,
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_resolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _resolved() for text in texts},
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(None)
         assert summary["matchedTickets"] == 5
@@ -461,13 +479,13 @@ class TestModuleResolveAndBackfill:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+            TicketModuleBackfillDao, "has_empty", return_value=1,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500005", "系统模块": "POS-客户端"}}],
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_resolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _resolved() for text in texts},
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
         assert summary["backfilled"] == 1
@@ -488,14 +506,14 @@ class TestOverrideModeRun:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500021", "系统模块": "POS-客户端"}}],
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500021").one()],
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_resolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _resolved() for text in texts},
         ):
             # 覆盖模式前置门卫不跳过（无空模块单也扫表）；候选桩直接返回非空模块单
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
@@ -522,16 +540,16 @@ class TestOverrideModeRun:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+            TicketModuleBackfillDao, "has_empty", return_value=1,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500031", "系统模块": "POS-客户端"}}],
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500031").one()],
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_resolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _resolved() for text in texts},
         ), patch.object(
             TicketSnowBitableModuleBackfillService, "_push_group_message_after_backfill",
             side_effect=_fake_push,
@@ -556,16 +574,16 @@ class TestOverrideModeRun:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+            TicketModuleBackfillDao, "has_empty", return_value=1,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500032", "系统模块": "POS-客户端"}}],
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500032").one()],
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_resolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _resolved() for text in texts},
         ), patch.object(
             TicketSnowBitableModuleBackfillService, "_push_group_message_after_backfill",
             side_effect=_fake_push,
@@ -584,20 +602,21 @@ class TestOverrideModeRun:
             TicketSyncConfigService, "load_sync_config_sync",
             return_value=_sync_config(config),
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_count_empty_module_tickets", return_value=1,
+            TicketModuleBackfillDao, "has_empty", return_value=1,
         ), patch.object(
-            TicketSyncNotifyService, "query_bitable_records",
+            TicketModuleWindowService, "iter_recent",
             return_value=[{"fields": {"(IT)SNow工单号_TICKET_NO": "INC00002500033", "系统模块": "POS-客户端"}}],
         ), patch.object(
-            TicketSnowBitableModuleBackfillService, "_query_empty_module_tickets",
+            TicketModuleBackfillDao, "candidates",
             return_value=[sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500033").one()],
         ), patch.object(
-            TicketSyncFieldMappingService, "resolve_module_by_ticket_modle",
-            return_value=_resolved(),
+            TicketSyncFieldMappingService, "resolve_backfill_modules",
+            side_effect=lambda db, texts, rules: {text: _resolved() for text in texts},
         ):
             summary = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(sqlite_session)
         assert summary["backfilled"] == 0
         assert summary["overwritten"] == 0
+        assert summary["conflictSkipped"] == 1
         refreshed = sqlite_session.query(Ticket).filter_by(ticket_no="INC00002500033").one()
         assert refreshed.module_id == 77
 
@@ -667,3 +686,192 @@ class TestPushHelper:
             )
         assert result["pushed"] is False
         assert result["skipReason"].startswith("push_failed")
+
+def test_recent_window_only_three_fields_and_stop_at_boundary():
+    """跨午夜、起点毫秒、未来时间与末页截断；实际走查询参数构建和翻页。"""
+    end = 1797696300000
+    start = end - 20 * 60000
+    runtime = {"appToken": "app", "tableId": "table", "appId": "id", "appSecret": "secret"}
+    pages = [
+        {"data": {"items": [{"field_name": "修改于", "type": 1002}]}},
+        {"data": {"items": [{"fields": {"修改于": t}} for t in (end + 1, end)],
+                  "has_more": True, "page_token": "page2"}},
+        {"data": {"items": [{"fields": {"修改于": t}} for t in (start, start - 1)],
+                  "has_more": True, "page_token": "unused"}},
+    ]
+    with patch("modules.ticket.service.sync.ticket_module_window_service.time_ns", return_value=end * 10**6), \
+         patch.object(TicketSyncNotifyService, "_get_tenant_access_token", return_value="token"), \
+         patch.object(TicketSyncNotifyService, "_request_feishu_json", side_effect=pages) as request:
+        rows = list(TicketModuleWindowService.iter_recent(
+            runtime, ticket_field="工单号", module_field="模块", minutes=20, batch_size=2,
+        ))
+    assert [row["fields"]["修改于"] for row in rows] == [end, start]
+    assert request.call_count == 3
+    call = request.call_args.kwargs
+    assert call["params"] == {"page_size": 2, "page_token": "page2"}
+    body = call["json_body"]
+    assert body["field_names"] == ["工单号", "模块", "修改于"]
+    assert body["sort"] == [{"field_name": "修改于", "desc": True}]
+    assert body["filter"]["conditions"][0]["value"] == ["ExactDate", str(start)]
+    assert "with_shared_url" not in body
+
+
+def test_window_missing_time_never_scans_all():
+    """缺少时间字段时禁止无条件读取。"""
+    with patch.object(TicketSyncNotifyService, "query_bitable_fields", return_value=[]), \
+         patch.object(TicketSyncNotifyService, "iter_bitable_records") as scan, pytest.raises(ValueError):
+        list(TicketModuleWindowService.iter_recent(
+            {}, ticket_field="编号", module_field="模块", minutes=20, batch_size=20,
+        ))
+    scan.assert_not_called()
+
+
+def _create_modules(db):
+    """添加启用模块及两种测试键。"""
+    # 测试进程可能按 MySQL 映射加载了复合主键，只调整独立 SQLite 测试表。
+    table = HrmModule.__table__.to_metadata(MetaData())
+    table.c.id.autoincrement = False
+    table.create(db.get_bind())
+    db.add_all([HrmModule(id=i, module_id=i, module_code=f"M{i}", module_name=f"模块{i}") for i in (1, 2)])
+    db.commit()
+
+
+def test_batch_mapping_matches_single_lookup(sqlite_session):
+    """校验映射优先级、无效映射不回退、大小写和项目隔离与单条链路一致。"""
+    db = sqlite_session
+    _create_modules(db)
+    mappings = [
+        {"keywords": ["优先"], "moduleId": 2, "moduleCode": "M1"},
+        {"keywords": ["编码"], "moduleId": 9, "moduleCode": "m1"},
+        {"keywords": ["名称"], "moduleName": "模块2"},
+        {"keywords": ["M1"], "moduleId": 9},
+        {"keywords": ["M2"], "projectId": 99, "moduleId": 1},
+    ]
+    texts = {"优先", "编码", "名称", "m1", "m2", "模块1", "未匹配"}
+    actual = TicketSyncFieldMappingService.resolve_backfill_modules(db, texts, mappings)
+    for text in texts:
+        expected = TicketSyncFieldMappingService.resolve_module_by_ticket_modle(
+            db, ticket_modle=text, project_id=None, module_mappings=mappings,
+        )
+        assert actual[text] == expected
+
+
+@pytest.mark.asyncio
+async def test_batch_sql_and_overlap(sqlite_session):
+    """真实 SQLite 验证每批一查字典、一条 UPDATE，重叠窗口与跨页重复不重复联动。"""
+    db = sqlite_session
+    _create_modules(db)
+    tickets = [_make_ticket(db, f"INC{i}", extra_data={"keep": i}) for i in range(5)]
+    records = [{"fields": {"编号": t.ticket_no, "系统模块": "M1" if i % 2 else "模块2"}}
+               for i, t in enumerate(tickets)]
+    records.append({"fields": {"编号": "INC0", "系统模块": "M1"}})
+    statements = []
+
+    @event.listens_for(db.get_bind(), "before_cursor_execute")
+    def capture(conn, cursor, statement, parameters, context, executemany):
+        """记录 SQL 而非输入内容。"""
+        statements.append(statement.lower())
+
+    config = _backfill_config(dryRun=False, ticketNoField="编号", overrideExisting=True, batchSize=2)
+    with patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=_sync_config(config)), \
+         patch.object(TicketModuleWindowService, "iter_recent", return_value=records), \
+         patch("modules.ticket.service.sync.ticket_assignment_replay_service.TicketAssignmentReplayService."
+               "replay_assignment_after_module_fill") as replay:
+        first = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(db)
+        assert first["backfilled"] == 5
+        assert len([s for s in statements if s.startswith("update ticket ")]) == 3
+        assert len([s for s in statements if "from hrm_module" in s]) == 3
+        db.expire_all()
+        assert [t.module_id for t in tickets] == [2, 1, 2, 1, 2]
+        assert all(t.extra_data["keep"] == i for i, t in enumerate(tickets))
+        second = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(db)
+        assert second["overwritten"] == second["backfilled"] == 0
+        assert replay.call_count == 5
+
+
+@pytest.mark.asyncio
+async def test_sg_limit_stops_reading_after_batch(sqlite_session):
+    """SG 来源隔离与跨批限额，达到上限后不再消费下一条记录。"""
+    db = sqlite_session
+    _make_ticket(db, "INC1")
+    _make_ticket(db, "SG2", extra_data={"external_sync": {"sourceSystem": "sg_pull"}})
+    _make_ticket(db, "SG3", extra_data={"external_sync": {"sourceSystem": "sg_pull"}})
+
+    def records():
+        """两批后若尝试继续读取则失败。"""
+        for no in ("INC1", "SG2", "SG3"):
+            yield {"fields": {"编号": no, "系统模块": "模块"}}
+        raise AssertionError("不应继续翻页")
+
+    config = _backfill_config(dryRun=False, ticketNoField="编号", replayAssignment=False,
+                              batchSize=1, maxTicketsPerRun=2)
+    with patch.object(TicketSyncConfigService, "load_sync_config_sync",
+                      return_value={"sgPull": {"bitableModuleBackfill": config}}), \
+         patch.object(TicketModuleWindowService, "iter_recent", return_value=records()), \
+         patch.object(TicketSyncFieldMappingService, "resolve_backfill_modules", return_value={"模块": _resolved()}):
+        result = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(db, scene="sg_pull")
+    assert result["backfilled"] == 2 and result["limitReached"]
+    assert db.query(Ticket).filter_by(ticket_no="INC1").one().module_id is None
+
+
+def test_batch_update_lost_guard_rolls_back(sqlite_session):
+    """模拟读取后模块被其他操作写入，守卫失配整批回滚。"""
+    db = sqlite_session
+    tickets = [_make_ticket(db, f"INC{i}") for i in (1, 2)]
+    changes = [TicketSnowBitableModuleBackfillService._build_change(t, _resolved(), "模块") for t in tickets]
+    db.execute(update(Ticket.__table__).where(Ticket.ticket_no == "INC2").values(module_id=99))
+    db.commit()
+    with pytest.raises(RuntimeError, match="并发冲突"):
+        TicketModuleBackfillDao.update_batch(db, changes)
+    db.rollback()
+    assert [t.module_id for t in tickets] == [None, 99]
+
+
+@pytest.mark.asyncio
+async def test_partial_fetch_failure_keeps_completed_batch(sqlite_session):
+    """已提交批次留存，翻页失败必须向任务层抛出并停止。"""
+    db = sqlite_session
+    ticket = _make_ticket(db, "INC1")
+
+    def records():
+        """模拟第二页异常。"""
+        yield {"fields": {"编号": "INC1", "系统模块": "模块"}}
+        raise RuntimeError("page failed")
+
+    config = _backfill_config(dryRun=False, ticketNoField="编号", replayAssignment=False, batchSize=1)
+    with patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=_sync_config(config)), \
+         patch.object(TicketModuleWindowService, "iter_recent", return_value=records()), \
+         patch.object(TicketSyncFieldMappingService, "resolve_backfill_modules", return_value={"模块": _resolved()}), \
+         pytest.raises(RuntimeError, match="page failed"):
+        await TicketSnowBitableModuleBackfillService.run_module_backfill_async(db)
+    db.rollback()
+    db.expire_all()
+    assert ticket.module_id == 55
+
+
+@pytest.mark.asyncio
+async def test_large_source_stops_at_run_limit(sqlite_session):
+    """模拟大窗口，触顶即停。验证只读取两批、不缓存整表、明细最多 50 条。"""
+    db = sqlite_session
+    _create_modules(db)
+    db.add_all([Ticket(ticket_no=f"INC{i}", title="批量回填", status="processing", del_flag="0")
+                for i in range(100)])
+    db.commit()
+    consumed = []
+
+    def records():
+        """按需生成，读取第二批前确认第一批已经落库。"""
+        for i in range(14000):
+            if i == 50:
+                assert db.query(Ticket).filter_by(module_id=1).count() == 50
+            consumed.append(i)
+            yield {"fields": {"编号": f"INC{i}", "系统模块": "M1"}}
+
+    config = _backfill_config(dryRun=False, ticketNoField="编号", replayAssignment=False)
+    with patch.object(TicketSyncConfigService, "load_sync_config_sync", return_value=_sync_config(config)), \
+         patch.object(TicketModuleWindowService, "iter_recent", return_value=records()):
+        result = await TicketSnowBitableModuleBackfillService.run_module_backfill_async(db)
+    assert result["batches"] == 2 and len(consumed) == 100
+    assert result["backfilled"] == 100 and result["limitReached"]
+    assert len(result["details"]) == 50
+    assert db.query(Ticket).filter_by(module_id=1).count() == 100

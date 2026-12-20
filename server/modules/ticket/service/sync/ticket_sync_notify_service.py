@@ -2266,11 +2266,17 @@ class TicketSyncNotifyService:
         return list(cls.iter_bitable_records(config))
 
     @classmethod
-    def iter_bitable_records(cls, config: dict[str, Any]) -> Iterator[dict[str, Any]]:
+    def iter_bitable_records(
+        cls, config: dict[str, Any], *, field_names: list[str] | None = None,
+        descending_field: str = "", hydrate_urls: bool = True,
+    ) -> Iterator[dict[str, Any]]:
         """
         分页迭代拉取飞书多维表格记录，供主动同步等大数据量链路逐页处理。
 
         :param config: 多维表格配置。
+        :param field_names: 只读取指定列，默认保持完整记录。
+        :param descending_field: 按指定列倒序，供增量任务提前结束分页。
+        :param hydrate_urls: 关闭后不请求或补查共享链接。
         :return: 飞书记录迭代器。
         """
         app_id, app_secret = cls._resolve_feishu_auth(config)
@@ -2294,7 +2300,9 @@ class TicketSyncNotifyService:
         max_pages = 200
 
         for page_index in range(max_pages):
-            query_data: dict[str, Any] = {"page_size": page_size, "with_shared_url": "true"}
+            query_data: dict[str, Any] = {"page_size": page_size}
+            if hydrate_urls:
+                query_data["with_shared_url"] = "true"
             if page_token:
                 query_data["page_token"] = page_token
                 seen_page_tokens.add(page_token)
@@ -2303,7 +2311,12 @@ class TicketSyncNotifyService:
                 params["view_id"] = view_id
             if filter_formula:
                 params["filter"] = filter_formula
-            params["with_shared_url"] = True
+            if field_names:
+                params["field_names"] = field_names
+            if descending_field:
+                params["sort"] = [{"field_name": descending_field, "desc": True}]
+            if hydrate_urls:
+                params["with_shared_url"] = True
             params["view_type"] = "raw"
             log_params = {**params, **query_data}
             logger.info(f"飞书多维表格查询参数: {json.dumps(log_params, ensure_ascii=False)}")
@@ -2342,15 +2355,19 @@ class TicketSyncNotifyService:
             # )
             if not isinstance(page_records, list):
                 page_records = []
-            hydrated_records = cls._hydrate_bitable_record_shared_urls(
-                [item for item in page_records if isinstance(item, dict)],
-                config=config,
-                tenant_access_token=token,
-            )
+            hydrated_records = [item for item in page_records if isinstance(item, dict)]
+            if hydrate_urls:
+                hydrated_records = cls._hydrate_bitable_record_shared_urls(
+                    hydrated_records, config=config, tenant_access_token=token,
+                )
             total_count += len(hydrated_records)
             yield from hydrated_records
             has_more = bool(response_data.get("has_more"))
             next_page_token = str(response_data.get("page_token") or "").strip()
+            if descending_field and has_more and (
+                not next_page_token or next_page_token in seen_page_tokens or page_index + 1 == max_pages
+            ):
+                raise RuntimeError("增量查询分页未完成，分页令牌异常或已达页数上限")
             if not has_more or not next_page_token:
                 break
             if next_page_token in seen_page_tokens:

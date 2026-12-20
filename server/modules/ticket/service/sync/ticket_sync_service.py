@@ -24,6 +24,7 @@ from modules.ticket.service.sync.ticket_sync_comment_service import TicketSyncCo
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_delivery_service import TicketSyncDeliveryService
 from modules.ticket.service.sync.ticket_sync_group_push_service import TicketSyncGroupPushService
+from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_sync_payload_service import TicketSyncPayloadService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_common_util import (
@@ -297,6 +298,8 @@ class TicketSyncService:
                         ),
                     )
             else:
+                if sync_scene in {"snow_pull", "sg_pull"}:
+                    TicketStatusTransitionService.record(db, ticket, payload, now)
                 TicketDao.update_ticket_sync(db, ticket.ticket_id, payload)
                 ticket = TicketDao.get_ticket_by_id_sync(db, ticket.ticket_id) or ticket
             # 本方法为同步实现（sync_external_ticket 大编排），必须调用同步版；

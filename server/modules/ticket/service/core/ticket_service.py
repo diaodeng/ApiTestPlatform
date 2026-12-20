@@ -632,6 +632,11 @@ class TicketService:
         if "merchantName" not in item:
             item["merchantName"] = project_name
         extra_data = item.get("extraData")
+        if isinstance(extra_data, dict):
+            state = extra_data.get("internal_status_sync") or extra_data.get("internalStatusSync") or {}
+            item["returnCount"] = state.get("reentryCount") or 0
+            item["lastReturnTime"] = state.get("lastReentryAt")
+            item["lastReturnReason"] = state.get("lastReentryReason")
         sync_summary = _extract_ticket_sync_summary(extra_data)
         # 门店展示字段：从扩展字段提取，供工单详情与问题实例绑定工单列表展示"所属门店"
         item.update(_extract_ticket_store_info(extra_data))

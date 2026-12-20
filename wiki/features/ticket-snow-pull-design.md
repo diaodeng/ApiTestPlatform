@@ -225,7 +225,7 @@ sequenceDiagram
 
 1. dev 实例小窗口（如 60 分钟）手动触发任务，核对入库工单与 SN 列表一致；
 2. 同条件重跑一轮，确认全部哈希跳过、revision 不变；
-3. 在 dev 上改一条测试单状态，下一轮确认内部工单状态更新且 revision+1；
+3. 在开发环境修改测试单，确认外部原文和版本更新，内部状态符合配置的模式。
 4. 构造一条 bitable 来源同 ticketNo 工单，确认 conflictPolicy=skip 生效并有审计日志；
 5. 改号分支用 mock 数据验证（sys_id 命中、ticketNo 不同 → 更新原单 + 告警）。
 
@@ -245,11 +245,11 @@ queryOverride 过滤（按组 + `stateNOT IN6,7,8`）+ 增量窗口意味着：�
 
 | 来源 | 判定 | 回刷策略 |
 |---|---|---|
-| snowPull 来源 | `extra_data.service_now_pull` 标记 | 走完整入库管线 `sync_single_record`（build sync object → 快照/冲突去重 → sync_external_ticket → 延后后处理），状态映射/人员规则（含状态槽位）全复用 |
-| legacy 来源（多维表格等） | 无 service_now_pull 标记 | **仅终态回刷**：SN state 文本走 statusMappings，结果落在 `legacyFinalStatuses`（默认 closed）内才直改 status 一个字段——防 SN 标准状态把业务细粒度状态（如 wait_verify 客户验收挂起）打粗 |
-| 反查不到 | ——（只剩 SN 侧被删等极端场景） | 置 `missingStatus`（默认 wait_user），留空跳过 |
+| SN 直连 | 有拉取标记 | 正常拉取和相同快照观察共用内部状态策略 |
+| 历史单 | 无拉取标记 | 仅核验状态，不刷新标题和人员。跟随模式可限制普通终态映射 |
+| 确认不可见 | 按号请求成功且无记录 | 直连在办单记录客户转出，历史单仅在跟随模式下使用兜底状态 |
 
-直改状态（legacy/missing 路径）不走入库管线的原因：完整管线会按 SN 记录覆盖标题/人员等字段（如关闭单的 SN 处理人会覆盖内部当前处理人），终态回刷只动 status；写库动作 = status 更新 + `extra_data.snowReconcile` 审计 + 状态历史（close_open + 新段，operator=system）。
+内部进度变化、解决时间和定向回写见[直连生命周期](ticket-sync-lifecycle.md)。
 
 ### 13.3 配置（snowPull.reconcile，归一化于 normalize_service_now_reconcile_config）
 
@@ -261,9 +261,9 @@ queryOverride 过滤（按组 + `stateNOT IN6,7,8`）+ 增量窗口意味着：�
 - dry-run：仅累计摘要计数与 samples（上限 20 条），零写库；
 - 对账遍历所有已配置表（含停拉表：停拉后存量单仍需闭环终态）；未登记前缀映射的表跳过并告警。
 
-### 13.5 关联改造：人员规则状态槽位
+### 13.5 状态策略
 
-`ticketAssignments` 规则新增可选 `status` 槽位（`resolve_ticket_assignment` 返回 `statusOverride`，`detect_fields` 应用处覆盖 status_code，规则 > statusMappings，未配置走原映射逻辑）；归一化允许"仅状态无人员"的规则存在。典型用法：条件 `current_assignee_name == ''`（SN 用户返回后 Assigned to 清空）→ 状态置待一线处理 + currentAssignee 槽位补一线人员。
+旧人员状态槽位与未指派事件转为统一特殊规则，人员重放不再改状态。
 
 ## 14. SN 回写多维表格（bitableWriteback，2026-12-04 实施）
 

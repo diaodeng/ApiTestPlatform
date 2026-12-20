@@ -9,7 +9,7 @@ from sqlalchemy.orm import Session
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
-from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
+from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import SN_SLA_KEYS
@@ -19,7 +19,7 @@ from utils.log_util import logger
 class TicketPullSnapshotService:
     """对相同快照重算处理范围，避免配置变化、转回和 SLA 更新被哈希拦截。"""
 
-    STATE_FIELDS = frozenset({"handlingRequired", "resolved_at", "customerExternalStatus", "ticketStatus"})
+    STATE_FIELDS = frozenset({"status", "handlingRequired", "resolved_at", "customerExternalStatus", "ticketStatus"})
     TYPE_FIELDS = frozenset({"externalTicketType", "externalTicketTypeName", "externalTicketTypeRaw"})
     CLOCK_FIELDS = frozenset({"slaCountdown", "slaRemainingSeconds", "slaOverdue", "slaFetchedAt"})
 
@@ -59,9 +59,12 @@ class TicketPullSnapshotService:
             returned = (extra.get("snowReconcile") or {}).get("lastProbeFound") is False
             mapping = TicketExternalFactsService.refresh_customer_status(mapping, {} if returned else previous)
         updates: dict[str, Any] = {}
-        TicketHandlingService.apply(latest, mapping, pull, config.get("statusMappings") or [], updates, datetime.now())
+        extra["external_field_mapping"] = mapping
+        updates["extra_data"] = extra
+        config = {**config, "snowPull" if scene == "snow_pull" else "sgPull": pull}
+        TicketStatusTransitionService.observe(db, latest, updates, config, scene, datetime.now())
         changed = {key for key in mapping if mapping.get(key) != previous.get(key)}
-        if not changed and not updates:
+        if not changed and len(updates) == 1 and extra == latest.extra_data:
             db.rollback()
             return
         extra["external_field_mapping"] = mapping
@@ -70,7 +73,7 @@ class TicketPullSnapshotService:
         writable = cls.STATE_FIELDS | cls.TYPE_FIELDS
         if scene == "sg_pull":
             writable |= cls.CLOCK_FIELDS | {"slaDueAt", "slaTimeBasis", "slaDueAtEstimated", "slaRawText"}
-        fields = frozenset(changed | set(updates)) & writable
+        fields = frozenset(changed | set(updates) | {"status"}) & writable
         if fields:
             cls.write_fields(db, latest, scene, fields, pull)
 

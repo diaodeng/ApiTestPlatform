@@ -596,6 +596,19 @@ async def _resolve_module_ids_by_codes_async(
     return [row[0] for row in rows if row[0]]
 
 
+def _handling_scope_filter(scope: str | None):
+    """仅在已识别的直连来源中筛选，未判定和明确无需处理分别展示。"""
+    if not scope:
+        return True
+    external = Ticket.extra_data["external_sync"]["sourceSystem"].as_string().in_(["snow_pull", "sg_pull"])
+    required = Ticket.extra_data["external_field_mapping"]["handlingRequired"].as_boolean()
+    if scope == "returned":
+        return external & (Ticket.extra_data["internal_status_sync"]["reentryCount"].as_integer() > 0)
+    if scope == "unknown":
+        return external & required.is_(None)
+    return external & required.is_(scope == "required")
+
+
 class TicketDao:
     # 内置非终态状态清单（人员池负载统计默认口径）：六个工作态；
     # 调用方可用 non_terminal_statuses 参数覆盖（如阿里云扩展码 handle_one 等）
@@ -898,6 +911,7 @@ class TicketDao:
                 Ticket.del_flag == "0",
                 Ticket.ticket_no.like(f"{ticket_no}%") if ticket_no else True,
                 Ticket.title.like(f"%{query.title}%") if query.title else True,
+                _handling_scope_filter(getattr(query, "handling_scope", None)),
                 Ticket.status.in_(status_values) if status_values else True,
                 Ticket.project_id.in_(project_ids) if project_ids else True,
                 Ticket.module_id.in_(module_ids) if module_ids else True,
@@ -1009,6 +1023,7 @@ class TicketDao:
                 Ticket.del_flag == "0",
                 Ticket.ticket_no.like(f"{ticket_no}%") if ticket_no else True,
                 Ticket.title.like(f"%{query.title}%") if query.title else True,
+                _handling_scope_filter(getattr(query, "handling_scope", None)),
                 Ticket.status.in_(status_values) if status_values else True,
                 Ticket.project_id.in_(project_ids) if project_ids else True,
                 Ticket.module_id.in_(module_ids) if module_ids else True,

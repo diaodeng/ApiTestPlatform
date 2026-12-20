@@ -358,9 +358,6 @@ export function useSyncConfig(proxy) {
         // 字段→位表列映射清单（旧 bitableField/dueAtBitableField 仍兼容生效）
         writebackFields: [],
       },
-      statusEvents: {
-        enabled: false, status: 'handle_one', groupNameKeywords: [], tables: ['incident', 'sc_task'],
-      },
       ackWrite: {
         enabled: false,
         dryRun: true,
@@ -459,6 +456,10 @@ export function useSyncConfig(proxy) {
         },
       },
       // 工单→人员映射（ticketAssignments）：规则行含 UI 辅助字段 mode（user/email），保存时剥离。
+      internalStatusPolicy: {
+        snow_pull: 'event_driven', sg_pull: 'event_driven', initialMode: 'map',
+        defaultStatus: 'handle_one', reentryEnabled: true, reentryStatus: 'handle_one', rules: []
+      },
       ticketAssignments: {
         enabled: false,
         rolePolicies: assignmentPolicies(),
@@ -1021,14 +1022,6 @@ export function useSyncConfig(proxy) {
               bitableField: String(item?.bitableField ?? '').trim(),
             })) : [],
       },
-      statusEvents: {
-        enabled: Boolean(snowPull.statusEvents?.enabled),
-        status: String(snowPull.statusEvents?.status ?? 'handle_one'),
-        groupNameKeywords: Array.isArray(snowPull.statusEvents?.groupNameKeywords)
-          ? [...snowPull.statusEvents.groupNameKeywords] : [],
-        tables: Array.isArray(snowPull.statusEvents?.tables)
-          ? [...snowPull.statusEvents.tables] : ['incident', 'sc_task'],
-      },
       // 接单回写段回填：与后端 normalize_service_now_ack_write_config 同构
       ackWrite: {
         enabled: Boolean(snowPull.ackWrite?.enabled),
@@ -1221,6 +1214,7 @@ export function useSyncConfig(proxy) {
     }
 
     // 工单→人员映射回填：三角色槽位补 UI 辅助字段 mode（pool=人员池，有 userId 用人员库，否则邮箱模式）。
+    form.internalStatusPolicy = payload.internalStatusPolicy || createDefaultForm().internalStatusPolicy
     const ticketAssignments = payload.ticketAssignments || {}
     const normalizeAssignmentSlot = (slot) => {
       // 池形态：展开 members + 阈值/cap/兜底人，另加非终态清单便捷文本列（保存层解析回数组）
@@ -1269,8 +1263,7 @@ export function useSyncConfig(proxy) {
         ? ticketAssignments.rules.map((rule) => ({
             name: String(rule?.name || '').trim(),
             condition: String(rule?.condition || '').trim(),
-            // 状态槽位（可选）：命中规则时覆盖状态映射结果，支持扩展状态码
-            status: String(rule?.status || '').trim(),
+            ...(rule?.identitySalt ? { identitySalt: rule.identitySalt } : {}),
             currentAssignee: normalizeAssignmentSlot(rule?.currentAssignee),
             firstLine: normalizeAssignmentSlot(rule?.firstLine),
             internalOwner: normalizeAssignmentSlot(rule?.internalOwner),
@@ -2092,15 +2085,6 @@ export function useSyncConfig(proxy) {
               .filter(item => item.field && item.bitableField)
             : [],
         },
-        statusEvents: {
-          enabled: Boolean(payload.snowPull?.statusEvents?.enabled),
-          status: String(payload.snowPull?.statusEvents?.status ?? 'handle_one').trim(),
-          groupNameKeywords: Array.isArray(payload.snowPull?.statusEvents?.groupNameKeywords)
-            ? [...new Set(payload.snowPull.statusEvents.groupNameKeywords.map(item => String(item).trim()).filter(Boolean))] : [],
-          tables: Array.isArray(payload.snowPull?.statusEvents?.tables)
-            ? [...new Set(payload.snowPull.statusEvents.tables.filter(item => ['incident', 'sc_task'].includes(item)))]
-            : ['incident', 'sc_task'],
-        },
         // 接单回写段归一化：重试次数夹取 0~5（与后端 normalize_service_now_ack_write_config 同口径）
         ackWrite: {
           enabled: Boolean(payload.snowPull?.ackWrite?.enabled),
@@ -2344,13 +2328,12 @@ export function useSyncConfig(proxy) {
               .map((rule) => ({
                 name: String(rule?.name || '').trim(),
                 condition: String(rule?.condition || '').trim(),
-                // 状态槽位（可选）：命中规则时覆盖状态映射结果（后端规则 > statusMappings）
-                status: String(rule?.status || '').trim(),
+                ...(rule?.identitySalt ? { identitySalt: rule.identitySalt } : {}),
                 currentAssignee: normalizeAssignmentSlotPayload(rule?.currentAssignee),
                 firstLine: normalizeAssignmentSlotPayload(rule?.firstLine),
                 internalOwner: normalizeAssignmentSlotPayload(rule?.internalOwner),
               }))
-              .filter((rule) => rule.status || assignmentSlotHasPerson(rule.currentAssignee) || assignmentSlotHasPerson(rule.firstLine) || assignmentSlotHasPerson(rule.internalOwner))
+              .filter((rule) => assignmentSlotHasPerson(rule.currentAssignee) || assignmentSlotHasPerson(rule.firstLine) || assignmentSlotHasPerson(rule.internalOwner))
           : [],
       }
       // 工单字段归属规则归一化：规则行平铺 assignments（与后端 normalize 同口径），全空规则剔除。
@@ -2919,7 +2902,6 @@ export function useSyncConfig(proxy) {
     form.ticketAssignments.rules.push({
       name: '',
       condition: '',
-      status: '',
       currentAssignee: buildAssignmentSlotDefaults(),
       firstLine: buildAssignmentSlotDefaults(),
       internalOwner: buildAssignmentSlotDefaults(),

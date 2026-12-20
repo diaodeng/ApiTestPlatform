@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from module_admin.entity.do.config_do import SysConfig
 from module_hrm.entity.vo.common_vo import CrudResponseModel
+from modules.ticket.service.sync.ticket_internal_status_config_service import normalize_status_policy
 from modules.ticket.service.stats.ticket_custom_statistics_definition_service import (
     TicketCustomStatisticsDefinitionService,
 )
@@ -186,6 +187,7 @@ class TicketSyncConfigService:
     def default_sync_config(cls) -> dict[str, Any]:
         return {
             "defaultPullLimit": 50,
+            "internalStatusPolicy": normalize_status_policy({}),
             "feishuAuth": cls.default_feishu_auth_config(),
             "bitableCommon": cls.default_bitable_common_config(),
             "externalFieldModel": cls.default_external_field_model_config(),
@@ -611,7 +613,6 @@ class TicketSyncConfigService:
             # Resolution SLA 独立刷新段：定时查询 task_sla 并定向回写指定列，默认关闭。
             "resolutionSla": cls.default_service_now_resolution_sla_config(),
             # SN 分组未指派状态事件配置，独立于人员规则求值，默认关闭。
-            "statusEvents": cls.default_service_now_status_events_config(),
             # 对账段：按工单号反查 SN 真实状态，回刷“已离开拉取过滤范围”的失联工单
             # （queryOverride 过滤掉的单拉取链路永远看不到，靠对账闭环到终态）。详见对账子服务。
             "reconcile": cls.default_service_now_reconcile_config(),
@@ -667,17 +668,6 @@ class TicketSyncConfigService:
             # 字段→位表列映射清单（2026-12-20 起）：支持把 SLA 任务维护的任意键直写任意列，
             # 可写键白名单见 SLA_WRITEBACK_FIELD_KEYS；与旧 bitableField/dueAtBitableField 合并存效
             "writebackFields": [],
-        }
-
-    @classmethod
-    def default_service_now_status_events_config(cls) -> dict[str, Any]:
-        """构建 ServiceNow 外部事实状态事件默认配置。"""
-        return {
-            "enabled": False,
-            "status": "handle_one",
-            "groupNameKeywords": [],
-            "tables": ["incident", "sc_task"],
-            "excludeStates": ["Resolved", "Closed", "Canceled"],
         }
 
     @classmethod
@@ -739,27 +729,6 @@ class TicketSyncConfigService:
             {"field": field_name, "bitableField": bitable_field}
             for field_name, bitable_field in normalized.items()
         ]
-
-    @classmethod
-    def normalize_service_now_status_events_config(cls, value: Any) -> dict[str, Any]:
-        """归一化 SN 分组未指派状态事件配置。"""
-        source = value if isinstance(value, dict) else {}
-        merged = {**cls.default_service_now_status_events_config(), **source}
-        merged["enabled"] = SyncUtil.to_bool(merged.get("enabled"), False)
-        merged["status"] = str(merged.get("status") or "handle_one").strip() or "handle_one"
-        keywords = merged.get("groupNameKeywords") if isinstance(merged.get("groupNameKeywords"), list) else []
-        merged["groupNameKeywords"] = list(dict.fromkeys(
-            str(item or "").strip() for item in keywords if str(item or "").strip()
-        ))
-        tables = merged.get("tables") if isinstance(merged.get("tables"), list) else []
-        merged["tables"] = list(dict.fromkeys(
-            str(item or "").strip() for item in tables if str(item or "").strip()
-        )) or ["incident", "sc_task"]
-        states = merged.get("excludeStates") if isinstance(merged.get("excludeStates"), list) else []
-        merged["excludeStates"] = list(dict.fromkeys(
-            str(item or "").strip() for item in states if str(item or "").strip()
-        )) or ["Resolved", "Closed", "Canceled"]
-        return merged
 
     @classmethod
     def default_service_now_reconcile_config(cls) -> dict[str, Any]:
@@ -2216,7 +2185,7 @@ class TicketSyncConfigService:
         # Resolution SLA 独立刷新段，不依赖 snowPull.enabled。
         config["resolutionSla"] = cls.normalize_service_now_resolution_sla_config(config.get("resolutionSla"))
         # 分组未指派状态事件独立于人员规则首条匹配。
-        config["statusEvents"] = cls.normalize_service_now_status_events_config(config.get("statusEvents"))
+        config.pop("statusEvents", None)
         # 对账段归一化（双轨：snowPull 来源全量回刷 / legacy 来源仅终态回刷）
         config["reconcile"] = cls.normalize_service_now_reconcile_config(config.get("reconcile"))
         # 回写段归一化（SN 同步变更反向回写多维表格，默认关）
@@ -2494,10 +2463,11 @@ class TicketSyncConfigService:
             normalized_rule: dict[str, Any] = {
                 "name": str(row.get("name") or "").strip(),
                 "condition": condition,
-                # 状态槽位（可选）：命中规则且非空时覆盖状态映射结果（规则 > statusMappings）；
-                # 不做枚举硬校验，允许扩展状态码（与现有 statusMappings 透传口径一致）
-                "status": str(row.get("status") or "").strip(),
             }
+            # 旧人员留痕摘要含状态槽位。保留旧摘要输入，避免升级触发池重选，永不参与状态决策。
+            identity_salt = str(row.get("identitySalt") or row.get("status") or "").strip()
+            if identity_salt:
+                normalized_rule["identitySalt"] = identity_salt
             for role_key in ("currentAssignee", "firstLine", "internalOwner"):
                 raw_slot = row.get(role_key)
                 # 槽位双形态：{"mode":"pool",...} 池（负载均衡）或 {"userId","email"} 静态单人选人
@@ -2505,14 +2475,14 @@ class TicketSyncConfigService:
                     normalized_rule[role_key] = cls._normalize_assignment_person_pool(raw_slot)
                 else:
                     normalized_rule[role_key] = cls._normalize_assignment_person_slot(raw_slot)
-            # 至少配置一个人员槽位或状态槽位才保留规则，避免空规则白白消耗条件求值
+            # 至少配置一个人员槽位才保留规则，避免空规则白白消耗条件求值
             def _slot_has_value(slot: dict[str, Any]) -> bool:
                 """槽位是否配置了有效值（池形态看成员数，静态形态看 userId/email）。"""
                 if slot.get("mode") == "pool":
                     return bool(slot.get("members"))
                 return bool(slot.get("userId") or slot.get("email"))
 
-            if normalized_rule["status"] or any(
+            if any(
                 _slot_has_value(normalized_rule[role])
                 for role in ("currentAssignee", "firstLine", "internalOwner")
             ):
@@ -2967,6 +2937,7 @@ class TicketSyncConfigService:
             bitable_common=merged["bitableCommon"],
         )
         # ServiceNow 拉取段：默认值兜底 + 归一化，保证保存其他配置段时该段不被冲掉
+        merged["internalStatusPolicy"] = normalize_status_policy(config or {})
         merged["snowPull"] = cls.normalize_service_now_pull_config(merged.get("snowPull"))
         # SG 工单提取段：默认值兜底 + 归一化，保证保存其他配置段时该段不被冲掉
         merged["sgPull"] = cls.normalize_sg_otrs_pull_config(merged.get("sgPull"))

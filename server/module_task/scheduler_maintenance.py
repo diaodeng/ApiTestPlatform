@@ -500,8 +500,8 @@ def pull_service_now_ticket_sync(
     - 日常按每表待处理条件叠加 UTC 更新时间窗；终态变化由独立对账任务按号反查闭环。
     - 单次历史拉取可传 tables[].queryOverride 和 overrideApplyWindow=false，不修改已保存配置。
     - false 时完全按覆盖条件执行；无覆盖查询仍使用默认窗口。查询有自带相对时间时注意避免重复叠加。
-    - forceStatusSync=true 为一次性状态订正开关：绕过快照去重与状态守卫，把查询窗口内全部
-      工单的内部状态与位表状态列按 SN 当前状态正确映射重写；确认订正后再关闭，避免常态使用。
+    - forceStatusSync=true 按有效映射强制订正，可能覆盖人工进度。日常关闭。
+      飞书研发状态取最终内部状态，仍受列映射的仅填空开关限制。
     - 拉取结果（recordCount/syncedCount/skippedCount/failedCount）见任务日志；
       skipReasons 含 snapshot_not_changed（快照未变化跳过）与 snow_conflict_bitable_owner（多维表格来源冲突跳过）。
     - commentSync 启用时任务摘要额外输出 commentSync（queriedTickets/journalCount/created/updated/skipped）。
@@ -771,8 +771,8 @@ def reconcile_service_now_ticket_sync(
     ServiceNow 工单对账定时任务。
 
     按工单号（numberIN 分批）反查 ServiceNow 真实状态，回刷"已离开拉取过滤范围"的
-    失联工单：snowPull 来源单全量状态回刷（走完整入库管线）；多维表格等 legacy 来源单
-    仅终态回刷。直连在办单按号核验确认不可见时仅标记客户状态 transfered，历史单仍按配置兜底。
+    失联工单。直连和历史单共用内部状态同步策略。直连在办单确认不可见时
+    将客户状态记为 transfered，默认保留内部进度。
     与拉取任务独立调度，建议低频（每天 1 次或数小时 1 次）。
 
     **参数：**
@@ -786,7 +786,7 @@ def reconcile_service_now_ticket_sync(
     | batchSize | 数字 | 否 | 50 | numberIN 单批工单号数（1-200） |
     | minAgeMinutes | 数字 | 否 | 30 | 保护期（分钟），最近更新过的单跳过本轮 |
     | legacyEnabled | 布尔 | 否 | true | legacy 来源单（无 service_now_pull 标记）是否参与 |
-    | legacyFinalStatuses | 数组 | 否 | ["closed"] | legacy 单仅当状态映射结果落在名单内才回刷 |
+    | legacyFinalStatuses | 数组 | 否 | ["closed"] | 跟随模式下历史单普通变化仅当状态映射结果落在名单内才回刷 |
     | maxCandidates / max_candidates | 数字 | 否 | 500 | 每表候选上限（1-5000），按上次检查最早优先 |
     | terminalStatuses / terminal_statuses | 数组 | 否 | ["closed", "rejected"] | 降频复查的内部终态码 |
     | terminalRecheckHours / terminal_recheck_hours | 数字 | 否 | 24 | 终态重查间隔小时数（1-720） |
@@ -801,10 +801,8 @@ def reconcile_service_now_ticket_sync(
     **注意事项：**
     - 全局配置已在「工单同步配置」的 ServiceNow 拉取（snowPull）卡片维护时，任务参数建议留空。
     - 上线先保持 dryRun=true 观察差集，确认无误杀后再关闭演练。
-    - legacy 来源单默认只认终态（closed），是为了防止 SN 标准状态把多维表格维护的
-      细粒度状态（如"客户验收 Pending"→wait_verify）打粗；如需放宽改 legacyFinalStatuses。
-    - forceStatusSync=true 为一次性状态订正开关：状态守卫放行全部状态回刷，仅订正场景使用，
-      确认订正后再关闭，避免常态使用。
+    - 跟随模式下 legacyFinalStatuses 限制历史单普通变化的映射，missingStatus 用于历史单查无记录。
+    - forceStatusSync=true 按有效映射强制订正，可能覆盖人工进度。日常关闭。
     - 对账结果（probedCount/syncedCount/legacyClosedCount/missingSetCount）见任务日志。
 
     详细文档：web/public/docs/job_tasks.md 的「ServiceNow 工单对账」小节
@@ -863,6 +861,9 @@ def _build_service_now_module_backfill_override(kwargs: dict[str, Any]) -> dict[
         "tableId": ("tableId", "table_id"),
         "ticketNoField": ("ticketNoField", "ticket_no_field"),
         "moduleField": ("moduleField", "module_field"),
+        "lookbackMinutes": ("lookbackMinutes", "lookback_minutes"),
+        "updatedAtField": ("updatedAtField", "updated_at_field"),
+        "batchSize": ("batchSize", "batch_size"),
         "maxTicketsPerRun": ("maxTicketsPerRun", "max_tickets_per_run"),
         "replayAssignment": ("replayAssignment", "replay_assignment"),
         "overrideExisting": ("overrideExisting", "override_existing"),
@@ -890,7 +891,7 @@ def backfill_service_now_module_from_bitable(
     overrideExisting 开启后表格模块覆盖系统已有模块（旧值留痕）。
     表格模块列留空的行天然不参与；解析不出内部模块的只记日志跳过，绝不写猜测值。
     pushAfterBackfill 开启时模块实际变化的单联动自动群推送（沿用发送一次去重门槛）。
-    与 SN 拉取任务独立调度，建议每 30 分钟 1 轮。
+    与 SN 拉取任务独立调度，建议每 10 分钟执行，默认回看最近 20 分钟修改的记录。
 
     **参数：**
 
@@ -902,6 +903,9 @@ def backfill_service_now_module_from_bitable(
     | tableId | 字符串 | 否 | 配置中心 | 数据源表 tableId 覆盖（留空回退 bitableCommon） |
     | ticketNoField | 字符串 | 否 | (IT)SNow工单号_TICKET_NO | 工单号反查列名覆盖 |
     | moduleField | 字符串 | 否 | 系统模块 | 系统模块列名覆盖 |
+    | lookbackMinutes / lookback_minutes | 整数 | 否 | 20 | 回看最近修改的分钟数，1~10080，建议为调度间隔的两倍 |
+    | updatedAtField / updated_at_field | 字符串 | 否 | 自动识别 | 飞书最后更新时间列名，多列时必填 |
+    | batchSize / batch_size | 整数 | 否 | 50 | 每页及每批最多处理的行数，1~100 |
     | maxTicketsPerRun | 数字 | 否 | 100 | 单次任务最多回填工单数（0=不限制，1-500） |
     | replayAssignment | 布尔 | 否 | true | 回填成功后是否重放工单→人员映射规则 |
     | overrideExisting | 布尔 | 否 | false | 覆盖模式：表格模块覆盖系统已有模块（旧值留痕） |
@@ -912,12 +916,13 @@ def backfill_service_now_module_from_bitable(
     **参数示例：**
 
     ```json
-    {"enabled": true, "dryRun": true, "maxTicketsPerRun": 100}
+    {"enabled": true, "dryRun": true, "lookbackMinutes": 20, "batchSize": 50, "maxTicketsPerRun": 100}
     ```
 
     **注意事项：**
     - 全局配置已在「工单同步配置」的 ServiceNow 拉取（snowPull）卡片"模块回填"段维护时，
       任务参数建议留空；任务参数仅做临时覆盖（如灰度期手动 dryRun）。
+    - 增量窗口外的修改不会自动补扫，停机或触达上限后需扩大窗口补跑。
     - 上线先保持 dryRun=true 观察"将回填什么"日志，确认解析准确（unresolved=0 或可解释）
       后再关闭演练。
     - 需要飞书应用对该表有读权限（与 bitablePull 拉取同源凭证即可）。
@@ -968,7 +973,7 @@ def backfill_sg_module_from_bitable(
     表格模块覆盖系统已有模块（旧值留痕）。表格模块列留空的行天然不参与，
     解析不出内部模块的只记日志跳过，绝不写猜测值。
     pushAfterBackfill 开启时模块实际变化的单联动自动群推送（沿用发送一次去重门槛）。
-    与 SN 模块回填任务独立调度，建议每 30 分钟 1 轮。
+    与 SN 模块回填任务独立调度，建议每 10 分钟执行，默认回看最近 20 分钟修改的记录。
 
     **参数：**
 
@@ -980,6 +985,9 @@ def backfill_sg_module_from_bitable(
     | tableId | 字符串 | 否 | 配置中心 | 数据源表 tableId 覆盖（留空回退 bitableCommon） |
     | ticketNoField | 字符串 | 否 | 配置中心 | 工单号反查列名覆盖（SG 表的工单号列名） |
     | moduleField | 字符串 | 否 | 系统模块 | 系统模块列名覆盖 |
+    | lookbackMinutes / lookback_minutes | 整数 | 否 | 20 | 回看最近修改的分钟数，1~10080，建议为调度间隔的两倍 |
+    | updatedAtField / updated_at_field | 字符串 | 否 | 自动识别 | 飞书最后更新时间列名，多列时必填 |
+    | batchSize / batch_size | 整数 | 否 | 50 | 每页及每批最多处理的行数，1~100 |
     | maxTicketsPerRun | 数字 | 否 | 100 | 单次任务最多回填工单数（0=不限制，1-500） |
     | replayAssignment | 布尔 | 否 | true | 回填成功后是否重放工单→人员映射规则 |
     | overrideExisting | 布尔 | 否 | false | 覆盖模式：表格模块覆盖系统已有模块（旧值留痕） |
@@ -990,12 +998,13 @@ def backfill_sg_module_from_bitable(
     **参数示例：**
 
     ```json
-    {"enabled": true, "dryRun": true, "maxTicketsPerRun": 100}
+    {"enabled": true, "dryRun": true, "lookbackMinutes": 20, "batchSize": 50, "maxTicketsPerRun": 100}
     ```
 
     **注意事项：**
     - 全局配置已在「工单同步配置」的 SG 工单拉取（sgPull）卡片"模块回填"段维护时，
       任务参数建议留空；任务参数仅做临时覆盖（如灰度期手动 dryRun）。
+    - 增量窗口外的修改不会自动补扫，停机或触达上限后需扩大窗口补跑。
     - 上线先保持 dryRun=true 观察"将回填什么"日志，确认解析准确（unresolved=0 或可解释）
       后再关闭演练。
     - 需要飞书应用对该表有读权限（与 SG 回写同源凭证即可）。

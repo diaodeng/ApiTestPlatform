@@ -38,9 +38,7 @@ from modules.ticket.service.sync.ticket_bitable_record_locator_service import (
 from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
-from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
-from modules.ticket.service.sync.ticket_sync_status_guard_service import TicketSyncStatusGuardService
 from modules.ticket.util.ticket_assignment_identity_util import read_final_assignment_identity
 from modules.ticket.util.ticket_bitable_writeback_util import (
     read_ticket_field_text,
@@ -138,6 +136,8 @@ class TicketSnowBitableWritebackService:
         if not writeback.get("enabled"):
             return summary
         mappings = writeback.get("fieldMappings") or []
+        decision = (ticket.extra_data or {}).get("internal_status_sync") or {}
+        event_id = decision.get("writebackId") if decision.get("writebackAllowed") else None
         if only_fields is not None:
             # 对账与时钟刷新只能更新已有行的指定列，不能触发建行、附件或消息。
             mappings = [row for row in mappings if row.get("ticketField") in only_fields]
@@ -246,6 +246,10 @@ class TicketSnowBitableWritebackService:
                 sync_scene=sync_scene,
                 is_create=not record_id,
             )
+            if event_id and any(
+                row.get("ticketField") == "status" and row.get("bitableField") in write_fields for row in mappings
+            ):
+                summary["statusDecisionId"] = event_id
             if build_notes:
                 summary["buildNotes"] = build_notes
             if not write_fields:
@@ -327,7 +331,7 @@ class TicketSnowBitableWritebackService:
             return summary
         finally:
             # 仅保存本轮定位或创建已确认的 ID；演练模式不写缓存和数据库。
-            if record_id and not dry_run and only_fields is None:
+            if record_id and not dry_run and (only_fields is None or summary.get("statusDecisionId")):
                 cls._attach_ticket_audit(db, ticket, summary, record_id=record_id, target=target)
 
     @classmethod
@@ -471,15 +475,7 @@ class TicketSnowBitableWritebackService:
         非空值时跳过该字段写入（系统不覆盖表格人工值），仅目标列为空时才写入系统值；
         跳过记入 notes 供留痕。新增路径（目标列尚未建立）不消费现值，fillIfEmpty 不生效。
 
-        SN/SG 场景状态列特殊口径（ticketField=="status"，用户拍板 2026-12-18）：
-        闸门只防"无变化重复写"，绝不写错值——
-        - 守卫判定外部状态文本未变化（kept 且 reason=snow_status_text_unchanged）→ 整列
-          跳过不写（守卫按住的旧内部值不得扩散到位表；新建行豁免，新行需要初始值）；
-        - 判定变化 → 值源改为"最新外部状态文本经全局 statusMappings 的映射码"，再走既有
-          valueMap/选项校验链，映射不到跳过留痕（绝不把旧内部值当写入值）；
-        - 守卫审计缺失（老数据/其他场景）→ 维持原口径读内部列，兼容存量。
-
-        :return: (写入字段字典, 跳过说明列表)；值缺失或转换失败的映射跳过不阻断其余字段。
+        SN/SG 研发状态只消费本轮决策；飞书已有值默认受保护。
         """
         write_pairs: list[tuple[str, Any]] = []
         notes: list[str] = []
@@ -488,29 +484,17 @@ class TicketSnowBitableWritebackService:
             ticket_field = str(mapping.get("ticketField") or "").strip()
             value_type = str(mapping.get("valueType") or "text").strip()
             raw_value = cls._read_ticket_field_value(ticket, ticket_field)
-            # SN/SG 状态列口径（先于通用空值检查：审计在场时值源切换为最新外部文本映射码）
             if sync_scene in ("snow_pull", "sg_pull") and ticket_field == "status":
-                status_context = cls._resolve_external_status_write_context(ticket, sync_config)
-                if status_context["audit_present"]:
-                    if status_context["unchanged"] and not is_create:
-                        notes.append(f"{bitable_field}: 外部状态未变化跳过")
-                        continue
-                    mapped_code = status_context["mapped_code"]
-                    # 未配置映射判定：解析结果仍是外部原文且 valueMap 无该键（排除身份映射条目），
-                    # 视为"状态映射未配置"——跳过留痕，绝不把外部原文/旧内部值当写入值。
-                    value_map = mapping.get("valueMap") if isinstance(mapping.get("valueMap"), dict) else {}
-                    text_passthrough = bool(mapped_code) and (
-                        mapped_code.casefold() == status_context["latest_text"].casefold()
-                    )
-                    if not mapped_code or (
-                        text_passthrough and not str(value_map.get(mapped_code) or "").strip()
-                    ):
-                        notes.append(
-                            f"{bitable_field}: 外部状态文本({status_context['latest_text'] or '-'}) "
-                            f"未配置状态映射跳过"
-                        )
-                        continue
-                    raw_value = mapped_code
+                state = (ticket.extra_data or {}).get("internal_status_sync") or {}
+                previous = (ticket.extra_data or {}).get("snow_bitable_writeback") or {}
+                consumed = bool(state.get("writebackId") and state["writebackId"] == previous.get("statusDecisionId"))
+                occupied = cls._scalar_text((current_fields or {}).get(bitable_field))
+                # 有值的研发列只接受本轮明确授权的变更。无审计的历史记录也只补空。
+                if not is_create and occupied and (
+                    consumed or not state.get("writebackAllowed") or state.get("targetInternalStatus") != raw_value
+                ):
+                    notes.append(f"{bitable_field}: 统一策略保护已有研发状态")
+                    continue
             if value_type != "attachment" and (
                 raw_value is None or (isinstance(raw_value, str) and not raw_value.strip())
             ):
@@ -581,61 +565,6 @@ class TicketSnowBitableWritebackService:
             converted = cls._wrap_multiselect_if_needed(bitable_field, converted, field_meta)
             write_pairs.append((bitable_field, converted))
         return dict(write_pairs), notes
-
-    @classmethod
-    def _resolve_external_status_write_context(
-        cls, ticket: Ticket, sync_config: dict[str, Any] | None
-    ) -> dict[str, Any]:
-        """
-        解析 SN/SG 状态列回写上下文：守卫闸门判定 + 最新外部状态文本的映射码。
-
-        实现过程：
-        1. 读 ticket.extra_data.external_sync.statusGuard（状态守卫每轮同步无条件落库，
-           含强制同步轮：强制时 kept=false、reason=force_status_sync，闸门自然打开）；
-        2. unchanged = kept==true 且 reason==snow_status_text_unchanged，即"本次拉取的
-           外部状态文本与快照一致"，对应"无变化不执行后续操作"的闸门口径；
-        3. 最新文本优先取快照 external_field_mapping.ticketStatus（同步链路合并后等于
-           本次拉取文本；脚本旁路写入时等于最新已知真实状态），快照为空回退审计
-           incomingStatusText；
-        4. mapped_code = 全局 statusMappings 对最新文本的映射结果（复用同步链路同一份
-           解析函数，保证与内部状态写入同源同口径）；文本为空或映射未命中返回空串，
-           调用方跳过留痕，绝不把旧内部值当写入值。
-
-        :param ticket: 工单 ORM 实体。
-        :param sync_config: 全局同步配置（取 statusMappings）。
-        :return: {audit_present, unchanged, latest_text, mapped_code}；审计缺失时
-            audit_present=False，调用方维持原口径（读内部列）兼容存量数据。
-        """
-        extra = ticket.extra_data if isinstance(ticket.extra_data, dict) else {}
-        external_sync = extra.get("external_sync") if isinstance(extra.get("external_sync"), dict) else {}
-        audit = external_sync.get("statusGuard") if isinstance(external_sync.get("statusGuard"), dict) else {}
-        if not audit:
-            return {"audit_present": False, "unchanged": False, "latest_text": "", "mapped_code": ""}
-        kept = bool(audit.get("kept"))
-        reason = str(audit.get("reason") or "").strip()
-        unchanged = kept and reason == TicketSyncStatusGuardService.REASON_STATUS_TEXT_UNCHANGED
-        field_mapping = (
-            extra.get("external_field_mapping") if isinstance(extra.get("external_field_mapping"), dict) else {}
-        )
-        latest_text = str(field_mapping.get(TicketSyncStatusGuardService.STATUS_TEXT_SNAPSHOT_KEY) or "").strip()
-        if not latest_text:
-            latest_text = str(audit.get("incomingStatusText") or "").strip()
-        mapped_code = ""
-        if latest_text:
-            status_mappings = sync_config.get("statusMappings") if isinstance(sync_config, dict) else None
-            mapped_code = str(
-                TicketSyncFieldMappingService.resolve_status_by_external_value(
-                    status_text=latest_text,
-                    status_mappings=status_mappings if isinstance(status_mappings, list) else [],
-                )
-                or ""
-            ).strip()
-        return {
-            "audit_present": True,
-            "unchanged": unchanged,
-            "latest_text": latest_text,
-            "mapped_code": mapped_code,
-        }
 
     @classmethod
     def _wrap_multiselect_if_needed(
@@ -1136,6 +1065,10 @@ class TicketSnowBitableWritebackService:
                 "reason": str(summary.get("reason") or ""),
                 "lastWritebackAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
             }
+            if summary.get("statusDecisionId") and (
+                summary.get("created") or summary.get("updated") or summary.get("reason") == "no_diff"
+            ):
+                state["statusDecisionId"] = summary["statusDecisionId"]
             if target is not None:
                 state.update(appToken=target.app_token, tableId=target.table_id)
             record_url = str(summary.get("recordUrl") or "").strip()

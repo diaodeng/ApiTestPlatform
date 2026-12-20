@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.dao.ticket_sg_tracking_dao import TicketSgTrackingDao
-from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
+from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
@@ -114,7 +114,8 @@ class TicketSgTrackingService:
         mapping = dict(extra.get("external_field_mapping") or {})
         if (
             not ticket
-            or ticket.status in terminal
+            or mapping.get("handlingRequired") is False
+            or (mapping.get("handlingRequired") is None and ticket.status in terminal)
             or ticket.ticket_no != item.number
             or source.get("sourceSystem") != "sg_pull"
             or source.get("revision") != item.revision
@@ -131,19 +132,13 @@ class TicketSgTrackingService:
             if not missing:
                 mapping["ticketStatus"] = state
             mapping["customerExternalStatus"] = state
-            TicketHandlingService.apply(
-                ticket,
-                mapping,
-                pull,
-                config.get("statusMappings") or [],
-                updates,
-                now,
-                missing=missing,
-            )
             extra["external_field_mapping"] = mapping
+            TicketStatusTransitionService.observe(
+                db, ticket, updates, {**config, "sgPull": pull}, "sg_pull", now, missing=missing,
+            )
         TicketDao.update_ticket_sync(db, item.ticket_id, updates)
         db.commit()
-        if mapping != previous or "resolved_at" in updates:
+        if mapping != previous or "resolved_at" in updates or "status" in updates:
             TicketPullSnapshotService.write_fields(db, ticket, "sg_pull", TicketPullSnapshotService.STATE_FIELDS, pull)
             db.rollback()
 
@@ -155,7 +150,8 @@ class TicketSgTrackingService:
         mapping = dict(extra.get("external_field_mapping") or {})
         if (
             not ticket
-            or ticket.status in terminal
+            or mapping.get("handlingRequired") is False
+            or (mapping.get("handlingRequired") is None and ticket.status in terminal)
             or not mapping.get("slaDueAt")
             or (extra.get("external_sync") or {}).get("sourceSystem") != "sg_pull"
             or mapping.get("customerExternalStatus") == "transfered"

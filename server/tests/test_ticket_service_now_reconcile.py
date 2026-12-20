@@ -51,8 +51,8 @@ class TestReconcileConfigNormalize:
 class TestResolveAssignmentStatusSlot:
     """人员规则状态槽位测试。"""
 
-    def test_status_only_rule_returns_override(self):
-        """仅配置状态槽位（无人员）的规则命中时应返回 statusOverride。"""
+    def test_status_only_rule_is_not_a_person_rule(self):
+        """旧状态规则在全局配置预迁移后退出分派。"""
         rules = TicketSyncConfigService.normalize_ticket_assignments_config(
             {
                 "enabled": True,
@@ -60,15 +60,13 @@ class TestResolveAssignmentStatusSlot:
             },
             strict=False,
         )["rules"]
-        assert len(rules) == 1
+        assert not rules
         result = TicketAssignmentRuleService.resolve_ticket_assignment(
             MagicMock(),
             condition_fields={"current_assignee_name": ""},
             rules=rules,
         )
-        assert result is not None
-        assert result["statusOverride"] == "handle_one"
-        assert result["roles"] == {}
+        assert result is None
 
     def test_rule_without_status_and_person_dropped(self):
         """无人员无状态的空规则应在归一化阶段被剔除。"""
@@ -79,7 +77,7 @@ class TestResolveAssignmentStatusSlot:
         assert rules == []
 
     def test_person_rule_keeps_empty_status(self):
-        """纯人员规则未配置状态时 statusOverride 应为空串（走原映射逻辑）。"""
+        """人员规则不再产出状态覆盖指令。"""
         rules = TicketSyncConfigService.normalize_ticket_assignments_config(
             {"enabled": True, "rules": [{"name": "r1", "condition": "", "currentAssignee": {"userId": 1}}]},
             strict=False,
@@ -92,139 +90,7 @@ class TestResolveAssignmentStatusSlot:
                 MagicMock(), condition_fields={}, rules=rules
             )
         assert result is not None
-        assert result["statusOverride"] == ""
-
-
-class TestApplyMissingStatus:
-    """反查不到工单的兜底置态测试（dry-run，不写库）。"""
-
-    def _summary(self) -> dict:
-        return {
-            "missingSetCount": 0,
-            "skipReasons": {},
-            "failures": [],
-            "samples": [],
-        }
-
-    def test_empty_missing_status_skipped(self):
-        """missingStatus 留空时应跳过不置态。"""
-        summary = self._summary()
-        TicketServiceNowReconcileService._apply_missing_status(
-            None,
-            candidate={"ticketId": 1, "ticketNo": "INC1", "status": "processing", "source": "snow_pull"},
-            reconcile_config={"missingStatus": ""},
-            dry_run=True,
-            summary=summary,
-        )
-        assert summary["missingSetCount"] == 0
-        assert summary["skipReasons"].get("missing_status_empty") == 1
-
-    def test_same_status_skipped(self):
-        """当前状态与兜底状态相同时应跳过。"""
-        summary = self._summary()
-        TicketServiceNowReconcileService._apply_missing_status(
-            None,
-            candidate={"ticketId": 1, "ticketNo": "INC1", "status": "wait_user", "source": "snow_pull"},
-            reconcile_config={"missingStatus": "wait_user"},
-            dry_run=True,
-            summary=summary,
-        )
-        assert summary["missingSetCount"] == 0
-        assert summary["skipReasons"].get("missing_status_same") == 1
-
-    def test_dry_run_records_sample(self):
-        """dry-run 应累计 missingSetCount 并记录样例，不调用写库。"""
-        summary = self._summary()
-        TicketServiceNowReconcileService._apply_missing_status(
-            None,
-            candidate={"ticketId": 1, "ticketNo": "INC1", "status": "processing", "source": "snow_pull"},
-            reconcile_config={"missingStatus": "wait_user"},
-            dry_run=True,
-            summary=summary,
-        )
-        assert summary["missingSetCount"] == 1
-        assert summary["samples"][0]["to"] == "wait_user"
-        assert summary["samples"][0]["action"] == "missing"
-
-
-class TestApplyLegacyFinalStatus:
-    """legacy 来源单终态回刷测试（dry-run，不写库）。"""
-
-    def _summary(self) -> dict:
-        return {
-            "legacyClosedCount": 0,
-            "skipReasons": {},
-            "failures": [],
-            "samples": [],
-        }
-
-    def test_final_status_hit(self):
-        """SN Closed 经 statusMappings 映射为 closed（在终态名单）时应在 dry-run 记录回刷动作。"""
-        summary = self._summary()
-        TicketServiceNowReconcileService._apply_legacy_final_status(
-            None,
-            candidate={"ticketId": 1, "ticketNo": "INC1", "status": "wait_user", "source": "legacy"},
-            record={"state": "Closed"},
-            reconcile_config={"legacyFinalStatuses": ["closed"]},
-            status_mappings=[{"keywords": ["closed"], "status": "closed"}],
-            dry_run=True,
-            summary=summary,
-        )
-        assert summary["legacyClosedCount"] == 1
-        assert summary["samples"][0]["from"] == "wait_user"
-        assert summary["samples"][0]["to"] == "closed"
-
-    def test_guard_keeps_internal_when_state_unchanged(self):
-        """上次对账已回刷过相同 state 且内部状态被人工改过时，守卫应拦截复写。"""
-        summary = self._summary()
-        guard_ticket = MagicMock()
-        guard_ticket.extra_data = {"snowReconcile": {"lastSnState": "Closed"}}
-        with patch(
-            "modules.ticket.service.sync.ticket_service_now_reconcile_service.TicketDao.get_ticket_by_id_sync",
-            return_value=guard_ticket,
-        ):
-            TicketServiceNowReconcileService._apply_legacy_final_status(
-                MagicMock(),
-                candidate={"ticketId": 1, "ticketNo": "INC1", "status": "wait_verify", "source": "legacy"},
-                record={"state": "Closed"},
-                reconcile_config={"legacyFinalStatuses": ["closed"]},
-                status_mappings=[{"keywords": ["closed"], "status": "closed"}],
-                dry_run=True,
-                summary=summary,
-            )
-        # 守卫拦截：不记录回刷动作，skipReasons 计数 +1
-        assert summary["legacyClosedCount"] == 0
-        assert summary["skipReasons"].get("legacy_guard_keep_internal") == 1
-
-    def test_non_final_status_skipped(self):
-        """SN Resolved 映射结果不在终态名单时应跳过（保留细粒度状态不被打粗）。"""
-        summary = self._summary()
-        TicketServiceNowReconcileService._apply_legacy_final_status(
-            None,
-            candidate={"ticketId": 1, "ticketNo": "INC1", "status": "wait_verify", "source": "legacy"},
-            record={"state": "Resolved"},
-            reconcile_config={"legacyFinalStatuses": ["closed"]},
-            status_mappings=[{"keywords": ["resolved"], "status": "wait_verify"}],
-            dry_run=True,
-            summary=summary,
-        )
-        assert summary["legacyClosedCount"] == 0
-        assert summary["skipReasons"].get("legacy_not_final") == 1
-
-    def test_same_status_skipped(self):
-        """映射结果与当前状态相同时应跳过。"""
-        summary = self._summary()
-        TicketServiceNowReconcileService._apply_legacy_final_status(
-            None,
-            candidate={"ticketId": 1, "ticketNo": "INC1", "status": "closed", "source": "legacy"},
-            record={"state": "Closed"},
-            reconcile_config={"legacyFinalStatuses": ["closed"]},
-            status_mappings=[{"keywords": ["closed"], "status": "closed"}],
-            dry_run=True,
-            summary=summary,
-        )
-        assert summary["legacyClosedCount"] == 0
-        assert summary["skipReasons"].get("legacy_status_same") == 1
+        assert "statusOverride" not in result
 
 
 class TestProbeServiceNowRecords:
@@ -366,10 +232,8 @@ class TestReconcileSideEffects:
             "_attach_external_group_scope",
             side_effect=lambda record, **kwargs: record,
         ), patch.object(
-            TicketServiceNowReconcileService, "_apply_legacy_final_status",
-            side_effect=lambda *args, **kwargs: order.append("status"),
-        ), patch.object(
-            TicketServiceNowReconcileService, "_persist_probe", return_value=ticket_snapshot,
+            TicketServiceNowReconcileService, "_persist_probe",
+            side_effect=lambda *args, **kwargs: order.append("status") or ticket_snapshot,
         ) as persist, patch.object(
             TicketServiceNowReconcileService, "_writeback_customer_status",
             side_effect=lambda **kwargs: order.append("writeback"),
@@ -400,7 +264,7 @@ class TestReconcileSideEffects:
             "_attach_external_group_scope",
             side_effect=lambda record, **kwargs: record,
         ), patch.object(
-            TicketServiceNowReconcileService, "_apply_legacy_final_status",
+            TicketServiceNowReconcileService, "_persist_probe",
             side_effect=RuntimeError("write failed"),
         ), patch.object(
             TicketServiceNowReconcileService, "_stamp_checked"
@@ -455,10 +319,8 @@ class TestReconcileSideEffects:
         ), patch.object(
             TicketServiceNowReconcileService, "_probe_service_now_records", return_value={}
         ), patch.object(
-            TicketServiceNowReconcileService, "_apply_direct_status_update",
-            side_effect=lambda *args, **kwargs: order.append("missing_status"),
-        ), patch.object(
-            TicketServiceNowReconcileService, "_persist_probe", return_value=MagicMock()
+            TicketServiceNowReconcileService, "_persist_probe",
+            side_effect=lambda *args, **kwargs: order.append("missing_status") or MagicMock(status="wait_user"),
         ), patch.object(
             TicketServiceNowReconcileService, "_writeback_customer_status",
             side_effect=lambda **kwargs: order.append("writeback"),

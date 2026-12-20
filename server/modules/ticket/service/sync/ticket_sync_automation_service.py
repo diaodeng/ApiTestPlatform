@@ -571,7 +571,6 @@ class TicketSyncAutomationService:
                     ("currentAssignee", "firstLine", "internalOwner"), "disabled",
                 )
                 logger.info(f"跳过自动派人: ticket_no={sync_object.ticket_no}, reason={handling.reason}")
-        assignment_config["statusEvents"] = (config.get("snowPull") or {}).get("statusEvents", {})
         decision = TicketAssignmentDecisionService.decide(
                 db,
             direct_pull=facts_only,
@@ -599,11 +598,8 @@ class TicketSyncAutomationService:
                 existing_ticket=existing_ticket,
             )
         assignment_result = decision.assignment
-        status_event = decision.status_event
         if assignment_result:
             roles = assignment_result.get("roles") or {}
-            # 状态槽位保留为候选，由 payload 和重放共用进入判定后再应用；
-            # 不修改状态映射结果，避免持续命中用旧规则覆盖外部 Closed 等真实状态变化。
             # 三槽位复写语义：规则命中即覆盖实际配置的人员槽位。
             # 优先级链=字段映射默认值 → 规则复写；规则条件求值时引用的仍是复写前的内部字段值。
             current_person = roles.get("currentAssignee")
@@ -692,11 +688,6 @@ class TicketSyncAutomationService:
             "ticketFieldRuleResult": field_rule_result,
             # 工单→人员映射审计：命中规则/角色人员/邮箱，供分派通知与排查；未命中为 None
             "ticketAssignmentResult": assignment_result,
-            "statusEvent": status_event,
-            "statusEventObserved": (
-                TicketExternalFactsService.from_mapping(mapping_payload).assigned_to is not None
-                and TicketExternalFactsService.from_mapping(mapping_payload).group_in_scope is not None
-            ),
         }
 
     @classmethod

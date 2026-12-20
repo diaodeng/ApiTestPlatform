@@ -640,10 +640,7 @@ class TestPoolStickyKeep:
             rules=rules,
             existing_ticket=existing,
         )
-        # 纯状态规则：roles 空 + statusOverride 非空 → 仍命中返回（不被粘性/空槽位逻辑拦截）
-        assert result is not None
-        assert result["statusOverride"] == "handle_one"
-        assert result["roles"] == {}
+        assert result is None
 
     def test_reopen_condition_fields_use_internal_ticket(self):
         """条件字段注入库内人员键（internal_current_assignee_id）→ R1 的'库内有人'条件可求值。"""
@@ -679,9 +676,7 @@ class TestPoolStickyKeep:
             rules=rules,
             existing_ticket=existing,
         )
-        assert result is not None
-        assert result["statusOverride"] == "handle_one"
-        assert result["roles"] == {}  # R1 无人员槽位 → 人员不动
+        assert result is None
 
 
 class TestPoolCascadeAndMarkedRuleFirst:
@@ -777,7 +772,7 @@ class TestPoolCascadeAndMarkedRuleFirst:
         assert result["roles"]["firstLine"]["userId"] == 9
         assert "currentAssignee" not in result["roles"]
 
-    def test_status_slot_hits_even_when_person_all_failed(self):
+    def test_empty_person_slots_never_update_status(self):
         """池满但规则配置了 status：仍按命中返回状态，不级联（状态口径不变）。"""
         rules = _config(
             rules=[
@@ -793,10 +788,7 @@ class TestPoolCascadeAndMarkedRuleFirst:
             result = TicketAssignmentRuleService.resolve_ticket_assignment(
                 MagicMock(), condition_fields={}, rules=rules, existing_ticket=None
             )
-        assert result is not None
-        assert result["matchedRule"]["name"] == "池满带状态"
-        assert result["statusOverride"] == "handle_one"
-        assert result["roles"] == {}
+        assert result is None
 
     def test_all_rules_produce_nothing_returns_none(self):
         """所有规则人员槽位都解析失败且无 status：级联走完后返回 None。"""
@@ -987,8 +979,8 @@ class TestPoolCascadeAndMarkedRuleFirst:
         # 池槽位全程未被解析（让位），只解析了溢出规则与末端规则的静态槽位
         assert len(calls) == 2
 
-    def test_legacy_status_recorded_despite_yield(self):
-        """留痕让位不影响其前面的纯状态规则：statusOverride 仍合并进结果。"""
+    def test_legacy_status_ignored_despite_yield(self):
+        """留痕让位后只处理人员结果，不携带旧状态槽位。"""
         rules = _config(
             rules=[
                 {"name": "R1只改状态", "condition": "", "status": "handle_one"},
@@ -1012,7 +1004,7 @@ class TestPoolCascadeAndMarkedRuleFirst:
                 MagicMock(), condition_fields={}, rules=rules, existing_ticket=existing
             )
         assert result["matchedRule"]["name"] == "溢出规则"
-        assert result["statusOverride"] == "handle_one"
+        assert "statusOverride" not in result
         assert result["roles"]["firstLine"]["userId"] == 14
 
 
@@ -1706,7 +1698,7 @@ class TestReplayAssignmentAfterModuleFill:
         return self.locked_ticket
 
     def test_replay_rule_status_does_not_reset_and_no_match_deactivates(self):
-        """重放共用规则进入判定，持续命中不退态且规则退出解除状态留痕。"""
+        """重放纯状态旧规则不得写入工单。"""
         ticket = self._ticket(extra_data={"assignment_rule_mark": {"rule": "tracked"}})
         db = MagicMock()
         rule = {"name": "status", "condition": "", "status": "handle_one"}
@@ -1715,16 +1707,8 @@ class TestReplayAssignmentAfterModuleFill:
             "modules.ticket.service.sync.ticket_assignment_replay_service.TicketDao.update_ticket_sync"
         ) as update:
             first = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
-            assert first["statusApplied"] is True
-            ticket.extra_data = update.call_args.args[2]["extra_data"]
-            ticket.status = "processing"
-            same = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
-            assert same["statusApplied"] is False
-            assert "status" not in update.call_args.args[2]
-            rule["condition"] = "module_name == 'missing'"
-            absent = TicketAssignmentReplayService.replay_assignment_after_module_fill(db, ticket, config=config)
-            assert absent is None
-            assert update.call_args.args[2]["extra_data"]["rule_status_state"] == {"active": False}
+            assert first is None
+            update.assert_not_called()
 
     def _rules(self):
         """规则快照：POS 命中系统用户，兜底规则条件为空配纯邮箱。"""
@@ -1795,7 +1779,7 @@ class TestReplayAssignmentAfterModuleFill:
         # 留痕刷新为本次重放命中的规则
         assert data["extra_data"]["assignment_rule_mark"]["rule"] == "POS模块"
 
-    def test_replay_applies_status_override_and_three_slots(self):
+    def test_replay_applies_only_three_slots(self):
         """留痕放宽 + 命中规则带状态槽位与三槽位 → 状态与三槽位一并复写。
 
         2026-12-13 完整重求值：replay 从只补 currentAssignee 扩展为三槽位+状态槽位。
@@ -1835,14 +1819,14 @@ class TestReplayAssignmentAfterModuleFill:
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
             )
         assert result is not None
-        assert result["statusApplied"] is True
+        assert "statusApplied" not in result
         data = update_mock.call_args.args[2]
         assert data["current_assignee_id"] == 3
         assert data["first_line_assignee_id"] == 4
         assert data["first_line_assignee_name"] == "用户四"
         assert data["internal_owner_id"] == 6
         assert data["internal_owner_name"] == "用户六"
-        assert data["status"] == "2. 1.5线处理"
+        assert "status" not in data
 
     def test_replay_condition_fields_include_source_system(self):
         """重放条件字段注入 sourceSystem（external_sync.system 快照）→ 按来源分流规则可命中。"""
@@ -1869,11 +1853,8 @@ class TestReplayAssignmentAfterModuleFill:
             result = TicketAssignmentReplayService.replay_assignment_after_module_fill(
                 db, ticket, config={"ticketAssignments": {"enabled": True, "rules": rules}}
             )
-        # 命中规则且只有状态槽位：状态复写生效（人员槽位未配置不影响）
-        assert result is not None
-        assert result["statusApplied"] is True
-        data = update_mock.call_args.args[2]
-        assert data["status"] == "1. 一线处理"
+        assert result is None
+        update_mock.assert_not_called()
 
     def _empty_db(self):
         """邮箱反查桩：SysUser 查询返回 None（纯外部邮箱人路径，规避 MagicMock.__int__=1 假命中）。"""

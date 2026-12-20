@@ -21,6 +21,11 @@
             @keyup.enter="handleNaturalSearch"
           />
         </el-form-item>
+        <el-form-item v-show="isMoreFilterVisible('handlingScope')" :label="$t('ticketSyncPanels.policy.scope')" prop="handlingScope">
+          <el-select v-model="queryParams.handlingScope" clearable style="width: 155px">
+            <el-option v-for="key in ['required','done','unknown','returned']" :key="key" :value="key" :label="$t('ticketSyncPanels.policy.' + key)" />
+          </el-select>
+        </el-form-item>
         <el-form-item v-show="isMoreFilterVisible('statuses')" :label="$t('ticketMain.index.status')" prop="statuses">
           <el-select
             v-model="queryParams.statuses"
@@ -636,6 +641,11 @@
             <el-tag :type="getStatusTagType(scope.row.status)">
               {{ getOptionLabel(ticketStatusOptions, scope.row.status) }}
             </el-tag>
+            <el-tooltip v-if="scope.row.returnCount" :content="$t('ticketSyncPanels.policy.details', {
+              time: scope.row.lastReturnTime, reason: scope.row.lastReturnReason
+            })">
+              <el-tag type="warning" size="small">{{ $t('ticketSyncPanels.policy.badge', { count: scope.row.returnCount }) }}</el-tag>
+            </el-tooltip>
             <el-tooltip
               v-if="scope.row.statisticsExcluded"
               :content="$t('ticketMain.index.statisticsExcludedTip')"
@@ -2078,6 +2088,7 @@
   const MORE_FILTER_META = [
     { key: 'keyword', label: t('ticketMain.index.keyword'), value: () => queryParams.value.keyword },
     { key: 'naturalKeyword', label: t('ticketMain.index.naturalLanguage'), value: () => naturalKeyword.value },
+    { key: 'handlingScope', label: t('ticketSyncPanels.policy.scope'), value: () => queryParams.value.handlingScope },
     { key: 'statuses', label: t('ticketMain.index.status'), value: () => queryParams.value.statuses },
     { key: 'ticketNo', label: t('ticketMain.index.externalTicketNo'), value: () => queryParams.value.ticketNo },
     { key: 'processStatuses', label: t('ticketMain.index.processStatus'), value: () => queryParams.value.processStatuses },

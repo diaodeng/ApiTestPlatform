@@ -111,6 +111,9 @@ class TicketQueryModel(QueryModel):
     工单列表查询模型。
     """
 
+    handling_scope: Literal["required", "done", "unknown", "returned"] | None = Field(
+        default=None, description="外部处理范围或历史回流筛选"
+    )
     ticket_no: str | None = Field(default=None, description="工单编号")
     title: str | None = Field(default=None, description="工单标题")
     status: str | None = Field(default=None, description="当前状态")

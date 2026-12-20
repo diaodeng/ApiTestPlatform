@@ -228,6 +228,8 @@
             </div>
           </el-card>
 
+          <InternalStatusSettings v-model:policy="form.internalStatusPolicy" :options="ticketStatusOptions" />
+
           <el-card shadow="never" class="sync-config-card mt16">
             <template #header>
               <div class="sync-card-header">
@@ -451,39 +453,6 @@
                             v-model="scope.row.condition"
                             :placeholder="$t('ticketSyncInbound.inbound.assignment.conditionPlaceholder')"
                           />
-                        </template>
-                      </el-table-column>
-                      <el-table-column width="160">
-                        <template #header>
-                          <span>{{ $t('ticketSyncInbound.inbound.assignment.colStatusSlot') }}</span>
-                          <el-tooltip placement="top" :persistent="false">
-                            <template #content>
-                              <div class="condition-help-tip">
-                                <p>{{ $t('ticketSyncInbound.inbound.assignment.statusHelp1') }}</p>
-                                <p>{{ $t('ticketSyncInbound.inbound.assignment.statusHelp2') }}</p>
-                                <p>{{ $t('ticketSyncInbound.inbound.assignment.statusHelp3') }}</p>
-                              </div>
-                            </template>
-                            <el-icon class="condition-help-icon"><QuestionFilled /></el-icon>
-                          </el-tooltip>
-                        </template>
-                        <template #default="scope">
-                          <el-select
-                            v-model="scope.row.status"
-                            :placeholder="$t('ticketSyncInbound.inbound.assignment.statusPlaceholder')"
-                            clearable
-                            filterable
-                            allow-create
-                            default-first-option
-                            style="width: 100%"
-                          >
-                            <el-option
-                              v-for="item in ticketStatusOptions"
-                              :key="item.value"
-                              :value="item.value"
-                              :label="`${item.label} (${item.value})`"
-                            />
-                          </el-select>
                         </template>
                       </el-table-column>
                       <el-table-column
@@ -3312,6 +3281,7 @@ import { useI18n } from 'vue-i18n';
 import Sortable from 'sortablejs';
 import { Rank } from '@element-plus/icons-vue';
 import UserSelect from '@/views/ticket/components/UserSelect.vue';
+import InternalStatusSettings from '../components/InternalStatusSettings.vue';
 import MentionRuleEditor from '../components/MentionRuleEditor.vue';
 import HelpTip from '@/views/ticket/components/HelpTip.vue';
 

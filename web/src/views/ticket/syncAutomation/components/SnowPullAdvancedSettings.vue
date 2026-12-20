@@ -18,13 +18,6 @@
         </div>
       </div>
       <div class="card-summary-item">
-        <div class="card-summary-item__label">{{ $t('ticketSyncPanels.source.statusEvents') }}</div>
-        <div class="card-summary-item__value">
-          {{ form.statusEvents.enabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}
-          · {{ form.statusEvents.status }}
-        </div>
-      </div>
-      <div class="card-summary-item">
         <div class="card-summary-item__label">{{ $t('ticketSyncPanels.source.ackRecovery') }}</div>
         <div class="card-summary-item__value">
           {{ form.ackWrite.enabled && form.ackWrite.recoveryEnabled ? $t('ticketSyncPanels.common.on') : $t('ticketSyncPanels.common.off') }}
@@ -131,28 +124,6 @@
 
       <el-divider content-position="left">{{ $t('ticketSyncPanels.source.resolvedAtSync') }}</el-divider>
       <HandlingRules :form="form" :options="workflowStatusOptions" />
-
-      <el-divider content-position="left">{{ $t('ticketSyncPanels.source.statusEvents') }}</el-divider>
-      <el-form-item>
-        <template #label>
-          {{ $t('ticketSyncPanels.source.enableStatusEvents') }}
-          <HelpTip :width="420"><p>{{ $t('ticketSyncPanels.source.statusEventsHelp') }}</p></HelpTip>
-        </template>
-        <el-switch v-model="form.statusEvents.enabled" />
-      </el-form-item>
-      <template v-if="form.statusEvents.enabled">
-        <el-form-item :label="$t('ticketSyncPanels.source.eventStatus')">
-          <el-select v-model="form.statusEvents.status" filterable allow-create default-first-option style="width: 100%">
-            <el-option v-for="item in workflowStatusOptions" :key="item.value" :label="item.label" :value="item.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item :label="$t('ticketSyncPanels.source.eventTables')">
-          <el-checkbox-group v-model="form.statusEvents.tables">
-            <el-checkbox value="incident">incident</el-checkbox>
-            <el-checkbox value="sc_task">sc_task</el-checkbox>
-          </el-checkbox-group>
-        </el-form-item>
-      </template>
 
       <el-divider content-position="left">{{ $t('ticketSyncPanels.source.ackRecovery') }}</el-divider>
       <el-form-item>

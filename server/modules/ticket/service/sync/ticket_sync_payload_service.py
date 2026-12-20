@@ -18,15 +18,13 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.enums.ticket_enums import TicketStatus
 from modules.ticket.service.core.ticket_processing_metric_service import TicketProcessingMetricService
-from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
-from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import (
     ModuleMappingResult,
     TicketSyncFieldMappingService,
 )
 from modules.ticket.service.sync.ticket_sync_module_guard_service import TicketSyncModuleGuardService
-from modules.ticket.service.sync.ticket_sync_status_guard_service import TicketSyncStatusGuardService
+from modules.ticket.service.sync.ticket_internal_status_policy_service import TicketInternalStatusPolicyService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_external_sla_util import SN_SLA_KEYS
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
@@ -276,16 +274,6 @@ class TicketSyncPayloadService:
         :return: (payload, meta, revision)。
         """
         now = datetime.now()
-        # SN 状态文本变更守卫：必须在下方 incoming extra_data 合并覆盖之前、
-        # 基于存量实体读取上次 SN 状态文本并完成判定（合并后再读只能读到本次值，守卫失效）。
-        # 拦截时只拦"状态"这一个字段，其他字段照常更新；审计块在 payload 组装尾部写入。
-        status_guard_decision = TicketSyncStatusGuardService.evaluate_main_flow(
-            ticket=ticket,
-            sync_object=sync_object,
-            incoming_mapped_status=str((detected or {}).get("status") or "").strip(),
-            sync_scene=sync_scene,
-            force_status_sync=force_status_sync,
-        )
         # 模块未命中守卫：SN/SG 拉取场景库内已有定案模块（人工/AI/回填产物）时，
         # 映射未命中不清空不覆写模块三字段（判定只读 ORM 列，无时序要求）。
         # 拦截语义在下方模块未命中分支生效；审计块在 payload 组装尾部写入。
@@ -298,6 +286,7 @@ class TicketSyncPayloadService:
         if isinstance(sync_object.extra_data, dict):
             # 防止远端拉取携带的 external_sync 覆盖本地同步状态（尤其是 group_push_sent_once）。
             incoming_extra_data = dict(sync_object.extra_data)
+            incoming_extra_data.pop("internal_status_sync", None)
             incoming_extra_data.pop(cls.META_KEY, None)
             incoming_extra_data.pop("externalSync", None)
             if sync_scene in {"snow_pull", "sg_pull"}:
@@ -601,11 +590,7 @@ class TicketSyncPayloadService:
                 meta_source["moduleName"] = module_name_fallback
                 meta["source"] = meta_source
 
-        # 守卫拦截时剔除本次检测出的状态：merge 不再覆写库内状态，其他字段照常合并。
-        # detected 用本地副本，避免污染调用方传入的原始字典（事件审计仍能看到原始 detected）。
         merge_detected = dict(detected or {})
-        if status_guard_decision.keep_internal:
-            merge_detected.pop("status", None)
         payload = cls.merge_external_text_fields(payload, merge_detected, sync_object)
         # 只允许规则结果更新 SN/SG 内部人员，空槽位不从来源字段回填。
         if sync_scene in {"snow_pull", "sg_pull"}:
@@ -630,9 +615,7 @@ class TicketSyncPayloadService:
                     payload[name_col] = str(getattr(ticket, name_col, "") or "")
             extra_data["assignment_identity"] = identities
 
-        if status_guard_decision.keep_internal and ticket is not None:
-            # 普通状态同步被守卫拦截时保留库内值，但新进入/语义变化的规则状态可覆盖。
-            payload["status"] = str(ticket.status or "").strip()
+
         if is_remote_pull and resolved_assignee_name and not resolved_assignee_id:
             payload["current_assignee_id"] = None
         # 串人防线：解析失败（本轮有人员名称但 ID 未命中）时强制置空本轮写入的 ID，
@@ -668,44 +651,18 @@ class TicketSyncPayloadService:
         payload["processed_at"] = sync_object.processed_at or (ticket.processed_at if ticket else None)
         payload["released_at"] = sync_object.released_at or (ticket.released_at if ticket else None)
         payload["verified_at"] = sync_object.verified_at or (ticket.verified_at if ticket else None)
-        # 规则状态与外部原文守卫独立：新语义进入可突破旧原文未变化的守卫，
-        # 持续命中不覆盖本轮真实外部状态映射；状态留痕不复用人员 assignment_rule_mark。
-        assignment_result = (detected or {}).get("ticketAssignmentResult")
-        rule_status = TicketAssignmentDecisionService.resolve_rule_status(
-            assignment_result, source_extra.get("rule_status_state")
-        )
-        extra_data["rule_status_state"] = rule_status.state
-        if rule_status.apply:
-            payload["status"] = rule_status.status
-        if isinstance(assignment_result, dict):
-            assignment_result["statusApplied"] = rule_status.apply
-        logger.info(
-            f"规则状态进入判定: ticket_no={sync_object.ticket_no}, apply={rule_status.apply}, "
-            f"active={rule_status.state['active']}, status={rule_status.status or '-'}"
-        )
-        event = (detected or {}).get("statusEvent")
-        previous_event = source_extra.get("statusEvent") or {}
-        if isinstance(event, dict):
-            entered = not previous_event.get("active") or previous_event.get("fingerprint") != event.get("fingerprint")
-            if entered:
-                payload["status"] = event["status"]
-            elif ticket is not None and not rule_status.apply:
-                payload["status"] = ticket.status
-            extra_data["statusEvent"] = {**event, "active": True, "entered": entered}
-            logger.info(
-                f"外部状态事件判定: ticket_no={sync_object.ticket_no}, "
-                f"entered={entered}, status={payload['status']}"
+        # 只允许统一策略决定直连工单的最终内部状态，普通映射只用于初始化和显式订正。
+        if sync_scene in {"snow_pull", "sg_pull"}:
+            TicketInternalStatusPolicyService.apply(
+                ticket, extra_data, payload, sync_config or {}, sync_scene, now,
+                force=force_status_sync, context=vars(sync_object),
             )
-        elif (detected or {}).get("statusEventObserved"):
-            extra_data["statusEvent"] = {"active": False}
-        # 内部流转和外部处理范围彼此独立，状态守卫不参与解决时间判定。
-        if sync_scene in {"snow_pull", "sg_pull"} and isinstance(sync_config, dict):
-            pull_config = sync_config.get("snowPull" if sync_scene == "snow_pull" else "sgPull")
-            if isinstance(pull_config, dict):
-                TicketHandlingService.apply(
-                    ticket, extra_data["external_field_mapping"], pull_config,
-                    sync_config.get("statusMappings") or [], payload, now,
-                )
+            state = extra_data["internal_status_sync"]
+            meta["statusGuard"] = {
+                "kept": not state["writebackAllowed"] and not state["statusChanged"],
+                "reason": state["lastDecision"], "internalStatus": state["previousInternalStatus"],
+                "incomingStatusText": extra_data["external_field_mapping"].get("ticketStatus"),
+            }
         if ticket:
             TicketProcessingMetricService.apply_status_time_fields(
                 ticket=ticket,
@@ -736,9 +693,6 @@ class TicketSyncPayloadService:
         )
         if bitable_email_sync:
             meta["bitableEmailSync"] = bitable_email_sync
-        # SN 状态守卫审计写入 external_sync.statusGuard：记录判定依据（本次/上次 SN 状态文本、
-        # 本次映射结果、库内状态）供详情页透出与排查还原；非 snow_pull 场景 audit.scope 为场景名。
-        meta["statusGuard"] = status_guard_decision.audit
         # 模块守卫审计写入 external_sync.moduleGuard：记录拦截口径（库内定案模块、未命中的源原文、
         # 开关与映射命中状态）供排查还原；放行轮同样写入，与状态守卫审计口径一致。
         # incomingModuleName 只在未命中分支有定义，命中轮保持分支前的空串默认值。

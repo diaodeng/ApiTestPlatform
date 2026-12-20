@@ -6,7 +6,6 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
-from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_assignment_replay_service import TicketAssignmentReplayService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
@@ -63,49 +62,6 @@ def test_group_scope_confirmation_queries_preserve_or_boundaries():
     ]
 
 
-def test_status_event_requires_confirmed_scope_and_explicit_empty_assignee():
-    """范围未知、非空指派和终态都不触发事件，且不依赖重复组名配置。"""
-    config = {"enabled": True, "status": "handle_one", "tables": ["incident"], "excludeStates": ["Resolved"]}
-    fields = {
-        "source_system": "snow_pull",
-        "source_table": "incident",
-        "external_group_in_scope": True,
-        "external_assignment_group": "Support",
-        "external_assigned_to_empty": True,
-        "external_state_is_terminal": False,
-        "external_status_text": "In Progress",
-    }
-    assert TicketAssignmentDecisionService._resolve_status_event(config, fields)["status"] == "handle_one"
-    unknown_scope = {**fields, "external_group_in_scope": None}
-    assigned = {**fields, "external_assigned_to_empty": False}
-    assert TicketAssignmentDecisionService._resolve_status_event(config, unknown_scope) is None
-    assert TicketAssignmentDecisionService._resolve_status_event(config, assigned) is None
-    assert TicketAssignmentDecisionService._resolve_status_event(config, {**fields, "source_system": "sg_pull"}) is None
-    assert TicketAssignmentDecisionService._resolve_status_event(
-        config, {**fields, "external_status_text": "Resolved", "external_state_is_terminal": True}
-    ) is None
-    assert TicketAssignmentDecisionService._resolve_status_event(
-        {**config, "groupNameKeywords": ["NeverMatch"]}, fields
-    ) is None
-
-
-def test_event_fingerprint_stable_for_same_input():
-    """重复观察相同外部事件生成稳定指纹。"""
-    config = {"enabled": True, "status": "handle_one", "tables": ["incident"]}
-    fields = {
-        "source_system": "snow_pull",
-        "source_table": "incident",
-        "external_group_in_scope": True,
-        "external_assignment_group": "Ops",
-        "external_assigned_to_empty": True,
-        "external_state_is_terminal": False,
-        "external_status_text": "In Progress",
-    }
-    first = TicketAssignmentDecisionService._resolve_status_event(config, fields)
-    second = TicketAssignmentDecisionService._resolve_status_event(config, fields)
-    assert first["fingerprint"] == second["fingerprint"]
-
-
 @pytest.mark.parametrize("query", [
     "assignment_group.nameLIKEOps^assignment_groupDYNAMICabc",
     "assignment_group.nameLIKEOps^NQassignment_groupDYNAMICabc",
@@ -142,9 +98,6 @@ def test_sc_task_terminal_display_text_excludes_event(status):
     }
     facts = TicketExternalFactsService.from_mapping(mapping, "snow_pull")
     assert facts.terminal is True
-    assert TicketAssignmentDecisionService._resolve_status_event(
-        {"enabled": True}, facts.condition_fields()
-    ) is None
     assert TicketExternalFactsService.from_mapping({**mapping, "ticketStatus": "6"}).terminal is False
 
 

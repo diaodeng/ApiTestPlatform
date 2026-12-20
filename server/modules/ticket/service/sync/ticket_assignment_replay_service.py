@@ -1,11 +1,10 @@
-"""模块补齐后的人员规则重放，统一身份快照、状态守卫与变更角色。"""
+"""模块补齐后的人员规则重放，统一身份快照与变更角色。"""
 from datetime import datetime
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
-from modules.ticket.entity.do.ticket_do import TicketStatusHistory
 from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
@@ -25,7 +24,7 @@ class TicketAssignmentReplayService:
         config: dict[str, Any] | None = None,
         full_recompute: bool = False,
     ) -> dict[str, Any] | None:
-        """按补齐后的模块重放三槽位；状态通过守卫并维护状态历史，异常回滚。
+        """按补齐后的模块重放三槽位；不修改内部状态，异常回滚。
 
         :param full_recompute: 覆盖模式（表格模块覆盖系统模块）触发的完整重求值——
             允许规则复写已有人员（模块变化可能命中完全不同的池/规则）；
@@ -34,8 +33,7 @@ class TicketAssignmentReplayService:
         """
         config = config if isinstance(config, dict) else TicketSyncConfigService.load_sync_config_sync(db)
         assignments = config.get("ticketAssignments") or {}
-        previous_state = (getattr(ticket, "extra_data", None) or {}).get("rule_status_state") or {}
-        if (not assignments.get("enabled") or not assignments.get("rules")) and not previous_state.get("active"):
+        if not assignments.get("enabled") or not assignments.get("rules"):
             return None
         try:
             # 必须读取锁内最新 ORM，不能以调用方传入的旧 JSON 覆盖 SLA/ACK 等并发写入。
@@ -105,13 +103,8 @@ class TicketAssignmentReplayService:
             existing_ticket=ticket,
         )
         result = decision.assignment
-        previous_rule_status = extra.get("rule_status_state")
-        rule_status = TicketAssignmentDecisionService.resolve_rule_status(result, previous_rule_status)
-        extra["rule_status_state"] = rule_status.state
-        if not result and not (isinstance(previous_rule_status, dict) and previous_rule_status.get("active")):
+        if not result:
             return None
-        no_match = result is None
-        result = result or {}
         identities = dict(extra.get("assignment_identity") or {})
         updates: dict[str, Any] = {}
         changed_roles = []
@@ -142,10 +135,6 @@ class TicketAssignmentReplayService:
             updates[name_col] = identity["name"]
             identities[role] = identity
             emails[email_key] = identity["email"]
-        status = rule_status.status
-        status_changed = bool(rule_status.apply and status != getattr(ticket, "status", ""))
-        if status_changed:
-            updates["status"] = status
         next_mark = {
             "rule": (result.get("matchedRule") or {}).get("name", ""),
             "semanticKey": (result.get("matchedRule") or {}).get("semanticKey", ""),
@@ -156,33 +145,14 @@ class TicketAssignmentReplayService:
         extra["assignment_identity"] = identities
         updates.update(extra_data=extra, update_by="system", update_time=datetime.now())
         TicketDao.update_ticket_sync(db, ticket.ticket_id, updates)
-        if status_changed:
-            now = datetime.now()
-            TicketDao.close_open_status_history_sync(db, ticket.ticket_id, now)
-            TicketDao.add_status_history_sync(
-                db,
-                TicketStatusHistory(
-                    ticket_id=ticket.ticket_id,
-                    from_status=ticket.status,
-                    to_status=status,
-                    operator_id=0,
-                    operator_name="system",
-                    started_at=now,
-                    comment="模块补齐后人员规则重放",
-                ),
-            )
-        if no_match:
-            logger.info(f"规则状态退出: ticket_id={ticket.ticket_id}, active=False")
-            return None
         result.update(
-            changed=bool(changed_roles or status_changed),
+            changed=bool(changed_roles),
             changedRoles=changed_roles,
             appliedEmails=emails,
-            statusApplied=status_changed,
             guardRelaxed=bool(mark),
         )
         logger.info(
             f"模块补齐人员规则重放完成: ticket_id={ticket.ticket_id}, "
-            f"changed_roles={changed_roles}, status_applied={status_changed}"
+            f"changed_roles={changed_roles}"
         )
         return result
