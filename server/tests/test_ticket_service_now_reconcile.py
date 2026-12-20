@@ -12,10 +12,15 @@ from unittest.mock import AsyncMock, MagicMock, patch
 from sqlalchemy import JSON, BigInteger, Column, DateTime, MetaData, String, Table, create_engine, update
 from sqlalchemy.orm import Session
 
-from modules.ticket.dao.ticket_service_now_reconcile_dao import TicketServiceNowReconcileDao
+from modules.ticket.dao.ticket_service_now_reconcile_dao import SnowReconcileCandidate, TicketServiceNowReconcileDao
+from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
+from modules.ticket.service.sync.ticket_customer_status_writeback_service import TicketCustomerStatusWritebackService
+from modules.ticket.service.sync.ticket_bitable_record_locator_service import BitableRecordLookupResult, BitableRecordMatch
+from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
+from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
+import asyncio
 from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
 from modules.ticket.service.sync.ticket_service_now_reconcile_service import TicketServiceNowReconcileService
-from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 
 
@@ -100,13 +105,13 @@ class TestProbeServiceNowRecords:
         """候选单应按 batchSize 分批请求，结果按工单号建映射。"""
         calls = []
 
-        def fake_probe(*, instance_url, table, query, page_size, offset, headers):
+        def fake_probe(*, instance_url, table, query, page_size, offset, headers, fields, display_value):
             calls.append({"query": query, "page_size": page_size, "offset": offset})
             numbers = list(query.replace("numberIN", "").split(","))
             return [{"number": number, "state": "Closed"} for number in numbers], False
 
         with patch(
-            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketServiceNowPullService.request_service_now_records",
+            "modules.ticket.util.ticket_service_now_table_api_util.ServiceNowTableApiUtil.request_list",
             side_effect=fake_probe,
         ):
             result = TicketServiceNowReconcileService._probe_service_now_records(
@@ -215,197 +220,155 @@ class TestReconcileSideEffects:
         assert kwargs["terminal_statuses"] == ["closed"]
         assert kwargs["terminal_cutoff"]
 
-    def test_legacy_commit_precedes_customer_writeback(self):
-        """legacy事实与内部终态合并后提交，再调用定向客户状态回写。"""
-        db = MagicMock()
-        order = []
-        db.commit.side_effect = lambda: order.append("commit")
-        candidate = {"ticketId": 7, "ticketNo": "INC7", "status": "processing", "source": "legacy"}
-        ticket_snapshot = MagicMock()
-        with patch.object(
-            TicketServiceNowReconcileService, "_collect_reconcile_candidates", return_value=[candidate]
-        ), patch.object(
-            TicketServiceNowReconcileService, "_probe_service_now_records",
-            return_value={"INC7": {"number": "INC7", "state": "Closed"}},
-        ), patch.object(
-            TicketServiceNowReconcileService,
-            "_attach_external_group_scope",
-            side_effect=lambda record, **kwargs: record,
-        ), patch.object(
-            TicketServiceNowReconcileService, "_persist_probe",
-            side_effect=lambda *args, **kwargs: order.append("status") or ticket_snapshot,
-        ) as persist, patch.object(
-            TicketServiceNowReconcileService, "_writeback_customer_status",
-            side_effect=lambda **kwargs: order.append("writeback"),
-        ):
-            result = TicketServiceNowReconcileService._reconcile_single_table(
-                db, table="incident", table_config={"table": "incident"}, pull_config={},
-                reconcile_config={"dryRun": False, "candidateStatuses": ["processing"]},
-                status_mappings=[], instance_url="https://snow.example", request_headers={},
-                required_fields=None, fallback_user=MagicMock(), deferred_current_user_payload={},
-                summary={}, config={"snowPull": {}},
-            )
-        assert order == ["status", "commit", "writeback"]
-        db.commit.assert_called_once()
-        persist.assert_called_once()
-        assert result["failedCount"] == 0
+    @staticmethod
+    def candidate(ticket_id, number, tracked=False, checked="", required=None, terminal=False):
+        return SnowReconcileCandidate(ticket_id, number, "processing", tracked, required, 1, checked, terminal)
 
-    def test_legacy_failure_rolls_back_only_current_item(self):
-        """单笔legacy事务异常触发 rollback 并记录失败，不继续错误提交。"""
-        db = MagicMock()
-        candidate = {"ticketId": 7, "ticketNo": "INC7", "status": "processing", "source": "legacy"}
-        with patch.object(
-            TicketServiceNowReconcileService, "_collect_reconcile_candidates", return_value=[candidate]
-        ), patch.object(
-            TicketServiceNowReconcileService, "_probe_service_now_records",
-            return_value={"INC7": {"number": "INC7", "state": "Closed"}},
-        ), patch.object(
-            TicketServiceNowReconcileService,
-            "_attach_external_group_scope",
-            side_effect=lambda record, **kwargs: record,
-        ), patch.object(
-            TicketServiceNowReconcileService, "_persist_probe",
-            side_effect=RuntimeError("write failed"),
-        ), patch.object(
-            TicketServiceNowReconcileService, "_stamp_checked"
-        ):
-            result = TicketServiceNowReconcileService._reconcile_single_table(
-                db, table="incident", table_config={"table": "incident"}, pull_config={},
-                reconcile_config={"dryRun": False, "candidateStatuses": ["processing"]},
-                status_mappings=[], instance_url="https://snow.example", request_headers={},
-                required_fields=None, fallback_user=MagicMock(), deferred_current_user_payload={},
-                summary={}, config={},
-            )
-        # 一次结束候选读事务，一次回滚本工单失败事务。
-        assert db.rollback.call_count == 2
-        db.commit.assert_not_called()
-        assert result["failedCount"] == 1
+    @staticmethod
+    def run_table(db, **overrides):
+        settings = {"dryRun": False, "batchSize": 50, "candidateStatuses": ["processing"]}
+        settings.update(overrides)
+        return TicketServiceNowReconcileService._reconcile_single_table(
+            db, table="incident", table_config={"table": "incident"}, pull_config={},
+            reconcile_config=settings, instance_url="https://snow.example",
+            request_headers={}, config={"snowPull": {"reconcile": settings}},
+        )
 
-    def test_snow_pull_dry_run_does_not_call_sync_pipeline(self):
-        """完整 snow_pull 演练只能统计动作，不调用入库或延后后处理管线。"""
+    def test_batch_failure_rolls_back_and_continues(self):
+        """一个批次失败不会污染后续事务，也不会冒充成功。"""
         db = MagicMock()
-        candidate = {"ticketId": 1, "ticketNo": "INC1", "status": "processing", "source": "snow_pull"}
-        with patch.object(
-            TicketServiceNowReconcileService, "_collect_reconcile_candidates", return_value=[candidate]
-        ), patch.object(
-            TicketServiceNowReconcileService, "_probe_service_now_records", return_value={"INC1": {"number": "INC1"}}
-        ), patch.object(
-            TicketServiceNowReconcileService,
-            "_attach_external_group_scope",
-            side_effect=lambda record, **kwargs: record,
-        ), patch(
-            "modules.ticket.service.sync.ticket_service_now_reconcile_service.TicketServiceNowPullService.sync_single_record"
-        ) as sync:
-            result = TicketServiceNowReconcileService._reconcile_single_table(
-                db, table="incident", table_config={"table": "incident"}, pull_config={},
-                reconcile_config={"dryRun": True, "candidateStatuses": ["processing"]},
-                status_mappings=[], instance_url="https://snow.example", request_headers={},
-                required_fields=None, fallback_user=MagicMock(), deferred_current_user_payload={},
-                summary={}, config={},
-            )
-        sync.assert_not_called()
-        db.commit.assert_not_called()
-        assert result["syncedCount"] == 1
-        assert result["samples"][0]["action"] == "snow_pull_sync"
-
-    def test_missing_status_commits_before_customer_writeback(self):
-        """missing 兜底状态与外部事实提交后仅调用已存在字段回写。"""
-        db = MagicMock()
-        order = []
-        db.commit.side_effect = lambda: order.append("commit")
-        candidate = {"ticketId": 8, "ticketNo": "INC8", "status": "processing", "source": "legacy"}
-        with patch.object(
-            TicketServiceNowReconcileService, "_collect_reconcile_candidates", return_value=[candidate]
-        ), patch.object(
-            TicketServiceNowReconcileService, "_probe_service_now_records", return_value={}
-        ), patch.object(
-            TicketServiceNowReconcileService, "_persist_probe",
-            side_effect=lambda *args, **kwargs: order.append("missing_status") or MagicMock(status="wait_user"),
-        ), patch.object(
-            TicketServiceNowReconcileService, "_writeback_customer_status",
-            side_effect=lambda **kwargs: order.append("writeback"),
-        ), patch.object(
-            TicketServiceNowReconcileService, "_stamp_checked"
-        ):
-            result = TicketServiceNowReconcileService._reconcile_single_table(
-                db, table="incident", table_config={"table": "incident"}, pull_config={},
-                reconcile_config={"dryRun": False, "missingStatus": "wait_user", "candidateStatuses": ["processing"]},
-                status_mappings=[], instance_url="https://snow.example", request_headers={},
-                required_fields=None, fallback_user=MagicMock(), deferred_current_user_payload={},
-                summary={}, config={},
-            )
-        assert order == ["missing_status", "commit", "writeback"]
-        assert result["missingSetCount"] == 1
-        db.commit.assert_called_once()
-
-    def test_writeback_uses_existing_customer_status_field_and_dry_run_setting(self):
-        """定向回写复用配置中的客户状态列及原回写演练开关。"""
-        ticket = MagicMock()
-        ticket.extra_data = {"external_field_mapping": {"customerExternalStatus": "transfered"}}
-        with patch.object(
-            TicketSnowBitableWritebackService, "writeback_existing_field_async", new_callable=AsyncMock
+        candidates = [self.candidate(1, "INC1"), self.candidate(2, "INC2")]
+        with patch.object(TicketServiceNowReconcileService, "_collect_reconcile_candidates", return_value=candidates), patch.object(
+            TicketServiceNowReconcileService, "_probe_service_now_records", side_effect=[{"INC1": {"number": "INC1"}}, {"INC2": {"number": "INC2"}}],
+        ), patch.object(TicketSnowReconcileObservationService, "apply_batch", side_effect=[RuntimeError("write failed"), []]) as persist, patch.object(
+            TicketSnowReconcileObservationService, "writeback_observations", return_value={}
         ) as writeback:
-            result = TicketServiceNowReconcileService._writeback_customer_status(
-                ticket=ticket,
-                config={"snowPull": {"bitableWriteback": {
-                    "enabled": True, "dryRun": True,
-                    "fieldMappings": [{
-                        "ticketField": "external_field_mapping.customerExternalStatus",
-                        "bitableField": "Customer Status",
-                    }],
-                }}},
-            )
-        assert result == writeback.return_value
-        kwargs = writeback.call_args.kwargs
-        assert kwargs["bitable_field"] == "Customer Status"
-        assert kwargs["value"] == "transfered"
-        assert kwargs["dry_run"] is True
+            result = self.run_table(db, batchSize=1)
+        assert persist.call_count == 2
+        assert writeback.call_count == 1 and db.rollback.call_count >= 2
+        assert result["failedCount"] == 1 and result["probedCount"] == 2
 
-    def test_external_facts_keep_missing_scope_unknown(self):
-        """missing 的未知范围不派生 transfered，保留客户侧最后已知状态。"""
-        previous = {"snowTable": "incident", "ticketStatus": "In Progress", "customerExternalStatus": "In Progress"}
-        ticket = MagicMock()
-        ticket.ticket_id = 1
-        ticket.extra_data = {"external_field_mapping": previous}
-        with patch(
-            "modules.ticket.service.sync.ticket_service_now_reconcile_service.TicketServiceNowReconcileDao.get_latest_for_update",
-            return_value=ticket,
-        ), patch(
-            "modules.ticket.service.sync.ticket_service_now_reconcile_service.TicketDao.update_ticket_sync"
+    def test_snow_dry_run_does_not_write(self):
+        """演练只统计实际读到的观察，不提交数据库和飞书。"""
+        db = MagicMock()
+        with patch.object(TicketServiceNowReconcileService, "_collect_reconcile_candidates", return_value=[self.candidate(1, "INC1", tracked=True)]), patch.object(
+            TicketServiceNowReconcileService, "_probe_service_now_records", return_value={"INC1": {"number": "INC1"}},
+        ), patch.object(TicketSnowReconcileObservationService, "apply_batch") as persist, patch.object(
+            TicketSnowReconcileObservationService, "writeback_observations"
+        ) as writeback:
+            result = self.run_table(db, dryRun=True)
+        persist.assert_not_called()
+        writeback.assert_not_called()
+        db.commit.assert_not_called()
+        assert result["syncedCount"] == 1 and result["samples"][0]["action"] == "snow_pull_sync"
+
+    def test_batch_status_update_and_legacy_reentry_preserve_owner(self):
+        """直连终态和历史来源回流在同一批次提交，保留来源、人员及非状态字段。"""
+        engine = create_engine("sqlite://")
+        Ticket.__table__.create(engine)
+        TicketStatusHistory.__table__.create(engine)
+        config = {"snowPull": {
+            "handlingMode": "external", "requiredExternalStatuses": ["In Progress"],
+            "resolvedExternalStatuses": ["Resolved", "transfered"],
+        }}
+        with Session(engine) as db:
+            for i, source, customer, state in [
+                (1, "snow_pull", "In Progress", "In Progress"),
+                (2, "feishu_bitable_pull", "transfered", "On Hold"),
+            ]:
+                db.add(Ticket(ticket_id=i, ticket_no=f"INC{i}", title="Example", status="processing",
+                              current_assignee_id=42, extra_data={
+                                  "external_sync": {"sourceSystem": source, "revision": 1},
+                                  "external_field_mapping": {"ticketStatus": state, "customerExternalStatus": customer,
+                                                             "externalGroupInScope": i == 1},
+                              }))
+            db.commit()
+            records = {"INC1": {"number": "INC1", "sys_id": "a", "state": "Resolved"},
+                       "INC2": {"number": "INC2", "sys_id": "b", "state": "In Progress", "externalGroupInScope": True}}
+            with patch.object(db, "commit", wraps=db.commit) as commit:
+                observations = TicketSnowReconcileObservationService.apply_batch(
+                    db, candidates=[self.candidate(1, "INC1", tracked=True), self.candidate(2, "INC2")],
+                    records=records, table="incident", config=config,
+                )
+            assert commit.call_count == 1 and len(observations) == 2
+            one, two = db.query(Ticket).order_by(Ticket.ticket_id).all()
+            assert one.extra_data["external_field_mapping"]["customerExternalStatus"] == "Resolved"
+            assert one.resolved_at
+            assert two.extra_data["external_field_mapping"]["customerExternalStatus"] == "In Progress"
+            assert two.extra_data["external_sync"]["sourceSystem"] == "feishu_bitable_pull"
+            assert two.current_assignee_id == 42 and two.title == "Example"
+            # 即使表格上次回写失败，数据库已无变化也继续提交客户状态差异核验。
+            with patch.object(TicketCustomerStatusWritebackService, "write_batch_async", new_callable=AsyncMock, return_value={}) as writer, patch(
+                "modules.ticket.service.sync.ticket_pull_snapshot_service.TicketPullSnapshotService.write_fields"
+            ):
+                TicketSnowReconcileObservationService.writeback_observations(db, observations, config)
+            writer.assert_awaited_once()
+            assert len(writer.await_args.kwargs["tickets"]) == 2
+        engine.dispose()
+
+    def test_missing_legacy_keeps_customer_status_and_owner(self):
+        """查无记录的旧来源不能凭未知范围伪造 transfered。"""
+        engine = create_engine("sqlite://")
+        Ticket.__table__.create(engine)
+        TicketStatusHistory.__table__.create(engine)
+        with Session(engine) as db:
+            ticket = Ticket(ticket_id=1, ticket_no="INC1", title="t", status="processing",
+                            current_assignee_id=99, extra_data={
+                                "external_sync": {"sourceSystem": "feishu_bitable_pull", "revision": 1},
+                                "external_field_mapping": {"snowTable": "incident", "ticketStatus": "In Progress",
+                                                           "customerExternalStatus": "In Progress"},
+                            })
+            db.add(ticket)
+            db.commit()
+            observations = TicketSnowReconcileObservationService.apply_batch(
+                db, candidates=[self.candidate(1, "INC1")], records={}, table="incident",
+                config={"snowPull": {"reconcile": {"missingStatus": "wait_user"}}},
+            )
+            facts = observations[0].ticket.extra_data["external_field_mapping"]
+            assert facts["customerExternalStatus"] == "In Progress"
+            assert facts.get("externalGroupInScope") is None
+            assert ticket.current_assignee_id == 99
+        engine.dispose()
+
+    def test_group_scope_accepts_exact_full_page(self):
+        """页满近似 has_more 不代表范围未知；精确全命中即完成。"""
+        with patch("modules.ticket.util.ticket_service_now_table_api_util.ServiceNowTableApiUtil.request_list",
+                   return_value=([{"sys_id": "a"}, {"sys_id": "b"}], True)):
+            result = TicketExternalGroupScopeService.confirm_records(
+                records=[{"sys_id": "a"}, {"sys_id": "b"}], query_override=["assignment_group.nameLIKETest"],
+                instance_url="https://snow.example", table="incident", headers={},
+            )
+        assert all(row["externalGroupInScope"] is True for row in result)
+
+    def test_customer_writeback_batches_status_only(self):
+        """两条客户状态一次批量更新，兼容扩展字段旧映射。"""
+        config = {"snowPull": {"bitableWriteback": {
+            "enabled": True, "dryRun": False, "appToken": "app", "tableId": "table",
+            "appId": "id", "appSecret": "secret",
+            "lookup": {"bitableField": "Number", "ticketField": "ticket_no"},
+            "fieldMappings": [{"ticketField": "external_field_mapping.customerExternalStatus", "bitableField": "Customer Status"}],
+        }}}
+        tickets = [Ticket(ticket_id=i, ticket_no=f"INC{i}", extra_data={
+            "external_field_mapping": {"customerExternalStatus": "In Progress"}
+        }) for i in (1, 2)]
+        service = MagicMock()
+        service.__aenter__ = AsyncMock(return_value=service)
+        service.__aexit__ = AsyncMock()
+        service.list_fields = AsyncMock(return_value=[{"field_name": "Customer Status", "type": 3,
+                                                       "property": {"options": [{"name": "In Progress"}]}}])
+        service.update_records = AsyncMock(return_value={"r1": MagicMock(updated=True), "r2": MagicMock(updated=True)})
+        located = BitableRecordLookupResult(matches={
+            "1": BitableRecordMatch("r1", {"Customer Status": "New"}, False),
+            "2": BitableRecordMatch("r2", {"Customer Status": "New"}, False),
+        })
+        with patch("modules.ticket.service.sync.ticket_customer_status_writeback_service.BitableRecordService", return_value=service), patch(
+            "modules.ticket.service.sync.ticket_bitable_record_locator_service.TicketBitableRecordLocatorService.locate_records",
+            new_callable=AsyncMock, return_value=located,
         ):
-            snapshot = TicketServiceNowReconcileService._persist_probe(
-                MagicMock(), candidate={"ticketId": 1}, record=None, table="incident"
-            )
-        mapping = snapshot.extra_data["external_field_mapping"]
-        assert mapping["customerExternalStatus"] == "In Progress"
-        assert mapping.get("externalGroupInScope") is None
-
-    def test_legacy_external_facts_are_stored_without_personnel_overwrite(self):
-        """legacy 状态原文与派生状态写入扩展快照，内部 status/personnel 不参与 payload。"""
-        ticket = MagicMock()
-        ticket.ticket_id = 1
-        ticket.extra_data = {"external_field_mapping": {"snowTable": "incident"}}
-        with patch(
-            "modules.ticket.service.sync.ticket_service_now_reconcile_service.TicketServiceNowReconcileDao.get_latest_for_update",
-            return_value=ticket,
-        ), patch(
-            "modules.ticket.service.sync.ticket_service_now_reconcile_service.TicketDao.update_ticket_sync"
-        ) as update:
-            TicketServiceNowReconcileService._persist_probe(
-                MagicMock(), candidate={"ticketId": 1},
-                record={
-                    "sys_id": "abc", "state": "In Progress", "assignment_group": "Support",
-                    "assigned_to": "", "externalGroupInScope": False,
-                },
-                table="incident",
-            )
-        payload = update.call_args.args[2]
-        facts = payload["extra_data"]["external_field_mapping"]
-        assert facts["ticketStatus"] == "In Progress"
-        assert facts["customerExternalStatus"] == "transfered"
-        assert "status" not in payload
-        assert not any(key.endswith("assignee_id") or key.endswith("assignee_name") for key in payload)
-
+            results = asyncio.run(TicketCustomerStatusWritebackService.write_batch_async(config=config, tickets=tickets, scene="snow_pull"))
+        assert all(item.updated for item in results.values())
+        service.update_records.assert_awaited_once()
+        assert all(x.fields == {"Customer Status": "In Progress"} for x in service.update_records.await_args.args[0])
 
     """对账总入口跳过场景测试。"""
 

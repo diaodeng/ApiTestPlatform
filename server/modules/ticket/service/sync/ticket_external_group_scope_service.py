@@ -73,15 +73,20 @@ class TicketExternalGroupScopeService:
                     fields="sys_id",
                     display_value=False,
                 )
-                if has_more:
+                # Table API 的 has_more 由页满近似判断。全部目标 ID 命中时已完成查询。
+                ids = [str(item.get("sys_id") or "").strip() for item in found]
+                found_ids = set(ids)
+                if (len(ids) != len(found_ids) or not found_ids.issubset(record_ids)
+                        or (has_more and found_ids != set(record_ids))):
                     logger.warning(f"SN分组范围查询返回不完整，保留未知: table={table}")
                     return records
-                matched_ids.update(str(item.get("sys_id") or "").strip() for item in found)
+                matched_ids.update(found_ids)
         except Exception as exc:
             logger.warning(f"SN分组范围确认失败，保留上次判定: table={table}, error={exc}")
             return records
         return [
             {**item, "externalGroupInScope": str(item.get("sys_id") or "").strip() in matched_ids}
+            if str(item.get("sys_id") or "").strip() in record_ids else item
             for item in records
         ]
 

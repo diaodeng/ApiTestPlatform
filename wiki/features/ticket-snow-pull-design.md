@@ -231,6 +231,8 @@ sequenceDiagram
 
 ## 13. 工单对账（reconcile，失联回刷，2026-12-01 实施）
 
+**当前实现（2026-12-20）**：本节早期的逐票全量入库流程已切换为状态观察批处理，详见 [同步生命周期](ticket-sync-lifecycle.md)。候选按工单号索引分页并保留未知布尔状态，分批按号及责任组核验，短事务批量更新状态、解决时间、回流及核验留痕。飞书客户列独立批量比对和补偿。完整资料由主拉取维护；历史来源主查询重入可触发局部状态核验。定时任务业务失败会真实登记失败。
+
 ### 13.1 问题与实证
 
 queryOverride 过滤（按组 + `stateNOT IN6,7,8`）+ 增量窗口意味着：工单在 SN 侧转出过滤范围（返给用户 Resolved、关闭 Closed/Canceled、改组）后，拉取链路**永远看不到它**，内部状态冻结在工作态。prod 实证：
@@ -241,7 +243,7 @@ queryOverride 过滤（按组 + `stateNOT IN6,7,8`）+ 增量窗口意味着：�
 
 ### 13.2 双轨回刷设计
 
-对账任务（`reconcile_service_now_ticket_sync`）按工单号 `numberIN` 分批反查，不带 `queryOverride`、分组/状态过滤或更新时间窗；已跟踪 SN 单跨内部状态参与，不受 `candidateStatuses` 限制，legacy 才按该内部状态名单筛选，前缀与保护期等限制仍生效。应核对 legacy 的 `candidateStatuses` 是否覆盖 resolved 后续仍需观察的内部状态；此处仅提醒配置检查，不直接修改线上名单：
+对账任务（`reconcile_service_now_ticket_sync`）按工单号 `numberIN` 分批反查，不带 `queryOverride`、分组/状态过滤或更新时间窗；已跟踪 SN 单跨内部状态参与，不受 `candidateStatuses` 限制，legacy 才按该内部状态名单筛选，前缀与独立对账间隔等限制仍生效（使用 snowReconcile.lastCheckedAt，SLA 更新不影响）。应核对 legacy 的 `candidateStatuses` 是否覆盖 resolved 后续仍需观察的内部状态；此处仅提醒配置检查，不直接修改线上名单：
 
 | 来源 | 判定 | 回刷策略 |
 |---|---|---|

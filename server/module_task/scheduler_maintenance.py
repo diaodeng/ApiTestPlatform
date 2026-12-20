@@ -663,6 +663,8 @@ def pull_sg_otrs_ticket_sync(
         f"任务module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync执行耗时："
         f"{time.time() - start_time}"
     )
+    if int(result.get("failedCount") or 0):
+        raise RuntimeError(f"SG 工单拉取或核验存在业务失败: failed={result.get('failedCount')}")
     return result
 
 
@@ -773,7 +775,7 @@ def reconcile_service_now_ticket_sync(
     按工单号（numberIN 分批）反查 ServiceNow 真实状态，回刷"已离开拉取过滤范围"的
     失联工单。直连和历史单共用内部状态同步策略。直连在办单确认不可见时
     将客户状态记为 transfered，默认保留内部进度。
-    与拉取任务独立调度，建议低频（每天 1 次或数小时 1 次）。
+    与拉取任务独立调度，建议每 30 分钟执行，具体频次按候选规模与外部调用能力调整。
 
     **参数：**
 
@@ -784,10 +786,10 @@ def reconcile_service_now_ticket_sync(
     | candidateStatuses | 数组 | 否 | 配置中心 | 参与对账的内部状态白名单 |
     | missingStatus | 字符串 | 否 | wait_user | 仅历史单查不到时的兜底状态，留空跳过。直连在办单确认不可见时标记 transfered |
     | batchSize | 数字 | 否 | 50 | numberIN 单批工单号数（1-200） |
-    | minAgeMinutes | 数字 | 否 | 30 | 保护期（分钟），最近更新过的单跳过本轮 |
+    | minAgeMinutes | 数字 | 否 | 30 | 同单两次对账最小间隔（分钟，0 不限），SLA/普通更新不影响 |
     | legacyEnabled | 布尔 | 否 | true | legacy 来源单（无 service_now_pull 标记）是否参与 |
     | legacyFinalStatuses | 数组 | 否 | ["closed"] | 跟随模式下历史单普通变化仅当状态映射结果落在名单内才回刷 |
-    | maxCandidates / max_candidates | 数字 | 否 | 500 | 每表候选上限（1-5000），按上次检查最早优先 |
+    | maxCandidates / max_candidates | 数字 | 否 | 500 | 每表候选上限（1-5000），在办优先并为终态保留轮转配额 |
     | terminalStatuses / terminal_statuses | 数组 | 否 | ["closed", "rejected"] | 降频复查的内部终态码 |
     | terminalRecheckHours / terminal_recheck_hours | 数字 | 否 | 24 | 终态重查间隔小时数（1-720） |
     | forceStatusSync / force_status_sync | 布尔 | 否 | false | 强制状态同步订正开关，语义与影响面见注意事项 |
@@ -831,6 +833,10 @@ def reconcile_service_now_ticket_sync(
         f"任务module_task.scheduler_maintenance.reconcile_service_now_ticket_sync执行耗时："
         f"{time.time() - start_time}"
     )
+    if int(result.get("failedCount") or 0):
+        raise RuntimeError(
+            f"ServiceNow 工单对账存在业务失败: probed={result.get('probedCount')}, failed={result.get('failedCount')}"
+        )
     return result
 
 

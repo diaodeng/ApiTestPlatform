@@ -1355,3 +1355,21 @@ class TestExternalStatusWriteGate:
         )
         assert write_fields == {"(IT)商家": "SG FOOD"}
         assert notes == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_text_mapping_writes_numeric_sla_value():
+    """旧文本映射遇到实际数字列，生成数字 JSON 值且不影响客户状态。"""
+    ticket = _ticket()
+    ticket.extra_data = {"external_field_mapping": {"slaRemainingSeconds": -123, "customerExternalStatus": "Assigned"}}
+    fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        db=MagicMock(), runtime_config={}, ticket=ticket,
+        writeback={"fieldMappings": [
+            {"bitableField": "SLA", "ticketField": "slaRemainingSeconds", "valueType": "text"},
+            {"bitableField": "Customer", "ticketField": "customerExternalStatus", "valueType": "single_select"},
+        ]},
+        field_meta={"SLA": {"type": 2}, "Customer": {"type": 3, "property": {"options": [{"name": "Assigned"}]}}},
+        sync_scene="sg_pull",
+    )
+    assert fields == {"SLA": -123, "Customer": "Assigned"}
+    assert not notes

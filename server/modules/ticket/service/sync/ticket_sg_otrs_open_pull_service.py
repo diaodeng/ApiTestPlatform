@@ -2,8 +2,7 @@
 工单 SG 提取开放工单列表抓取服务（sgPull 列表，增量窗口口径）。
 
 该服务只负责从 OTRS/Znuny 前端抓取待同步工单清单：
-- 主查询：AgentTicketSearch CSV + 更新时间窗增量（TicketTimeNewerDate = now −
-  windowMinutes × windowOverlapMultiplier，TimeSearchType=TicketUpdate，等价 SN
+- 主查询：AgentTicketSearch CSV + 更新时间窗增量（ChangeTimeSearchType=TimePoint，TicketChangeTimePoint = windowMinutes × windowOverlapMultiplier，等价 SN
   sys_updated_on 增量口径）——所有状态进窗（含 Closed/Resolved，关闭事件不丢失）；
 - 全量补数：disableTimeWindow=true 时去掉时间条件（一次 CSV 返回全量，注意单轮限量）；
 - 状态过滤：searchStates 非空时按状态过滤（如只拉 Closed）。
@@ -12,7 +11,6 @@
 重复拉到的由编排层快照哈希去重。
 """
 
-from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlencode
 
@@ -32,8 +30,9 @@ class SgOtrsOpenTicketEntry:
     原脚本同款且长期验证可用）。
     """
 
-    def __init__(self, ticket_no: str):
+    def __init__(self, ticket_no: str, state: str = ""):
         self.ticket_no = ticket_no
+        self.state = state
 
 
 class SgOtrsOpenPullResult:
@@ -84,8 +83,7 @@ class TicketSgOtrsOpenPullService:
 
         实现过程：
         1. 基础参数：AgentTicketSearch/Subaction=Search/ResultForm=CSV/按 Age 倒序；
-        2. 时间窗：disableTimeWindow=false 时加 TicketTimeNewerDate（now − 窗口，
-           服务器本地时间）与 TimeSearchType=TicketUpdate（按更新时间，等价 SN 增量口径）；
+        2. 时间窗：disableTimeWindow=false 时加 ChangeTimeSearchType=TimePoint 及相对分钟窗口（按工单变更时间，等价 SN 增量口径）；
         3. 状态过滤：searchStates 非空时按 States 多值键逐个追加（空=全部状态进窗）。
 
         :param pull_config: 归一化后的 sgPull 配置。
@@ -101,10 +99,13 @@ class TicketSgOtrsOpenPullService:
         if not bool(pull_config.get("disableTimeWindow")):
             window_minutes = int(pull_config.get("windowMinutes") or 30)
             multiplier = int(pull_config.get("windowOverlapMultiplier") or 3)
-            window_start = datetime.now() - timedelta(minutes=window_minutes * multiplier)
-            payload.append(("TicketTimeNewerDate", window_start.strftime("%Y-%m-%d %H:%M:%S")))
-            payload.append(("TicketTimeNewerDateFormat", "yyyy-MM-dd HH:mm:ss"))
-            payload.append(("TimeSearchType", "TicketUpdate"))
+            # AgentTicketSearch 使用变更时间相对窗口；旧 TicketTimeNewerDate 参数会被忽略。
+            payload.extend([
+                ("ChangeTimeSearchType", "TimePoint"),
+                ("TicketChangeTimePoint", str(window_minutes * multiplier)),
+                ("TicketChangeTimePointFormat", "minute"),
+                ("TicketChangeTimePointStart", "Last"),
+            ])
         payload.extend(("States", str(state)) for state in pull_config.get("searchStates") or [])
         return payload
 
@@ -175,7 +176,7 @@ class TicketSgOtrsOpenPullService:
             if not ticket_no or ticket_no in seen:
                 continue
             seen.add(ticket_no)
-            entries.append(SgOtrsOpenTicketEntry(ticket_no))
+            entries.append(SgOtrsOpenTicketEntry(ticket_no, row.get("state") or ""))
         window_desc = (
             f"时间窗={int(pull_config.get('windowMinutes') or 30)}min"
             f"×{int(pull_config.get('windowOverlapMultiplier') or 3)}"
@@ -228,11 +229,13 @@ class TicketSgOtrsOpenPullService:
             return None
 
         ticket_index = None
+        state_index = None
         for index, name in enumerate(rows[0]):
             key = re.sub(r"[^a-z0-9]", "", name.strip().lower())
             if key in {"ticketnumber", "ticketno"}:
                 ticket_index = index
-                break
+            if key in {"state", "ticketstate", "status", "ticketstatus"}:
+                state_index = index
         if ticket_index is None:
             return None
 
@@ -242,5 +245,8 @@ class TicketSgOtrsOpenPullService:
                 continue
             ticket_no = row[ticket_index].strip().strip('"')
             if ticket_no:
-                entries.append({"ticket_no": ticket_no})
+                entry = {"ticket_no": ticket_no}
+                if state_index is not None and state_index < len(row):
+                    entry["state"] = row[state_index].strip()
+                entries.append(entry)
         return entries

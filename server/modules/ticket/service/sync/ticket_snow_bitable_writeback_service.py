@@ -272,11 +272,28 @@ class TicketSnowBitableWritebackService:
                         f"字段={json.dumps(summary['wouldUpdate'], ensure_ascii=False, default=str)}"
                     )
                     return summary
-                await TicketSyncNotifyService.update_bitable_record_fields_async(
-                    config=runtime_config,
-                    record_id=record_id,
-                    fields=diff_fields,
-                )
+                try:
+                    await TicketSyncNotifyService.update_bitable_record_fields_async(
+                        config=runtime_config, record_id=record_id, fields=diff_fields,
+                    )
+                except Exception:
+                    # 飞书整笔多字段更新失败时，已定位的客户状态独立补偿；保留原失败摘要。
+                    customer_fields = {
+                        row.get("bitableField"): diff_fields[row.get("bitableField")]
+                        for row in mappings
+                        if str(row.get("ticketField") or "").replace(".", "_").casefold() in {
+                            "customerexternalstatus", "external_field_mapping_customerexternalstatus",
+                        } and row.get("bitableField") in diff_fields
+                    }
+                    if customer_fields and len(customer_fields) < len(diff_fields):
+                        try:
+                            await TicketSyncNotifyService.update_bitable_record_fields_async(
+                                config=runtime_config, record_id=record_id, fields=customer_fields,
+                            )
+                            logger.info(f"客户状态独立补偿成功: ticket_no={ticket.ticket_no}")
+                        except Exception as exc:
+                            logger.warning(f"客户状态独立补偿失败: ticket_no={ticket.ticket_no}, error={exc}")
+                    raise
                 summary["skipped"] = False
                 summary["updated"] = True
                 summary["recordId"] = record_id
@@ -483,6 +500,9 @@ class TicketSnowBitableWritebackService:
             bitable_field = str(mapping.get("bitableField") or "").strip()
             ticket_field = str(mapping.get("ticketField") or "").strip()
             value_type = str(mapping.get("valueType") or "text").strip()
+            # 已有配置可能仍把数字列配置为文本。按真实列类型转换，避免整条回写被拒。
+            if value_type == "text" and str((field_meta.get(bitable_field) or {}).get("type")) == "2":
+                value_type = "number"
             raw_value = cls._read_ticket_field_value(ticket, ticket_field)
             if sync_scene in ("snow_pull", "sg_pull") and ticket_field == "status":
                 state = (ticket.extra_data or {}).get("internal_status_sync") or {}

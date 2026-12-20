@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 import pytest
@@ -12,19 +12,20 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import _handling_scope_filter
-from modules.ticket.dao.ticket_service_now_reconcile_dao import TicketServiceNowReconcileDao
-from modules.ticket.dao.ticket_sg_tracking_dao import TicketSgTrackingDao
+from modules.ticket.dao.ticket_service_now_reconcile_dao import SnowReconcileCandidate, TicketServiceNowReconcileDao
+from modules.ticket.dao.ticket_sg_tracking_dao import SgCandidate, TicketSgTrackingDao
 from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
 from modules.ticket.service.sync import ticket_sync_service as sync
 from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
 from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
 from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
-from modules.ticket.service.sync.ticket_service_now_reconcile_service import TicketServiceNowReconcileService
-from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
+from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
+from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import SgOtrsOpenTicketEntry, TicketSgOtrsOpenPullService
+from modules.ticket.service.sync.ticket_sg_pull_rotation_service import TicketSgPullRotationService
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import TicketSgOtrsSessionService
 from modules.ticket.service.sync.ticket_sg_pull_service import TicketSgPullService
-from modules.ticket.service.sync.ticket_sg_tracking_service import SgCandidate, TicketSgTrackingService
+from modules.ticket.service.sync.ticket_sg_tracking_service import TicketSgTrackingService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import sla_fields, ticket_type_fields
@@ -104,17 +105,14 @@ def test_transfer_and_same_snapshot_return(db, scene):
     ticket = tracked(db, scene)
     incoming = ticket.extra_data
     if scene == "snow_pull":
-        TicketServiceNowReconcileService._mark_transferred(
-            db,
-            {"ticketId": 1, "ticketNo": "001"},
-            RULES,
-            [],
-            {},
+        TicketSnowReconcileObservationService.apply_batch(
+            db, candidates=[SnowReconcileCandidate(1, "001", "processing", True, None, 1, "", False)],
+            records={}, table="incident", config={"snowPull": RULES},
         )
-        db.commit()
         incoming["external_field_mapping"]["externalGroupInScope"] = True
     else:
-        TicketSgTrackingService._persist(db, SgCandidate(1, "001", "1", 1), "transfered", "", RULES, {}, [])
+        TicketSgTrackingService.persist_batch(db, [SgCandidate(1, "001", "1", 1)],
+                                              {1: ("transfered", "")}, RULES, {}, [])
         assert not TicketSgTrackingDao.candidates(db, terminal=[], limit=10)
     assert ticket.resolved_at and ticket.status == "processing" and ticket.current_assignee_id == 42
     assert ticket.extra_data["external_field_mapping"]["ticketStatus"] == "Open"
@@ -292,3 +290,59 @@ def test_scope_and_candidates_prefer_external_facts(db, scene, required, scope):
             terminal_statuses=["closed"], terminal_cutoff="2026-01-01T09:00:00",
         )
     assert bool(rows) == (required is not False)
+
+
+def test_sn_candidate_min_age_independent_of_sla_update(db):
+    """刚刷新 SLA 的历史转出单仍可按独立核验时间回查，缺失 handling 标识保留未知。"""
+    old = (datetime.now() - timedelta(days=2)).isoformat()
+    ticket = Ticket(ticket_id=1, ticket_no="INC1", title="t", status="processing",
+                    extra_data={"external_sync": {"sourceSystem": "feishu_bitable_pull", "revision": 1},
+                                "external_field_mapping": {"customerExternalStatus": "transfered", "ticketStatus": "Open"},
+                                "snowReconcile": {"lastCheckedAt": old}})
+    db.add(ticket)
+    db.commit()
+    rows = TicketServiceNowReconcileDao.list_candidates(
+        db, prefix="INC", statuses=["processing"], cutoff=datetime.now() - timedelta(minutes=30),
+        legacy_enabled=True, limit=5, terminal_statuses=["closed"],
+        terminal_cutoff=(datetime.now() - timedelta(hours=24)).isoformat(),
+    )
+    assert len(rows) == 1 and rows[0].ticket_id == 1 and rows[0].handling_required is None
+
+
+def test_sg_window_and_cursor_use_actual_change_time():
+    """真实变更窗口及限量轮转不再反复命中首批。"""
+    params = dict(TicketSgOtrsOpenPullService._build_search_payload(
+        {"windowMinutes": 30, "windowOverlapMultiplier": 3},
+    ))
+    assert params["ChangeTimeSearchType"] == "TimePoint"
+    assert params["TicketChangeTimePoint"] == "90"
+    assert params["TicketChangeTimePointFormat"] == "minute"
+    assert "TicketTimeNewerDate" not in params
+    assert TicketSgOtrsOpenPullService._parse_ticket_csv("TicketNumber;State\n0001;Assigned") == [
+        {"ticket_no": "0001", "state": "Assigned"},
+    ]
+    entries = [SgOtrsOpenTicketEntry(f"{i:04d}") for i in range(1, 6)]
+    with patch.object(TicketSgPullRotationService, "_read_cursor", new_callable=AsyncMock, return_value="0004"):
+        assert [row.ticket_no for row in TicketSgPullRotationService.select(entries, {}, 2)] == ["0003", "0002"]
+
+
+def test_sg_visible_legacy_status_without_full_pull(db):
+    """历史多维表格来源单按 CSV 状态核验，保留原来源和人员且不逐号访问详情。"""
+    ticket = Ticket(ticket_id=2, ticket_no="0002", title="t", status="processing",
+                    current_assignee_id=42, extra_data={
+                        "external_sync": {"sourceSystem": "feishu_bitable_pull", "revision": 1},
+                        "external_field_mapping": {"ticketStatus": "In Progress", "customerExternalStatus": "In Progress"},
+                    })
+    db.add(ticket)
+    db.commit()
+    pull = {"dryRun": False, "reconcileEnabled": True, "reconcileLimit": 10,
+            "timeoutSec": 5, "host": "example.test", "handlingMode": "external",
+            "requiredExternalStatuses": ["Assigned", "In Progress"], "resolvedExternalStatuses": ["Closed"]}
+    client = Mock()
+    with patch.object(TicketSgOtrsSessionService, "build_http_client", return_value=nullcontext(client)):
+        stats = TicketSgTrackingService.run(db, pull=pull, config={}, cookie="", seen=set(), visible_states={"0002": "Assigned"})
+    assert stats["checked"] == 1 and stats["failed"] == 0
+    client.post.assert_not_called()
+    assert ticket.extra_data["external_field_mapping"]["customerExternalStatus"] == "Assigned"
+    assert ticket.extra_data["external_sync"]["sourceSystem"] == "feishu_bitable_pull"
+    assert ticket.current_assignee_id == 42

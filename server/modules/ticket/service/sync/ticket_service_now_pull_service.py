@@ -21,10 +21,12 @@ from sqlalchemy.orm import Session
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.credential.service.credential_resolve_service import CredentialResolveService
 from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.dao.ticket_service_now_reconcile_dao import SnowReconcileCandidate
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
+from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
 from modules.ticket.service.sync.ticket_service_now_ack_recovery_service import (
     AckWriteCandidate,
@@ -333,6 +335,7 @@ class TicketServiceNowPullService:
                         headers=request_headers,
                     )
                     table_summary["recordCount"] += len(records)
+                    legacy_observations: list[tuple[SnowReconcileCandidate, dict[str, Any]]] = []
                     for record in records:
                         record_sys_id = str(record.get("sys_id") or "").strip()
                         record_no = str(record.get("number") or "").strip()
@@ -362,7 +365,29 @@ class TicketServiceNowPullService:
                             summary=table_summary,
                             ack_write_candidates=ack_write_candidates,
                             request_headers=request_headers,
+                            legacy_observations=legacy_observations,
                         )
+                    if legacy_observations:
+                        # 历史来源的回流仅观察外部状态，整页批量更新，不覆盖原来的来源和人员。
+                        observation_config = {
+                            **TicketSyncConfigService.load_sync_config_sync(db), "snowPull": pull_config,
+                        }
+                        try:
+                            snapshots = TicketSnowReconcileObservationService.apply_batch(
+                                db, candidates=[item[0] for item in legacy_observations],
+                                records={item[0].ticket_no: item[1] for item in legacy_observations},
+                                table=table, config=observation_config, force=force_status_sync,
+                            )
+                            results = TicketSnowReconcileObservationService.writeback_observations(
+                                db, snapshots, observation_config,
+                            )
+                            table_summary["failedCount"] += sum(item.failed for item in results.values())
+                            logger.info(f"SN主拉取历史来源状态核验: table={table}, count={len(snapshots)}")
+                        except Exception as exc:
+                            db.rollback()
+                            table_summary["failedCount"] += len(legacy_observations)
+                            table_summary["failures"].append({"table": table, "reason": str(exc)})
+                            logger.exception(f"SN主拉取历史来源状态核验失败: table={table}, error={exc}")
                     if not has_more:
                         break
                     offset += page_size
@@ -372,7 +397,8 @@ class TicketServiceNowPullService:
                         table_summary["failures"].append({"table": table, "reason": "max_pages_exceeded"})
                         break
         except Exception as exc:
-            # 表级异常（网络/认证等）：记入摘要后结束该表，不阻断其他表
+            # 数据库超时后也必须结束失效事务，避免连累后续表和独立同步段。
+            db.rollback()
             logger.exception(f"ServiceNow 拉取单表失败: table={table}, error={exc}")
             table_summary["failedCount"] += 1
             table_summary["failures"].append({"table": table, "reason": str(exc)})
@@ -446,6 +472,7 @@ class TicketServiceNowPullService:
         force_status_sync: bool = False,
         ack_write_candidates: list[dict[str, Any]] | None = None,
         request_headers: dict[str, Any] | None = None,
+        legacy_observations: list[tuple[SnowReconcileCandidate, dict[str, Any]]] | None = None,
     ) -> None:
         """
         单条 ServiceNow 记录的转换、去重、冲突检查与入库（异常兜底到 failures，不中断整批）。
@@ -454,6 +481,7 @@ class TicketServiceNowPullService:
             由表级拉取结束后统一执行接单回写段。
         :param request_headers: SN 请求头（含 Authorization）；透传给转换函数供
             sc_task 描述为空时二段拉取父单表单变量。
+        :param legacy_observations: 历史来源冲突时的状态观察集合，由表级批次提交。
         :param force_status_sync: 强制状态同步：绕过快照去重与状态守卫，内部状态与回写状态列
             都按最新外部文本正确映射写入（订正/修复场景用）。
         """
@@ -500,6 +528,21 @@ class TicketServiceNowPullService:
             conflict_policy=str(pull_config.get("conflictPolicy") or "skip"),
         )
         if conflict_skip:
+            if (existing_ticket is not None and legacy_observations is not None
+                    and (pull_config.get("reconcile") or {}).get("legacyEnabled", True)):
+                extra = existing_ticket.extra_data or {}
+                previous = extra.get("external_field_mapping") or {}
+                raw_state = TicketExternalFactsService.text(record.get("state"))
+                scope = record.get("externalGroupInScope")
+                customer = previous.get("customerExternalStatus")
+                if raw_state and (raw_state != previous.get("ticketStatus")
+                                  or raw_state != customer
+                                  or isinstance(scope, bool) and scope != previous.get("externalGroupInScope")):
+                    legacy_observations.append((SnowReconcileCandidate(
+                        existing_ticket.ticket_id, existing_ticket.ticket_no, existing_ticket.status, False,
+                        previous.get("handlingRequired"), (extra.get("external_sync") or {}).get("revision"),
+                        str((extra.get("snowReconcile") or {}).get("lastCheckedAt") or ""), False,
+                    ), record))
             summary["skippedCount"] += 1
             summary["skipReasons"][conflict_reason] = int(summary["skipReasons"].get(conflict_reason) or 0) + 1
             return

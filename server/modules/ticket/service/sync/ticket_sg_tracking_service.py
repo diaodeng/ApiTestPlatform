@@ -1,60 +1,85 @@
 """SG 存量可见性核验和本地 SLA 时钟，不重新派单或抓取正文。"""
 
-from dataclasses import dataclass
+import asyncio
 from datetime import datetime, timezone
 
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
-from modules.ticket.dao.ticket_sg_tracking_dao import TicketSgTrackingDao
-from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
+from modules.ticket.dao.ticket_sg_tracking_dao import SgCandidate, TicketSgTrackingDao
+from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.sync.ticket_customer_status_writeback_service import TicketCustomerStatusWritebackService
 from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import TicketSgOtrsSessionService
+from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import sla_fields
 from utils.log_util import logger
-
-
-@dataclass(frozen=True)
-class SgCandidate:
-    """释放读事务后仍可用于核验的最小快照。"""
-
-    ticket_id: int
-    number: str
-    record_id: str
-    revision: int | None
 
 
 class TicketSgTrackingService:
     """定量轮转已跟踪工单，列表截断、登录异常均不作为转出证据。"""
 
     @classmethod
-    def run(cls, db: Session, *, pull: dict, config: dict, cookie: str, seen: set[str]) -> dict:
-        """核验不在本轮结果中的存量单；时钟独立于远端更新窗口。"""
+    def run(
+        cls,
+        db: Session,
+        *,
+        pull: dict,
+        config: dict,
+        cookie: str,
+        seen: set[str],
+        visible_states: dict[str, str] | None = None,
+    ) -> dict:
+        """CSV 已见单批量核验状态，缺失的已跟踪活动单才按号反查。"""
         terminal = TicketSyncConfigService.default_resolved_statuses() + ["transfered"]
-        limit = pull.get("reconcileLimit") or 50
+        limit = int(pull.get("reconcileLimit") or 50)
         stats = {"checked": 0, "missing": 0, "failed": 0, "refreshed": 0}
         if pull.get("reconcileEnabled"):
-            rows = TicketSgTrackingDao.candidates(db, terminal=terminal, limit=limit, seen=seen)
-            candidates = [
-                SgCandidate(
-                    t.ticket_id,
-                    t.ticket_no,
-                    str(t.extra_data["sg_otrs_pull"]["recordId"]),
-                    t.extra_data["external_sync"].get("revision"),
+            visible = visible_states or {}
+            # 总核验量仍受 reconcileLimit 控制，为不在全量 CSV 的直连单保留少量配额。
+            absent = TicketSgTrackingDao.candidates(
+                db,
+                terminal=terminal,
+                limit=max(1, limit // 5) if visible else limit,
+                seen=set(visible) if visible_states is not None else seen,
+                include_observed_legacy=True,
+            )
+            candidates = []
+            for ticket in absent:
+                source = ticket.extra_data.get("external_sync") or {}
+                record_id = str((ticket.extra_data.get("sg_otrs_pull") or {}).get("recordId") or "")
+                if not record_id and ticket.ticket_no.isdigit() and source.get("sourceSystem") == "feishu_bitable_pull":
+                    record_id = str(int(ticket.ticket_no) - 1)
+                if record_id:
+                    candidates.append(
+                        SgCandidate(
+                            ticket.ticket_id,
+                            ticket.ticket_no,
+                            record_id,
+                            source.get("revision"),
+                            source.get("sourceSystem"),
+                        )
+                    )
+            candidates.extend(
+                TicketSgTrackingDao.visible_candidates(
+                    db,
+                    visible_states=visible,
+                    required_states=pull.get("requiredExternalStatuses") or [],
+                    terminal=terminal,
+                    limit=limit - len(candidates),
                 )
-                for t in rows
-                if (t.extra_data.get("sg_otrs_pull") or {}).get("recordId")
-            ]
+            )
             db.rollback()
+            observed = {}
             with TicketSgOtrsSessionService.build_http_client(timeout_sec=int(pull["timeoutSec"])) as client:
                 for item in candidates:
-                    state, error = None, ""
                     try:
-                        if item.number not in seen:
-                            visible = TicketSgOtrsOpenPullService.visible_by_number(
+                        state = visible.get(item.number)
+                        if not state:
+                            accessible = TicketSgOtrsOpenPullService.visible_by_number(
                                 client,
                                 cookie,
                                 pull["host"],
@@ -68,28 +93,55 @@ class TicketSgTrackingService:
                                     item.record_id,
                                     item.number,
                                 )
-                                if visible
+                                if accessible
                                 else "transfered"
                             )
-                            stats["checked"] += 1
-                            stats["missing"] += int(not visible)
-                            if not visible:
-                                logger.info(f"SG 按号核验不可见: id={item.ticket_id}, dryRun={pull.get('dryRun')}")
+                            stats["missing"] += int(not accessible)
+                        observed[item.ticket_id] = (state, "")
+                        stats["checked"] += 1
                     except Exception as exc:
-                        error = type(exc).__name__
+                        observed[item.ticket_id] = (None, type(exc).__name__)
                         stats["failed"] += 1
-                        logger.warning(f"SG 核验未知，保留上次结果: id={item.ticket_id}, error={error}")
-                    if not pull.get("dryRun", True):
-                        try:
-                            cls._persist(db, item, state, error, pull, config, terminal)
-                        except Exception:
-                            db.rollback()
-                            stats["failed"] += 1
-                            logger.exception(f"SG 存量核验保存失败: id={item.ticket_id}")
+                        logger.warning(f"SG核验未知，保留上次结果: id={item.ticket_id}, error={exc}")
+            if not pull.get("dryRun", True):
+                try:
+                    snapshots = cls.persist_batch(db, candidates, observed, pull, config, terminal)
+                except Exception as exc:
+                    db.rollback()
+                    stats["failed"] += len(candidates)
+                    logger.exception(f"SG存量批次保存失败: count={len(candidates)}, error={exc}")
+                    snapshots = []
+                if snapshots:
+                    outcomes = asyncio.run(
+                        TicketCustomerStatusWritebackService.write_batch_async(
+                            config={**config, "sgPull": pull},
+                            tickets=[x[0] for x in snapshots],
+                            scene="sg_pull",
+                        )
+                    )
+                    stats["failed"] += sum(outcome.failed for outcome in outcomes.values())
+                    try:
+                        cls.finish_customer_writeback(db, snapshots, outcomes)
+                    except Exception as exc:
+                        db.rollback()
+                        stats["failed"] += 1
+                        logger.exception(f"SG客户状态补偿留痕失败: error={exc}")
+                    for ticket, changed in snapshots:
+                        result = outcomes.get(ticket.ticket_id)
+                        if result and result.failed:
+                            logger.warning(f"SG客户状态回写失败: no={ticket.ticket_no}, reason={result.reason}")
+                        if changed:
+                            TicketPullSnapshotService.write_fields(db, ticket, "sg_pull", changed, pull)
+                    db.rollback()
         if not pull.get("dryRun", True):
             ids = [
-                t.ticket_id for t in TicketSgTrackingDao.candidates(
-                    db, terminal=terminal, limit=limit, clock=True, seen=seen,
+                t.ticket_id
+                for t in TicketSgTrackingDao.candidates(
+                    db,
+                    terminal=terminal,
+                    limit=limit,
+                    clock=True,
+                    seen=seen,
                 )
             ]
             db.rollback()
@@ -103,44 +155,113 @@ class TicketSgTrackingService:
         logger.info(f"SG 存量检查: enabled={pull.get('reconcileEnabled')}, dryRun={pull.get('dryRun')}, {stats}")
         return stats
 
-    @staticmethod
-    def _persist(
-        db: Session, item: SgCandidate, state: str | None, error: str, pull: dict, config: dict, terminal: list[str]
-    ) -> None:
-        """锁内重验来源、版本与状态，未知或本轮已见只推进轮转时间。"""
-        ticket = TicketDao.get_ticket_for_update_sync(db, item.ticket_id)
-        extra = dict(getattr(ticket, "extra_data", None) or {})
-        source = extra.get("external_sync") or {}
-        mapping = dict(extra.get("external_field_mapping") or {})
-        if (
-            not ticket
-            or mapping.get("handlingRequired") is False
-            or (mapping.get("handlingRequired") is None and ticket.status in terminal)
-            or ticket.ticket_no != item.number
-            or source.get("sourceSystem") != "sg_pull"
-            or source.get("revision") != item.revision
-            or mapping.get("customerExternalStatus") == "transfered"
-        ):
-            db.rollback()
-            return
-        now = datetime.now()
-        extra["sgReconcile"] = {"checkedAt": now.isoformat(timespec="microseconds"), "error": error}
-        updates = {"extra_data": extra}
-        previous = dict(mapping)
-        if state:
-            missing = state == "transfered"
-            if not missing:
-                mapping["ticketStatus"] = state
-            mapping["customerExternalStatus"] = state
-            extra["external_field_mapping"] = mapping
-            TicketStatusTransitionService.observe(
-                db, ticket, updates, {**config, "sgPull": pull}, "sg_pull", now, missing=missing,
-            )
-        TicketDao.update_ticket_sync(db, item.ticket_id, updates)
+    @classmethod
+    def persist_batch(
+        cls,
+        db: Session,
+        candidates: list[SgCandidate],
+        observed: dict,
+        pull: dict,
+        config: dict,
+        terminal: list[str],
+    ) -> list[tuple[Ticket, frozenset[str]]]:
+        """批量锁定并提交外部事实；历史表格归属不因状态核验而被接管。"""
+        by_id = {item.ticket_id: item for item in candidates}
+        snapshots = []
+        for ticket in TicketSgTrackingDao.lock_candidates(db, list(observed)):
+            item = by_id[ticket.ticket_id]
+            state, error = observed[ticket.ticket_id]
+            extra = dict(ticket.extra_data or {})
+            source = extra.get("external_sync") or {}
+            if (
+                ticket.ticket_no != item.number
+                or source.get("sourceSystem") != item.source
+                or source.get("revision") != item.revision
+            ):
+                continue
+            mapping = dict(extra.get("external_field_mapping") or {})
+            previous = dict(mapping)
+            now = datetime.now()
+            audit = dict(extra.get("sgReconcile") or {})
+            audit.update(checkedAt=now.isoformat(timespec="microseconds"), error=error)
+            if state:
+                audit["lastProbeFound"] = state != "transfered"
+            extra["sgReconcile"] = audit
+            updates = {"extra_data": extra}
+            old_status, old_resolved = ticket.status, ticket.resolved_at
+            if state:
+                missing = state == "transfered"
+                # 历史单只在此前已确认可见且本次精确按号核验缺失时判转出。
+                terminal_missing = missing and (
+                    mapping.get("handlingRequired") is False
+                    or (mapping.get("handlingRequired") is None and ticket.status in terminal)
+                )
+                if not terminal_missing:
+                    if not missing:
+                        mapping["ticketStatus"] = state
+                    mapping["customerExternalStatus"] = state
+                    # SG 的旧转出标记不能越过当前可见状态。
+                    mapping.pop("externalGroupInScope", None)
+                    extra["external_field_mapping"] = mapping
+                    TicketStatusTransitionService.observe(
+                        db,
+                        ticket,
+                        updates,
+                        {**config, "sgPull": pull},
+                        "sg_pull",
+                        now,
+                        missing=missing,
+                        legacy=item.source != "sg_pull" and not missing,
+                    )
+                    if mapping.get("customerExternalStatus") != previous.get("customerExternalStatus") and (
+                        pull.get("bitableWriteback") or {}
+                    ).get("enabled"):
+                        audit["writebackPending"] = True
+            for key, value in updates.items():
+                setattr(ticket, key, value)
+            if state:
+                snapshot = Ticket(**{column.name: getattr(ticket, column.name) for column in Ticket.__table__.columns})
+                changed = frozenset(
+                    key
+                    for key, yes in (
+                        ("status", ticket.status != old_status),
+                        ("resolved_at", ticket.resolved_at != old_resolved),
+                    )
+                    if yes
+                )
+                snapshots.append((snapshot, changed))
         db.commit()
-        if mapping != previous or "resolved_at" in updates or "status" in updates:
-            TicketPullSnapshotService.write_fields(db, ticket, "sg_pull", TicketPullSnapshotService.STATE_FIELDS, pull)
-            db.rollback()
+        return snapshots
+
+    @staticmethod
+    def finish_customer_writeback(db: Session, snapshots: list[tuple[Ticket, frozenset[str]]], outcomes: dict) -> None:
+        """失败状态在后续核验继续补偿；只修改本次版本的独立核验留痕。"""
+        pending = {
+            ticket.ticket_id: ticket
+            for ticket, _ in snapshots
+            if ticket.ticket_id in outcomes
+            and (
+                outcomes[ticket.ticket_id].failed
+                or (ticket.extra_data.get("sgReconcile") or {}).get("writebackPending")
+            )
+        }
+        if not pending:
+            return
+        for ticket in TicketSgTrackingDao.lock_candidates(db, list(pending)):
+            extra = dict(ticket.extra_data or {})
+            audit = dict(extra.get("sgReconcile") or {})
+            snapshot = pending[ticket.ticket_id]
+            if audit.get("checkedAt") != (snapshot.extra_data.get("sgReconcile") or {}).get("checkedAt") or (
+                extra.get("external_field_mapping") or {}
+            ).get("customerExternalStatus") != (snapshot.extra_data.get("external_field_mapping") or {}).get(
+                "customerExternalStatus"
+            ):
+                continue
+            result = outcomes[ticket.ticket_id]
+            audit.update(writebackPending=result.failed or result.reason == "dry_run", writebackReason=result.reason)
+            extra["sgReconcile"] = audit
+            ticket.extra_data = extra
+        db.commit()
 
     @staticmethod
     def _tick(db: Session, ticket_id: int, pull: dict, terminal: list[str]) -> bool:

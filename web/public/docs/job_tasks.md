@@ -163,7 +163,7 @@
 ### ServiceNow 工单对账
 
 - **调用方法**：`module_task.scheduler_maintenance.reconcile_service_now_ticket_sync`
-- **功能** 按编号分批反查已离开拉取范围的 SN 工单，更新外部状态、解决时间和回流记录。与拉取任务独立调度，建议每天一次或数小时一次。
+- **功能** 按编号分批反查已离开拉取范围的 SN 工单，更新外部状态、解决时间和回流记录。与拉取任务独立调度，建议每 30 分钟执行一次；候选通过索引分页，远端状态、数据库更新以及客户状态回写均分批处理。
 - **参数**：均可选，留空使用「工单同步配置 → ServiceNow 拉取 → SN 工单对账」配置；支持 `reconcile` 嵌套对象或平铺字段。
 
 | 参数 | 类型 | 说明 |
@@ -173,10 +173,10 @@
 | candidateStatuses | 数组 | 仅筛选无 SN 拉取标记的 legacy 历史单的内部状态；已跟踪 SN 来源单跨内部状态参与对账，不受此名单限制 |
 | missingStatus | 字符串 | 仅跟随模式下历史单查不到时的兜底状态，留空跳过。直连在办单确认不可见时标记 transfered |
 | batchSize | 数字 | numberIN 单批工单号数（1-200，默认 50） |
-| minAgeMinutes | 数字 | 保护期（分钟），最近更新过的单跳过本轮 |
+| minAgeMinutes | 数字 | 同一工单两次对账最小间隔（分钟，0 不限），不受 SLA 刷新及普通更新影响 |
 | legacyEnabled | 布尔 | 无 SN 拉取标记的历史单是否参与 |
 | legacyFinalStatuses | 数组 | 跟随模式下，历史单普通状态变化仅当状态映射结果落在名单内才回刷（默认 closed） |
-| maxCandidates | 数字 | 每张表单轮候选上限（1-5000，默认500）；按最早lastCheckedAt轮转，避免固定前缀长期饿死后续工单 |
+| maxCandidates | 数字 | 每张表单轮候选上限（1-5000，默认500）；在办优先并为终态保留轮转配额，按独立核验时间轮转 |
 | terminalStatuses | 数组 | 内部终态码列表（默认 closed/rejected）；优先按外部无需处理判定降频，未判定时参考该名单 |
 | terminalRecheckHours | 数字 | 终态候选重查间隔小时（1-720，默认24），用于发现SN侧重开 |
 | forceStatusSync | 布尔 | 一次性订正，按有效外部映射强制更新内部状态，表格仍受字段映射限制。日常关闭 |
@@ -187,11 +187,11 @@
 {"enabled": true, "dryRun": true, "candidateStatuses": ["processing", "wait_dev"], "missingStatus": "wait_user"}
 ```
 
-- **注意** 上线先保持 dryRun=true 观察差集。直连和历史单共用[内部状态同步策略](ticket-sync-automation.md)。默认外部关闭和转出保留内部进度，确认回流后按配置更新。强制订正可能覆盖人工进度，勿长期启用。
+- **注意** 上线先保持 dryRun=true 观察差集。任何候选查询、批次更新或客户状态回写业务失败均在任务结果中体现为失败。直连和历史单共用[内部状态同步策略](ticket-sync-automation.md)。默认外部关闭和转出保留内部进度，确认回流后按配置更新。强制订正可能覆盖人工进度，勿长期启用。
 
 ### SG 工单拉取
 
-存量对账随拉取执行。可用 `reconcileEnabled`（别名 `reconcile_enabled`，默认关闭）启用按号核验，沿用 `dryRun`。有效的空结果才表示转出，异常时保留原值。`reconcileLimit`（别名 `reconcile_limit`，默认 50，可选 1–500）分别限制每轮核验和本地倒计时刷新的数量。倒计时刷新无需开启对账。
+存量对账随拉取执行。可用 `reconcileEnabled`（别名 `reconcile_enabled`，默认关闭）启用无窗 CSV 状态核验（已确认可见的历史来源单也参与，缺失按号确认），沿用 `dryRun`。有效的空结果才表示转出，异常时保留原值。`reconcileLimit`（别名 `reconcile_limit`，默认 50，可选 1–500）分别限制每轮核验和本地倒计时刷新的数量。倒计时刷新无需开启对账。
 
 - **调用方法**：`module_task.scheduler_maintenance.pull_sg_otrs_ticket_sync`
 - **功能**：从 SG helpdesk（OTRS/Znuny 前端）按更新时间窗增量抓取工单（所有状态进窗，含关闭单；关闭事件不丢失），经字段映射写入内部工单模型后走公共入库链路（模块归属/状态映射/人员映射/通知/AI 全走平台公共解析）；工单号幂等 + 快照哈希去重；邮件附件（图片/xlsx/log/word 等全类型）采集入库，详情页可查看，确认入库后才下载上传。适用 SG helpdesk 工单进平台场景。
@@ -204,7 +204,7 @@
 | host | 字符串 | OTRS 域名覆盖（默认 helpdesk.css1983.com） |
 | credentialBindingId | 字符串 | OTRS 账密凭证绑定 ID 覆盖（basic_auth 投影） |
 | timeoutSec | 数字 | 单请求超时（秒，5-120） |
-| maxTickets | 数字 | 单轮最多处理工单数（1-500，默认 50） |
+| maxTickets | 数字 | 单轮最多处理明细工单数（1-500，默认 50），超过上限时按游标轮转 |
 | windowMinutes | 数字 | 增量窗口基数（分钟），实际窗口=该值×重叠倍数（默认 30×3） |
 | windowOverlapMultiplier | 数字 | 窗口重叠倍数（覆盖调度间隔与时钟偏差） |
 | disableTimeWindow | 布尔 | 关闭时间窗全量拉取（全量补数用） |

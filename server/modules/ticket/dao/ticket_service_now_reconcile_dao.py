@@ -1,15 +1,44 @@
-"""ServiceNow 对账专用有界候选查询与短事务实体读取。"""
+"""ServiceNow 对账候选的索引分页读取和短事务实体访问。"""
 
+import json
+from dataclasses import dataclass
 from datetime import datetime
+from heapq import nsmallest
 
-from sqlalchemy import func, not_, or_
+from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
 
 
+@dataclass(frozen=True)
+class SnowReconcileCandidate:
+    """候选只携带按号核验及锁内版本检查需要的值。"""
+
+    ticket_id: int
+    ticket_no: str
+    status: str
+    tracked: bool
+    handling_required: bool | None
+    revision: int | None
+    checked_at: str
+    terminal: bool
+    customer_transferred: bool = False
+
+
 class TicketServiceNowReconcileDao:
-    """只封装候选查询与行锁，不处理外部事实、状态或网络调用。"""
+    """先用工单号索引分页，再在小批结果中解析外部事实，避免全表 JSON 排序。"""
+
+    SCAN_PAGE_SIZE = 128
+    META_PATHS = (
+        ("external_sync", "sourceSystem"),
+        ("service_now_pull", "table"),
+        ("external_field_mapping", "handlingRequired"),
+        ("external_field_mapping", "customerExternalStatus"),
+        ("snowReconcile", "lastCheckedAt"),
+        ("external_sync", "revision"),
+        ("snowReconcile", "writebackPending"),
+    )
 
     @classmethod
     def list_candidates(
@@ -23,48 +52,123 @@ class TicketServiceNowReconcileDao:
         limit: int,
         terminal_statuses: list[str],
         terminal_cutoff: str,
-    ) -> list:
-        """已跟踪 SN 不受内部状态限制；legacy 仍按配置状态筛选，单表总量有界。"""
-        tracked = or_(
-            Ticket.extra_data["service_now_pull"]["table"].as_string().in_(["incident", "sc_task"]),
-            Ticket.extra_data["external_sync"]["sourceSystem"].as_string() == "snow_pull",
-        )
-        scope = or_(tracked, Ticket.status.in_(statuses)) if legacy_enabled and statuses else tracked
-        required = Ticket.extra_data["external_field_mapping"]["handlingRequired"].as_boolean()
-        query = db.query(
-            required.label("handling_required"),
-            Ticket.ticket_id, Ticket.ticket_no, Ticket.status, tracked.label("tracked"),
-            Ticket.extra_data["external_sync"]["revision"].as_integer().label("revision"),
-        ).filter(
-            Ticket.del_flag == "0", Ticket.ticket_no.like(f"{prefix}%"), scope,
-            (Ticket.status != "transfered") | required.is_(True),
-            func.coalesce(
-                Ticket.extra_data["external_field_mapping"]["customerExternalStatus"].as_string(), "",
-            ) != "transfered",
-        )
-        if cutoff is not None:
-            query = query.filter(Ticket.update_time < cutoff)
-        # 已知终态单只在重查窗口过后再次入选；其它候选按 lastCheckedAt 公平轮转。
-        terminal = required.is_(False) | (required.is_(None) & Ticket.status.in_(terminal_statuses))
-        terminal_recent = terminal & (
-            Ticket.extra_data["snowReconcile"]["lastCheckedAt"].as_string() >= terminal_cutoff
-        )
-        query = query.filter(or_(
-            Ticket.extra_data["snowReconcile"]["lastCheckedAt"].as_string().is_(None),
-            not_(terminal_recent),
-        ))
-        # 用 lastCheckedAt 的高精度 ISO 时间轮转；同一秒内批量处理多条也不能饿死后续工单。
-        return query.order_by(
-            Ticket.extra_data["snowReconcile"]["lastCheckedAt"].as_string().asc(), Ticket.ticket_id.asc()
-        ).limit(limit).all()
+    ) -> list[SnowReconcileCandidate]:
+        """有界分页扫描；根据上次独立对账时间公平轮转，终态降频。"""
+        if limit <= 0:
+            return []
+        # JSON_ARRAY 显式保留每个缺失路径的位置；MySQL 多路径 JSON_EXTRACT 会省略缺键。
+        multi_path = db.get_bind().dialect.name in {"mysql", "mariadb", "sqlite"}
+        if multi_path:
+            paths = ["$." + ".".join(path) for path in cls.META_PATHS]
+            projections = [
+                func.json_array(*(func.json_extract(Ticket.extra_data, path) for path in paths)).label("reconcile_meta")
+            ]
+        else:
+            projections = [Ticket.extra_data[path[0]][path[1]].as_string() for path in cls.META_PATHS]
+        active: list[SnowReconcileCandidate] = []
+        terminal: list[SnowReconcileCandidate] = []
+        cursor = ""
+        cutoff_text = cutoff.isoformat(timespec="microseconds") if cutoff else ""
+        while True:
+            rows = (
+                db.query(Ticket.ticket_id, Ticket.ticket_no, Ticket.status, *projections)
+                .filter(
+                    Ticket.del_flag == "0",
+                    Ticket.ticket_no.like(f"{prefix}%"),
+                    Ticket.ticket_no > cursor,
+                )
+                .order_by(Ticket.ticket_no.asc())
+                .limit(cls.SCAN_PAGE_SIZE)
+                .all()
+            )
+            for row in rows:
+                if multi_path:
+                    metadata = row[3]
+                    metadata = json.loads(metadata) if isinstance(metadata, str) else metadata
+                    values = (
+                        metadata
+                        if isinstance(metadata, list) and len(metadata) == len(cls.META_PATHS)
+                        else [None] * len(cls.META_PATHS)
+                    )
+                else:
+                    values = row[3:]
+                source, table, raw_required, customer, checked, revision, pending_write = values
+                tracked = source == "snow_pull" or table in {"incident", "sc_task"}
+                # JSON 缺键与明确 false 必须区分；历史转出单也允许降频核验是否回流。
+                required = cls._optional_bool(raw_required)
+                if not tracked and not (legacy_enabled and (row.status in statuses or customer == "transfered")):
+                    continue
+                terminal_state = (
+                    customer == "transfered"
+                    or required is False
+                    or (required is None and row.status in terminal_statuses)
+                )
+                pending = bool(cls._optional_bool(pending_write))
+                is_terminal = terminal_state and not pending
+                checked_at = str(checked or "").strip()
+                if not pending and cutoff_text and checked_at and checked_at > cutoff_text:
+                    continue
+                if is_terminal and checked_at and checked_at >= terminal_cutoff:
+                    continue
+                candidate = SnowReconcileCandidate(
+                    row.ticket_id,
+                    row.ticket_no,
+                    row.status,
+                    tracked,
+                    required,
+                    int(revision) if str(revision or "").isdigit() else None,
+                    checked_at,
+                    terminal_state,
+                    customer == "transfered",
+                )
+                (terminal if is_terminal else active).append(candidate)
+            if len(rows) < cls.SCAN_PAGE_SIZE:
+                break
+            cursor = rows[-1].ticket_no
 
-    @classmethod
-    def get_latest_for_update(cls, db: Session, ticket_id: int) -> Ticket | None:
-        """刷新 identity map 并锁定最新实体，JSON patch 与状态历史在调用方短事务提交。"""
+        # 先满足在办单，同时为应当降频回查的历史终态保留配额，避免任一侧饥饿。
+        def order(item: SnowReconcileCandidate) -> tuple[str, int]:
+            return item.checked_at, item.ticket_id
+
+        if limit == 1:
+            return nsmallest(1, active + terminal, key=order)
+        terminal_quota = min(len(terminal), max(1, limit // 5))
+        active_count = min(len(active), limit - terminal_quota)
+        terminal_count = min(len(terminal), limit - active_count)
+        active_count = min(len(active), limit - terminal_count)
+        # 直连活动单优先，同时为待核验的历史活动单留出比例，避免两类工单互相抢占。
+        tracked_active = [item for item in active if item.tracked]
+        legacy_active = [item for item in active if not item.tracked]
+        legacy_quota = min(len(legacy_active), max(1, active_count // 5)) if active_count > 1 else 0
+        tracked_count = min(len(tracked_active), active_count - legacy_quota)
+        legacy_count = min(len(legacy_active), active_count - tracked_count)
+        tracked_count = min(len(tracked_active), active_count - legacy_count)
+        # 转出单可能回到处理范围，优先复查到期的转出单；已复查的单按间隔降频。
+        return (
+            nsmallest(tracked_count, tracked_active, key=order)
+            + nsmallest(legacy_count, legacy_active, key=order)
+            + nsmallest(terminal_count, terminal, key=lambda item: (not item.customer_transferred, *order(item)))
+        )
+
+    @staticmethod
+    def _optional_bool(value: object) -> bool | None:
+        """兼容数据库 JSON 标量形式，同时保留缺失与未知语义。"""
+        if value is True or value == 1 or value == "true":
+            return True
+        if value is False or value == 0 or value == "false":
+            return False
+        return None
+
+    @staticmethod
+    def get_latest_batch_for_update(db: Session, ticket_ids: list[int]) -> list[Ticket]:
+        """按固定主键顺序加锁，一次读取小批工单，避免外部网络阶段占用事务。"""
+        if not ticket_ids:
+            return []
         return (
             db.query(Ticket)
-            .filter(Ticket.ticket_id == ticket_id, Ticket.del_flag == "0")
+            .filter(Ticket.ticket_id.in_(ticket_ids), Ticket.del_flag == "0")
+            .order_by(Ticket.ticket_id)
             .populate_existing()
             .with_for_update()
-            .first()
+            .all()
         )

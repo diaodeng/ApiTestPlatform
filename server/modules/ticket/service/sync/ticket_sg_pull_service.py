@@ -34,6 +34,7 @@ from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
 from modules.ticket.service.sync.ticket_sg_tracking_service import TicketSgTrackingService
+from modules.ticket.service.sync.ticket_sg_pull_rotation_service import TicketSgPullRotationService
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import (
     SgOtrsSessionInvalidError,
     TicketSgOtrsSessionService,
@@ -268,7 +269,7 @@ class TicketSgPullService:
         # 2. 单轮限量
         open_entries = open_result.entries
         max_tickets = int(pull_config.get("maxTickets") or 50)
-        effective_entries = open_entries[:max_tickets]
+        effective_entries = TicketSgPullRotationService.select(open_entries, pull_config, max_tickets)
         if len(effective_entries) < len(open_entries):
             summary["skipReasons"]["truncated_by_max_tickets"] = len(open_entries) - len(effective_entries)
             logger.warning(
@@ -331,8 +332,25 @@ class TicketSgPullService:
                 summary["failures"].append({"ticketNo": entry.ticket_no, "reason": str(exc)})
                 logger.error(f"SG 拉取工单处理失败: no={entry.ticket_no}, error={exc}")
 
+        if len(open_entries) > max_tickets:
+            TicketSgPullRotationService.advance(pull_config, effective_entries)
+        visible_states = None
+        if pull_config.get("reconcileEnabled"):
+            # 独立无窗状态快照。只读取 CSV 的工单号和状态，避免逐号抓取已有单正文。
+            try:
+                if pull_config.get("disableTimeWindow") and not pull_config.get("searchStates"):
+                    visible = open_result
+                else:
+                    visible = TicketSgOtrsOpenPullService.fetch_tickets_by_search(
+                        cookie, pull_config={**pull_config, "disableTimeWindow": True, "searchStates": []},
+                    )
+                visible_states = {entry.ticket_no: entry.state for entry in visible.entries if entry.state}
+            except Exception as exc:
+                summary["failedCount"] += 1
+                logger.warning(f"SG存量状态快照读取失败: error={exc}")
         summary["tracking"] = TicketSgTrackingService.run(
             db, pull=pull_config, config=config, cookie=cookie, seen={entry.ticket_no for entry in effective_entries},
+            visible_states=visible_states,
         )
         summary["failedCount"] += summary["tracking"]["failed"]
         logger.info(
