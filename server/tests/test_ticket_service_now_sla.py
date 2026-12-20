@@ -22,11 +22,12 @@ from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncCon
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.util.ticket_service_now_sla_util import (
     SlaCandidateSelection,
-    TrackedSlaTicket,
+    SlaRefreshCandidate,
     business_time_left_to_seconds,
     compute_sla_due_at,
     parse_resolution_sla,
     select_resolution_sla,
+    snow_source_identity,
 )
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 
@@ -83,6 +84,7 @@ def environment(monkeypatch):
     }
     ticket = SimpleNamespace(ticket_id=7, ticket_no="INC0001", extra_data=old_extra)
     latest = SimpleNamespace(
+        ticket_id=7,
         ticket_no="INC0001",
         extra_data={**old_extra, "manualLocks": {"owner": True}, "otherDomain": {"new": True}},
     )
@@ -118,19 +120,26 @@ def environment(monkeypatch):
         for item in rows:
             meta = item.extra_data.get("service_now_pull") or {}
             targets.append(
-                TrackedSlaTicket(
+                SlaRefreshCandidate(
                     ticket_id=item.ticket_id,
                     ticket_no=item.ticket_no,
                     table=meta.get("table", "incident"),
                     sys_id=meta.get("recordId", SYS_ID),
-                    extra_data=dict(item.extra_data),
+                    source_identity=snow_source_identity(item.extra_data),
+                    last_attempt_at="",
                 )
             )
         return SlaCandidateSelection(tickets=targets, scanned_count=len(targets), matched_count=len(targets))
 
     monkeypatch.setattr(TicketServiceNowSlaCandidateService, "collect_candidates", collect_candidates)
-    lock = MagicMock(return_value=latest)
-    monkeypatch.setattr(TicketServiceNowSlaDao, "get_latest_for_update", lock)
+    def load_batch(_db, ticket_ids, *, lock):
+        """按真实批量读取契约返回候选对应的最新行。"""
+        return [
+            latest if item.ticket_id == latest.ticket_id else item
+            for item in candidates.return_value if item.ticket_id in ticket_ids
+        ]
+    lock = MagicMock(side_effect=load_batch)
+    monkeypatch.setattr(TicketServiceNowSlaDao, "load_batch", lock)
     monkeypatch.setattr(ServiceNowTableApiUtil, "request_list", query)
     monkeypatch.setattr(TicketServiceNowSlaWritebackService, "write_batch_async", writeback)
     return SimpleNamespace(
@@ -295,7 +304,7 @@ def test_dry_run_has_no_db_or_external_writes(environment, overrides):
     env = environment
     result = Service.run_refresh_services(env.db, overrides=overrides)
     assert result["dryRun"] is True
-    env.lock.assert_not_called()
+    env.lock.assert_called_once_with(env.db, [7], lock=False)
     env.db.commit.assert_not_called()
     assert env.writeback.await_args.kwargs["dry_run"] is True
     assert env.latest.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"] == "old time"
@@ -378,7 +387,7 @@ def test_batch_incident_and_sc_task_in_one_request(environment):
 
 def test_truncated_query_never_clears(environment, monkeypatch):
     monkeypatch.setattr(Service, "MAX_QUERY_PAGES", 1)
-    environment.query.return_value = [], True
+    environment.query.return_value = [_row()], True
     result = Service.run_refresh_services(environment.db)
     assert result["failedCount"] == 1
     assert environment.latest.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"] == "old time"

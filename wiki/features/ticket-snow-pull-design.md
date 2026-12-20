@@ -400,3 +400,13 @@ SN 拉取卡片摘要行新增"接单回写"开关；设置弹窗新增"SN 接�
 
 - [工单外部同步与内网拉取流程](../flows/ticket-external-sync-flow.md)
 - [工单域](../entities/services/ticket-domain.md)
+
+
+## Resolution SLA 刷新批量处理（2026-12-21）
+
+- 候选仍读取 SN 启用表的完整基础范围，保留 sys_id、number、state 轻量事实，并验证所有查询、分页、重复与冲突。SLA 动态变化不依赖主表更新时间，不能套主拉取时间窗。
+- `TicketServiceNowSlaCandidateService` 每 200 张候选关联一次，DAO 用 JSON 路径投影旧版和现版来源标识与 lastAttemptAt，仅返回 `SlaTicketReference`；批内索引和跨批主键集合识别冲突，排序只保留 `SlaRefreshCandidate`。完整排序后应用 maxTickets，保留原有公平轮转。
+- task_sla 仍按 taskIN 分页，校验所有页并逐行选优，每个 task 只保留当前最佳 SLA，重复 ID、截断及缺字段一律不进入清空逻辑；有效的空集合仍表示无适用 SLA。
+- `TicketServiceNowSlaPersistenceService` 按主键顺序批锁本轮工单，重读最新 JSON 并验证来源与编号，只合并 SLA 域和展示映射。成功组通过 ORM flush executemany 一次提交。单工单身份冲突隔离，整批提交失败回滚，失败项统一短事务留痕。演练无锁读最新值且结束读事务，仅生成预览。外部请求期间没有数据库事务。
+- 飞书保持逐映射列校验、批量定位和差异写回。已验证 recordId 缓存按批在网络写之前保存，重复缓存不更新，确认缺失时先批量清除再定位一次。缓存保存失败保留远端回执。失败总数按项统计，明细最多 50 条。
+- 仍使用默认 batchSize=50（运行时最多 50，兼容旧配置 1～200）及 maxTickets=500。回归验证真实 ORM 的 120 张工单分 50/50/20 三次成功提交、批量失败回滚、来源变化隔离、日期及零值口径、查询完整性。

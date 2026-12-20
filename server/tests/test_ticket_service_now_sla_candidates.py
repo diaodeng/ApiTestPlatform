@@ -10,6 +10,7 @@ from modules.ticket.service.sync.ticket_service_now_sla_candidate_service import
     TicketServiceNowSlaCandidateService as Candidate,
 )
 from modules.ticket.util.ticket_service_now_query_util import ServiceNowQueryUtil
+from modules.ticket.util.ticket_service_now_sla_util import SlaTicketReference, snow_source_identity
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 
 SYS_ID = "a" * 32
@@ -28,18 +29,10 @@ def row(sys_id=SYS_ID, number="INC1", state="In Progress"):
 
 
 def ticket(ticket_id=1, number="INC1", *, record_id=SYS_ID, table="incident", last_attempt="", extra=None):
-    """生成内部工单实体桩，内部状态故意为 closed，证明不参与 SN 并集。"""
-    return SimpleNamespace(
-        ticket_id=ticket_id,
-        ticket_no=number,
-        status="closed",
-        extra_data=extra
-        if extra is not None
-        else {
-            "service_now_pull": {"table": table, "recordId": record_id},
-            "service_now_sla": {"lastAttemptAt": last_attempt, "businessTimeLeft": "keep"},
-        },
-    )
+    """生成本地工单身份投影桩，仅携带关联和排序字段。"""
+    source = extra if extra is not None else {"service_now_pull": {"table": table, "recordId": record_id}}
+    return SlaTicketReference(ticket_id, number, snow_source_identity(source), last_attempt)
+
 
 
 @pytest.fixture
@@ -97,7 +90,6 @@ def test_terminal_from_sn_never_enters_sla_or_clears_old_values(env, table, stat
     assert result.tickets == []
     assert result.terminal_count == result.scanned_count == 1
     env.lookup.assert_not_called()
-    assert env.lookup.return_value[0].extra_data["service_now_sla"]["businessTimeLeft"] == "keep"
     env.db.commit.assert_not_called()
 
 
@@ -116,7 +108,7 @@ def test_full_pagination_precedes_fair_limit_and_rotates(env):
     assert result.scanned_count == result.matched_count == 2
     assert [target.ticket_no for target in result.tickets] == ["INC2"]
     assert env.request.call_args_list[1].kwargs["offset"] == Candidate.PAGE_SIZE
-    never.extra_data["service_now_sla"]["lastAttemptAt"] = "2026-12-17T13:00:00"
+    env.lookup.return_value[1] = ticket(2, "INC2", record_id=OTHER_ID, last_attempt="2026-12-17T13:00:00")
     env.request.side_effect = [([row(), row(OTHER_ID, "INC2")], False)]
     assert collect(env, max_tickets=1).tickets[0].ticket_no == "INC1"
 
@@ -173,8 +165,7 @@ def test_same_number_legacy_can_refresh_without_source_migration(env):
     env.lookup.return_value = [ticket(extra=legacy_extra)]
     result = collect(env)
     assert result.tickets[0].sys_id == SYS_ID
-    assert result.tickets[0].extra_data == legacy_extra
-    assert "service_now_pull" not in result.tickets[0].extra_data
+    assert result.tickets[0].source_identity == snow_source_identity(legacy_extra)
 
 
 @pytest.mark.parametrize(
@@ -240,3 +231,15 @@ def test_business_query_removes_only_independent_update_window():
 def test_ambiguous_time_branch_is_rejected(query):
     with pytest.raises(ValueError):
         ServiceNowQueryUtil.build_business_queries({"queryOverride": query})
+
+
+def test_duplicate_candidate_across_lookup_batches_is_excluded(env, monkeypatch):
+    """两个 SN 记录关联同一历史工单时，全局去重守卫必须覆盖查询批次边界。"""
+    monkeypatch.setattr(Candidate, "MATCH_BATCH_SIZE", 1)
+    env.request.return_value = [row(), row(OTHER_ID, "INC1")], False
+    env.lookup.return_value = [ticket(extra={"external_sync": {"sourceSystem": "bitable_pull"}})]
+    result = collect(env)
+    assert result.tickets == []
+    assert result.conflict_count == 1
+    assert env.lookup.call_count == 2
+    assert env.db.rollback.call_count == 2

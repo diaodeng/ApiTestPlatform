@@ -2,21 +2,22 @@
 
 import re
 from collections.abc import Callable
+from heapq import nsmallest
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_service_now_sla_dao import TicketServiceNowSlaDao
-from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_service_now_query_util import ServiceNowQueryUtil
 from modules.ticket.util.ticket_service_now_sla_util import (
     ServiceNowSlaRecord,
     SlaCandidateSelection,
-    TrackedSlaTicket,
+    SlaRefreshCandidate,
+    SlaTicketReference,
     read_sla_scalar,
-    snow_source_references,
+    snow_references_from_identity,
 )
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 from utils.log_util import logger
@@ -44,7 +45,7 @@ class TicketServiceNowSlaCandidateService:
         records, scanned, terminal = cls.fetch_pending_records(
             snow_config=snow_config, instance_url=instance_url, headers=headers, stop_checker=stop_checker
         )
-        targets: list[TrackedSlaTicket] = []
+        targets: dict[int, SlaRefreshCandidate] = {}
         unmatched = conflicts = 0
         claimed: set[int] = set()
         for offset in range(0, len(records), cls.MATCH_BATCH_SIZE):
@@ -54,8 +55,16 @@ class TicketServiceNowSlaCandidateService:
             tickets = TicketServiceNowSlaDao.list_matching_tickets(
                 db, record_ids=[row.sys_id for row in batch], ticket_nos=[row.ticket_no for row in batch]
             )
+            by_number: dict[str, list[SlaTicketReference]] = {}
+            by_source: dict[str, list[SlaTicketReference]] = {}
+            for ticket in tickets:
+                by_number.setdefault(ticket.ticket_no, []).append(ticket)
+                for source_id in {value for _, value in snow_references_from_identity(ticket.source_identity)}:
+                    by_source.setdefault(source_id, []).append(ticket)
             for record in batch:
-                matched = cls.match_ticket(record, tickets)
+                matched = cls.match_ticket(
+                    record, by_source.get(record.sys_id, []), by_number.get(record.ticket_no, [])
+                )
                 if matched is None:
                     unmatched += 1
                     logger.info(f"SN SLA 跳过无平台工单: table={record.table}, ticket_no={record.ticket_no}")
@@ -68,26 +77,23 @@ class TicketServiceNowSlaCandidateService:
                 if ticket_id in claimed:
                     # 同一内部工单不能承接本轮两条不同的 SN 记录。
                     conflicts += 1
-                    targets = [target for target in targets if target.ticket_id != ticket_id]
+                    targets.pop(ticket_id, None)
                     logger.warning(f"SN SLA 重复关联跳过: ticket_no={record.ticket_no}, ticket_id={ticket_id}")
                     continue
                 claimed.add(ticket_id)
-                targets.append(
-                    TrackedSlaTicket(
-                        ticket_id=ticket_id,
-                        ticket_no=str(matched.ticket_no),
-                        table=record.table,
-                        sys_id=record.sys_id,
-                        extra_data=dict(matched.extra_data) if isinstance(matched.extra_data, dict) else {},
-                    )
+                targets[ticket_id] = SlaRefreshCandidate(
+                    ticket_id=ticket_id,
+                    ticket_no=str(matched.ticket_no),
+                    table=record.table,
+                    sys_id=record.sys_id,
+                    source_identity=matched.source_identity,
+                    last_attempt_at=matched.last_attempt_at,
                 )
-        # ORM 快照已转换成领域对象，后续 task_sla/飞书网络阶段不保留读事务。
-        db.rollback()
-        targets.sort(
-            key=lambda target: (
-                str((target.extra_data.get("service_now_sla") or {}).get("lastAttemptAt") or ""),
-                target.ticket_id,
-            )
+            # 释放本批读事务，排序仅保留轻量身份与轮转键。
+            db.rollback()
+            del tickets, by_number, by_source
+        ordered = nsmallest(
+            max_tickets, targets.values(), key=lambda target: (target.last_attempt_at, target.ticket_id),
         )
         selected_count = min(len(targets), max_tickets)
         logger.info(
@@ -95,7 +101,7 @@ class TicketServiceNowSlaCandidateService:
             f"matched={len(targets)}, unmatched={unmatched}, conflicts={conflicts}, selected={selected_count}"
         )
         return SlaCandidateSelection(
-            tickets=targets[:max_tickets],
+            tickets=ordered,
             scanned_count=scanned,
             terminal_count=terminal,
             unmatched_count=unmatched,
@@ -182,17 +188,19 @@ class TicketServiceNowSlaCandidateService:
         return ServiceNowSlaRecord(table=table, sys_id=sys_id, ticket_no=number, status_text=state)
 
     @staticmethod
-    def match_ticket(record: ServiceNowSlaRecord, tickets: list[Ticket]) -> Ticket | str | None:
+    def match_ticket(
+        record: ServiceNowSlaRecord, source_matches: list[SlaTicketReference], number_matches: list[SlaTicketReference],
+    ) -> SlaTicketReference | str | None:
         """来源 ID 优先、精确编号兜底；重复 ID、异号、异来源或双命中歧义均跳过。"""
         by_id = [
             ticket
-            for ticket in tickets
+            for ticket in source_matches
             if any(
                 source_id == record.sys_id and (not table or table == record.table)
-                for table, source_id in snow_source_references(ticket.extra_data or {})
+                for table, source_id in snow_references_from_identity(ticket.source_identity)
             )
         ]
-        by_no = [ticket for ticket in tickets if ticket.ticket_no == record.ticket_no]
+        by_no = number_matches
         if len(by_id) > 1 or len(by_no) > 1:
             return "duplicate_source_or_number"
         if by_id and by_no and by_id[0].ticket_id != by_no[0].ticket_id:
@@ -202,7 +210,7 @@ class TicketServiceNowSlaCandidateService:
             return None
         if matched.ticket_no != record.ticket_no:
             return "source_number_changed"
-        refs = snow_source_references(matched.extra_data or {})
+        refs = snow_references_from_identity(matched.source_identity)
         if any(source_id != record.sys_id or (table and table != record.table) for table, source_id in refs):
             return "source_identity_conflict"
         return matched

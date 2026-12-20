@@ -10,7 +10,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
-from modules.ticket.dao.ticket_bitable_writeback_dao import TicketBitableWritebackDao
+from modules.ticket.dao.ticket_bitable_writeback_dao import BitableWritebackState, TicketBitableWritebackDao
 from modules.ticket.entity.domain.ticket_bitable_record import (
     BitableTarget,
     BitableUpdate,
@@ -247,6 +247,7 @@ class TicketServiceNowSlaWritebackService:
         matches_by_record: dict[str, list[TicketServiceNowSlaWritebackRequest]] = {}
         pending: list[TicketServiceNowSlaWritebackRequest] = []
         pending_record_ids: dict[int, str] = {}
+        cache_updates: list[tuple[TicketServiceNowSlaWritebackRequest, str]] = []
         for item in requests:
             match = located.matches.get(item.lookup.key)
             if match is not None:
@@ -289,10 +290,9 @@ class TicketServiceNowSlaWritebackService:
                     ticket_id=item.ticket_id, skipped=True, reason=reason, phase="lookup"
                 )
                 continue
+            cache_updates.append((item, match.record_id))
             if cls._cell_value_equals(match.fields.get(field_name), item.value, is_number_column):
                 result.no_diff_count += 1
-                if not dry_run:
-                    cls._save_cache(db, item, target, match.record_id)
                 result.by_ticket_id[item.ticket_id] = TicketServiceNowSlaWritebackResult(
                     ticket_id=item.ticket_id,
                     no_diff=True,
@@ -304,6 +304,9 @@ class TicketServiceNowSlaWritebackService:
                 continue
             pending.append(item)
             pending_record_ids[item.ticket_id] = match.record_id
+        if not dry_run:
+            # 所有已验证定位（含无差异或后续写失败）一次保存；网络写前已结束事务。
+            cls._save_caches(db, target, cache_updates)
         return pending, pending_record_ids
 
     @staticmethod
@@ -379,8 +382,6 @@ class TicketServiceNowSlaWritebackService:
             for item in pending
         ]
         owners = {matches[item.ticket_id]: item for item in pending}
-        for item in pending:
-            cls._save_cache(db, item, target, matches[item.ticket_id])
         cls._check_stop(stop_checker)
         phase_started = perf_counter()
         write_results = await service.update_records(updates)
@@ -390,7 +391,6 @@ class TicketServiceNowSlaWritebackService:
             item = owners[update.record_id]
             write_result = write_results.get(update.record_id)
             if write_result and write_result.updated:
-                cls._save_cache(db, item, target, update.record_id)
                 result.by_ticket_id[item.ticket_id] = TicketServiceNowSlaWritebackResult(
                     ticket_id=item.ticket_id, updated=True, reason="updated", phase="writeback"
                 )
@@ -398,7 +398,6 @@ class TicketServiceNowSlaWritebackService:
                 retry_items.append(item)
             else:
                 error = write_result.error if write_result else "missing_write_result"
-                cls._save_cache(db, item, target, update.record_id)
                 result.by_ticket_id[item.ticket_id] = TicketServiceNowSlaWritebackResult(
                     ticket_id=item.ticket_id,
                     failed=True,
@@ -435,8 +434,7 @@ class TicketServiceNowSlaWritebackService:
     ) -> None:
         """缺失回执仅清缓存并重新定位一次，随后再次核对差异再写入（数值列按数字口径）。"""
         cls._check_stop(stop_checker)
-        for item in items:
-            cls._save_cache(db, item, target, "")
+        cls._save_caches(db, target, [(item, "") for item in items])
         forced_requests = [
             replace(item.lookup, cached_record_id="", cached_app_token="", cached_table_id="") for item in items
         ]
@@ -446,6 +444,7 @@ class TicketServiceNowSlaWritebackService:
         result.request_count += located.request_count
         updates: list[BitableUpdate] = []
         owners: dict[str, TicketServiceNowSlaWritebackRequest] = {}
+        cache_updates = []
         for item, forced in zip(items, forced_requests, strict=True):
             match = located.matches.get(forced.key)
             if forced.key in located.failures:
@@ -469,9 +468,9 @@ class TicketServiceNowSlaWritebackService:
                     phase="retry_lookup",
                 )
                 continue
+            cache_updates.append((item, match.record_id))
             if cls._cell_value_equals(match.fields.get(field_name), item.value, is_number_column):
                 result.no_diff_count += 1
-                cls._save_cache(db, item, target, match.record_id)
                 result.by_ticket_id[item.ticket_id] = TicketServiceNowSlaWritebackResult(
                     ticket_id=item.ticket_id, no_diff=True, reason="no_diff", phase="retry_compare"
                 )
@@ -481,6 +480,7 @@ class TicketServiceNowSlaWritebackService:
                 retry_write_value = float(item.value) if item.value else None
             updates.append(BitableUpdate(match.record_id, {field_name: retry_write_value}))
             owners[match.record_id] = item
+        cls._save_caches(db, target, cache_updates)
         if not updates:
             return
         cls._check_stop(stop_checker)
@@ -489,7 +489,6 @@ class TicketServiceNowSlaWritebackService:
         for update in updates:
             item = owners[update.record_id]
             write_result = write_results.get(update.record_id)
-            cls._save_cache(db, item, target, update.record_id)
             if write_result and write_result.updated:
                 result.by_ticket_id[item.ticket_id] = TicketServiceNowSlaWritebackResult(
                     ticket_id=item.ticket_id, updated=True, reason="updated", phase="retry_writeback"
@@ -502,23 +501,25 @@ class TicketServiceNowSlaWritebackService:
                 )
 
     @staticmethod
-    def _save_cache(
+    def _save_caches(
         db: Session,
-        item: TicketServiceNowSlaWritebackRequest,
         target: BitableTarget,
-        record_id: str,
+        updates: list[tuple[TicketServiceNowSlaWritebackRequest, str]],
     ) -> None:
-        """短事务锁内重读并仅合并定位缓存，失败不覆盖已完成的远端写入。"""
+        """批量保存已验证缓存；失败只记录日志，不改变远端回执。"""
+        if not updates:
+            return
         try:
-            TicketBitableWritebackDao.save_state(
-                db,
-                ticket_id=item.ticket_id,
-                expected_ticket_no=item.tracked.ticket_no,
-                state={"recordId": record_id, "appToken": target.app_token, "tableId": target.table_id},
-            )
+            TicketBitableWritebackDao.save_states(db, [
+                BitableWritebackState(
+                    item.ticket_id, item.tracked.ticket_no,
+                    {"recordId": record_id, "appToken": target.app_token, "tableId": target.table_id},
+                )
+                for item, record_id in updates
+            ])
         except Exception as exc:
             db.rollback()
-            logger.warning(f"SN SLA 写回缓存保存失败: ticket_no={item.tracked.ticket_no}, error={exc}")
+            logger.warning(f"SN SLA 写回缓存批量保存失败: count={len(updates)}, error={exc}")
 
     @staticmethod
     def _fill_failure(

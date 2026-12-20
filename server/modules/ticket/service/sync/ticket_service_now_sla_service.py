@@ -2,30 +2,27 @@
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import replace
-from datetime import datetime, timezone
 from typing import Any
 
 from sqlalchemy.orm import Session
 
 from modules.credential.service.credential_resolve_service import CredentialResolveService
-from modules.ticket.dao.ticket_service_now_sla_dao import TicketServiceNowSlaDao
 from modules.ticket.service.sync.ticket_service_now_sla_candidate_service import TicketServiceNowSlaCandidateService
+from modules.ticket.service.sync.ticket_service_now_sla_persistence_service import (
+    SlaRefreshFailure,
+    TicketServiceNowSlaPersistenceService,
+)
 from modules.ticket.service.sync.ticket_service_now_sla_writeback_service import (
     TicketServiceNowSlaWritebackRequest,
     TicketServiceNowSlaWritebackService,
 )
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
-from modules.ticket.util.ticket_external_sla_util import sla_fields
 from modules.ticket.util.ticket_service_now_sla_util import (
     ResolutionSla,
-    TrackedSlaTicket,
-    business_time_left_to_seconds,
-    compute_sla_due_at,
+    SlaRefreshCandidate,
     parse_resolution_sla,
     select_resolution_sla,
-    validate_sla_identity,
 )
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 from utils.log_util import logger
@@ -177,97 +174,82 @@ class TicketServiceNowSlaService:
                 f"SN SLA 刷新开始: scanned={selection.scanned_count}, selected={len(targets)}, "
                 f"batchSize={batch_size}, dryRun={summary['dryRun']}"
             )
+            field_mappings = cls._build_writeback_field_mappings(sla_config)
             for offset in range(0, len(targets), batch_size):
                 if stop_checker and stop_checker():
                     summary["stopped"] = True
                     break
                 batch = targets[offset : offset + batch_size]
                 try:
-                    by_task = cls._fetch_task_slas(instance_url, headers, batch, stop_checker=stop_checker)
+                    selected = cls._fetch_task_slas(instance_url, headers, batch, keywords, stop_checker=stop_checker)
                 except InterruptedError:
                     summary["stopped"] = True
                     break
                 except Exception as exc:
-                    for tracked in batch:
-                        cls._record_failure(db, tracked, exc, summary, phase="task_sla_query_failed")
+                    cls._record_failures(db, [
+                        SlaRefreshFailure(candidate, str(exc), "task_sla_query_failed") for candidate in batch
+                    ], summary)
                     continue
-                refreshed_rows: list[tuple[TrackedSlaTicket, TrackedSlaTicket, str | None]] = []
-                for tracked in batch:
-                    if stop_checker and stop_checker():
-                        summary["stopped"] = True
-                        break
-                    try:
-                        sla = select_resolution_sla(by_task[tracked.sys_id], keywords)
-                        refreshed = cls._persist_result(db, tracked, sla, dry_run=summary["dryRun"])
-                        summary["refreshedCount"] += 1
-                        if sla is None:
-                            summary["noSlaCount"] += 1
-                        value = refreshed.extra_data["external_field_mapping"]["resolutionBusinessTimeLeft"]
-                        refreshed_rows.append((tracked, refreshed, value))
-                    except Exception as exc:
-                        cls._record_failure(db, tracked, exc, summary, phase="ticket_refresh_failed")
-                if summary.get("stopped"):
+                if stop_checker and stop_checker():
+                    summary["stopped"] = True
                     break
+                refreshed_rows, failures = TicketServiceNowSlaPersistenceService.refresh_batch(
+                    db, batch, selected, dry_run=summary["dryRun"],
+                )
+                summary["refreshedCount"] += len(refreshed_rows)
+                summary["noSlaCount"] += sum(selected[item.sys_id] is None for item in refreshed_rows)
+                cls._record_failures(db, failures, summary)
+                logger.info(
+                    f"SN SLA 本地批次完成: offset={offset}, size={len(batch)}, "
+                    f"refreshed={len(refreshed_rows)}, failed={len(failures)}, dryRun={summary['dryRun']}"
+                )
                 if not refreshed_rows:
                     continue
+                candidates_by_id = {item.ticket_id: item for item in batch}
                 # 字段→列映射清单：旧 bitableField/dueAtBitableField 与新 writebackFields 合并去重，
-                # 逐列各跑一轮批量定向回写（同批 refreshed_rows，recordId 定位缓存跨列复用）。
+                # 逐列各跑一轮批量定向回写，定位缓存按批保存，只有差异才外写。
                 # 值空（无 SLA）传空串由回写服务按"明确清空"口径处理。
-                field_mappings = cls._build_writeback_field_mappings(sla_config)
                 for mapping in field_mappings:
                     if summary.get("stopped"):
                         break
                     field_name = mapping["field"]
                     column_name = mapping["bitableField"]
+                    write_failures: list[SlaRefreshFailure] = []
                     try:
-                        column_requests = [
-                            TicketServiceNowSlaWritebackRequest(
-                                ticket_id=tracked.ticket_id,
-                                tracked=refreshed,
+                        column_requests = []
+                        for item in refreshed_rows:
+                            value = item.extra_data["external_field_mapping"].get(field_name)
+                            column_requests.append(TicketServiceNowSlaWritebackRequest(
+                                ticket_id=item.ticket_id,
+                                tracked=item,
                                 value="" if value is None else str(value),
                                 lookup=TicketServiceNowSlaWritebackService.build_lookup_request(
-                                    tracked, refreshed, str(tracked.ticket_id)
+                                    item, item, str(item.ticket_id)
                                 ),
-                            )
-                            for tracked, refreshed, value in (
-                                (
-                                    tracked,
-                                    refreshed,
-                                    refreshed.extra_data.get("external_field_mapping", {}).get(field_name),
-                                )
-                                for tracked, refreshed, _ in refreshed_rows
-                            )
-                        ]
+                            ))
                         outcomes = asyncio.run(
                             TicketServiceNowSlaWritebackService.write_batch_async(
-                                db=db,
-                                config=config,
-                                requests=column_requests,
-                                bitable_field=column_name,
-                                dry_run=summary["dryRun"],
-                                stop_checker=stop_checker,
+                                db=db, config=config, requests=column_requests,
+                                bitable_field=column_name, dry_run=summary["dryRun"], stop_checker=stop_checker,
                             )
                         )
                         phase_prefix = "bitable" if field_name == "resolutionBusinessTimeLeft" else "bitable_due_at"
-                        for tracked, _, _ in refreshed_rows:
-                            outcome = outcomes.by_ticket_id.get(tracked.ticket_id)
+                        for item in refreshed_rows:
+                            candidate = candidates_by_id[item.ticket_id]
+                            outcome = outcomes.by_ticket_id.get(item.ticket_id)
                             if outcome is None:
-                                cls._record_failure(
-                                    db, tracked, RuntimeError("批量写回结果缺少工单"), summary,
-                                    phase=f"{phase_prefix}_batch_result_incomplete",
-                                )
+                                write_failures.append(SlaRefreshFailure(
+                                    candidate, "批量写回结果缺少工单", f"{phase_prefix}_batch_result_incomplete",
+                                ))
                                 continue
                             if outcome.stopped:
                                 summary["stopped"] = True
                                 continue
                             if outcome.failed:
-                                cls._record_failure(
-                                    db,
-                                    tracked,
-                                    RuntimeError(outcome.error or outcome.reason),
-                                    summary,
-                                    phase=outcome.phase or f"{phase_prefix}_writeback_failed",
-                                )
+                                write_failures.append(SlaRefreshFailure(
+                                    candidate, outcome.error or outcome.reason,
+                                    outcome.phase or f"{phase_prefix}_writeback_failed",
+                                ))
                                 continue
                             if outcome.updated or (summary["dryRun"] and outcome.reason == "would_update"):
                                 summary["writebackCount"] += 1
@@ -276,15 +258,18 @@ class TicketServiceNowSlaService:
                                 reason = outcome.reason or "unknown"
                                 skip_reasons = summary["writebackSkipReasons"]
                                 skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
-                                logger.info(
-                                    f"SN SLA 定向回写跳过: ticket_no={tracked.ticket_no}, "
-                                    f"field={field_name}, column={column_name}, reason={reason}"
-                                )
                     except InterruptedError:
                         summary["stopped"] = True
                     except Exception as exc:
-                        for tracked, _, _ in refreshed_rows:
-                            cls._record_failure(db, tracked, exc, summary, phase="bitable_batch_writeback_failed")
+                        write_failures.extend(
+                            SlaRefreshFailure(
+                                candidates_by_id[item.ticket_id], str(exc), "bitable_batch_writeback_failed",
+                            )
+                            for item in refreshed_rows
+                        )
+                    cls._record_failures(db, write_failures, summary)
+                if summary.get("stopped"):
+                    break
             logger.info(
                 f"SN SLA 刷新结束: refreshed={summary['refreshedCount']}, noSla={summary['noSlaCount']}, "
                 f"failed={summary['failedCount']}, writebacks={summary['writebackCount']}, "
@@ -294,7 +279,8 @@ class TicketServiceNowSlaService:
         except Exception as exc:
             db.rollback()
             summary["failedCount"] += 1
-            summary["failures"].append({"reason": "refresh_setup_failed", "detail": str(exc)})
+            if len(summary["failures"]) < 50:
+                summary["failures"].append({"reason": "refresh_setup_failed", "detail": str(exc)})
             logger.warning(f"SN SLA 刷新初始化失败: {exc}")
             return summary
 
@@ -303,13 +289,14 @@ class TicketServiceNowSlaService:
         cls,
         instance_url: str,
         headers: dict[str, str],
-        tickets: list[TrackedSlaTicket],
+        tickets: list[SlaRefreshCandidate],
+        keywords: list[str],
         *,
         stop_checker: Callable[[], bool] | None = None,
-    ) -> dict[str, list[ResolutionSla]]:
+    ) -> dict[str, ResolutionSla | None]:
         """按 task IN 完整分页读取，任一页缺字段、错结构或截断均拒绝整批清空。"""
         ids = sorted({ticket.sys_id for ticket in tickets})
-        result: dict[str, list[ResolutionSla]] = {item: [] for item in ids}
+        result: dict[str, ResolutionSla | None] = dict.fromkeys(ids)
         seen: set[str] = set()
         for page in range(cls.MAX_QUERY_PAGES):
             if stop_checker and stop_checker():
@@ -324,106 +311,35 @@ class TicketServiceNowSlaService:
                 fields="sys_id,task,sla,sla.name,active,stage,start_time,sys_updated_on,business_time_left,has_breached",
                 display_value="all",
             )
+            if has_more and not rows:
+                raise ValueError("task_sla 返回空页但声明有后续，拒绝使用不完整结果")
             for row in rows:
                 parsed = parse_resolution_sla(row)
                 if parsed.task_id not in result or parsed.sys_id in seen:
                     raise ValueError("task_sla 返回越界或重复记录，拒绝把不完整查询当成无 SLA")
                 seen.add(parsed.sys_id)
-                result[parsed.task_id].append(parsed)
+                previous = result[parsed.task_id]
+                result[parsed.task_id] = select_resolution_sla(
+                    [previous, parsed] if previous is not None else [parsed], keywords,
+                )
             if not has_more:
                 return result
         raise RuntimeError("task_sla 查询超过分页上限，不允许基于截断数据清空")
 
-    @classmethod
-    def _persist_result(
-        cls, db: Session, tracked: TrackedSlaTicket, sla: ResolutionSla | None, *, dry_run: bool
-    ) -> TrackedSlaTicket:
-        """短事务重读最新 JSON，仅合并 SLA 域与展示映射；演练返回同口径预览快照。"""
-        if dry_run:
-            ticket = None
-            extra = dict(tracked.extra_data)
-        else:
-            ticket = TicketServiceNowSlaDao.get_latest_for_update(db, tracked.ticket_id)
-            if ticket is None:
-                raise LookupError("跟踪工单已不存在")
-            extra = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}
-            validate_sla_identity(tracked, str(ticket.ticket_no), extra)
-        current = extra.get("service_now_sla") if isinstance(extra.get("service_now_sla"), dict) else {}
-        refreshed_at = datetime.now().isoformat(timespec="microseconds")
-        extra["service_now_sla"] = {
-            **current,
-            "businessTimeLeft": sla.business_time_left if sla else None,
-            "slaId": sla.sys_id if sla else None,
-            "slaName": sla.name if sla else None,
-            "active": sla.active if sla else None,
-            "stage": sla.stage if sla else None,
-            "startTime": sla.start_time if sla else None,
-            "updatedTime": sla.updated_time if sla else None,
-            "refreshedAt": refreshed_at,
-            "lastAttemptAt": refreshed_at,
-            "status": "matched" if sla else "no_sla",
-            "error": None,
-        }
-        mapping = extra.get("external_field_mapping") if isinstance(extra.get("external_field_mapping"), dict) else {}
-        # slaDueAt=SLA 截止时刻近似推算（task_sla.sys_updated_on + business_time_left）；
-        # 工作时间和自然时间口径不同，估算值不能作为是否超期的依据。
-        # business_time_left=0 的单（超期/到期）推算值=sys_updated_on 本身，语义为"最迟该时刻解决"。
-        sla_due_at = compute_sla_due_at(sla.updated_time, sla.business_time_left) if sla else None
-        # resolutionSlaRemainingSeconds=business 倒计时秒数（SN 口径：business 时间按工作日历计，
-        # 超期恒为 0 无负数——SN 侧与 SG 的负数剩余秒不同源，字段说明已标注）；解析失败留空不猜。
-        sla_remaining_seconds = (
-            business_time_left_to_seconds(sla.business_time_left) if sla and sla.business_time_left else None
-        )
-        # Table API 的 sys_updated_on 原始时间为 UTC；工作时间推算只作为估算值。
-        due = datetime.fromisoformat(sla_due_at).replace(tzinfo=timezone.utc) if sla_due_at else None
-        extra["external_field_mapping"] = {
-            **mapping,
-            **sla_fields(
-                due=due, seconds=sla_remaining_seconds, fetched=datetime.now(timezone.utc),
-                raw=sla.business_time_left if sla else "", name=sla.name if sla else "", business=True,
-                overdue=sla.breached if sla else None,
-            ),
-            "resolutionBusinessTimeLeft": sla.business_time_left if sla else None,
-            "resolutionSlaFetchedAt": refreshed_at,
-            "resolutionSlaDueAt": sla_due_at,
-            "resolutionSlaRemainingSeconds": sla_remaining_seconds,
-        }
-        result = replace(tracked, extra_data=extra)
-        if dry_run:
-            logger.info(f"SN SLA 演练不落库: ticket_no={tracked.ticket_no}, matched={sla is not None}")
-            return result
-        ticket.extra_data = extra
-        db.commit()
-        logger.info(f"SN SLA 刷新已保存: ticket_no={tracked.ticket_no}, matched={sla is not None}")
-        return result
-
-    @classmethod
-    def _record_failure(
-        cls, db: Session, tracked: TrackedSlaTicket, error: Exception, summary: dict[str, Any], *, phase: str
-    ) -> None:
-        """失败保留成功值，仅合并本域错误留痕；错误事务立即回滚。"""
-        db.rollback()
-        summary["failedCount"] += 1
-        summary["failures"].append({"reason": phase, "ticketNo": tracked.ticket_no, "detail": str(error)})
-        logger.warning(f"SN SLA 刷新失败，保留成功值: ticket_no={tracked.ticket_no}, phase={phase}, error={error}")
-        if summary["dryRun"]:
+    @staticmethod
+    def _record_failures(db: Session, failures: list[SlaRefreshFailure], summary: dict[str, Any]) -> None:
+        """汇总本批失败，控制明细数量，非演练按批记录错误。"""
+        if not failures:
             return
-        try:
-            ticket = TicketServiceNowSlaDao.get_latest_for_update(db, tracked.ticket_id)
-            if ticket is None:
-                db.rollback()
-                return
-            extra = dict(ticket.extra_data) if isinstance(ticket.extra_data, dict) else {}
-            validate_sla_identity(tracked, str(ticket.ticket_no), extra)
-            current = extra.get("service_now_sla") if isinstance(extra.get("service_now_sla"), dict) else {}
-            extra["service_now_sla"] = {
-                **current,
-                "lastAttemptAt": datetime.now().isoformat(timespec="microseconds"),
-                "error": str(error)[:500],
-                "errorPhase": phase,
-            }
-            ticket.extra_data = extra
-            db.commit()
-        except Exception as exc:
-            db.rollback()
-            logger.warning(f"SN SLA 失败留痕未保存: ticket_no={tracked.ticket_no}, error={exc}")
+        summary["failedCount"] += len(failures)
+        for failure in failures:
+            if len(summary["failures"]) < 50:
+                summary["failures"].append({
+                    "reason": failure.phase, "ticketNo": failure.candidate.ticket_no, "detail": failure.error,
+                })
+        logger.warning(
+            f"SN SLA 批量失败: count={len(failures)}, phase={failures[0].phase}, "
+            f"firstTicket={failures[0].candidate.ticket_no}, error={failures[0].error}"
+        )
+        if not summary["dryRun"]:
+            TicketServiceNowSlaPersistenceService.save_failures(db, failures)

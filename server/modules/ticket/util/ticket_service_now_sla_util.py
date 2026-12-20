@@ -27,10 +27,32 @@ class ServiceNowSlaRecord:
 
 
 @dataclass(frozen=True)
+class SlaTicketReference:
+    """DAO 投影出的本地工单身份，不读取完整扩展 JSON。"""
+
+    ticket_id: int
+    ticket_no: str
+    source_identity: tuple[str, ...]
+    last_attempt_at: str
+
+
+@dataclass(frozen=True)
+class SlaRefreshCandidate:
+    """轮转候选仅保留身份和排序键，刷新批次内再读取工单扩展数据。"""
+
+    ticket_id: int
+    ticket_no: str
+    table: str
+    sys_id: str
+    source_identity: tuple[str, ...]
+    last_attempt_at: str
+
+
+@dataclass(frozen=True)
 class SlaCandidateSelection:
     """完整扫描后的候选与统计；上限只约束本轮实际刷新数量。"""
 
-    tickets: list[TrackedSlaTicket]
+    tickets: list[SlaRefreshCandidate]
     scanned_count: int = 0
     terminal_count: int = 0
     unmatched_count: int = 0
@@ -73,7 +95,12 @@ def snow_source_identity(extra_data: dict[str, Any]) -> tuple[str, ...]:
 
 def snow_source_references(extra_data: dict[str, Any]) -> set[tuple[str, str]]:
     """兼容新旧 SN 来源路径；历史多维表格的记录 ID 不作为 SN sys_id。"""
-    table, record_id, system, legacy_id, nested_system, nested_id = snow_source_identity(extra_data)
+    return snow_references_from_identity(snow_source_identity(extra_data))
+
+
+def snow_references_from_identity(identity: tuple[str, ...]) -> set[tuple[str, str]]:
+    """由投影身份解析有效 SN 来源，与完整 JSON 解析共用同一规则。"""
+    table, record_id, system, legacy_id, nested_system, nested_id = identity
     refs: set[tuple[str, str]] = set()
     if record_id:
         refs.add((table, record_id))
@@ -84,9 +111,9 @@ def snow_source_references(extra_data: dict[str, Any]) -> set[tuple[str, str]]:
     return refs
 
 
-def validate_sla_identity(tracked: TrackedSlaTicket, ticket_no: str, extra_data: dict[str, Any]) -> None:
+def validate_sla_identity(candidate: SlaRefreshCandidate, ticket_no: str, extra_data: dict[str, Any]) -> None:
     """锁定后确认工单身份未变化；允许 legacy 同号关联，但不放宽并发来源校验。"""
-    if ticket_no != tracked.ticket_no or snow_source_identity(extra_data) != snow_source_identity(tracked.extra_data):
+    if ticket_no != candidate.ticket_no or snow_source_identity(extra_data) != candidate.source_identity:
         raise ValueError("工单编号或来源已变化，拒绝写入过期 SLA")
 
 
@@ -126,7 +153,9 @@ def parse_resolution_sla(record: dict[str, Any]) -> ResolutionSla:
         raise ValueError("task_sla 标识、名称或状态不可读")
     return ResolutionSla(
         breached={"true": True, "1": True, "false": False, "0": False}.get(
-            read_sla_scalar(record.get("has_breached") if record.get("has_breached") is not None else "").strip().lower()
+            read_sla_scalar(
+                record.get("has_breached") if record.get("has_breached") is not None else ""
+            ).strip().lower()
         ),
         sys_id=sys_id,
         task_id=task_id,

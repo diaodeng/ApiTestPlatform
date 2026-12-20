@@ -725,7 +725,7 @@ def refresh_service_now_resolution_sla(*args, **kwargs):
     | ---- | ---- | ---- | ---- | ---- |
     | enabled | 布尔 | 否 | 配置中心，默认 false | 本次刷新是否启用 |
     | dryRun | 布尔 | 否 | 配置中心，默认 true | 演练只读取与统计，不写库或表格 |
-    | batchSize | 数字 | 否 | 50 | taskIN 查询批量，范围 1-200 |
+    | batchSize | 数字 | 否 | 50 | taskIN 查询批量，配置 1-200，实际单批最多 50 |
     | maxTickets | 数字 | 否 | 500 | 完整扫描、关联和公平排序后的刷新上限，范围 1-5000 |
     | slaNameKeywords | 数组 | 否 | ["Resolution"] | Resolution SLA 名称匹配词 |
     | bitableField | 字符串 | 否 | Resolution Business Time Left | 目标文本列，记录不存在不新建 |
@@ -741,7 +741,9 @@ def refresh_service_now_resolution_sla(*args, **kwargs):
     **注意事项：**
     - 配置位于 snowPull.resolutionSla，候选范围使用 snowPull.tables[].queryOverride，范围由其业务条件决定。
     - 不叠加主拉取时间窗或修改 assigned_to 条件；缺少业务查询条件时拒绝扫全实例。
-    - maxTickets 在全量扫描、关联和按上次尝试时间排序后限制本轮刷新数；失败或终态不清空上次成功值。
+    - 完整扫描只读取外部标识、编号和状态，按本地身份和上次尝试时间轮转；maxTickets 限制本轮刷新数。
+    - 每批锁定并批量保存本地 SLA，提交成功后才回写表格；失败留痕和定位缓存均按批保存。
+    - 任一页读取不完整时拒绝使用部分结果；失败或终态不清空上次成功值。
     - 查询成功且确认没有适用 SLA 时才清空；目标表无既有记录时跳过，不新建空壳。
 
     详细文档：web/public/docs/job_tasks.md 的「ServiceNow Resolution SLA 刷新」小节

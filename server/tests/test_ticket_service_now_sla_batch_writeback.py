@@ -121,8 +121,8 @@ def _patch_batch(monkeypatch, locators=None):
     )
     cache_saves = []
     monkeypatch.setattr(
-        "modules.ticket.service.sync.ticket_service_now_sla_writeback_service.TicketBitableWritebackDao.save_state",
-        lambda db, **kwargs: cache_saves.append(kwargs),
+        "modules.ticket.service.sync.ticket_service_now_sla_writeback_service.TicketBitableWritebackDao.save_states",
+        lambda db, states: cache_saves.append(states),
     )
     return calls, cache_saves
 
@@ -156,7 +156,8 @@ def test_metadata_once_two_tickets_one_batch_write_and_cache(monkeypatch):
     assert result.by_ticket_id[2].updated is True
     assert len(result.by_ticket_id) == 2
     assert result.request_count >= 3
-    assert len(cache_saves) == 4
+    assert len(cache_saves) == 1
+    assert len(cache_saves[0]) == 2
 
 
 def test_write_partial_error_is_failed_and_cache_is_preserved(monkeypatch):
@@ -170,7 +171,8 @@ def test_write_partial_error_is_failed_and_cache_is_preserved(monkeypatch):
     assert result.by_ticket_id[1].updated is True
     assert result.by_ticket_id[2].failed is True
     assert result.by_ticket_id[2].phase == "writeback"
-    assert len(cache_saves) == 4
+    assert len(cache_saves) == 1
+    assert len(cache_saves[0]) == 2
 
 
 def test_absent_write_clears_cache_then_relocates_once(monkeypatch):
@@ -186,7 +188,8 @@ def test_absent_write_clears_cache_then_relocates_once(monkeypatch):
     FakeBitableService.next_write_results = {"rec-1": BitableWriteResult("rec-1", reason="record_absent")}
     result = _run([request])
     assert len(locator_calls) == 2
-    assert len(cache_saves) >= 3
+    assert len(cache_saves) == 3
+    assert cache_saves[1][0].state["recordId"] == ""
     assert result.by_ticket_id[1].no_diff is True
     assert len(FakeBitableService.instance.update_calls) == 1
     assert locator_calls[1][1][0].cached_record_id == ""
