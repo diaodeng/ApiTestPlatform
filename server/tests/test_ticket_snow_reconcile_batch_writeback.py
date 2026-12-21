@@ -74,13 +74,18 @@ async def test_reconcile_batch_preserves_status_policy_clear_and_partial_results
         return_value=[{"field_name": "Internal", "type": 1}, {"field_name": "Resolved", "type": 5}]
     )
     service.update_records = AsyncMock(
-        return_value={"r1": BitableWriteResult("r1", updated=True), "r2": BitableWriteResult("r2", reason="failed")}
+        return_value={
+            "r1": BitableWriteResult("r1", updated=True),
+            "r2": BitableWriteResult("r2", reason="failed"),
+            "r2b": BitableWriteResult("r2b", updated=True),
+        }
     )
     located = BitableRecordLookupResult(
         matches={
             "1": BitableRecordMatch("r1", {"Internal": "processing", "Resolved": None}, False),
             "2": BitableRecordMatch("r2", {"Internal": "manual", "Resolved": 123}, False),
         },
+        duplicates={"2": [BitableRecordMatch("r2b", {"Internal": "other", "Resolved": 345}, False)]},
         conflicts={"3": ["a", "b"]},
         missing={"4"},
     )
@@ -109,7 +114,7 @@ async def test_reconcile_batch_preserves_status_policy_clear_and_partial_results
         service.update_records.assert_awaited_once()
         updates = {item.record_id: item.fields for item in service.update_records.await_args.args[0]}
         assert updates["r1"]["Internal"] == "closed" and isinstance(updates["r1"]["Resolved"], int)
-        assert updates["r2"] == {"Resolved": None}
+        assert updates["r2"] == updates["r2b"] == {"Resolved": None}
         assert result[1].updated and result[2].failed
         save.assert_called_once()
         assert save.call_args.args[1][0].state["statusDecisionId"] == "decision1"

@@ -86,6 +86,7 @@ class TicketSnowReconcileWritebackService:
                 located = await TicketBitableRecordLocatorService.locate_records(
                     service=service,
                     lookup=lookup,
+                    reconcile_numbers=True,
                     requests=[
                         TicketBitableRecordLocatorService.build_request(
                             item.ticket,
@@ -98,62 +99,64 @@ class TicketSnowReconcileWritebackService:
                 updates: list[BitableUpdate] = []
                 pending = {}
                 record_owners = Counter(match.record_id for match in located.matches.values())
+                record_owners.update(m.record_id for group in located.duplicates.values() for m in group)
                 for item, selected in active:
                     ticket = item.ticket
                     key = str(ticket.ticket_id)
-                    match = located.matches.get(key)
-                    if key in located.conflicts or key in located.failures:
-                        results[ticket.ticket_id] = SnowReconcileFieldResult(
-                            located.failures.get(key) or "record_lookup_conflict",
-                            failed=True,
-                        )
-                        continue
-                    if match is None:
-                        results[ticket.ticket_id] = SnowReconcileFieldResult(
-                            "record_not_found" if key in located.missing else "record_lookup_incomplete",
-                            failed=key not in located.missing,
-                        )
-                        continue
-                    if record_owners[match.record_id] != 1:
-                        results[ticket.ticket_id] = SnowReconcileFieldResult("record_id_shared", failed=True)
-                        continue
-                    values, notes = await writer.build_write_fields_async(
-                        db=db,
-                        runtime_config=runtime,
-                        writeback={**wb, "fieldMappings": selected},
-                        ticket=ticket,
-                        field_meta=metadata,
-                        current_fields=match.fields,
-                        sync_config=config,
-                        dry_run=dry_run,
-                        sync_scene="snow_pull",
-                    )
-                    if notes:
-                        logger.info(f"SN对账附带字段回写说明: no={ticket.ticket_no}, notes={notes}")
-                    decision = (ticket.extra_data or {}).get("internal_status_sync") or {}
-                    event_id = decision.get("writebackId") if decision.get("writebackAllowed") else None
-                    has_status = any(
-                        m.get("ticketField") == "status" and m.get("bitableField") in values for m in selected
-                    )
-                    summary = {"dryRun": dry_run, "recordUrl": match.shared_url}
-                    if event_id and has_status:
-                        summary["statusDecisionId"] = event_id
-                    diff = writer.diff_fields(values, match.fields)
-                    if not diff or dry_run:
-                        reason = "dry_run" if dry_run else ("no_diff" if values else "no_writable_fields")
-                        results[ticket.ticket_id] = SnowReconcileFieldResult(reason)
-                        summary["reason"] = reason
-                        if summary.get("statusDecisionId") and not dry_run:
-                            audits.append(
-                                BitableWritebackState(
-                                    ticket.ticket_id,
-                                    ticket.ticket_no,
-                                    writer.build_audit_state(summary, record_id=match.record_id, target=target),
-                                )
+                    matches = [located.matches.get(key), *located.duplicates.get(key, [])]
+                    for match in matches:
+                        if key in located.conflicts or key in located.failures:
+                            results[ticket.ticket_id] = SnowReconcileFieldResult(
+                                located.failures.get(key) or "record_lookup_conflict",
+                                failed=True,
                             )
-                        continue
-                    updates.append(BitableUpdate(match.record_id, diff))
-                    pending[match.record_id] = (ticket, summary)
+                            continue
+                        if match is None:
+                            results[ticket.ticket_id] = SnowReconcileFieldResult(
+                                "record_not_found" if key in located.missing else "record_lookup_incomplete",
+                                failed=key not in located.missing,
+                            )
+                            continue
+                        if record_owners[match.record_id] != 1:
+                            results[ticket.ticket_id] = SnowReconcileFieldResult("record_id_shared", failed=True)
+                            continue
+                        values, notes = await writer.build_write_fields_async(
+                            db=db,
+                            runtime_config=runtime,
+                            writeback={**wb, "fieldMappings": selected},
+                            ticket=ticket,
+                            field_meta=metadata,
+                            current_fields=match.fields,
+                            sync_config=config,
+                            dry_run=dry_run,
+                            sync_scene="snow_pull",
+                        )
+                        if notes:
+                            logger.info(f"SN对账附带字段回写说明: no={ticket.ticket_no}, notes={notes}")
+                        decision = (ticket.extra_data or {}).get("internal_status_sync") or {}
+                        event_id = decision.get("writebackId") if decision.get("writebackAllowed") else None
+                        has_status = any(
+                            m.get("ticketField") == "status" and m.get("bitableField") in values for m in selected
+                        )
+                        summary = {"dryRun": dry_run, "recordUrl": match.shared_url}
+                        if event_id and has_status:
+                            summary["statusDecisionId"] = event_id
+                        diff = writer.diff_fields(values, match.fields)
+                        if not diff or dry_run:
+                            reason = "dry_run" if dry_run else ("no_diff" if values else "no_writable_fields")
+                            results[ticket.ticket_id] = SnowReconcileFieldResult(reason)
+                            summary["reason"] = reason
+                            if summary.get("statusDecisionId") and not dry_run:
+                                audits.append(
+                                    BitableWritebackState(
+                                        ticket.ticket_id,
+                                        ticket.ticket_no,
+                                        writer.build_audit_state(summary, record_id=match.record_id, target=target),
+                                    )
+                                )
+                            continue
+                        updates.append(BitableUpdate(match.record_id, diff))
+                        pending[match.record_id] = (ticket, summary)
                 # API 按 50 行分批写入且核验部分成功响应。
                 db.rollback()
                 if updates:
@@ -162,7 +165,8 @@ class TicketSnowReconcileWritebackService:
                         result = written.get(record_id)
                         ok = bool(result and result.updated)
                         reason = "updated" if ok else (result.reason if result else "missing_write_result")
-                        results[ticket.ticket_id] = SnowReconcileFieldResult(reason, failed=not ok, updated=ok)
+                        if ticket.ticket_id not in results or not results[ticket.ticket_id].failed:
+                            results[ticket.ticket_id] = SnowReconcileFieldResult(reason, failed=not ok, updated=ok)
                         summary.update(updated=ok, reason=reason)
                         if summary.get("statusDecisionId"):
                             audits.append(
@@ -173,6 +177,8 @@ class TicketSnowReconcileWritebackService:
                                 )
                             )
                 request_count = service.request_count
+            # 同一工单的所有行成功后才允许消费一次研发状态授权。
+            audits = list({a.ticket_id: a for a in audits if not results[a.ticket_id].failed}.values())
             if audits:
                 try:
                     TicketBitableWritebackDao.save_states(db, audits)
@@ -185,7 +191,7 @@ class TicketSnowReconcileWritebackService:
             db.rollback()
             logger.warning(f"SN对账附带字段批量回写异常: error={exc}")
             for item, _ in active:
-                results.setdefault(item.ticket.ticket_id, SnowReconcileFieldResult(str(exc), failed=True))
+                results[item.ticket.ticket_id] = SnowReconcileFieldResult(str(exc), failed=True)
         logger.info(
             f"SN对账附带字段批量回写: tickets={len(active)}, updated={sum(r.updated for r in results.values())}, "
             f"failed={sum(r.failed for r in results.values())}, requests={request_count}, "

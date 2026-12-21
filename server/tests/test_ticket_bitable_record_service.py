@@ -322,3 +322,23 @@ def test_api_error_keeps_numeric_code_http_status_and_uncertainty():
     """结构化 API 错误公开保留三项契约属性。"""
     error = BitableApiError("failure", code=1254043, http_status=409, uncertain=True)
     assert (error.code, error.http_status, error.uncertain) == (1254043, 409, True)
+
+
+@pytest.mark.asyncio
+async def test_reconcile_nonempty_number_search(monkeypatch):
+    """表格范围按编号非空翻页，不能漏掉客户状态为空的记录。"""
+    def handler(request):
+        """模拟只投影编号和客户状态的分页响应。"""
+        if request.url.path.endswith("tenant_access_token/internal"):
+            return token_response()
+        body = json.loads(request.content)
+        assert body["field_names"] == ["Number", "State"]
+        assert body["filter"]["conditions"] == [{"field_name": "Number", "operator": "isNotEmpty", "value": []}]
+        if request.url.params.get("page_token"):
+            return api_response({"items": [record("b", {"Number": "INC2"})], "has_more": False})
+        return api_response({"items": [record("a", {"Number": "INC1"})], "has_more": True, "page_token": "next"})
+
+    install_client(monkeypatch, handler)
+    async with BitableRecordService(TARGET) as service:
+        rows = await service.search_records("Number", [], field_names=["Number", "State"], nonempty=True)
+    assert [r.record_id for r in rows] == ["a", "b"]

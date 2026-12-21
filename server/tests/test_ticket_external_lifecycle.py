@@ -19,14 +19,17 @@ from modules.ticket.service.sync import ticket_sync_service as sync
 from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
 from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
+from modules.ticket.service.sync.ticket_pull_rotation_service import TicketPullRotationService
 from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
-from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
-from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import SgOtrsOpenTicketEntry, TicketSgOtrsOpenPullService
-from modules.ticket.service.sync.ticket_sg_pull_rotation_service import TicketSgPullRotationService
+from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import (
+    SgOtrsOpenTicketEntry,
+    TicketSgOtrsOpenPullService,
+)
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import TicketSgOtrsSessionService
 from modules.ticket.service.sync.ticket_sg_pull_service import TicketSgPullService
 from modules.ticket.service.sync.ticket_sg_tracking_service import TicketSgTrackingService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
+from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import sla_fields, ticket_type_fields
 from modules.ticket.util.ticket_service_now_sla_util import business_time_left_to_seconds
@@ -146,9 +149,10 @@ def test_exact_sg_search(body, visible):
     client.post.return_value = httpx.Response(200, text=body)
     if visible is None:
         with pytest.raises(RuntimeError):
-            TicketSgOtrsOpenPullService.visible_by_number(client, "", "example.test", "001")
+            TicketSgOtrsOpenPullService.state_by_number(client, "", "example.test", "001")
     else:
-        assert TicketSgOtrsOpenPullService.visible_by_number(client, "", "example.test", "001") is visible
+        state = TicketSgOtrsOpenPullService.state_by_number(client, "", "example.test", "001")
+        assert state == ("Open" if visible else None)
     request = client.post.call_args.kwargs["content"]
     assert "TicketNumber=001" in request and "TimeSearchType" not in request and "States=" not in request
 
@@ -297,7 +301,8 @@ def test_sn_candidate_min_age_independent_of_sla_update(db):
     old = (datetime.now() - timedelta(days=2)).isoformat()
     ticket = Ticket(ticket_id=1, ticket_no="INC1", title="t", status="processing",
                     extra_data={"external_sync": {"sourceSystem": "feishu_bitable_pull", "revision": 1},
-                                "external_field_mapping": {"customerExternalStatus": "transfered", "ticketStatus": "Open"},
+                                "external_field_mapping": {
+                                    "customerExternalStatus": "transfered", "ticketStatus": "Open"},
                                 "snowReconcile": {"lastCheckedAt": old}})
     db.add(ticket)
     db.commit()
@@ -322,8 +327,8 @@ def test_sg_window_and_cursor_use_actual_change_time():
         {"ticket_no": "0001", "state": "Assigned"},
     ]
     entries = [SgOtrsOpenTicketEntry(f"{i:04d}") for i in range(1, 6)]
-    with patch.object(TicketSgPullRotationService, "_read_cursor", new_callable=AsyncMock, return_value="0004"):
-        assert [row.ticket_no for row in TicketSgPullRotationService.select(entries, {}, 2)] == ["0003", "0002"]
+    with patch.object(TicketPullRotationService, "_read_cursor", new_callable=AsyncMock, return_value="0004"):
+        assert [row.ticket_no for row in TicketPullRotationService.select(entries, {}, 2)] == ["0003", "0002"]
 
 
 def test_sg_visible_legacy_status_without_full_pull(db):
@@ -331,7 +336,8 @@ def test_sg_visible_legacy_status_without_full_pull(db):
     ticket = Ticket(ticket_id=2, ticket_no="0002", title="t", status="processing",
                     current_assignee_id=42, extra_data={
                         "external_sync": {"sourceSystem": "feishu_bitable_pull", "revision": 1},
-                        "external_field_mapping": {"ticketStatus": "In Progress", "customerExternalStatus": "In Progress"},
+                        "external_field_mapping": {
+                            "ticketStatus": "In Progress", "customerExternalStatus": "In Progress"},
                     })
     db.add(ticket)
     db.commit()
@@ -340,7 +346,9 @@ def test_sg_visible_legacy_status_without_full_pull(db):
             "requiredExternalStatuses": ["Assigned", "In Progress"], "resolvedExternalStatuses": ["Closed"]}
     client = Mock()
     with patch.object(TicketSgOtrsSessionService, "build_http_client", return_value=nullcontext(client)):
-        stats = TicketSgTrackingService.run(db, pull=pull, config={}, cookie="", seen=set(), visible_states={"0002": "Assigned"})
+        stats = TicketSgTrackingService.run(
+            db, pull=pull, config={}, cookie="", seen=set(), visible_states={"0002": "Assigned"}
+        )
     assert stats["checked"] == 1 and stats["failed"] == 0
     client.post.assert_not_called()
     assert ticket.extra_data["external_field_mapping"]["customerExternalStatus"] == "Assigned"

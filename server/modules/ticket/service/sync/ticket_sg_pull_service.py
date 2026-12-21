@@ -31,20 +31,20 @@ from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_sg_otrs_vo import SgOtrsTicketData, SgOtrsTicketFile
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel
+from modules.ticket.service.sync.ticket_pull_rotation_service import TicketPullRotationService
+from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
-from modules.ticket.service.sync.ticket_sg_tracking_service import TicketSgTrackingService
-from modules.ticket.service.sync.ticket_sg_pull_rotation_service import TicketSgPullRotationService
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import (
     SgOtrsSessionInvalidError,
     TicketSgOtrsSessionService,
 )
+from modules.ticket.service.sync.ticket_sg_tracking_service import TicketSgTrackingService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
 from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
 from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
-from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_external_sla_util import sla_fields, ticket_type_fields
 from modules.ticket.util.ticket_person_alias_util import complete_assignee_alias_pair
@@ -269,7 +269,7 @@ class TicketSgPullService:
         # 2. 单轮限量
         open_entries = open_result.entries
         max_tickets = int(pull_config.get("maxTickets") or 50)
-        effective_entries = TicketSgPullRotationService.select(open_entries, pull_config, max_tickets)
+        effective_entries = TicketPullRotationService.select(open_entries, pull_config, max_tickets)
         if len(effective_entries) < len(open_entries):
             summary["skipReasons"]["truncated_by_max_tickets"] = len(open_entries) - len(effective_entries)
             logger.warning(
@@ -333,7 +333,7 @@ class TicketSgPullService:
                 logger.error(f"SG 拉取工单处理失败: no={entry.ticket_no}, error={exc}")
 
         if len(open_entries) > max_tickets:
-            TicketSgPullRotationService.advance(pull_config, effective_entries)
+            TicketPullRotationService.advance(pull_config, effective_entries)
         visible_states = None
         if pull_config.get("reconcileEnabled"):
             # 独立无窗状态快照。只读取 CSV 的工单号和状态，避免逐号抓取已有单正文。
@@ -423,7 +423,9 @@ class TicketSgPullService:
             )
             if should_skip:
                 if existing_ticket and not dry_run and skip_reason == "snapshot_not_changed":
-                    TicketPullSnapshotService.refresh(db, existing_ticket, cls.SYNC_SCENE, sync_object.extra_data, pull_config)
+                    TicketPullSnapshotService.refresh(
+                        db, existing_ticket, cls.SYNC_SCENE, sync_object.extra_data, pull_config
+                    )
                 summary["skippedCount"] += 1
                 summary["skipReasons"][skip_reason] = int(summary["skipReasons"].get(skip_reason) or 0) + 1
                 return

@@ -138,9 +138,7 @@ class BitableRecordService:
                 uncertain=write,
             ) from exc
         except httpx.HTTPError as exc:
-            raise BitableApiError(
-                f"飞书请求异常: {type(exc).__name__}", http_status=0, uncertain=write
-            ) from exc
+            raise BitableApiError(f"飞书请求异常: {type(exc).__name__}", http_status=0, uncertain=write) from exc
         try:
             body = response.json()
         except (ValueError, TypeError) as exc:
@@ -170,9 +168,7 @@ class BitableRecordService:
             )
         code = self._error_code(body)
         if code != 0:
-            raise BitableApiError(
-                f"飞书 API 返回错误: code={code}", code=code, http_status=response.status_code
-            )
+            raise BitableApiError(f"飞书 API 返回错误: code={code}", code=code, http_status=response.status_code)
         if "data" not in body or not isinstance(body["data"], dict):
             raise BitableApiError(
                 f"飞书成功响应缺少 data: http_status={response.status_code}",
@@ -248,13 +244,21 @@ class BitableRecordService:
         return BitableReadResult(records=records, absent=absent, forbidden=forbidden, unknown=unknown)
 
     async def search_records(
-        self, field_name: str, values: list[str], *, field_names: list[str] | None = None,
+        self,
+        field_name: str,
+        values: list[str],
+        *,
+        field_names: list[str] | None = None,
+        nonempty: bool = False,
     ) -> list[BitableRecord]:
         """按字段值分组执行 OR 搜索，穷尽分页并拒绝越界结果。"""
         field = str(field_name or "").strip()
         requested = list(dict.fromkeys(str(value).strip() for value in values if str(value).strip()))
         if not field:
             raise ValueError("field_name 不能为空")
+        if nonempty:
+            # 对账只投影编号和客户状态，包含客户状态为空的行。
+            requested = [field]
         if not requested:
             return []
         found: dict[str, BitableRecord] = {}
@@ -266,10 +270,10 @@ class BitableRecordService:
                 self._check_stop()
                 filter_data: dict[str, Any] = {
                     "conjunction": "or",
-                    "conditions": [
-                        {"field_name": field, "operator": "is", "value": [value]} for value in group
-                    ],
+                    "conditions": [{"field_name": field, "operator": "is", "value": [value]} for value in group],
                 }
+                if nonempty:
+                    filter_data["conditions"] = [{"field_name": field, "operator": "isNotEmpty", "value": []}]
                 params: dict[str, Any] = {"page_size": 500, "with_shared_url": "true", "view_type": "raw"}
                 if page_token:
                     params["page_token"] = page_token
@@ -280,8 +284,10 @@ class BitableRecordService:
                     body.pop("automatic_fields")
                     params.pop("with_shared_url", None)
                 data = await self._request_json(
-                    "POST", self._table_url("records/search"),
-                    json=body, params=params,
+                    "POST",
+                    self._table_url("records/search"),
+                    json=body,
+                    params=params,
                 )
                 items = data.get("items")
                 if not isinstance(items, list):
@@ -292,7 +298,7 @@ class BitableRecordService:
                     if record is None:
                         raise BitableApiError("飞书搜索返回无效记录")
                     normalized = cell_text(record.fields.get(field)).strip()
-                    if normalized not in group_set:
+                    if not nonempty and normalized not in group_set:
                         raise BitableApiError("飞书搜索返回请求范围外记录")
                     if record.record_id in page_ids or record.record_id in found:
                         raise BitableApiError("飞书搜索分页返回重复记录")
@@ -359,7 +365,8 @@ class BitableRecordService:
             self._check_stop()
             try:
                 data = await self._request_json(
-                    "POST", self._table_url("records/batch_update"),
+                    "POST",
+                    self._table_url("records/batch_update"),
                     json={"records": [{"record_id": item.record_id, "fields": item.fields} for item in pending]},
                     write=True,
                 )

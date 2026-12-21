@@ -22,6 +22,7 @@ from modules.ticket.service.sync.ticket_snow_reconcile_writeback_service import 
 from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import ticket_type_fields
+from modules.ticket.util.ticket_reconcile_number_util import base_number
 from utils.log_util import logger
 
 
@@ -34,6 +35,7 @@ class SnowObservation:
     internal_changed: bool
     resolved_changed: bool
     pending_fields: frozenset[str] = frozenset()
+    confirmed: bool = True
 
 
 class TicketSnowReconcileObservationService:
@@ -69,6 +71,13 @@ class TicketSnowReconcileObservationService:
             checked = str((extra.get("snowReconcile") or {}).get("lastCheckedAt") or "")
             if str(revision or "") != str(candidate.revision or "") or checked != candidate.checked_at:
                 logger.info(f"SN对账跳过已被并发更新的快照: ticket={candidate.ticket_no}")
+                continue
+            if candidate.ticket_no not in records and base_number(candidate.ticket_no) != candidate.ticket_no:
+                # 仅推进核验时间防止未命中记录长期占据队首，不改变业务状态和回写授权。
+                audit = dict(extra.get("snowReconcile") or {})
+                audit.update(lastCheckedAt=now.isoformat(timespec="microseconds"), lastProbeFound=False)
+                ticket.extra_data = {**extra, "snowReconcile": audit}
+                logger.info(f"SN原号及去后缀均未命中，保留原状态: no={candidate.ticket_no}")
                 continue
             result.append(
                 cls.observe_ticket(
@@ -179,7 +188,8 @@ class TicketSnowReconcileObservationService:
             )
         # 附带字段变更与本轮事实同事务保存，回写失败后仍可随下一批补偿。
         changed_fields = {
-            name for name, old in (("status", old_status), ("resolved_at", old_resolved))
+            name
+            for name, old in (("status", old_status), ("resolved_at", old_resolved))
             if updates.get(name, old) != old
         }
         previous_pending = audit.get("additionalWritebackPendingFields") or []
@@ -192,8 +202,14 @@ class TicketSnowReconcileObservationService:
         for field, value in updates.items():
             setattr(ticket, field, value)
         snapshot = Ticket(**{column.name: getattr(ticket, column.name) for column in Ticket.__table__.columns})
-        return SnowObservation(snapshot, transferred, ticket.status != old_status, ticket.resolved_at != old_resolved,
-                               pending_fields)
+        return SnowObservation(
+            snapshot,
+            transferred,
+            ticket.status != old_status,
+            ticket.resolved_at != old_resolved,
+            pending_fields,
+            record is not None or transferred,
+        )
 
     @classmethod
     def writeback_observations(
@@ -206,16 +222,21 @@ class TicketSnowReconcileObservationService:
         results = asyncio.run(
             TicketCustomerStatusWritebackService.write_batch_async(
                 config=config,
-                tickets=[item.ticket for item in observations],
+                tickets=[item.ticket for item in observations if item.confirmed],
                 scene="snow_pull",
             )
         )
-        additional = asyncio.run(TicketSnowReconcileWritebackService.write_batch_async(
-            db, config=config, requests=[
-                SnowReconcileFieldWriteback(item.ticket, item.pending_fields)
-                for item in observations if item.pending_fields
-            ],
-        ))
+        additional = asyncio.run(
+            TicketSnowReconcileWritebackService.write_batch_async(
+                db,
+                config=config,
+                requests=[
+                    SnowReconcileFieldWriteback(item.ticket, item.pending_fields)
+                    for item in observations
+                    if item.pending_fields
+                ],
+            )
+        )
         cls.finish_writeback(db, observations, results, additional)
         for ticket_id, outcome in additional.items():
             if outcome.failed:
@@ -224,7 +245,9 @@ class TicketSnowReconcileObservationService:
                 if original and original.failed:
                     reason = f"{original.reason}; {reason}"
                 results[ticket_id] = CustomerStatusWritebackResult(
-                    reason, updated=bool(original and original.updated), failed=True,
+                    reason,
+                    updated=bool(original and original.updated),
+                    failed=True,
                 )
         db.rollback()
         return results
@@ -242,8 +265,10 @@ class TicketSnowReconcileObservationService:
         snapshots = {
             item.ticket.ticket_id: item.ticket
             for item in observations
-            if item.ticket.ticket_id in additional or (
-                item.ticket.ticket_id in results and (
+            if item.ticket.ticket_id in additional
+            or (
+                item.ticket.ticket_id in results
+                and (
                     results[item.ticket.ticket_id].failed
                     or (item.ticket.extra_data.get("snowReconcile") or {}).get("writebackPending")
                 )
@@ -268,8 +293,12 @@ class TicketSnowReconcileObservationService:
                     audit["writebackPending"] = result.failed or result.reason == "dry_run"
                     audit["writebackReason"] = result.reason
                 outcome = additional.get(ticket.ticket_id)
-                if (outcome and outcome.reason != "dry_run" and ticket.status == snapshot.status
-                        and ticket.resolved_at == snapshot.resolved_at):
+                if (
+                    outcome
+                    and outcome.reason != "dry_run"
+                    and ticket.status == snapshot.status
+                    and ticket.resolved_at == snapshot.resolved_at
+                ):
                     audit["additionalWritebackReason"] = outcome.reason
                     if not outcome.failed:
                         audit["additionalWritebackPendingFields"] = []

@@ -610,7 +610,7 @@ def pull_sg_otrs_ticket_sync(
     | windowOverlapMultiplier | 数字 | 否 | 3 | 窗口重叠倍数，覆盖调度间隔与时钟偏差 |
     | disableTimeWindow | 布尔 | 否 | false | 关闭时间窗全量拉取（全量补数用，注意限量） |
     | searchStates | 字符串/数组 | 否 | 空（全部状态） | 状态过滤覆盖，如 "Closed" 或 ["Closed","Resolved"] |
-    | reconcileEnabled / reconcile_enabled | 布尔 | 否 | false | 按号核验 SG 存量非终态、未转出工单，沿用 dryRun |
+    | reconcileEnabled / reconcile_enabled | 布尔 | 否 | false | 合并库内和表格非终态工单向 SG 核验，沿用 dryRun |
     | reconcileLimit / reconcile_limit | 整数 | 否 | 50 | 存量核验和本地倒计时刷新的各自上限，范围 1–500 |
     | maxRetries | 数字 | 否 | 3 | 瞬态错误最大尝试次数 |
     | retryDelaySec | 数字 | 否 | 2 | 瞬态错误基础退避秒数（等待=该值×尝试次数） |
@@ -804,7 +804,7 @@ def reconcile_service_now_ticket_sync(
 
     **注意事项：**
     - 全局配置已在「工单同步配置」的 ServiceNow 拉取（snowPull）卡片维护时，任务参数建议留空。
-    - 外部状态模式按 snowPull.requiredExternalStatuses 合并 SN、表格及本地在办和待补偿单；强制订正保留历史候选。
+    - 外部状态模式合并库内及表格非终态客户状态、SN 在办和待补偿单；同号逐行核验，原号未命中再去字母后缀复查。
     - 上线先保持 dryRun=true 观察差集，确认无误杀后再关闭演练。
     - 跟随模式下 legacyFinalStatuses 限制历史单普通变化的映射，missingStatus 用于历史单查无记录。
     - forceStatusSync=true 按有效映射强制订正，可能覆盖人工进度。日常关闭。

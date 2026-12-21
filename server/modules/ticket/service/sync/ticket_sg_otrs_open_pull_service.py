@@ -2,7 +2,8 @@
 工单 SG 提取开放工单列表抓取服务（sgPull 列表，增量窗口口径）。
 
 该服务只负责从 OTRS/Znuny 前端抓取待同步工单清单：
-- 主查询：AgentTicketSearch CSV + 更新时间窗增量（ChangeTimeSearchType=TimePoint，TicketChangeTimePoint = windowMinutes × windowOverlapMultiplier，等价 SN
+- 主查询：AgentTicketSearch CSV + 更新时间窗增量（ChangeTimeSearchType=TimePoint，
+  TicketChangeTimePoint = windowMinutes × windowOverlapMultiplier，等价 SN
   sys_updated_on 增量口径）——所有状态进窗（含 Closed/Resolved，关闭事件不丢失）；
 - 全量补数：disableTimeWindow=true 时去掉时间条件（一次 CSV 返回全量，注意单轮限量）；
 - 状态过滤：searchStates 非空时按状态过滤（如只拉 Closed）。
@@ -83,7 +84,7 @@ class TicketSgOtrsOpenPullService:
 
         实现过程：
         1. 基础参数：AgentTicketSearch/Subaction=Search/ResultForm=CSV/按 Age 倒序；
-        2. 时间窗：disableTimeWindow=false 时加 ChangeTimeSearchType=TimePoint 及相对分钟窗口（按工单变更时间，等价 SN 增量口径）；
+        2. 时间窗：disableTimeWindow=false 时加 ChangeTimeSearchType=TimePoint 及相对分钟窗口，按工单变更时间筛选；
         3. 状态过滤：searchStates 非空时按 States 多值键逐个追加（空=全部状态进窗）。
 
         :param pull_config: 归一化后的 sgPull 配置。
@@ -110,7 +111,7 @@ class TicketSgOtrsOpenPullService:
         return payload
 
     @classmethod
-    def visible_by_number(cls, client: httpx.Client, cookie: str, host: str, ticket_no: str) -> bool:
+    def state_by_number(cls, client: httpx.Client, cookie: str, host: str, ticket_no: str) -> str | None:
         """按号精确查当前账号可见性，无时间或状态限制。只接受合法 CSV 的明确结果。"""
         body = cls._build_search_payload({"disableTimeWindow": True})
         body.append(("TicketNumber", ticket_no))
@@ -125,10 +126,11 @@ class TicketSgOtrsOpenPullService:
         if rows is None or (not rows and len(response.text.strip().splitlines()) != 1):
             raise RuntimeError("SG 按号查询返回非法 CSV")
         if not rows:
-            return False
-        if any(row["ticket_no"].lstrip("0") == ticket_no.lstrip("0") for row in rows):
-            return True
-        raise RuntimeError("SG 按号查询返回非目标工单")
+            return None
+        if len(rows) != 1 or rows[0]["ticket_no"].lstrip("0") != ticket_no.lstrip("0"):
+            raise RuntimeError("SG 按号查询返回重复或非目标工单")
+        # 空字符串表示可见但 CSV 缺状态，仍需读取并校验详情。
+        return str(rows[0].get("state") or "").strip()
 
     @classmethod
     def fetch_tickets_by_search(

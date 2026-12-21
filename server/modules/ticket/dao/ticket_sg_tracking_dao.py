@@ -7,6 +7,7 @@ from sqlalchemy import String, cast, func, or_
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.util.ticket_reconcile_number_util import base_number, valid_number
 
 
 @dataclass(frozen=True)
@@ -18,6 +19,7 @@ class SgCandidate:
     record_id: str
     revision: int | None
     source: str = "sg_pull"
+    previously_visible: bool = False
 
 
 class TicketSgTrackingDao:
@@ -58,6 +60,42 @@ class TicketSgTrackingDao:
             query = query.filter((direct & has_id) | legacy if include_observed_legacy else has_id)
             last = Ticket.extra_data["sgReconcile"]["checkedAt"].as_string()
         return query.order_by(func.coalesce(last, ""), Ticket.ticket_id).limit(limit).all()
+
+    @staticmethod
+    def external_candidates(
+        db: Session, visible: dict[str, str], sheet: frozenset[str], terminal: frozenset[str], limit: int
+    ) -> list[SgCandidate]:
+        """按外部客户状态取并集，表格在办、外部回流、未知及补偿单均按上次核验时间轮转。"""
+        focused = {base_number(n) for n in sheet}
+        rows = db.query(
+            Ticket.ticket_id,
+            Ticket.ticket_no,
+            Ticket.extra_data["external_sync"],
+            Ticket.extra_data["external_field_mapping"]["customerExternalStatus"].as_string(),
+            Ticket.extra_data["sg_otrs_pull"]["recordId"].as_string(),
+            Ticket.extra_data["sgReconcile"],
+        ).filter(Ticket.del_flag == "0", or_(*(Ticket.ticket_no.like(f"{d}%") for d in "0123456789")))
+        ranked = []
+        for tid, number, meta, customer, record_id, audit in rows.yield_per(256):
+            source = (meta or {}).get("sourceSystem")
+            if source not in {"sg_pull", "feishu_bitable_pull"} or not valid_number(number, True):
+                continue
+            audit = audit or {}
+            local = str(customer or "").strip().casefold()
+            remote = visible.get(number) or visible.get(base_number(number))
+            if (
+                local in terminal
+                and base_number(number) not in focused
+                and not audit.get("writebackPending")
+                and (not remote or remote.casefold() == local)
+            ):
+                continue
+            item = SgCandidate(
+                tid, number, str(record_id or ""), meta.get("revision"), source, audit.get("lastProbeFound") is True
+            )
+            ranked.append((str(audit.get("checkedAt") or ""), tid, item))
+        ranked.sort()
+        return [item for _, _, item in ranked[:limit]]
 
     @staticmethod
     def visible_candidates(

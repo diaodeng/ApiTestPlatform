@@ -6,16 +6,22 @@ from datetime import datetime, timezone
 from sqlalchemy.orm import Session
 
 from modules.ticket.dao.ticket_dao import TicketDao
+from modules.ticket.dao.ticket_reconcile_sheet_dao import sheet_only_numbers
 from modules.ticket.dao.ticket_sg_tracking_dao import SgCandidate, TicketSgTrackingDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.sync.ticket_customer_status_writeback_service import TicketCustomerStatusWritebackService
+from modules.ticket.service.sync.ticket_external_reconcile_sheet_service import TicketExternalReconcileSheetService
+from modules.ticket.service.sync.ticket_pull_rotation_service import TicketPullRotationService
 from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
-from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import TicketSgOtrsOpenPullService
+from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import (
+    TicketSgOtrsOpenPullService,
+)
 from modules.ticket.service.sync.ticket_sg_otrs_session_service import TicketSgOtrsSessionService
 from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import sla_fields
+from modules.ticket.util.ticket_reconcile_number_util import base_number, terminal_states
 from utils.log_util import logger
 
 
@@ -39,64 +45,89 @@ class TicketSgTrackingService:
         stats = {"checked": 0, "missing": 0, "failed": 0, "refreshed": 0}
         if pull.get("reconcileEnabled"):
             visible = visible_states or {}
-            # 总核验量仍受 reconcileLimit 控制，为不在全量 CSV 的直连单保留少量配额。
-            absent = TicketSgTrackingDao.candidates(
-                db,
-                terminal=terminal,
-                limit=max(1, limit // 5) if visible else limit,
-                seen=set(visible) if visible_states is not None else seen,
-                include_observed_legacy=True,
-            )
-            candidates = []
-            for ticket in absent:
-                source = ticket.extra_data.get("external_sync") or {}
-                record_id = str((ticket.extra_data.get("sg_otrs_pull") or {}).get("recordId") or "")
-                if not record_id and ticket.ticket_no.isdigit() and source.get("sourceSystem") == "feishu_bitable_pull":
-                    record_id = str(int(ticket.ticket_no) - 1)
-                if record_id:
-                    candidates.append(
-                        SgCandidate(
-                            ticket.ticket_id,
-                            ticket.ticket_no,
-                            record_id,
-                            source.get("revision"),
-                            source.get("sourceSystem"),
-                        )
-                    )
-            candidates.extend(
-                TicketSgTrackingDao.visible_candidates(
+            effective = {**config, "sgPull": pull}
+            standalone = []
+            sheet_states = {}
+            rotation = {**pull, "sheetScope": "sg"}
+            if pull.get("handlingMode") == "external":
+                db.rollback()
+                try:
+                    sheet = asyncio.run(TicketExternalReconcileSheetService.read_pending(effective, sg=True))
+                except Exception as exc:
+                    sheet = frozenset()
+                    stats["failed"] += 1
+                    logger.exception(f"SG表格范围读取失败，继续核验库内工单: error={exc}")
+                numbers = sheet_only_numbers(db, sheet)
+                db.rollback()
+                candidates = TicketSgTrackingDao.external_candidates(db, visible, sheet, terminal_states(pull), limit)
+                db.rollback()
+                standalone = TicketExternalReconcileSheetService.select_batch(numbers, rotation, limit, len(candidates))
+                candidates = candidates[: limit - len(standalone)]
+            else:
+                # 总核验量仍受 reconcileLimit 控制，为不在全量 CSV 的直连单保留少量配额。
+                absent = TicketSgTrackingDao.candidates(
                     db,
-                    visible_states=visible,
-                    required_states=pull.get("requiredExternalStatuses") or [],
                     terminal=terminal,
-                    limit=limit - len(candidates),
+                    limit=max(1, limit // 5) if visible else limit,
+                    seen=set(visible) if visible_states is not None else seen,
+                    include_observed_legacy=True,
                 )
-            )
+                candidates = []
+                for ticket in absent:
+                    source = ticket.extra_data.get("external_sync") or {}
+                    record_id = str((ticket.extra_data.get("sg_otrs_pull") or {}).get("recordId") or "")
+                    if (
+                        not record_id
+                        and ticket.ticket_no.isdigit()
+                        and source.get("sourceSystem") == "feishu_bitable_pull"
+                    ):
+                        record_id = str(int(ticket.ticket_no) - 1)
+                    if record_id:
+                        candidates.append(
+                            SgCandidate(
+                                ticket.ticket_id,
+                                ticket.ticket_no,
+                                record_id,
+                                source.get("revision"),
+                                source.get("sourceSystem"),
+                                previously_visible=True,
+                            )
+                        )
+                candidates.extend(
+                    TicketSgTrackingDao.visible_candidates(
+                        db,
+                        visible_states=visible,
+                        required_states=pull.get("requiredExternalStatuses") or [],
+                        terminal=terminal,
+                        limit=limit - len(candidates),
+                    )
+                )
             db.rollback()
             observed = {}
             with TicketSgOtrsSessionService.build_http_client(timeout_sec=int(pull["timeoutSec"])) as client:
+                for entry in standalone:
+                    try:
+                        state = cls.probe_state(client, cookie, pull["host"], entry.ticket_no, "", visible)
+                        stats["checked"] += 1
+                        if state:
+                            sheet_states[entry.ticket_no] = state
+                        else:
+                            stats["missing"] += 1
+                            logger.info(f"SG仅表格工单未找到，保留原值: no={entry.ticket_no}")
+                    except Exception as exc:
+                        stats["failed"] += 1
+                        logger.warning(f"SG仅表格工单核验失败: no={entry.ticket_no}, error={exc}")
                 for item in candidates:
                     try:
-                        state = visible.get(item.number)
-                        if not state:
-                            accessible = TicketSgOtrsOpenPullService.visible_by_number(
-                                client,
-                                cookie,
-                                pull["host"],
-                                item.number,
-                            )
-                            state = (
-                                TicketSgOtrsDetailService.read_state(
-                                    client,
-                                    cookie,
-                                    pull["host"],
-                                    item.record_id,
-                                    item.number,
-                                )
-                                if accessible
-                                else "transfered"
-                            )
-                            stats["missing"] += int(not accessible)
+                        state = cls.probe_state(client, cookie, pull["host"], item.number, item.record_id, visible)
+                        if state is None:
+                            stats["missing"] += 1
+                            if base_number(item.number) != item.number or (
+                                item.source != "sg_pull" and not item.previously_visible
+                            ):
+                                logger.info(f"SG历史或后缀工单未确认，保留原值: no={item.number}")
+                            else:
+                                state = "transfered"
                         observed[item.ticket_id] = (state, "")
                         stats["checked"] += 1
                     except Exception as exc:
@@ -104,6 +135,9 @@ class TicketSgTrackingService:
                         stats["failed"] += 1
                         logger.warning(f"SG核验未知，保留上次结果: id={item.ticket_id}, error={exc}")
             if not pull.get("dryRun", True):
+                stats["failed"] += TicketExternalReconcileSheetService.write_confirmed(effective, sheet_states, sg=True)
+                if standalone and len(numbers) > len(standalone):
+                    TicketPullRotationService.advance(rotation, standalone)
                 try:
                     snapshots = cls.persist_batch(db, candidates, observed, pull, config, terminal)
                 except Exception as exc:
@@ -154,6 +188,23 @@ class TicketSgTrackingService:
                     logger.exception(f"SG 倒计时刷新失败: id={ticket_id}")
         logger.info(f"SG 存量检查: enabled={pull.get('reconcileEnabled')}, dryRun={pull.get('dryRun')}, {stats}")
         return stats
+
+    @staticmethod
+    def probe_state(client, cookie: str, host: str, number: str, record_id: str, visible: dict[str, str]) -> str | None:
+        """优先无窗 CSV 和精确原号；仅在合法空响应后去除人工后缀复查一次。"""
+        for current in dict.fromkeys([number, base_number(number)]):
+            if current != number:
+                logger.info(f"SG对账去字母后缀复查: no={number}")
+            state = visible.get(current) or TicketSgOtrsOpenPullService.state_by_number(client, cookie, host, current)
+            if state is None:
+                continue
+            if state:
+                return state
+            detail_id = record_id or (str(int(current) - 1) if current.isdigit() else "")
+            if not detail_id:
+                raise ValueError("SG 可见记录缺少状态及详情编号")
+            return TicketSgOtrsDetailService.read_state(client, cookie, host, detail_id, current)
+        return None
 
     @classmethod
     def persist_batch(
@@ -219,7 +270,7 @@ class TicketSgTrackingService:
                         audit["writebackPending"] = True
             for key, value in updates.items():
                 setattr(ticket, key, value)
-            if state:
+            if state and not terminal_missing:
                 snapshot = Ticket(**{column.name: getattr(ticket, column.name) for column in Ticket.__table__.columns})
                 changed = frozenset(
                     key

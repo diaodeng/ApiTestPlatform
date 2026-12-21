@@ -9,6 +9,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.util.ticket_reconcile_number_util import base_number, valid_number
 from utils.log_util import logger
 
 
@@ -33,6 +34,8 @@ class SnowReconcileFocus:
 
     ticket_nos: frozenset[str]
     required_statuses: frozenset[str]
+    terminal_states: frozenset[str] = frozenset()
+    sheet_numbers: frozenset[str] = frozenset()
 
 
 class TicketServiceNowReconcileDao:
@@ -79,6 +82,7 @@ class TicketServiceNowReconcileDao:
         active: list[SnowReconcileCandidate] = []
         terminal: list[SnowReconcileCandidate] = []
         matched_focus: set[str] = set()
+        focused = {base_number(n) for n in focus.ticket_nos} if focus else set()
         cursor = ""
         cutoff_text = cutoff.isoformat(timespec="microseconds") if cutoff else ""
         while True:
@@ -117,18 +121,27 @@ class TicketServiceNowReconcileDao:
                     # 外部状态模式不用 RD 状态筛选历史来源；明确客户状态优先于旧 handlingRequired 留痕。
                     if not tracked and not legacy_enabled:
                         continue
-                    listed = row.ticket_no in focus.ticket_nos
+                    if not valid_number(row.ticket_no, False):
+                        continue
+                    listed = base_number(row.ticket_no) in focused
                     if listed:
                         matched_focus.add(row.ticket_no)
                     customer_state = str(customer or "").strip().casefold()
                     local_required = customer_state in focus.required_statuses or (
                         not customer_state and required is True
                     )
+                    if focus.terminal_states:
+                        local_required = customer_state not in focus.terminal_states
                     if not (listed or local_required or pending):
                         continue
                     # 远端/表格刚出现但本地仍是非在办的回流单，立即核验，不等最小核验间隔。
-                    if (not pending and not (listed and not local_required) and cutoff_text
-                            and checked_at and checked_at > cutoff_text):
+                    if (
+                        not pending
+                        and not (listed and not local_required)
+                        and cutoff_text
+                        and checked_at
+                        and checked_at > cutoff_text
+                    ):
                         continue
                     terminal_state = customer_state == "transfered" or required is False
                     is_terminal = False
@@ -136,7 +149,8 @@ class TicketServiceNowReconcileDao:
                     if not tracked and not (legacy_enabled and (row.status in statuses or customer == "transfered")):
                         continue
                     terminal_state = (
-                        customer == "transfered" or required is False
+                        customer == "transfered"
+                        or required is False
                         or (required is None and row.status in terminal_statuses)
                     )
                     is_terminal = terminal_state and not pending

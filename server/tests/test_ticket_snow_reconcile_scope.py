@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from modules.ticket.dao.ticket_service_now_reconcile_dao import SnowReconcileFocus, TicketServiceNowReconcileDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.domain.ticket_bitable_record import BitableRecord
+from modules.ticket.service.sync.ticket_external_reconcile_sheet_service import TicketExternalReconcileSheetService
 from modules.ticket.service.sync.ticket_service_now_reconcile_service import TicketServiceNowReconcileService
 from modules.ticket.service.sync.ticket_snow_reconcile_scope_service import TicketSnowReconcileScopeService
 
@@ -48,28 +49,32 @@ async def test_customer_field_and_option_names_use_configuration():
     service.__aexit__ = AsyncMock()
     service.list_fields = AsyncMock(
         return_value=[
+            {"field_name": "Number"},
             {
                 "field_name": "Customer",
                 "type": 3,
                 "property": {
                     "options": [{"name": "open"}, {"name": "Doing"}, {"name": "Closed"}],
                 },
-            }
+            },
         ]
     )
     rows = [
+        BitableRecord("blank", {"Number": "INC3"}),
+        BitableRecord("unknown", {"Number": "INC4", "Customer": "Other"}),
+        BitableRecord("closed", {"Number": "INC5", "Customer": "Closed"}),
         BitableRecord("a", {"Number": "INC1B", "Customer": "open"}),
         BitableRecord("b", {"Number": "SCTASK2", "Customer": "Doing"}),
         BitableRecord("c", {"Number": "123456", "Customer": "Doing"}),
     ]
     service.search_records = AsyncMock(return_value=rows)
     with patch(
-        "modules.ticket.service.sync.ticket_snow_reconcile_scope_service.BitableRecordService", return_value=service
+        "modules.ticket.service.sync.ticket_external_reconcile_sheet_service.BitableRecordService", return_value=service
     ):
-        result = await scope.read_bitable_pending(config, required)
-    service.search_records.assert_awaited_once_with("Customer", ["Doing", "open"], field_names=["Number", "Customer"])
-    assert result == frozenset({"INC1", "SCTASK2"})
-    assert rows[0].fields["Number"] == "INC1B"
+        result = await TicketExternalReconcileSheetService.read_pending(config, sg=False)
+    service.search_records.assert_awaited_once_with("Number", [], field_names=["Number", "Customer"], nonempty=True)
+    assert result == frozenset({"INC1B", "SCTASK2", "INC3", "INC4"})
+    assert next(r for r in rows if r.record_id == "a").fields["Number"] == "INC1B"
 
 
 def test_remote_scope_removes_time_only_and_checks_customer_state():
@@ -185,8 +190,8 @@ def test_reconcile_entry_combines_bitable_and_remote_numbers_per_table():
             return_value={},
         ),
         patch.object(
-            TicketSnowReconcileScopeService,
-            "read_bitable_pending",
+            TicketExternalReconcileSheetService,
+            "read_pending",
             new_callable=AsyncMock,
             return_value=frozenset({"INC1", "SCTASK2"}),
         ) as bitable,

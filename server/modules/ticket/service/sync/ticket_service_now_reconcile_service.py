@@ -19,16 +19,21 @@ from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.credential.service.credential_resolve_service import CredentialResolveService
+from modules.ticket.dao.ticket_reconcile_sheet_dao import sheet_only_numbers
 from modules.ticket.dao.ticket_service_now_reconcile_dao import (
     SnowReconcileCandidate,
     SnowReconcileFocus,
     TicketServiceNowReconcileDao,
 )
+from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
+from modules.ticket.service.sync.ticket_external_reconcile_sheet_service import TicketExternalReconcileSheetService
+from modules.ticket.service.sync.ticket_pull_rotation_service import TicketPullRotationService
 from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
 from modules.ticket.service.sync.ticket_snow_reconcile_scope_service import TicketSnowReconcileScopeService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.ticket_reconcile_number_util import base_number, terminal_states
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
 
 
@@ -152,14 +157,28 @@ class TicketServiceNowReconcileService:
         try:
             # 显式强制订正保留历史候选口径；日常外部模式由客户状态名单确定关注范围。
             required = None if force_status_sync else TicketSnowReconcileScopeService.required_statuses(pull_config)
-            bitable_pending = asyncio.run(TicketSnowReconcileScopeService.read_bitable_pending(
-                observation_config, required,
-            )) if required is not None else frozenset()
         except Exception as exc:
             logger.exception(f"SN 对账客户状态范围查询失败: error={exc}")
             summary["failedCount"] += 1
             summary["failures"].append({"reason": "active_scope_failed", "detail": str(exc)})
             return summary
+
+        try:
+            bitable_pending = (
+                asyncio.run(
+                    TicketExternalReconcileSheetService.read_pending(
+                        observation_config,
+                        sg=False,
+                    )
+                )
+                if required is not None
+                else frozenset()
+            )
+        except Exception as exc:
+            logger.exception(f"SN表格候选读取失败，继续核验库内工单: error={exc}")
+            summary["failedCount"] += 1
+            summary["failures"].append({"reason":"sheet_scope_failed","detail":str(exc)})
+            bitable_pending = frozenset()
 
         # 对账遍历所有已配置表（含未启用拉取的表：表停拉后存量单仍需闭环终态）
         for table_config in pull_config.get("tables") or []:
@@ -176,13 +195,19 @@ class TicketServiceNowReconcileService:
                     # 空业务范围不能无限制查询 SN；停拉表仍按本地及表格在办单按号核验。
                     if table_config.get("enabled") and table_config.get("queryOverride"):
                         remote_pending = TicketSnowReconcileScopeService.read_remote_pending(
-                            table=table, prefix=prefix, table_config=table_config, required=required,
-                            instance_url=instance_url, headers=request_headers,
+                            table=table,
+                            prefix=prefix,
+                            table_config=table_config,
+                            required=required,
+                            instance_url=instance_url,
+                            headers=request_headers,
                         )
                     else:
                         logger.info(f"SN 对账远端在办范围跳过: table={table}, 未启用或未配置业务查询")
                     table_pending = frozenset(no for no in bitable_pending if no.startswith(prefix))
-                    focus = SnowReconcileFocus(remote_pending | table_pending, required)
+                    focus = SnowReconcileFocus(
+                        remote_pending | table_pending, required, terminal_states(pull_config), table_pending
+                    )
                     logger.info(
                         f"SN 对账客户状态范围: table={table}, remote={len(remote_pending)}, "
                         f"bitable={len(table_pending)}, union={len(focus.ticket_nos)}"
@@ -281,25 +306,52 @@ class TicketServiceNowReconcileService:
             f"elapsedMs={int((perf_counter() - candidate_started) * 1000)}"
         )
         dry_run = bool(reconcile_config.get("dryRun"))
+        # 仅表格工单独立分批，不把本轮因轮转而未选中的数据库工单当作缺失。
+        if focus and focus.sheet_numbers:
+            available = sheet_only_numbers(db, focus.sheet_numbers)
+            db.rollback()
+            rotation = {**pull_config, "sheetScope": table, "dryRun": dry_run}
+            limit = min(max(SyncUtil.safe_int(reconcile_config.get("maxCandidates")) or 500, 1), 5000)
+            selected = TicketExternalReconcileSheetService.select_batch(available, rotation, limit, len(candidates))
+            standalone = [entry.ticket_no for entry in selected]
+            candidates = candidates[: limit - len(standalone)]
+            for offset in range(0, len(standalone), batch_size):
+                numbers = standalone[offset : offset + batch_size]
+                try:
+                    found = cls._probe_scoped(numbers, table, table_config, batch_size, instance_url, request_headers)
+                    states = {}
+                    for number, row in found.items():
+                        facts = TicketExternalFactsService.refresh_customer_status(
+                            {
+                                "snowTable": table,
+                                "ticketStatus": TicketExternalFactsService.text(row["state"]),
+                                "externalGroupInScope": row.get("externalGroupInScope"),
+                            }
+                        )
+                        states[number] = facts["customerExternalStatus"]
+                    summary["probedCount"] += len(numbers)
+                    summary["skippedCount"] += len(numbers) - len(found)
+                    logger.info(
+                        f"SN仅表格核验: table={table}, found={len(found)}, "
+                        f"保留未找到={len(numbers) - len(found)}, dryRun={dry_run}"
+                    )
+                    if not dry_run:
+                        summary["failedCount"] += TicketExternalReconcileSheetService.write_confirmed(
+                            config, states, sg=False
+                        )
+                except Exception as exc:
+                    summary["failedCount"] += len(numbers)
+                    summary["failures"].append({"table": table, "reason": str(exc)})
+                    logger.exception(f"SN仅表格核验失败: table={table}, error={exc}")
+            if len(available) > len(selected):
+                TicketPullRotationService.advance(rotation, selected)
         for offset in range(0, len(candidates), batch_size):
             batch = candidates[offset : offset + batch_size]
             batch_started = perf_counter()
             try:
-                records = cls._probe_service_now_records(
-                    table=table,
-                    candidate_nos=[item.ticket_no for item in batch],
-                    batch_size=batch_size,
-                    instance_url=instance_url,
-                    request_headers=request_headers,
+                records = cls._probe_scoped(
+                    [item.ticket_no for item in batch], table, table_config, batch_size, instance_url, request_headers
                 )
-                scoped = TicketExternalGroupScopeService.confirm_records(
-                    records=list(records.values()),
-                    query_override=table_config.get("queryOverride"),
-                    instance_url=instance_url,
-                    table=table,
-                    headers=request_headers,
-                )
-                records = {str(row["number"]): row for row in scoped}
                 probe_ms = int((perf_counter() - batch_started) * 1000)
                 summary["probedCount"] += len(batch)
                 if dry_run:
@@ -308,6 +360,8 @@ class TicketServiceNowReconcileService:
                         action = "snow_pull_sync" if found and item.tracked else "legacy_probe"
                         if found and item.tracked:
                             summary["syncedCount"] += 1
+                        elif not found and base_number(item.ticket_no) != item.ticket_no:
+                            action = "suffix_not_found"
                         elif not found and item.tracked and not item.terminal:
                             action = "transfered"
                             summary["missingSetCount"] += 1
@@ -396,6 +450,25 @@ class TicketServiceNowReconcileService:
             terminal_cutoff=(datetime.now() - timedelta(hours=terminal_hours)).isoformat(timespec="seconds"),
             focus=focus,
         )
+
+    @classmethod
+    def _probe_scoped(cls, numbers, table, table_config, batch_size, instance_url, headers):
+        """原号优先；完整响应中缺失的字母尾号仅补查一次，按真实编号确认组范围。"""
+        options = {"table": table, "batch_size": batch_size, "instance_url": instance_url, "request_headers": headers}
+        found = cls._probe_service_now_records(candidate_nos=numbers, **options)
+        retry = sorted({base_number(n) for n in numbers if n not in found} - set(numbers))
+        if retry:
+            logger.info(f"SN对账去字母后缀复查: table={table}, count={len(retry)}")
+            found.update(cls._probe_service_now_records(candidate_nos=retry, **options))
+        scoped = TicketExternalGroupScopeService.confirm_records(
+            records=list(found.values()),
+            query_override=table_config.get("queryOverride"),
+            instance_url=instance_url,
+            table=table,
+            headers=headers,
+        )
+        by_number = {str(row["number"]): row for row in scoped}
+        return {n: by_number[key] for n in numbers if (key := n if n in found else base_number(n)) in by_number}
 
     @classmethod
     def _probe_service_now_records(

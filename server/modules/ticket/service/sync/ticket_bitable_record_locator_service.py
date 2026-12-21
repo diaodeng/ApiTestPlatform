@@ -37,6 +37,7 @@ class BitableRecordLookupResult:
     """按调用方工单键返回定位结果和逐条跳过原因。"""
 
     matches: dict[str, BitableRecordMatch] = field(default_factory=dict)
+    duplicates: dict[str, list[BitableRecordMatch]] = field(default_factory=dict)
     missing: set[str] = field(default_factory=set)
     conflicts: dict[str, list[str]] = field(default_factory=dict)
     failures: dict[str, str] = field(default_factory=dict)
@@ -71,12 +72,15 @@ class TicketBitableRecordLocatorService:
         service: BitableRecordService,
         lookup: dict[str, Any],
         requests: list[BitableRecordLookupRequest],
+        reconcile_numbers: bool = False,
     ) -> BitableRecordLookupResult:
         """验证可用缓存，再按需完整搜索；只有成功搜索无命中才标为 missing。"""
         started = perf_counter()
         result = BitableRecordLookupResult()
         bitable_field = str(lookup.get("bitableField") or "工单编号").strip()
         mode = str(lookup.get("mode") or "field_match").strip().lower()
+        # 对账必须遍历同号全部行，单记录缓存不能证明唯一。其它链路仍严格拒绝歧义。
+        all_rows = reconcile_numbers and mode == "field_match" and lookup.get("ticketField", "ticket_no") == "ticket_no"
         target = service.target
         unique_requests: dict[str, BitableRecordLookupRequest] = {}
         for item in requests:
@@ -92,7 +96,7 @@ class TicketBitableRecordLocatorService:
             unique_requests[key] = BitableRecordLookupRequest(
                 key=key,
                 lookup_value=value,
-                cached_record_id=str(item.cached_record_id or "").strip(),
+                cached_record_id="" if all_rows else str(item.cached_record_id or "").strip(),
                 cached_app_token=str(item.cached_app_token or "").strip(),
                 cached_table_id=str(item.cached_table_id or "").strip(),
             )
@@ -159,9 +163,7 @@ class TicketBitableRecordLocatorService:
                         result.failures[item.key] = "cached_record_validation_incomplete"
                         continue
                     current_value = cell_text(record.fields.get(bitable_field)).strip()
-                    scoped_record_mode = mode == "record_id" and bool(
-                        item.cached_app_token and item.cached_table_id
-                    )
+                    scoped_record_mode = mode == "record_id" and bool(item.cached_app_token and item.cached_table_id)
                     if scoped_record_mode or current_value == item.lookup_value:
                         result.matches[item.key] = BitableRecordMatch(
                             record_id=record_id,
@@ -198,9 +200,7 @@ class TicketBitableRecordLocatorService:
             for record in records:
                 record_value = cell_text(record.fields.get(bitable_field)).strip()
                 if record_value not in allowed_values:
-                    logger.warning(
-                        f"飞书批量反查忽略范围外记录: field={bitable_field}, record_id={record.record_id}"
-                    )
+                    logger.warning(f"飞书批量反查忽略范围外记录: field={bitable_field}, record_id={record.record_id}")
                     continue
                 record_buckets[record_value].append(record)
 
@@ -219,7 +219,12 @@ class TicketBitableRecordLocatorService:
                 if duplicate_ids:
                     result.conflicts[key] = sorted(set(by_id) | duplicate_ids)
                     continue
-                if len(by_id) == 1:
+                if all_rows and len(by_id) > 1 and len(keys) == 1:
+                    result.duplicates[key] = [
+                        BitableRecordMatch(row.record_id, row.fields, False, row.shared_url)
+                        for row in list(by_id.values())[1:]
+                    ]
+                if len(by_id) == 1 or key in result.duplicates:
                     record = next(iter(by_id.values()))
                     result.matches[key] = BitableRecordMatch(
                         record_id=record.record_id,

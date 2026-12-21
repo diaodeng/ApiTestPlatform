@@ -46,7 +46,7 @@ class TicketCustomerStatusWritebackService:
         tickets: list[Ticket],
         scene: str,
     ) -> dict[int, CustomerStatusWritebackResult]:
-        """只读取及更新已唯一定位的记录；无差异、演练和未找到记录均不写。"""
+        """逐行核验同号记录；无差异、演练和未找到记录均不写。"""
         if not tickets:
             return {}
         pull = config.get("sgPull" if scene == "sg_pull" else "snowPull") or {}
@@ -92,55 +92,61 @@ class TicketCustomerStatusWritebackService:
                 located = await TicketBitableRecordLocatorService.locate_records(
                     service=service,
                     lookup=lookup,
+                    reconcile_numbers=True,
                     requests=requests,
                 )
                 record_owners: dict[str, list[int]] = {}
                 for t in tickets:
-                    match = located.matches.get(str(t.ticket_id))
-                    if match:
-                        record_owners.setdefault(match.record_id, []).append(t.ticket_id)
+                    key = str(t.ticket_id)
+                    for match in [located.matches.get(key), *located.duplicates.get(key, [])]:
+                        if match:
+                            record_owners.setdefault(match.record_id, []).append(t.ticket_id)
                 updates: list[BitableUpdate] = []
                 owners: dict[str, int] = {}
                 for t in tickets:
                     key = str(t.ticket_id)
                     facts = (t.extra_data or {}).get("external_field_mapping") or {}
                     raw = str(facts.get("customerExternalStatus") or "").strip()
-                    match = located.matches.get(key)
-                    if not raw:
-                        results[t.ticket_id] = CustomerStatusWritebackResult("customer_status_unavailable")
-                    elif key in located.failures or key in located.conflicts:
-                        results[t.ticket_id] = CustomerStatusWritebackResult(
-                            located.failures.get(key) or "record_lookup_conflict",
-                            failed=True,
-                        )
-                    elif match is None:
-                        results[t.ticket_id] = CustomerStatusWritebackResult(
-                            "record_not_found" if key in located.missing else "record_lookup_incomplete",
-                            failed=key not in located.missing,
-                        )
-                    elif len(record_owners[match.record_id]) != 1:
-                        results[t.ticket_id] = CustomerStatusWritebackResult("record_id_shared", failed=True)
-                    else:
-                        current = cell_text(match.fields.get(field)).strip()
-                        value = str((mapping.get("valueMap") or {}).get(raw) or raw).strip()
-                        if current == value:
-                            results[t.ticket_id] = CustomerStatusWritebackResult("no_diff")
-                        elif mapping.get("fillIfEmpty") and current:
-                            results[t.ticket_id] = CustomerStatusWritebackResult("fill_if_empty")
-                        elif choices and value not in choices:
+                    for match in [located.matches.get(key), *located.duplicates.get(key, [])]:
+                        if t.ticket_id in results and results[t.ticket_id].failed:
+                            continue
+                        if not raw:
+                            results[t.ticket_id] = CustomerStatusWritebackResult("customer_status_unavailable")
+                        elif key in located.failures or key in located.conflicts:
                             results[t.ticket_id] = CustomerStatusWritebackResult(
-                                "single_select_option_missing", failed=True
+                                located.failures.get(key) or "record_lookup_conflict",
+                                failed=True,
                             )
-                        elif wb.get("dryRun", True):
-                            results[t.ticket_id] = CustomerStatusWritebackResult("dry_run")
+                        elif match is None:
+                            results[t.ticket_id] = CustomerStatusWritebackResult(
+                                "record_not_found" if key in located.missing else "record_lookup_incomplete",
+                                failed=key not in located.missing,
+                            )
+                        elif len(record_owners[match.record_id]) != 1:
+                            results[t.ticket_id] = CustomerStatusWritebackResult("record_id_shared", failed=True)
                         else:
-                            updates.append(BitableUpdate(match.record_id, {field: value}))
-                            owners[match.record_id] = t.ticket_id
+                            current = cell_text(match.fields.get(field)).strip()
+                            value = str((mapping.get("valueMap") or {}).get(raw) or raw).strip()
+                            if current == value:
+                                results[t.ticket_id] = CustomerStatusWritebackResult("no_diff")
+                            elif mapping.get("fillIfEmpty") and current:
+                                results[t.ticket_id] = CustomerStatusWritebackResult("fill_if_empty")
+                            elif choices and value not in choices:
+                                results[t.ticket_id] = CustomerStatusWritebackResult(
+                                    "single_select_option_missing", failed=True
+                                )
+                            elif wb.get("dryRun", True):
+                                results[t.ticket_id] = CustomerStatusWritebackResult("dry_run")
+                            else:
+                                updates.append(BitableUpdate(match.record_id, {field: value}))
+                                owners[match.record_id] = t.ticket_id
                 if updates:
                     written = await service.update_records(updates)
                     for record_id, ticket_id in owners.items():
                         item = written.get(record_id)
                         ok = bool(item and item.updated)
+                        if ticket_id in results and results[ticket_id].failed:
+                            continue
                         results[ticket_id] = CustomerStatusWritebackResult(
                             "updated" if ok else (item.reason if item else "missing_write_result"),
                             updated=ok,
@@ -154,5 +160,5 @@ class TicketCustomerStatusWritebackService:
         except Exception as exc:
             logger.warning(f"客户状态批量回写失败: scene={scene}, error={exc}")
             for t in tickets:
-                results.setdefault(t.ticket_id, CustomerStatusWritebackResult(str(exc), failed=True))
+                results[t.ticket_id] = CustomerStatusWritebackResult(str(exc), failed=True)
         return results
