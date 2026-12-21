@@ -26,8 +26,8 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.vo.ticket_vo import TicketExternalSyncUpsertModel, TicketSyncAutomationModel
 from modules.ticket.service.collaboration.ticket_comment_core_service import TicketCommentCoreService
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
-from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
+from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.service.sync.ticket_service_now_ack_recovery_service import (
     AckWriteCandidate,
     TicketServiceNowAckRecoveryService,
@@ -37,11 +37,11 @@ from modules.ticket.service.sync.ticket_service_now_attachment_sync_service impo
     TicketServiceNowAttachmentSyncService,
 )
 from modules.ticket.service.sync.ticket_service_now_variable_service import TicketServiceNowVariableService
+from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_owner_service import TicketSyncOwnerService
 from modules.ticket.service.sync.ticket_sync_post_process_service import TicketSyncPostProcessService
 from modules.ticket.service.sync.ticket_sync_service import TicketSyncService
-from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_external_sla_util import ticket_type_fields
 from modules.ticket.util.ticket_person_alias_util import complete_assignee_alias_pair
@@ -519,7 +519,10 @@ class TicketServiceNowPullService:
             )
             if should_skip:
                 if existing_ticket and skip_reason == "snapshot_not_changed":
-                    TicketPullSnapshotService.refresh(db, existing_ticket, cls.SYNC_SCENE, sync_object.extra_data, pull_config)
+                    # 快照未变也要刷新快照留痕（pulledAt 等），但不重新入库
+                    TicketPullSnapshotService.refresh(
+                        db, existing_ticket, cls.SYNC_SCENE, sync_object.extra_data, pull_config
+                    )
                 summary["skippedCount"] += 1
                 summary["skipReasons"][skip_reason] = int(summary["skipReasons"].get(skip_reason) or 0) + 1
                 return
@@ -577,12 +580,16 @@ class TicketServiceNowPullService:
                         ack_config=pull_config.get("ackWrite") or {},
                     )
                     ack_write_candidates.append(candidate)
-                    deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
-                        sync_object.model_dump(),
-                        deferred_current_user_payload,
-                        cls.SYNC_SCENE,
-                        force_status_sync=force_status_sync,
-                    )
+                # 延后后处理派发对所有同步成功单（新建与存量更新）都必须执行：
+                # 12-18 提交 585ead1e 曾把本赋值误缩进进 is_new_ticket 分支，导致存量单
+                # 更新时 deferred_dispatch 未赋值即被下方引用，UnboundLocalError 把
+                # 已成功落库的更新在收尾阶段炸成 failedCount（字段更新被回滚/后处理被吞）。
+                deferred_dispatch = TicketSyncPostProcessService.dispatch_deferred_sync_post_process_task(
+                    sync_object.model_dump(),
+                    deferred_current_user_payload,
+                    cls.SYNC_SCENE,
+                    force_status_sync=force_status_sync,
+                )
                 if deferred_dispatch.get("mode") != TicketSyncPostProcessService.CELERY_DISPATCH_MODE:
                     TicketSyncPostProcessService.run_deferred_sync_post_process(
                         sync_object.model_dump(),

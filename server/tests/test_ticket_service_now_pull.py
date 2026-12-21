@@ -269,6 +269,98 @@ class TestShouldSkipServiceNowPullRecord:
         assert should_skip is False
 
 
+class TestSyncSingleRecordDispatch:
+    """单条入库的延后后处理派发回归测试。
+
+    背景（12-21 定案）：12-18 提交 585ead1e 曾把 deferred_dispatch 赋值误缩进进
+    "新建单"分支，导致存量单更新成功后在收尾引用处抛 UnboundLocalError，
+    已落库字段被回滚、延后后处理被吞（INC00002438941 优先级 3→2 不同步即此因）。
+    本组用例锁定两个关键语义：①存量单与新建单都必须派发后处理；
+    ②派发失败的兜底执行同样对两类单生效。
+    """
+
+    def _run_sync_single_record(self, *, existing_ticket):
+        """
+        用打桩依赖执行 sync_single_record，返回 (summary, 断言用打桩对象集合)。
+
+        实现过程：build/resolve/sync 全部打桩，隔离 DB 与 Celery；
+        dispatch 桩返回 background 模式（触发兜底 run_deferred 分支）。
+        """
+        record = _sample_display_record()
+        # 对齐表级摘要初始结构（syncedCount/failedCount/skippedCount 等计数键必须预置）
+        summary = {
+            "skipReasons": {}, "failures": [], "recordCount": 0,
+            "syncedCount": 0, "failedCount": 0, "skippedCount": 0,
+        }
+        automation = None  # automation_model 仅随载荷透传，此处不参与派发语义判定
+        sync_object = TicketServiceNowPullService.build_service_now_pull_sync_object(
+            record=record,
+            table="incident",
+            config=_pull_config(),
+            table_config=_table_config(),
+            required_fields=None,
+        )
+        assert sync_object is not None
+        dispatch_mock = Mock(
+            return_value={"mode": "background", "celeryAvailable": False, "skipped": False}
+        )
+        run_mock = Mock()
+        with patch.object(
+            TicketServiceNowPullService, "build_service_now_pull_sync_object", return_value=sync_object
+        ), patch.object(
+            TicketServiceNowPullService,
+            "_resolve_existing_ticket",
+            return_value=(existing_ticket, ""),
+        ), patch.object(
+            TicketServiceNowPullService, "resolve_service_now_conflict", return_value=(False, "")
+        ), patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketSyncService"
+        ) as sync_service_mock, patch(
+            "modules.ticket.service.sync.ticket_service_now_pull_service.TicketSyncPostProcessService"
+        ) as post_process_mock:
+            sync_service_mock.sync_external_ticket.return_value = SimpleNamespace(
+                is_success=True, result={"ticketId": 123}
+            )
+            post_process_mock.CELERY_DISPATCH_MODE = "celery"
+            post_process_mock.dispatch_deferred_sync_post_process_task = dispatch_mock
+            post_process_mock.run_deferred_sync_post_process = run_mock
+            TicketServiceNowPullService.sync_single_record(
+                None,
+                record=record,
+                table="incident",
+                pull_config=_pull_config(),
+                table_config=_table_config(),
+                automation_model=automation,
+                required_fields=None,
+                fallback_user=SimpleNamespace(user_id=1, user_name="tester"),
+                deferred_current_user_payload={},
+                force_sync=False,
+                summary=summary,
+            )
+        return summary, dispatch_mock, run_mock
+
+    def test_existing_ticket_update_dispatches_post_process(self):
+        """存量单（is_new_ticket=False）同步成功后必须正常派发延后后处理，不抛 UnboundLocalError。"""
+        existing = SimpleNamespace(
+            ticket_id=123,
+            extra_data={"service_now_pull": {"recordId": "sys_1", "snapshotHash": "h_old"}},
+        )
+        summary, dispatch_mock, run_mock = self._run_sync_single_record(existing_ticket=existing)
+        # 修复前：此处因 deferred_dispatch 未赋值进入 failures（UnboundLocalError）。
+        assert summary["failures"] == []
+        assert summary.get("syncedCount") == 1
+        assert dispatch_mock.call_count == 1
+        assert run_mock.call_count == 1  # background 模式兜底立即执行
+
+    def test_new_ticket_dispatches_post_process(self):
+        """新建单（is_new_ticket=True）同步成功后照常派发延后后处理（锁定既有行为不被回归）。"""
+        summary, dispatch_mock, run_mock = self._run_sync_single_record(existing_ticket=None)
+        assert summary["failures"] == []
+        assert summary.get("syncedCount") == 1
+        assert dispatch_mock.call_count == 1
+        assert run_mock.call_count == 1
+
+
 class TestResolveServiceNowConflict:
     """来源冲突策略测试。"""
 
