@@ -247,7 +247,9 @@ class BitableRecordService:
             absent.update(set(batch) - seen)
         return BitableReadResult(records=records, absent=absent, forbidden=forbidden, unknown=unknown)
 
-    async def search_records(self, field_name: str, values: list[str]) -> list[BitableRecord]:
+    async def search_records(
+        self, field_name: str, values: list[str], *, field_names: list[str] | None = None,
+    ) -> list[BitableRecord]:
         """按字段值分组执行 OR 搜索，穷尽分页并拒绝越界结果。"""
         field = str(field_name or "").strip()
         requested = list(dict.fromkeys(str(value).strip() for value in values if str(value).strip()))
@@ -271,9 +273,15 @@ class BitableRecordService:
                 params: dict[str, Any] = {"page_size": 500, "with_shared_url": "true", "view_type": "raw"}
                 if page_token:
                     params["page_token"] = page_token
+                body: dict[str, Any] = {"filter": filter_data, "automatic_fields": True}
+                if field_names is not None:
+                    # 候选筛选仅投影定位列及过滤列，普通记录定位仍读取全部字段。
+                    body["field_names"] = list(dict.fromkeys([field, *field_names]))
+                    body.pop("automatic_fields")
+                    params.pop("with_shared_url", None)
                 data = await self._request_json(
                     "POST", self._table_url("records/search"),
-                    json={"filter": filter_data, "automatic_fields": True}, params=params,
+                    json=body, params=params,
                 )
                 items = data.get("items")
                 if not isinstance(items, list):

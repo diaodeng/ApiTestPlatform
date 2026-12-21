@@ -545,7 +545,7 @@ class TestMultiSelectWrap:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -569,7 +569,7 @@ class TestMultiSelectWrap:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -594,7 +594,7 @@ class TestMultiSelectWrap:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -618,7 +618,7 @@ class TestMultiSelectWrap:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -643,7 +643,7 @@ class TestMultiSelectWrap:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -716,7 +716,7 @@ class TestSourceSystemFieldRead:
             ]
         }
         field_meta = {"工单来源": {"type": 3, "property": {"options": [{"name": "ServiceNow"}, {"name": "OTRS"}]}}}
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -745,7 +745,7 @@ class TestFillIfEmptyMapping:
             ]
         }
         current_fields = {"系统模块": "店务 - 收货/退货/DDR/PO"}
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -770,7 +770,7 @@ class TestFillIfEmptyMapping:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -801,7 +801,7 @@ class TestFillIfEmptyMapping:
         }
         # 真实新增路径形态：current_fields 仅由附件映射的 bitableField 空列表构造
         current_fields = {"(IT)工单附件": []}
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -825,7 +825,7 @@ class TestFillIfEmptyMapping:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -904,7 +904,7 @@ class TestDiffAndEquality:
 
     def test_diff_only_keeps_changed(self):
         """diff 只保留与现值不一致的字段。"""
-        diff = TicketSnowBitableWritebackService._diff_fields(
+        diff = TicketSnowBitableWritebackService.diff_fields(
             {"状态": "处理中", "标题": "新标题"},
             {"状态": "处理中", "标题": "旧标题"},
         )
@@ -912,7 +912,7 @@ class TestDiffAndEquality:
 
     def test_diff_empty_when_all_equal(self):
         """全部一致时 diff 为空（防环：不发出 PUT）。"""
-        diff = TicketSnowBitableWritebackService._diff_fields(
+        diff = TicketSnowBitableWritebackService.diff_fields(
             {"状态": "处理中"},
             {"状态": "处理中"},
         )
@@ -1283,7 +1283,7 @@ class TestExternalStatusWriteGate:
         """不再按外部文本重算研发列；初次补空与事件回写分开。"""
         ticket = self._snow_ticket(audit={"kept": True}, internal_status="closed", snapshot_status="Open")
         ticket.extra_data["internal_status_sync"] = {"writebackAllowed": allowed, "targetInternalStatus": "closed"}
-        fields, _ = await TicketSnowBitableWritebackService._build_write_fields_async(
+        fields, _ = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None, runtime_config={}, ticket=ticket, sync_scene=scene,
             current_fields={"(RD)工單狀態": "人工维护"} if occupied else {},
             writeback=self._status_writeback(), field_meta=self._status_field_meta(),
@@ -1299,7 +1299,7 @@ class TestExternalStatusWriteGate:
             "writebackAllowed": True, "targetInternalStatus": "closed", "writebackId": "event-1",
         }
         ticket.extra_data["snow_bitable_writeback"] = {"statusDecisionId": "event-1"}
-        fields, _ = await TicketSnowBitableWritebackService._build_write_fields_async(
+        fields, _ = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None, runtime_config={}, ticket=ticket, sync_scene="snow_pull",
             current_fields={"(RD)工單狀態": "人工维护"},
             writeback=self._status_writeback(), field_meta=self._status_field_meta(), sync_config={},
@@ -1315,7 +1315,7 @@ class TestExternalStatusWriteGate:
             status="processing",
             extra_data={},
         )
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=self._status_writeback(),
@@ -1344,7 +1344,7 @@ class TestExternalStatusWriteGate:
                 },
             ]
         }
-        write_fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
             db=None,
             runtime_config={},
             writeback=writeback,
@@ -1362,7 +1362,7 @@ async def test_legacy_text_mapping_writes_numeric_sla_value():
     """旧文本映射遇到实际数字列，生成数字 JSON 值且不影响客户状态。"""
     ticket = _ticket()
     ticket.extra_data = {"external_field_mapping": {"slaRemainingSeconds": -123, "customerExternalStatus": "Assigned"}}
-    fields, notes = await TicketSnowBitableWritebackService._build_write_fields_async(
+    fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
         db=MagicMock(), runtime_config={}, ticket=ticket,
         writeback={"fieldMappings": [
             {"bitableField": "SLA", "ticketField": "slaRemainingSeconds", "valueType": "text"},

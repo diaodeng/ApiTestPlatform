@@ -166,6 +166,24 @@ async def test_search_pages_complete_and_validate_scope_and_empty_is_noop(monkey
 
 
 @pytest.mark.asyncio
+async def test_search_projects_only_requested_fields(monkeypatch):
+    """待处理候选搜索只发送必要列名，不请求共享链接或自动字段。"""
+    def handler(request):
+        if request.url.path.endswith("tenant_access_token/internal"):
+            return token_response()
+        body = json.loads(request.content)
+        assert body["field_names"] == ["Customer", "Number"]
+        assert "automatic_fields" not in body
+        assert "with_shared_url" not in request.url.params
+        return api_response({"items": [record("r1", {"Customer": "Open", "Number": "INC1"})], "has_more": False})
+
+    install_client(monkeypatch, handler)
+    async with BitableRecordService(TARGET) as service:
+        rows = await service.search_records("Customer", ["Open"], field_names=["Number"])
+    assert rows[0].fields["Number"] == "INC1"
+
+
+@pytest.mark.asyncio
 async def test_search_rejects_out_of_scope_row_and_bad_pagination(monkeypatch):
     """过滤响应越界、重复分页令牌均作为结构化协议错误抛出。"""
     mode = {"bad_scope": True}

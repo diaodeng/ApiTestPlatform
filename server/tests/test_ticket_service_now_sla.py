@@ -464,7 +464,7 @@ def targeted(monkeypatch):
     monkeypatch.setattr(TicketSyncNotifyService, "update_bitable_record_fields_async", update)
     monkeypatch.setattr(TicketSyncNotifyService, "query_bitable_fields_async", metadata)
     for name in (
-        "_build_write_fields_async",
+        "build_write_fields_async",
         "_resolve_record_shared_url_async",
         "_send_feishu_link_reply_async",
         "_convert_user_async",

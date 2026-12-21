@@ -4,12 +4,14 @@
 对账仅观察状态，正文、附件、人员路由等完整同步仍由主拉取负责。
 只有跟随模式使用历史单终态名单及历史单兜底状态。
 
-候选按已跟踪 SN 标记与配置状态有界收集，并按 lastCheckedAt 轮转、对终态降频。
+外部状态模式按 SN/表格当前待处理范围和本地待补偿记录收集候选，旧映射模式保留终态降频。
 
 写库动作支持 dryRun 演练模式（只记录将对账出的动作，不写库），上线先演练观察差集。
 """
 
+import asyncio
 from datetime import datetime, timedelta
+from time import perf_counter
 from typing import Any
 
 from loguru import logger
@@ -17,9 +19,14 @@ from sqlalchemy.orm import Session
 
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from modules.credential.service.credential_resolve_service import CredentialResolveService
-from modules.ticket.dao.ticket_service_now_reconcile_dao import SnowReconcileCandidate, TicketServiceNowReconcileDao
+from modules.ticket.dao.ticket_service_now_reconcile_dao import (
+    SnowReconcileCandidate,
+    SnowReconcileFocus,
+    TicketServiceNowReconcileDao,
+)
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
 from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
+from modules.ticket.service.sync.ticket_snow_reconcile_scope_service import TicketSnowReconcileScopeService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.sync_util import SyncUtil
 from modules.ticket.util.ticket_service_now_table_api_util import ServiceNowTableApiUtil
@@ -110,7 +117,9 @@ class TicketServiceNowReconcileService:
             enabled_check_errors.append("instanceUrl")
         if not str(pull_config.get("credentialBindingId") or "").strip():
             enabled_check_errors.append("credentialBindingId")
-        if not reconcile_config.get("candidateStatuses"):
+        if (force_status_sync or pull_config.get("handlingMode") != "external") and not reconcile_config.get(
+            "candidateStatuses"
+        ):
             enabled_check_errors.append("reconcile.candidateStatuses")
         if enabled_check_errors:
             return {
@@ -139,6 +148,18 @@ class TicketServiceNowReconcileService:
 
         # 对账范围、状态决策和回写使用同一份本轮配置。
         observation_config = {**config, "snowPull": {**pull_config, "reconcile": reconcile_config}}
+        db.rollback()
+        try:
+            # 显式强制订正保留历史候选口径；日常外部模式由客户状态名单确定关注范围。
+            required = None if force_status_sync else TicketSnowReconcileScopeService.required_statuses(pull_config)
+            bitable_pending = asyncio.run(TicketSnowReconcileScopeService.read_bitable_pending(
+                observation_config, required,
+            )) if required is not None else frozenset()
+        except Exception as exc:
+            logger.exception(f"SN 对账客户状态范围查询失败: error={exc}")
+            summary["failedCount"] += 1
+            summary["failures"].append({"reason": "active_scope_failed", "detail": str(exc)})
+            return summary
 
         # 对账遍历所有已配置表（含未启用拉取的表：表停拉后存量单仍需闭环终态）
         for table_config in pull_config.get("tables") or []:
@@ -148,6 +169,24 @@ class TicketServiceNowReconcileService:
             if not table_config.get("enabled"):
                 logger.info(f"ServiceNow 对账覆盖未启用拉取的表: table={table}（存量单仍参与终态回刷）")
             try:
+                focus = None
+                prefix = cls.TABLE_PREFIX_BY_NAME.get(table)
+                if required is not None and prefix:
+                    remote_pending = frozenset()
+                    # 空业务范围不能无限制查询 SN；停拉表仍按本地及表格在办单按号核验。
+                    if table_config.get("enabled") and table_config.get("queryOverride"):
+                        remote_pending = TicketSnowReconcileScopeService.read_remote_pending(
+                            table=table, prefix=prefix, table_config=table_config, required=required,
+                            instance_url=instance_url, headers=request_headers,
+                        )
+                    else:
+                        logger.info(f"SN 对账远端在办范围跳过: table={table}, 未启用或未配置业务查询")
+                    table_pending = frozenset(no for no in bitable_pending if no.startswith(prefix))
+                    focus = SnowReconcileFocus(remote_pending | table_pending, required)
+                    logger.info(
+                        f"SN 对账客户状态范围: table={table}, remote={len(remote_pending)}, "
+                        f"bitable={len(table_pending)}, union={len(focus.ticket_nos)}"
+                    )
                 table_summary = cls._reconcile_single_table(
                     db,
                     table=table,
@@ -158,6 +197,7 @@ class TicketServiceNowReconcileService:
                     request_headers=request_headers,
                     config=observation_config,
                     force_status_sync=force_status_sync,
+                    focus=focus,
                 )
                 cls._merge_summary(summary, table_summary)
             except Exception as exc:
@@ -206,6 +246,7 @@ class TicketServiceNowReconcileService:
         request_headers: dict[str, str],
         config: dict[str, Any],
         force_status_sync: bool = False,
+        focus: SnowReconcileFocus | None = None,
     ) -> dict[str, Any]:
         """按批次执行候选查询、远端状态和范围查询、短事务更新及飞书批量回写。"""
         summary = {
@@ -224,6 +265,7 @@ class TicketServiceNowReconcileService:
             summary["skipReasons"]["table_prefix_unregistered"] = 1
             return summary
         batch_size = min(max(int(reconcile_config.get("batchSize") or 50), 1), 200)
+        candidate_started = perf_counter()
         candidates = cls._collect_reconcile_candidates(
             db,
             prefix=prefix,
@@ -231,12 +273,17 @@ class TicketServiceNowReconcileService:
             min_age_minutes=int(reconcile_config.get("minAgeMinutes") or 0),
             legacy_enabled=bool(reconcile_config.get("legacyEnabled")),
             reconcile_config=reconcile_config,
+            focus=focus,
         )
         db.rollback()
-        logger.info(f"ServiceNow 对账候选收集完成: table={table}, candidates={len(candidates)}, batch={batch_size}")
+        logger.info(
+            f"ServiceNow 对账候选收集完成: table={table}, candidates={len(candidates)}, batch={batch_size}, "
+            f"elapsedMs={int((perf_counter() - candidate_started) * 1000)}"
+        )
         dry_run = bool(reconcile_config.get("dryRun"))
         for offset in range(0, len(candidates), batch_size):
             batch = candidates[offset : offset + batch_size]
+            batch_started = perf_counter()
             try:
                 records = cls._probe_service_now_records(
                     table=table,
@@ -253,6 +300,7 @@ class TicketServiceNowReconcileService:
                     headers=request_headers,
                 )
                 records = {str(row["number"]): row for row in scoped}
+                probe_ms = int((perf_counter() - batch_started) * 1000)
                 summary["probedCount"] += len(batch)
                 if dry_run:
                     for item in batch:
@@ -266,6 +314,7 @@ class TicketServiceNowReconcileService:
                         if len(summary["samples"]) < cls.MAX_SUMMARY_SAMPLES:
                             summary["samples"].append({"ticketNo": item.ticket_no, "action": action})
                     continue
+                db_started = perf_counter()
                 observations = TicketSnowReconcileObservationService.apply_batch(
                     db,
                     candidates=batch,
@@ -274,6 +323,7 @@ class TicketServiceNowReconcileService:
                     config=config,
                     force=force_status_sync,
                 )
+                db_ms = int((perf_counter() - db_started) * 1000)
             except Exception as exc:
                 db.rollback()
                 summary["failedCount"] += len(batch)
@@ -293,6 +343,7 @@ class TicketServiceNowReconcileService:
                     key = "legacyClosedCount" if item.ticket_no in records else "missingSetCount"
                     summary[key] += 1
             # 无论数据库状态是否变化，都核验目标列，补偿历史的回写失败。
+            write_started = perf_counter()
             try:
                 results = TicketSnowReconcileObservationService.writeback_observations(db, observations, config)
                 for item in observations:
@@ -301,13 +352,17 @@ class TicketServiceNowReconcileService:
                     if result and result.failed:
                         summary["failedCount"] += 1
                         summary["failures"].append({"ticketNo": ticket.ticket_no, "reason": result.reason})
-                        logger.warning(f"SN对账客户状态回写失败: no={ticket.ticket_no}, reason={result.reason}")
+                        logger.warning(f"SN对账字段回写失败: no={ticket.ticket_no}, reason={result.reason}")
             except Exception as exc:
                 db.rollback()
                 summary["failedCount"] += len(observations)
                 summary["failures"].append({"table": table, "batchOffset": offset, "reason": str(exc)})
                 logger.exception(f"SN对账回写阶段失败: table={table}, offset={offset}, error={exc}")
-            logger.info(f"SN对账批次完成: table={table}, offset={offset}, observed={len(observations)}")
+            logger.info(
+                f"SN对账批次完成: table={table}, offset={offset}, observed={len(observations)}, "
+                f"probeMs={probe_ms}, dbMs={db_ms}, writebackMs={int((perf_counter() - write_started) * 1000)}, "
+                f"elapsedMs={int((perf_counter() - batch_started) * 1000)}"
+            )
         return summary
 
     @classmethod
@@ -320,6 +375,7 @@ class TicketServiceNowReconcileService:
         min_age_minutes: int,
         legacy_enabled: bool,
         reconcile_config: dict[str, Any] | None = None,
+        focus: SnowReconcileFocus | None = None,
     ) -> list[SnowReconcileCandidate]:
         """收集有界候选，已跟踪 SN 跨内部状态对账，legacy 只参与配置的活动/终态。"""
         settings = reconcile_config or {}
@@ -338,6 +394,7 @@ class TicketServiceNowReconcileService:
             limit=max_candidates,
             terminal_statuses=terminal_statuses,
             terminal_cutoff=(datetime.now() - timedelta(hours=terminal_hours)).isoformat(timespec="seconds"),
+            focus=focus,
         )
 
     @classmethod

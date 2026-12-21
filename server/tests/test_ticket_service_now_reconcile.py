@@ -17,6 +17,7 @@ from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
 from modules.ticket.service.sync.ticket_customer_status_writeback_service import TicketCustomerStatusWritebackService
 from modules.ticket.service.sync.ticket_bitable_record_locator_service import BitableRecordLookupResult, BitableRecordMatch
 from modules.ticket.service.sync.ticket_snow_reconcile_observation_service import TicketSnowReconcileObservationService
+from modules.ticket.service.sync.ticket_snow_reconcile_writeback_service import SnowReconcileFieldResult
 from modules.ticket.service.sync.ticket_external_group_scope_service import TicketExternalGroupScopeService
 import asyncio
 from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
@@ -298,9 +299,7 @@ class TestReconcileSideEffects:
             assert two.extra_data["external_sync"]["sourceSystem"] == "feishu_bitable_pull"
             assert two.current_assignee_id == 42 and two.title == "Example"
             # 即使表格上次回写失败，数据库已无变化也继续提交客户状态差异核验。
-            with patch.object(TicketCustomerStatusWritebackService, "write_batch_async", new_callable=AsyncMock, return_value={}) as writer, patch(
-                "modules.ticket.service.sync.ticket_pull_snapshot_service.TicketPullSnapshotService.write_fields"
-            ):
+            with patch.object(TicketCustomerStatusWritebackService, "write_batch_async", new_callable=AsyncMock, return_value={}) as writer:
                 TicketSnowReconcileObservationService.writeback_observations(db, observations, config)
             writer.assert_awaited_once()
             assert len(writer.await_args.kwargs["tickets"]) == 2
@@ -328,6 +327,51 @@ class TestReconcileSideEffects:
             assert facts["customerExternalStatus"] == "In Progress"
             assert facts.get("externalGroupInScope") is None
             assert ticket.current_assignee_id == 99
+        engine.dispose()
+
+    def test_failed_additional_writeback_is_reselected_and_cleared_on_success(self):
+        """已提交的解决时间变化失败后仍优先入选，成功后恢复终态降频。"""
+        engine = create_engine("sqlite://")
+        Ticket.__table__.create(engine)
+        TicketStatusHistory.__table__.create(engine)
+        config = {"snowPull": {
+            "handlingMode": "external", "requiredExternalStatuses": ["In Progress"],
+            "resolvedExternalStatuses": ["Resolved"],
+            "bitableWriteback": {"enabled": True, "dryRun": False, "fieldMappings": [
+                {"ticketField": "resolved_at", "bitableField": "Resolved"},
+            ]},
+        }}
+        with Session(engine) as db:
+            db.add(Ticket(ticket_id=1, ticket_no="INC1", title="T", status="processing", extra_data={
+                "external_sync": {"sourceSystem": "snow_pull", "revision": 1},
+                "external_field_mapping": {"ticketStatus": "In Progress", "customerExternalStatus": "In Progress"},
+            }))
+            db.commit()
+            records = {"INC1": {"number": "INC1", "state": "Resolved", "externalGroupInScope": True}}
+            observations = TicketSnowReconcileObservationService.apply_batch(
+                db, candidates=[self.candidate(1, "INC1", tracked=True)],
+                records=records, table="incident", config=config,
+            )
+            assert observations[0].pending_fields == frozenset({"resolved_at"})
+            TicketSnowReconcileObservationService.finish_writeback(
+                db, observations, {}, {1: SnowReconcileFieldResult("failed", failed=True)},
+            )
+            now = datetime.now()
+            candidates = TicketServiceNowReconcileDao.list_candidates(
+                db, prefix="INC", statuses=["processing"], cutoff=now - timedelta(minutes=30),
+                legacy_enabled=True, limit=50, terminal_statuses=["closed"],
+                terminal_cutoff=(now - timedelta(hours=24)).isoformat(),
+            )
+            assert [item.ticket_id for item in candidates] == [1]
+            db.rollback()
+            retry = TicketSnowReconcileObservationService.apply_batch(
+                db, candidates=candidates, records=records, table="incident", config=config,
+            )
+            assert retry[0].pending_fields == frozenset({"resolved_at"})
+            TicketSnowReconcileObservationService.finish_writeback(
+                db, retry, {}, {1: SnowReconcileFieldResult("updated", updated=True)},
+            )
+            assert db.get(Ticket, 1).extra_data["snowReconcile"]["additionalWritebackPendingFields"] == []
         engine.dispose()
 
     def test_group_scope_accepts_exact_full_page(self):

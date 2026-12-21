@@ -14,7 +14,11 @@ from modules.ticket.service.sync.ticket_customer_status_writeback_service import
     TicketCustomerStatusWritebackService,
 )
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
-from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
+from modules.ticket.service.sync.ticket_snow_reconcile_writeback_service import (
+    SnowReconcileFieldResult,
+    SnowReconcileFieldWriteback,
+    TicketSnowReconcileWritebackService,
+)
 from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import ticket_type_fields
@@ -29,6 +33,7 @@ class SnowObservation:
     transferred: bool
     internal_changed: bool
     resolved_changed: bool
+    pending_fields: frozenset[str] = frozenset()
 
 
 class TicketSnowReconcileObservationService:
@@ -172,11 +177,23 @@ class TicketSnowReconcileObservationService:
                 force=force,
                 legacy=legacy,
             )
+        # 附带字段变更与本轮事实同事务保存，回写失败后仍可随下一批补偿。
+        changed_fields = {
+            name for name, old in (("status", old_status), ("resolved_at", old_resolved))
+            if updates.get(name, old) != old
+        }
+        previous_pending = audit.get("additionalWritebackPendingFields") or []
+        pending_fields = frozenset(changed_fields | set(previous_pending)) & {"status", "resolved_at"}
+        mapped = {m.get("ticketField") for m in wb.get("fieldMappings") or []}
+        pending_fields &= mapped
+        if wb.get("enabled") and not wb.get("dryRun", True) and (pending_fields or previous_pending):
+            audit["additionalWritebackPendingFields"] = sorted(pending_fields)
         # 锁内 ORM 状态更新由工作单元合并提交，不执行逐票 UPDATE/commit。
         for field, value in updates.items():
             setattr(ticket, field, value)
         snapshot = Ticket(**{column.name: getattr(ticket, column.name) for column in Ticket.__table__.columns})
-        return SnowObservation(snapshot, transferred, ticket.status != old_status, ticket.resolved_at != old_resolved)
+        return SnowObservation(snapshot, transferred, ticket.status != old_status, ticket.resolved_at != old_resolved,
+                               pending_fields)
 
     @classmethod
     def writeback_observations(
@@ -193,16 +210,21 @@ class TicketSnowReconcileObservationService:
                 scene="snow_pull",
             )
         )
-        cls.finish_writeback(db, observations, results)
-        for item in observations:
-            fields = frozenset(
-                key
-                for key, changed in (("status", item.internal_changed), ("resolved_at", item.resolved_changed))
-                if changed
-            )
-            if fields:
-                TicketPullSnapshotService.write_fields(
-                    db, item.ticket, "snow_pull", fields, config.get("snowPull") or {}
+        additional = asyncio.run(TicketSnowReconcileWritebackService.write_batch_async(
+            db, config=config, requests=[
+                SnowReconcileFieldWriteback(item.ticket, item.pending_fields)
+                for item in observations if item.pending_fields
+            ],
+        ))
+        cls.finish_writeback(db, observations, results, additional)
+        for ticket_id, outcome in additional.items():
+            if outcome.failed:
+                original = results.get(ticket_id)
+                reason = f"additional_fields: {outcome.reason}"
+                if original and original.failed:
+                    reason = f"{original.reason}; {reason}"
+                results[ticket_id] = CustomerStatusWritebackResult(
+                    reason, updated=bool(original and original.updated), failed=True,
                 )
         db.rollback()
         return results
@@ -213,15 +235,18 @@ class TicketSnowReconcileObservationService:
         db: Session,
         observations: list[SnowObservation],
         results: dict[int, CustomerStatusWritebackResult],
+        additional: dict[int, SnowReconcileFieldResult] | None = None,
     ) -> None:
         """批量记录待补偿状态；只更新仍属于本次观察的审计，避免覆盖并发更新。"""
+        additional = additional or {}
         snapshots = {
             item.ticket.ticket_id: item.ticket
             for item in observations
-            if item.ticket.ticket_id in results
-            and (
-                results[item.ticket.ticket_id].failed
-                or (item.ticket.extra_data.get("snowReconcile") or {}).get("writebackPending")
+            if item.ticket.ticket_id in additional or (
+                item.ticket.ticket_id in results and (
+                    results[item.ticket.ticket_id].failed
+                    or (item.ticket.extra_data.get("snowReconcile") or {}).get("writebackPending")
+                )
             )
         }
         if not snapshots:
@@ -238,9 +263,16 @@ class TicketSnowReconcileObservationService:
                     "customerExternalStatus"
                 ) != old_fields.get("customerExternalStatus"):
                     continue
-                result = results[ticket.ticket_id]
-                audit["writebackPending"] = result.failed or result.reason == "dry_run"
-                audit["writebackReason"] = result.reason
+                result = results.get(ticket.ticket_id)
+                if result:
+                    audit["writebackPending"] = result.failed or result.reason == "dry_run"
+                    audit["writebackReason"] = result.reason
+                outcome = additional.get(ticket.ticket_id)
+                if (outcome and outcome.reason != "dry_run" and ticket.status == snapshot.status
+                        and ticket.resolved_at == snapshot.resolved_at):
+                    audit["additionalWritebackReason"] = outcome.reason
+                    if not outcome.failed:
+                        audit["additionalWritebackPendingFields"] = []
                 extra["snowReconcile"] = audit
                 ticket.extra_data = extra
             db.commit()

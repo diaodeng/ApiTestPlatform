@@ -146,25 +146,10 @@ class TicketSnowBitableWritebackService:
             summary["reason"] = "fieldMappings_empty"
             return summary
 
-        # 触发范围：条件表达式为空=全部变更单；解析/求值异常按不命中处理（防错误表达式放大写入面）
-        condition = str(writeback.get("condition") or "").strip()
-        if condition:
-            try:
-                # 条件引擎只吃字段字典：ORM 实体走列名快照，非 ORM 对象（测试替身等）退回 __dict__
-                if hasattr(ticket, "__table__"):
-                    ticket_fields = {c.name: getattr(ticket, c.name, None) for c in ticket.__table__.columns}
-                else:
-                    ticket_fields = dict(getattr(ticket, "__dict__", {}) or {})
-                if not evaluate_ticket_condition(condition, ticket_fields):
-                    summary["reason"] = "condition_not_matched"
-                    return summary
-            except Exception as exc:
-                logger.warning(
-                    f"SN回写条件表达式求值失败按不命中处理: ticket_no={ticket.ticket_no}, "
-                    f"condition={condition}, error={exc}"
-                )
-                summary["reason"] = "condition_eval_failed"
-                return summary
+        condition_reason = cls.condition_skip_reason(ticket, writeback)
+        if condition_reason:
+            summary["reason"] = condition_reason
+            return summary
 
         runtime_config = resolve_ticket_bitable_writeback_runtime_config(config, writeback)
         has_target = all(
@@ -234,7 +219,7 @@ class TicketSnowBitableWritebackService:
             field_meta = await cls._load_field_meta_async(runtime_config)
 
             # 步骤3：按映射构造写入值（值缺失/转换失败的映射跳过并告警）
-            write_fields, build_notes = await cls._build_write_fields_async(
+            write_fields, build_notes = await cls.build_write_fields_async(
                 db=db,
                 runtime_config=runtime_config,
                 writeback=writeback,
@@ -258,7 +243,7 @@ class TicketSnowBitableWritebackService:
 
             if record_id:
                 # 步骤4a：更新路径——先读现值 diff，无差异不写（防环硬规则）
-                diff_fields = cls._diff_fields(write_fields, current_fields)
+                diff_fields = cls.diff_fields(write_fields, current_fields)
                 if not diff_fields:
                     summary["skipped"] = False
                     summary["reason"] = "no_diff"
@@ -454,6 +439,22 @@ class TicketSnowBitableWritebackService:
         )
         return {"skipped": False, "updated": True, "recordId": record_id}
 
+    @staticmethod
+    def condition_skip_reason(ticket: Ticket, writeback: dict[str, Any]) -> str:
+        """统一回写条件判定，表达式为空允许，求值失败按不命中处理。"""
+        condition = str(writeback.get("condition") or "").strip()
+        if not condition:
+            return ""
+        try:
+            if hasattr(ticket, "__table__"):
+                ticket_fields = {c.name: getattr(ticket, c.name, None) for c in ticket.__table__.columns}
+            else:
+                ticket_fields = dict(getattr(ticket, "__dict__", {}) or {})
+            return "" if evaluate_ticket_condition(condition, ticket_fields) else "condition_not_matched"
+        except Exception as exc:
+            logger.warning(f"SN回写条件表达式求值失败: ticket_no={ticket.ticket_no}, error={exc}")
+            return "condition_eval_failed"
+
     @classmethod
     async def _load_field_meta_async(cls, runtime_config: dict[str, Any]) -> dict[str, dict[str, Any]]:
         """
@@ -471,7 +472,7 @@ class TicketSnowBitableWritebackService:
         }
 
     @classmethod
-    async def _build_write_fields_async(
+    async def build_write_fields_async(
         cls,
         *,
         db,
@@ -796,7 +797,7 @@ class TicketSnowBitableWritebackService:
             return None
 
     @classmethod
-    def _diff_fields(
+    def diff_fields(
         cls, write_fields: dict[str, Any], current_fields: dict[str, Any]
     ) -> dict[str, Any]:
         """
@@ -1056,6 +1057,30 @@ class TicketSnowBitableWritebackService:
         except Exception as exc:
             logger.warning(f"SN回写链接补帖失败(不影响主链路): ticket_no={ticket_no}, error={exc}")
 
+    @staticmethod
+    def build_audit_state(
+        summary: dict[str, Any], *, record_id: str, target: BitableTarget | None = None,
+    ) -> dict[str, Any]:
+        """按回写结果构造公共留痕，仅成功或无差异时消费研发状态决策。"""
+        state = {
+            "recordId": record_id,
+            "updated": bool(summary.get("updated")),
+            "created": bool(summary.get("created")),
+            "dryRun": bool(summary.get("dryRun")),
+            "reason": str(summary.get("reason") or ""),
+            "lastWritebackAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        if summary.get("statusDecisionId") and (
+            summary.get("created") or summary.get("updated") or summary.get("reason") == "no_diff"
+        ):
+            state["statusDecisionId"] = summary["statusDecisionId"]
+        if target is not None:
+            state.update(appToken=target.app_token, tableId=target.table_id)
+        record_url = str(summary.get("recordUrl") or "").strip()
+        if record_url:
+            state["recordUrl"] = record_url
+        return state
+
     @classmethod
     def _attach_ticket_audit(
         cls,
@@ -1077,23 +1102,7 @@ class TicketSnowBitableWritebackService:
             return
         ticket_id, ticket_no = ticket.ticket_id, str(ticket.ticket_no or "")
         try:
-            state = {
-                "recordId": record_id,
-                "updated": bool(summary.get("updated")),
-                "created": bool(summary.get("created")),
-                "dryRun": bool(summary.get("dryRun")),
-                "reason": str(summary.get("reason") or ""),
-                "lastWritebackAt": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-            }
-            if summary.get("statusDecisionId") and (
-                summary.get("created") or summary.get("updated") or summary.get("reason") == "no_diff"
-            ):
-                state["statusDecisionId"] = summary["statusDecisionId"]
-            if target is not None:
-                state.update(appToken=target.app_token, tableId=target.table_id)
-            record_url = str(summary.get("recordUrl") or "").strip()
-            if record_url:
-                state["recordUrl"] = record_url
+            state = cls.build_audit_state(summary, record_id=record_id, target=target)
             # rollback 会使 ORM 属性过期；之后只用上述身份快照做查询与记录日志。
             db.rollback()
             saved = TicketBitableWritebackDao.save_state(

@@ -9,6 +9,7 @@ from sqlalchemy import func
 from sqlalchemy.orm import Session
 
 from modules.ticket.entity.do.ticket_do import Ticket
+from utils.log_util import logger
 
 
 @dataclass(frozen=True)
@@ -26,6 +27,14 @@ class SnowReconcileCandidate:
     customer_transferred: bool = False
 
 
+@dataclass(frozen=True)
+class SnowReconcileFocus:
+    """由 SN 与表格待处理名单形成的候选范围，仍补充本地待处理和失败留痕。"""
+
+    ticket_nos: frozenset[str]
+    required_statuses: frozenset[str]
+
+
 class TicketServiceNowReconcileDao:
     """先用工单号索引分页，再在小批结果中解析外部事实，避免全表 JSON 排序。"""
 
@@ -38,6 +47,7 @@ class TicketServiceNowReconcileDao:
         ("snowReconcile", "lastCheckedAt"),
         ("external_sync", "revision"),
         ("snowReconcile", "writebackPending"),
+        ("snowReconcile", "additionalWritebackPendingFields"),
     )
 
     @classmethod
@@ -52,6 +62,7 @@ class TicketServiceNowReconcileDao:
         limit: int,
         terminal_statuses: list[str],
         terminal_cutoff: str,
+        focus: SnowReconcileFocus | None = None,
     ) -> list[SnowReconcileCandidate]:
         """有界分页扫描；根据上次独立对账时间公平轮转，终态降频。"""
         if limit <= 0:
@@ -67,6 +78,7 @@ class TicketServiceNowReconcileDao:
             projections = [Ticket.extra_data[path[0]][path[1]].as_string() for path in cls.META_PATHS]
         active: list[SnowReconcileCandidate] = []
         terminal: list[SnowReconcileCandidate] = []
+        matched_focus: set[str] = set()
         cursor = ""
         cutoff_text = cutoff.isoformat(timespec="microseconds") if cutoff else ""
         while True:
@@ -92,24 +104,46 @@ class TicketServiceNowReconcileDao:
                     )
                 else:
                     values = row[3:]
-                source, table, raw_required, customer, checked, revision, pending_write = values
+                source, table, raw_required, customer, checked, revision, pending_write, pending_fields = values
                 tracked = source == "snow_pull" or table in {"incident", "sc_task"}
                 # JSON 缺键与明确 false 必须区分；历史转出单也允许降频核验是否回流。
                 required = cls._optional_bool(raw_required)
-                if not tracked and not (legacy_enabled and (row.status in statuses or customer == "transfered")):
-                    continue
-                terminal_state = (
-                    customer == "transfered"
-                    or required is False
-                    or (required is None and row.status in terminal_statuses)
+                # 兼容 JSON 数组与非 MySQL 方言返回的 JSON 字符串，空列表不参与优先补偿。
+                pending = bool(cls._optional_bool(pending_write)) or bool(
+                    pending_fields and pending_fields not in ("[]", "null")
                 )
-                pending = bool(cls._optional_bool(pending_write))
-                is_terminal = terminal_state and not pending
                 checked_at = str(checked or "").strip()
-                if not pending and cutoff_text and checked_at and checked_at > cutoff_text:
-                    continue
-                if is_terminal and checked_at and checked_at >= terminal_cutoff:
-                    continue
+                if focus is not None:
+                    # 外部状态模式不用 RD 状态筛选历史来源；明确客户状态优先于旧 handlingRequired 留痕。
+                    if not tracked and not legacy_enabled:
+                        continue
+                    listed = row.ticket_no in focus.ticket_nos
+                    if listed:
+                        matched_focus.add(row.ticket_no)
+                    customer_state = str(customer or "").strip().casefold()
+                    local_required = customer_state in focus.required_statuses or (
+                        not customer_state and required is True
+                    )
+                    if not (listed or local_required or pending):
+                        continue
+                    # 远端/表格刚出现但本地仍是非在办的回流单，立即核验，不等最小核验间隔。
+                    if (not pending and not (listed and not local_required) and cutoff_text
+                            and checked_at and checked_at > cutoff_text):
+                        continue
+                    terminal_state = customer_state == "transfered" or required is False
+                    is_terminal = False
+                else:
+                    if not tracked and not (legacy_enabled and (row.status in statuses or customer == "transfered")):
+                        continue
+                    terminal_state = (
+                        customer == "transfered" or required is False
+                        or (required is None and row.status in terminal_statuses)
+                    )
+                    is_terminal = terminal_state and not pending
+                    if not pending and cutoff_text and checked_at and checked_at > cutoff_text:
+                        continue
+                    if is_terminal and checked_at and checked_at >= terminal_cutoff:
+                        continue
                 candidate = SnowReconcileCandidate(
                     row.ticket_id,
                     row.ticket_no,
@@ -130,6 +164,13 @@ class TicketServiceNowReconcileDao:
         def order(item: SnowReconcileCandidate) -> tuple[str, int]:
             return item.checked_at, item.ticket_id
 
+        if focus is not None:
+            logger.info(
+                f"SN 对账客户状态候选: prefix={prefix}, focus={len(focus.ticket_nos)}, "
+                f"matched={len(matched_focus)}, unmatched={len(focus.ticket_nos - matched_focus)}, "
+                f"eligible={len(active)}, limit={limit}"
+            )
+            return nsmallest(limit, active, key=order)
         if limit == 1:
             return nsmallest(1, active + terminal, key=order)
         terminal_quota = min(len(terminal), max(1, limit // 5))

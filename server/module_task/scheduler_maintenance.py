@@ -785,15 +785,15 @@ def reconcile_service_now_ticket_sync(
     | ---- | ---- | ---- | ---- | ---- |
     | enabled | 布尔 | 否 | 配置中心 | 是否启用对账 |
     | dryRun | 布尔 | 否 | true | 演练模式：只记录将对账出的动作不写库 |
-    | candidateStatuses | 数组 | 否 | 配置中心 | 参与对账的内部状态白名单 |
-    | missingStatus | 字符串 | 否 | wait_user | 仅历史单查不到时的兜底状态，留空跳过。直连在办单确认不可见时标记 transfered |
+    | candidateStatuses | 数组 | 否 | 配置中心 | 旧映射模式和强制订正的历史单内部状态名单 |
+    | missingStatus | 字符串 | 否 | wait_user | 历史单无记录的兜底，留空跳过；直连在办单确认不可见时标记 transfered |
     | batchSize | 数字 | 否 | 50 | numberIN 单批工单号数（1-200） |
     | minAgeMinutes | 数字 | 否 | 30 | 同单两次对账最小间隔（分钟，0 不限），SLA/普通更新不影响 |
     | legacyEnabled | 布尔 | 否 | true | legacy 来源单（无 service_now_pull 标记）是否参与 |
     | legacyFinalStatuses | 数组 | 否 | ["closed"] | 跟随模式下历史单普通变化仅当状态映射结果落在名单内才回刷 |
-    | maxCandidates / max_candidates | 数字 | 否 | 500 | 每表候选上限（1-5000），在办优先并为终态保留轮转配额 |
-    | terminalStatuses / terminal_statuses | 数组 | 否 | ["closed", "rejected"] | 降频复查的内部终态码 |
-    | terminalRecheckHours / terminal_recheck_hours | 数字 | 否 | 24 | 终态重查间隔小时数（1-720） |
+    | maxCandidates / max_candidates | 数字 | 否 | 500 | 每表候选上限（1-5000），按核验时间轮转 |
+    | terminalStatuses / terminal_statuses | 数组 | 否 | ["closed", "rejected"] | 历史模式降频复查的内部终态码 |
+    | terminalRecheckHours / terminal_recheck_hours | 数字 | 否 | 24 | 历史模式终态重查间隔小时数（1-720） |
     | forceStatusSync / force_status_sync | 布尔 | 否 | false | 强制状态同步订正开关，语义与影响面见注意事项 |
 
     **参数示例：**
@@ -804,9 +804,11 @@ def reconcile_service_now_ticket_sync(
 
     **注意事项：**
     - 全局配置已在「工单同步配置」的 ServiceNow 拉取（snowPull）卡片维护时，任务参数建议留空。
+    - 外部状态模式按 snowPull.requiredExternalStatuses 合并 SN、表格及本地在办和待补偿单；强制订正保留历史候选。
     - 上线先保持 dryRun=true 观察差集，确认无误杀后再关闭演练。
     - 跟随模式下 legacyFinalStatuses 限制历史单普通变化的映射，missingStatus 用于历史单查无记录。
     - forceStatusSync=true 按有效映射强制订正，可能覆盖人工进度。日常关闭。
+    - batchSize 是单批数量，maxCandidates 是每张表单轮上限；客户状态与附带字段独立批量回写，日志记录各阶段耗时。
     - 对账结果（probedCount/syncedCount/legacyClosedCount/missingSetCount）见任务日志。
 
     详细文档：web/public/docs/job_tasks.md 的「ServiceNow 工单对账」小节
