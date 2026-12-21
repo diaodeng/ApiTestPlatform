@@ -36,6 +36,7 @@ from modules.ticket.service.sync.ticket_bitable_record_locator_service import (
     TicketBitableRecordLocatorService,
 )
 from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
+from modules.ticket.service.sync.ticket_resolution_service import ResolutionLookup, TicketResolutionService
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
@@ -198,6 +199,8 @@ class TicketSnowBitableWritebackService:
             # 写入资格及原附件先确认：被新增护栏拦截时不产生附件上传副作用。
             # current_fields 同时是"仅填空"（fillIfEmpty）判定依据：目标列已有值时该映射跳过写入。
             current_fields = dict(located_match.fields) if located_match is not None else {}
+            if not dry_run and any(m.get("ticketField") == "resolved_at" for m in mappings):
+                TicketResolutionService.fill_missing(db, [ResolutionLookup(ticket, mappings, [current_fields])])
             if not record_id:
                 if not bool(writeback.get("createWhenMissing")):
                     summary["reason"] = "record_not_found_and_create_disabled"
@@ -231,6 +234,8 @@ class TicketSnowBitableWritebackService:
                 sync_scene=sync_scene,
                 is_create=not record_id,
             )
+            if any(m.get("ticketField") == "resolved_at" and m.get("clearWhenEmpty") for m in mappings):
+                summary["resolutionClearId"] = TicketResolutionService.clear_id(ticket.extra_data or {})
             if event_id and any(
                 row.get("ticketField") == "status" and row.get("bitableField") in write_fields for row in mappings
             ):
@@ -333,7 +338,9 @@ class TicketSnowBitableWritebackService:
             return summary
         finally:
             # 仅保存本轮定位或创建已确认的 ID；演练模式不写缓存和数据库。
-            if record_id and not dry_run and (only_fields is None or summary.get("statusDecisionId")):
+            if record_id and not dry_run and (
+                only_fields is None or summary.get("statusDecisionId") or summary.get("resolutionClearId")
+            ):
                 cls._attach_ticket_audit(db, ticket, summary, record_id=record_id, target=target)
 
     @classmethod
@@ -505,6 +512,17 @@ class TicketSnowBitableWritebackService:
             if value_type == "text" and str((field_meta.get(bitable_field) or {}).get("type")) == "2":
                 value_type = "number"
             raw_value = cls._read_ticket_field_value(ticket, ticket_field)
+            if ticket_field == "resolved_at" and sync_scene in ("snow_pull", "sg_pull"):
+                extra = ticket.extra_data or {}
+                facts = extra.get("external_field_mapping") or {}
+                occupied = cls._scalar_text((current_fields or {}).get(bitable_field))
+                if raw_value is None:
+                    if not TicketResolutionService.clear_id(extra):
+                        notes.append(f"{bitable_field}: 无重开事件，保留表格解决时间")
+                        continue
+                elif occupied or facts.get("handlingRequired") is not False:
+                    notes.append(f"{bitable_field}: 解决时间仅在确认无需处理且表格为空时补写")
+                    continue
             if sync_scene in ("snow_pull", "sg_pull") and ticket_field == "status":
                 state = (ticket.extra_data or {}).get("internal_status_sync") or {}
                 previous = (ticket.extra_data or {}).get("snow_bitable_writeback") or {}
@@ -1074,6 +1092,10 @@ class TicketSnowBitableWritebackService:
             summary.get("created") or summary.get("updated") or summary.get("reason") == "no_diff"
         ):
             state["statusDecisionId"] = summary["statusDecisionId"]
+        if summary.get("resolutionClearId") and (
+            summary.get("updated") or summary.get("reason") in {"no_diff", "no_writable_fields"}
+        ):
+            state["resolutionClearId"] = summary["resolutionClearId"]
         if target is not None:
             state.update(appToken=target.app_token, tableId=target.table_id)
         record_url = str(summary.get("recordUrl") or "").strip()

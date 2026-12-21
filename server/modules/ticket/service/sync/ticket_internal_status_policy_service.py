@@ -11,6 +11,7 @@ from modules.ticket.enums.ticket_enums import TicketStatus
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
 from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
 from modules.ticket.service.sync.ticket_internal_status_config_service import InternalStatusPolicy, StatusRule
+from modules.ticket.service.sync.ticket_resolution_service import TicketResolutionService
 from modules.ticket.service.sync.ticket_sync_condition_evaluator import evaluate_ticket_condition
 from modules.ticket.service.sync.ticket_sync_field_mapping_service import TicketSyncFieldMappingService
 from utils.log_util import logger
@@ -130,6 +131,7 @@ class TicketInternalStatusPolicyService:
         force: bool = False,
         context: dict | None = None,
         legacy: bool = False,
+        source_record: dict | None = None,
     ) -> StatusDecision:
         """同一事务计算解决时间、回流、状态和飞书写入权限。"""
         policy = InternalStatusPolicy.model_validate(config.get("internalStatusPolicy") or {})
@@ -172,7 +174,9 @@ class TicketInternalStatusPolicyService:
                 updates["status"] = decision.target
             return decision
         current_known = TicketHandlingService.apply(
-            ticket, current, pull, mappings, updates, now, missing=missing or customer == "transfered"
+            ticket, current, pull, mappings, updates, now, missing=missing or customer == "transfered",
+            before=before,
+            source_time=TicketResolutionService.source_time(source_record) if scene == "snow_pull" else None,
         ).required
         old_customer = str(baseline.get("customerExternalStatus") or baseline.get("ticketStatus") or "")
         old_raw = str(baseline.get("ticketStatus") or "")

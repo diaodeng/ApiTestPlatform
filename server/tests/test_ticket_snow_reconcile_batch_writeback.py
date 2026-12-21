@@ -64,7 +64,8 @@ async def test_reconcile_batch_preserves_status_policy_clear_and_partial_results
         for i in range(1, 5)
     ]
     tickets[1].resolved_at = None
-    tickets[1].extra_data = {}
+    tickets[0].extra_data["external_field_mapping"] = {"handlingRequired": False}
+    tickets[1].extra_data = {"external_field_mapping": {"handlingRequired": True, "resolutionClearId": "reopen"}}
     requests = [SnowReconcileFieldWriteback(ticket, frozenset({"status", "resolved_at"})) for ticket in tickets]
     service = MagicMock()
     service.__aenter__ = AsyncMock(return_value=service)

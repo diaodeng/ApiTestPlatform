@@ -1085,7 +1085,7 @@ export function useSyncConfig(proxy) {
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
                 // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
-                fillIfEmpty: Boolean(item?.fillIfEmpty),
+                fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                 // 空值清空开关：内部字段无值且目标列有值时清空表格单元格（解决时间 reopen 撤回口径）
                 clearWhenEmpty: Boolean(item?.clearWhenEmpty),
               }
@@ -1191,7 +1191,7 @@ export function useSyncConfig(proxy) {
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
                 // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
-                fillIfEmpty: Boolean(item?.fillIfEmpty),
+                fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                 // 空值清空开关：内部字段无值且目标列有值时清空表格单元格（解决时间 reopen 撤回口径）
                 clearWhenEmpty: Boolean(item?.clearWhenEmpty),
               }
@@ -2154,7 +2154,7 @@ export function useSyncConfig(proxy) {
                     valueMap,
                     emailField: String(item?.emailField || '').trim(),
                     // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
-                    fillIfEmpty: Boolean(item?.fillIfEmpty),
+                    fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                     // 空值清空开关：内部字段无值且目标列有值时写 null 清空（解决时间 reopen 撤回口径）
                     clearWhenEmpty: Boolean(item?.clearWhenEmpty),
                   }
@@ -2251,7 +2251,7 @@ export function useSyncConfig(proxy) {
                     valueMap,
                     emailField: String(item?.emailField || '').trim(),
                     // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
-                    fillIfEmpty: Boolean(item?.fillIfEmpty),
+                    fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                     // 空值清空开关：内部字段无值且目标列有值时写 null 清空（解决时间 reopen 撤回口径）
                     clearWhenEmpty: Boolean(item?.clearWhenEmpty),
                   }

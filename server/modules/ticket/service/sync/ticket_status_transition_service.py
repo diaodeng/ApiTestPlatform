@@ -51,6 +51,7 @@ class TicketStatusTransitionService:
         missing: bool = False,
         force: bool = False,
         legacy: bool = False,
+        source_record: dict | None = None,
     ) -> None:
         """局部同步同样消费状态事件；调用方已锁定工单，负责最终写入工单并提交。"""
         TicketInternalStatusPolicyService.apply(
@@ -63,6 +64,7 @@ class TicketStatusTransitionService:
             missing=missing,
             force=force,
             legacy=legacy,
+            source_record=source_record,
         )
         if "status" in updates:
             TicketProcessingMetricService.apply_status_time_fields(

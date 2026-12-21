@@ -14,6 +14,7 @@ from modules.ticket.service.sync.ticket_customer_status_writeback_service import
     TicketCustomerStatusWritebackService,
 )
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
+from modules.ticket.service.sync.ticket_resolution_service import TicketResolutionService
 from modules.ticket.service.sync.ticket_snow_reconcile_writeback_service import (
     SnowReconcileFieldResult,
     SnowReconcileFieldWriteback,
@@ -185,6 +186,7 @@ class TicketSnowReconcileObservationService:
                 missing=record is None,
                 force=force,
                 legacy=legacy,
+                source_record=record,
             )
         # 附带字段变更与本轮事实同事务保存，回写失败后仍可随下一批补偿。
         changed_fields = {
@@ -192,6 +194,8 @@ class TicketSnowReconcileObservationService:
             for name, old in (("status", old_status), ("resolved_at", old_resolved))
             if updates.get(name, old) != old
         }
+        if not missing_terminal and TicketResolutionService.needs_lookup(mapping, extra):
+            changed_fields.add("resolved_at")
         previous_pending = audit.get("additionalWritebackPendingFields") or []
         pending_fields = frozenset(changed_fields | set(previous_pending)) & {"status", "resolved_at"}
         mapped = {m.get("ticketField") for m in wb.get("fieldMappings") or []}

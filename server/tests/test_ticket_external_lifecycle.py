@@ -3,7 +3,7 @@
 from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import httpx
 import pytest
@@ -18,9 +18,14 @@ from modules.ticket.entity.do.ticket_do import Ticket, TicketStatusHistory
 from modules.ticket.service.sync import ticket_sync_service as sync
 from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
+from modules.ticket.service.sync.ticket_bitable_record_locator_service import (
+    BitableRecordLookupResult,
+    BitableRecordMatch,
+)
 from modules.ticket.service.sync.ticket_handling_service import TicketHandlingService
 from modules.ticket.service.sync.ticket_pull_rotation_service import TicketPullRotationService
 from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
+from modules.ticket.service.sync.ticket_resolution_service import ResolutionLookup, TicketResolutionService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import (
     SgOtrsOpenTicketEntry,
     TicketSgOtrsOpenPullService,
@@ -89,7 +94,8 @@ def test_external_rules(state, existing, expected):
     now = datetime.now()
     ticket = SimpleNamespace(status="resolved", resolved_at=now if existing else None)
     updates = {}
-    TicketHandlingService.apply(ticket, {"ticketStatus": state}, RULES, [], updates, now)
+    # 明确前态，只有真正跨过处理边界才能补当前时间或撤回旧值。
+    TicketHandlingService.apply(ticket, {"ticketStatus": state}, RULES, [], updates, now, before=not existing)
     assert updates == {"clear": {"resolved_at": None}, "write": {"resolved_at": now}, "keep": {}}[expected]
 
 
@@ -130,7 +136,8 @@ def test_transfer_and_same_snapshot_return(db, scene):
         TicketPullSnapshotService.refresh(
             db, ticket, scene, incoming, {**RULES, "requiredExternalStatuses": [], "resolvedExternalStatuses": ["Open"]}
         )
-        assert ticket.resolved_at
+        # 单纯修改名单没有发生真实流转，不能伪造解决时间。
+        assert ticket.resolved_at is None
 
 
 @pytest.mark.parametrize(
@@ -354,3 +361,113 @@ def test_sg_visible_legacy_status_without_full_pull(db):
     assert ticket.extra_data["external_field_mapping"]["customerExternalStatus"] == "Assigned"
     assert ticket.extra_data["external_sync"]["sourceSystem"] == "feishu_bitable_pull"
     assert ticket.current_assignee_id == 42
+
+
+RESOLUTION_MAPPING = {
+    "ticketField": "resolved_at", "bitableField": "Done", "valueType": "date",
+    "fillIfEmpty": False, "clearWhenEmpty": True,
+}
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("manual", datetime(2026, 1, 1, 10)), ("empty", datetime(2026, 1, 2, 11)),
+    ("invalid", None), ("dry", None),
+])
+def test_resolution_reconcile(db, value, expected):
+    """批量定位优先反补人工值，空列取本次来源日期，异常值和演练均不修改。"""
+    ticket = tracked(db, "snow_pull")
+    wb = {
+        "enabled": True, "dryRun": False, "appToken": "app", "tableId": "table", "appId": "id",
+        "appSecret": "secret", "lookup": {"bitableField": "Number", "ticketField": "ticket_no"},
+        "fieldMappings": [RESOLUTION_MAPPING],
+    }
+    config = {"snowPull": {**RULES, "bitableWriteback": wb}}
+    observations = TicketSnowReconcileObservationService.apply_batch(
+        db, candidates=[SnowReconcileCandidate(1, "001", "processing", True, None, 1, "", False)],
+        records={"001": {"state": "Closed", "resolved_at": "2026-01-02 11:00:00"}},
+        table="incident", config=config,
+    )
+    assert ticket.resolved_at is None
+    fields = {} if value == "empty" else {"Done": int(datetime(2026, 1, 1, 10).timestamp() * 1000)}
+    if value == "invalid":
+        fields["Done"] = "bad date"
+    wb["dryRun"] = value == "dry"
+    service = MagicMock()
+    service.__aenter__ = AsyncMock(return_value=service)
+    service.__aexit__ = AsyncMock()
+    service.list_fields = AsyncMock(return_value=[{"field_name": "Done", "type": 5}])
+    service.update_records = AsyncMock(return_value={"r": Mock(updated=True)})
+    located = BitableRecordLookupResult(matches={"1": BitableRecordMatch("r", fields, False)})
+    with patch(
+        "modules.ticket.service.sync.ticket_snow_reconcile_writeback_service.BitableRecordService", return_value=service
+    ), patch(
+        "modules.ticket.service.sync.ticket_bitable_record_locator_service.TicketBitableRecordLocatorService.locate_records",
+        new_callable=AsyncMock, return_value=located,
+    ), patch(
+        "modules.ticket.service.sync.ticket_snow_reconcile_observation_service.TicketCustomerStatusWritebackService.write_batch_async",
+        new_callable=AsyncMock, return_value={},
+    ):
+        result = TicketSnowReconcileObservationService.writeback_observations(db, observations, config)
+    assert not result
+    assert ticket.resolved_at == expected
+    if value == "empty":
+        assert service.update_records.await_args.args[0][0].fields == {"Done": int(expected.timestamp() * 1000)}
+    else:
+        service.update_records.assert_not_awaited()
+
+
+@pytest.mark.parametrize("scene", ["snow_pull", "sg_pull"])
+@pytest.mark.asyncio
+async def test_protect_and_reopen_once(scene):
+    """即使旧映射未开启仅填空，也只允许真实重开清空一次。"""
+    now = datetime.now()
+    ticket = Ticket(ticket_id=1, resolved_at=now, extra_data={"external_field_mapping": {"handlingRequired": False}})
+    wb = {"enabled": True, "dryRun": False, "fieldMappings": [RESOLUTION_MAPPING]}
+    writer = TicketSnowBitableWritebackService
+
+    async def fields():
+        """读取实际的回写载荷。"""
+        values, _ = await writer.build_write_fields_async(
+            db=None, runtime_config={}, writeback=wb, ticket=ticket, field_meta={}, sync_scene=scene,
+            current_fields={"Done": 1700000000000},
+        )
+        return values
+
+    assert await fields() == {}
+    updates = {}
+    mapping = {"ticketStatus": "Open"}
+    TicketHandlingService.apply(ticket, mapping, {**RULES, "bitableWriteback": wb}, [], updates, now, before=False)
+    ticket.extra_data = {"external_field_mapping": mapping}
+    ticket.resolved_at = updates["resolved_at"]
+    assert await fields() == {"Done": None}
+    summary = {"resolutionClearId": mapping["resolutionClearId"], "updated": False}
+    ticket.extra_data["snow_bitable_writeback"] = writer.build_audit_state(summary, record_id="r")
+    assert await fields() == {"Done": None}
+    summary["updated"] = True
+    ticket.extra_data["snow_bitable_writeback"] = writer.build_audit_state(summary, record_id="r")
+    assert await fields() == {}
+
+
+def test_resolution_no_fabricated_transition(db):
+    """首次发现和未变化不能用检查时间替代历史值，重试不刷新首次观察。"""
+    ticket = tracked(db)
+    pull = {**RULES, "bitableWriteback": {"enabled": True, "dryRun": False, "fieldMappings": [RESOLUTION_MAPPING]}}
+    initial = None
+    for before in (None, False, True, False):
+        mapping = {"ticketStatus": "Closed"}
+        updates = {}
+        now = datetime.now()
+        TicketHandlingService.apply(ticket, mapping, pull, [], updates, now, before=before)
+        if before:
+            initial = now.isoformat()
+        else:
+            assert mapping["resolutionCandidate"] == initial
+        ticket.extra_data = {"external_field_mapping": mapping}
+        assert not updates
+    assert mapping["resolutionCandidate"] == initial
+    db.commit()
+    stale = Ticket(ticket_id=1, ticket_no="001", extra_data=ticket.extra_data)
+    ticket.extra_data = {"external_field_mapping": {"handlingRequired": True}}
+    db.commit()
+    TicketResolutionService.fill_missing(db, [ResolutionLookup(stale, [RESOLUTION_MAPPING], [{"Done": 1700000000000}])])
+    assert ticket.resolved_at is None

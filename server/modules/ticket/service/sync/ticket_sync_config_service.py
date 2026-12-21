@@ -942,7 +942,7 @@ class TicketSyncConfigService:
                 "emailField": str(item.get("emailField") or "").strip(),
                 # 仅填空开关（默认关）：开启后目标列已有值时跳过写入（系统不覆盖表格人工值，
                 # 仅目标列为空时写系统值；模块列等对端人工维护口径使用）
-                "fillIfEmpty": SyncUtil.to_bool(item.get("fillIfEmpty"), False),
+                "fillIfEmpty": ticket_field == "resolved_at" or SyncUtil.to_bool(item.get("fillIfEmpty"), False),
                 # 空值清空开关（默认关，仅 date/text 类型生效）：开启后内部字段无值且目标列有值时，
                 # 写 null 清空表格单元格（解决时间 reopen 清空等"DB 值随之撤回"口径使用）
                 "clearWhenEmpty": SyncUtil.to_bool(item.get("clearWhenEmpty"), False),

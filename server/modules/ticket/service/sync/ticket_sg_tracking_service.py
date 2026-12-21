@@ -13,6 +13,7 @@ from modules.ticket.service.sync.ticket_customer_status_writeback_service import
 from modules.ticket.service.sync.ticket_external_reconcile_sheet_service import TicketExternalReconcileSheetService
 from modules.ticket.service.sync.ticket_pull_rotation_service import TicketPullRotationService
 from modules.ticket.service.sync.ticket_pull_snapshot_service import TicketPullSnapshotService
+from modules.ticket.service.sync.ticket_resolution_service import TicketResolutionService
 from modules.ticket.service.sync.ticket_sg_otrs_detail_service import TicketSgOtrsDetailService
 from modules.ticket.service.sync.ticket_sg_otrs_open_pull_service import (
     TicketSgOtrsOpenPullService,
@@ -276,7 +277,10 @@ class TicketSgTrackingService:
                     key
                     for key, yes in (
                         ("status", ticket.status != old_status),
-                        ("resolved_at", ticket.resolved_at != old_resolved),
+                        (
+                            "resolved_at",
+                            ticket.resolved_at != old_resolved or TicketResolutionService.needs_lookup(mapping, extra),
+                        ),
                     )
                     if yes
                 )

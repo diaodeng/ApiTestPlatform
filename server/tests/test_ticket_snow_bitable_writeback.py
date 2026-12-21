@@ -142,6 +142,8 @@ class TestNormalizeWritebackConfig:
                 ],
             }
         )
+        assert config["fieldMappings"][0]["fillIfEmpty"] is True
+        assert config["fieldMappings"][1]["fillIfEmpty"] is False
         assert config["fieldMappings"][0]["clearWhenEmpty"] is True
         assert config["fieldMappings"][1]["clearWhenEmpty"] is False
 
@@ -981,6 +983,26 @@ def ordinary_env(bitable_service, monkeypatch):
         AsyncMock(return_value=""),
     )
     return env
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+async def test_resolution_ordinary_reverse_fill(ordinary_env, dry_run):
+    """单票定位后采用已有飞书时间，不发更新；演练不落库。"""
+    env = ordinary_env
+    env.config.update(dryRun=dry_run, fieldMappings=[{
+        "ticketField": "resolved_at", "bitableField": "Done", "valueType": "date", "clearWhenEmpty": True,
+    }])
+    env.fields["Done"] = 1700000000000
+    for row in (env.ticket, env.latest):
+        row.resolved_at = None
+        row.extra_data["external_field_mapping"] = {"handlingRequired": False, "resolutionCandidate": None}
+    query = env.db.query.return_value.filter.return_value.order_by.return_value
+    query.populate_existing.return_value.with_for_update.return_value.all.return_value = [env.latest]
+    result = await _run(env)
+    assert result["reason"] == "no_writable_fields"
+    assert env.latest.resolved_at == (None if dry_run else datetime.fromtimestamp(1700000000))
+    env.update.assert_not_awaited()
+    env.create.assert_not_awaited()
 
 
 async def _run(env):

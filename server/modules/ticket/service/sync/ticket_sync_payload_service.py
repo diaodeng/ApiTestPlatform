@@ -656,6 +656,9 @@ class TicketSyncPayloadService:
             TicketInternalStatusPolicyService.apply(
                 ticket, extra_data, payload, sync_config or {}, sync_scene, now,
                 force=force_status_sync, context=vars(sync_object),
+                source_record=(
+                    sync_object.raw_payload.get("record") if isinstance(sync_object.raw_payload, dict) else None
+                ),
             )
             state = extra_data["internal_status_sync"]
             meta["statusGuard"] = {

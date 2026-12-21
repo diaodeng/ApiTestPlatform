@@ -65,6 +65,8 @@ class TicketHandlingService:
         now: datetime,
         *,
         missing: bool = False,
+        before: bool | None = None,
+        source_time: datetime | None = None,
     ) -> HandlingDecision:
         """以单次观察为准，只在必要时补写或清空解决时间，记录决策原因。"""
         decision = cls.evaluate(mapping, pull, status_mappings, missing=missing)
@@ -76,10 +78,46 @@ class TicketHandlingService:
         elif previous.get("handlingChangedAt"):
             mapping["handlingChangedAt"] = previous["handlingChangedAt"]
         current = getattr(ticket, "resolved_at", None)
-        if decision.required is False and current is None:
-            updates["resolved_at"] = now
-        elif decision.required is True and current is not None:
-            updates["resolved_at"] = None
+        # 只以明确的外部流转授权清空或使用观察时间。配置变化、初次核验不构成流转。
+        wb = pull.get("bitableWriteback") or {}
+        mapped = wb.get("enabled") and not wb.get("dryRun", True) and any(
+            row.get("ticketField") == "resolved_at" for row in wb.get("fieldMappings") or []
+        )
+        clear_enabled = mapped and any(
+            row.get("ticketField") == "resolved_at" and row.get("clearWhenEmpty")
+            for row in wb.get("fieldMappings") or []
+        )
+        for key in ("resolutionCandidate", "resolutionClearId"):
+            mapping.pop(key, None)
+        if decision.required is False and current is not None and mapped:
+            # 已有库值也要允许补齐飞书空列，不回写已有时间。
+            mapping["resolutionCandidate"] = None
+        elif decision.required is False and current is None:
+            candidate = source_time or (now if before is True else None)
+            if mapped:
+                # 定位飞书后再决定入库值；重试沿用原流转时间，绝不使用重试时间。
+                mapping["resolutionCandidate"] = (
+                    candidate.isoformat() if candidate else previous.get("resolutionCandidate")
+                )
+            elif candidate:
+                updates["resolved_at"] = candidate
+        elif decision.required is True and before is False:
+            if current is not None:
+                updates["resolved_at"] = None
+            if clear_enabled:
+                mapping["resolutionClearId"] = now.isoformat(timespec="microseconds")
+        elif decision.required is True and previous.get("resolutionClearId") and clear_enabled:
+            mapping["resolutionClearId"] = previous["resolutionClearId"]
+        elif decision.required is None:
+            # 未知观察保留待处理凭据，但本轮不允许执行。
+            for key in ("resolutionCandidate", "resolutionClearId"):
+                if key in previous:
+                    mapping[key] = previous[key]
+        if "resolved_at" in updates:
+            logger.info(
+                f"解决时间变更: ticket={getattr(ticket, 'ticket_no', 'new')}, old={current}, "
+                f"new={updates['resolved_at']}, reason={decision.reason}, before={before}, after={decision.required}"
+            )
         if "resolved_at" in updates or decision.required is None:
             logger.info(
                 f"外部处理判定: ticket={getattr(ticket, 'ticket_no', 'new')}, reason={decision.reason}, "

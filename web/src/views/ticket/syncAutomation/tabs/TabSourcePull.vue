@@ -1627,8 +1627,9 @@
                         <template #default="scope">
                           <el-switch
                             v-if="scope.row.valueType !== 'attachment'"
-                            v-model="scope.row.fillIfEmpty"
-                            :disabled="!form.snowPull.bitableWriteback.enabled"
+                            :model-value="scope.row.ticketField === 'resolved_at' || scope.row.fillIfEmpty"
+                            @update:model-value="scope.row.fillIfEmpty = $event"
+                            :disabled="scope.row.ticketField === 'resolved_at' || !form.snowPull.bitableWriteback.enabled"
                           />
                           <span v-else class="mapping-desc">-</span>
                         </template>
@@ -2381,8 +2382,9 @@
                         <template #default="scope">
                           <el-switch
                             v-if="scope.row.valueType !== 'attachment'"
-                            v-model="scope.row.fillIfEmpty"
-                            :disabled="!form.sgPull.bitableWriteback.enabled"
+                            :model-value="scope.row.ticketField === 'resolved_at' || scope.row.fillIfEmpty"
+                            @update:model-value="scope.row.fillIfEmpty = $event"
+                            :disabled="scope.row.ticketField === 'resolved_at' || !form.sgPull.bitableWriteback.enabled"
                           />
                           <span v-else class="mapping-desc">-</span>
                         </template>

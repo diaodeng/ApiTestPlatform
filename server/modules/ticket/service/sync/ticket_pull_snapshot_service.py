@@ -9,8 +9,9 @@ from sqlalchemy.orm import Session
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.service.sync.ticket_external_facts_service import TicketExternalFactsService
-from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
+from modules.ticket.service.sync.ticket_resolution_service import TicketResolutionService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
+from modules.ticket.service.sync.ticket_status_transition_service import TicketStatusTransitionService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_external_sla_util import SN_SLA_KEYS
 from utils.log_util import logger
@@ -62,11 +63,19 @@ class TicketPullSnapshotService:
         extra["external_field_mapping"] = mapping
         updates["extra_data"] = extra
         config = {**config, "snowPull" if scene == "snow_pull" else "sgPull": pull}
-        TicketStatusTransitionService.observe(db, latest, updates, config, scene, datetime.now())
+        TicketStatusTransitionService.observe(
+            db, latest, updates, config, scene, datetime.now(),
+            source_record=(incoming.get("raw_payload") or {}).get("record"),
+        )
         changed = {key for key in mapping if mapping.get(key) != previous.get(key)}
+        lookup_time = TicketResolutionService.needs_lookup(mapping, extra)
         if not changed and len(updates) == 1 and extra == latest.extra_data:
             db.rollback()
+            if lookup_time:
+                cls.write_fields(db, latest, scene, frozenset({"resolved_at"}), pull)
             return
+        if lookup_time:
+            changed.add("resolved_at")
         extra["external_field_mapping"] = mapping
         TicketDao.update_ticket_sync(db, ticket_id, {**updates, "extra_data": extra})
         db.commit()

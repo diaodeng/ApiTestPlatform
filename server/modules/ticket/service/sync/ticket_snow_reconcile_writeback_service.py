@@ -12,6 +12,7 @@ from modules.ticket.entity.do.ticket_do import Ticket
 from modules.ticket.entity.domain.ticket_bitable_record import BitableTarget, BitableUpdate
 from modules.ticket.service.sync.ticket_bitable_record_locator_service import TicketBitableRecordLocatorService
 from modules.ticket.service.sync.ticket_bitable_record_service import BitableRecordService
+from modules.ticket.service.sync.ticket_resolution_service import ResolutionLookup, TicketResolutionService
 from modules.ticket.service.sync.ticket_snow_bitable_writeback_service import TicketSnowBitableWritebackService
 from modules.ticket.util.ticket_bitable_writeback_util import (
     read_ticket_field_text,
@@ -100,6 +101,19 @@ class TicketSnowReconcileWritebackService:
                 pending = {}
                 record_owners = Counter(match.record_id for match in located.matches.values())
                 record_owners.update(m.record_id for group in located.duplicates.values() for m in group)
+                if not dry_run:
+                    lookups = []
+                    for item, selected in active:
+                        key = str(item.ticket.ticket_id)
+                        if key in located.failures or key in located.conflicts:
+                            continue
+                        rows = [located.matches.get(key), *located.duplicates.get(key, [])]
+                        if key in located.missing:
+                            rows = []
+                        elif any(not row or record_owners[row.record_id] != 1 for row in rows):
+                            continue
+                        lookups.append(ResolutionLookup(item.ticket, selected, [row.fields for row in rows]))
+                    TicketResolutionService.fill_missing(db, lookups)
                 for item, selected in active:
                     ticket = item.ticket
                     key = str(ticket.ticket_id)
@@ -139,6 +153,8 @@ class TicketSnowReconcileWritebackService:
                             m.get("ticketField") == "status" and m.get("bitableField") in values for m in selected
                         )
                         summary = {"dryRun": dry_run, "recordUrl": match.shared_url}
+                        if any(m.get("ticketField") == "resolved_at" and m.get("clearWhenEmpty") for m in selected):
+                            summary["resolutionClearId"] = TicketResolutionService.clear_id(ticket.extra_data or {})
                         if event_id and has_status:
                             summary["statusDecisionId"] = event_id
                         diff = writer.diff_fields(values, match.fields)
@@ -146,7 +162,7 @@ class TicketSnowReconcileWritebackService:
                             reason = "dry_run" if dry_run else ("no_diff" if values else "no_writable_fields")
                             results[ticket.ticket_id] = SnowReconcileFieldResult(reason)
                             summary["reason"] = reason
-                            if summary.get("statusDecisionId") and not dry_run:
+                            if (summary.get("statusDecisionId") or summary.get("resolutionClearId")) and not dry_run:
                                 audits.append(
                                     BitableWritebackState(
                                         ticket.ticket_id,
@@ -168,7 +184,7 @@ class TicketSnowReconcileWritebackService:
                         if ticket.ticket_id not in results or not results[ticket.ticket_id].failed:
                             results[ticket.ticket_id] = SnowReconcileFieldResult(reason, failed=not ok, updated=ok)
                         summary.update(updated=ok, reason=reason)
-                        if summary.get("statusDecisionId"):
+                        if summary.get("statusDecisionId") or summary.get("resolutionClearId"):
                             audits.append(
                                 BitableWritebackState(
                                     ticket.ticket_id,
