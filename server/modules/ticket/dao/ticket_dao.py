@@ -610,52 +610,24 @@ def _handling_scope_filter(scope: str | None):
 
 
 class TicketDao:
-    # 内置非终态状态清单（人员池负载统计默认口径）：六个工作态；
-    # 调用方可用 non_terminal_statuses 参数覆盖（如阿里云扩展码 handle_one 等）
-    DEFAULT_NON_TERMINAL_STATUSES = (
-        "pending",
-        "processing",
-        "wait_user",
-        "wait_dev",
-        "wait_release",
-        "wait_verify",
-    )
-
-    @classmethod
+    @staticmethod
     def count_pending_by_assignees(
-        cls,
         db: Session,
         *,
         assignee_ids: list[int],
-        non_terminal_statuses: list[str] | None = None,
+        customer_statuses: list[str],
     ) -> dict[int, int]:
-        """
-        按当前处理人统计待处理（非终态）工单数（人员池负载均衡选人用）。
-
-        只统计 current_assignee_id 有值的单（纯邮箱外部人 id 为空不参与计数，
-        池成员要求为系统人员库用户，口径一致）；del_flag=0 过滤已删除单；
-        非终态清单由调用方传入（空则用内置六个工作态默认）。
-
-        :param db: 同步数据库会话。
-        :param assignee_ids: 处理人用户 ID 列表（池成员）。
-        :param non_terminal_statuses: 非终态状态码清单；空用内置默认。
-        :return: {处理人ID: 待处理工单数}；未出现在结果中的成员计 0。
-        """
-        from sqlalchemy import func
-
-        from modules.ticket.util.sync_util import SyncUtil
-
-        ids = [int(item) for item in (assignee_ids or []) if SyncUtil.safe_int(item)]
-        if not ids:
+        """按当前处理人汇总未删除工单，仅匹配客户工单状态，缺失时不占用名额。"""
+        if not assignee_ids or not customer_statuses:
             return {}
-        statuses = [str(item or "").strip() for item in (non_terminal_statuses or []) if str(item or "").strip()]
-        effective_statuses = statuses or list(cls.DEFAULT_NON_TERMINAL_STATUSES)
+        customer = Ticket.extra_data["external_field_mapping"]["customerExternalStatus"].as_string()
+        statuses = [value.strip().lower() for value in customer_statuses if value.strip()]
         rows = (
             db.query(Ticket.current_assignee_id, func.count(Ticket.ticket_id))
             .filter(
                 Ticket.del_flag == "0",
-                Ticket.current_assignee_id.in_(ids),
-                Ticket.status.in_(effective_statuses),
+                Ticket.current_assignee_id.in_(assignee_ids),
+                func.lower(func.trim(customer)).in_(statuses),
             )
             .group_by(Ticket.current_assignee_id)
             .all()

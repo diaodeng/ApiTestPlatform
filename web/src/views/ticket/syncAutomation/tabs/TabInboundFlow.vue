@@ -532,10 +532,14 @@
                                 </HelpTip>
                               </div>
                               <div class="assignment-pool-row">
+                                <span class="assignment-pool-label">{{ $t('ticketSyncInbound.inbound.assignment.customerStatusesLabel') }}</span>
+                                <HelpTip :width="380">
+                                  <p>{{ $t('ticketSyncInbound.inbound.assignment.customerStatusesHelp') }}</p>
+                                </HelpTip>
                                 <el-input
-                                  v-model="scope.row[role.key].nonTerminalStatusesText"
+                                  v-model="scope.row[role.key].customerStatusesText"
                                   size="small"
-                                  :placeholder="$t('ticketSyncInbound.inbound.assignment.nonTerminalPlaceholder')"
+                                  :placeholder="$t('ticketSyncInbound.inbound.assignment.customerStatusesPlaceholder')"
                                 />
                               </div>
                               <div class="assignment-pool-row">

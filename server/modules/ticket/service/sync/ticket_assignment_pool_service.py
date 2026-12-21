@@ -5,10 +5,10 @@
 当前待处理（非终态）工单数分层随机分配，支持单人在手上限（cap）与兜底人。
 
 选人算法（用户拍板 2026-12-09）：
-1. 实时统计池内每人非终态工单数（wait_user 计入负载；清单可配，默认六工作态）；
+1. 实时统计池内每人符合客户工单状态清单的在手量；
 2. 配了 cap（>0）时先剔除已达上限者；
 3. 分层随机：优先 count<lowThreshold → 次选 count<highThreshold → 兜底全剩余者随机；
-4. 剩余为空（cap 剔除光）走 fallback 兜底人（静态槽位解析）；未配兜底则全池随机。
+4. 剩余为空（cap 剔除光）走 fallback 兜底人（静态槽位解析）；未配兜底则本槽位无结果。
 
 边界口径：
 - 无锁：两单并发同步可能统计到相同负载分给同一人（工单量级下无实际影响，用户拍板接受）；
@@ -31,6 +31,9 @@ from utils.log_util import logger
 class TicketAssignmentPoolService:
     """人员池负载均衡选人：统计在手负载 → cap 剔除 → 分层随机 → 兜底人。"""
 
+    # 客户状态按原文匹配，旧池的内部状态码不能用于客户状态筛选。
+    DEFAULT_CUSTOMER_STATUSES = ("New", "Open", "Assigned", "In Progress", "Work in Progress", "On Hold")
+
     @classmethod
     def pick_from_pool(
         cls,
@@ -42,13 +45,13 @@ class TicketAssignmentPoolService:
         从池形态槽位选出一个人（负载均衡主入口）。
 
         实现过程：
-        1. 池成员为空直接返回 None（调用方回退静态槽位语义/跳过）；
-        2. 统计每人非终态工单数（清单空用 DAO 内置六工作态默认）；
+        1. 池成员为空时尝试兜底人；
+        2. 按客户工单状态统计每人在手量，清单为空时使用默认客户状态；
         3. cap>0 时剔除 count>=cap 者；剩余为空走 fallback 兜底人（解析沿用静态槽位）；
         4. 分层随机选人：low 层 → high 层 → 全剩余；每层内随机打散避免固定顺序偏向。
 
         :param db: 同步数据库会话。
-        :param pool: 归一化后的池配置（members/strategy/lowThreshold/highThreshold/cap/nonTerminalStatuses/fallback）。
+        :param pool: 归一化后的池配置（members/strategy/lowThreshold/highThreshold/cap/customerStatuses/fallback）。
         :return: {"userId","name","email","source"}；池空且无兜底返回 None。
         """
         members = [SyncUtil.safe_int(item) or 0 for item in (pool.get("members") or [])]
@@ -56,14 +59,16 @@ class TicketAssignmentPoolService:
         if not members:
             return cls._resolve_fallback(db, pool)
 
+        statuses = pool.get("customerStatuses") or list(cls.DEFAULT_CUSTOMER_STATUSES)
         counts = TicketDao.count_pending_by_assignees(
             db,
             assignee_ids=members,
-            non_terminal_statuses=pool.get("nonTerminalStatuses") or [],
+            customer_statuses=statuses,
         )
         # 未出现在统计结果中的成员计 0（无在手单）
         loads = {member: counts.get(member, 0) for member in members}
 
+        logger.info(f"人员池按客户工单状态统计: customerStatuses={statuses}, loads={loads}")
         # cap 剔除：达上限者退出本轮选人
         cap = SyncUtil.safe_int(pool.get("cap")) or 0
         candidates = members

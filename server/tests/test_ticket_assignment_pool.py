@@ -3,7 +3,7 @@
 
 覆盖：槽位池配置归一化（成员去重/阈值夹取/兜底人）、选人算法分层随机
 （low 层优先/high 层次之/全剩余兜底/cap 剔除/兜底人接管）、DAO 计数口径
-（非终态清单/空成员/未出现计 0）、规则保留判定（池空规则剔除）、
+（客户工单状态清单/空成员/未出现计 0）、规则保留判定（池空规则剔除）、
 resolve_ticket_assignment_person 池分支接线（输出结构与静态形态一致）。
 """
 
@@ -51,7 +51,7 @@ def sqlite_session():
     session.close()
 
 
-def _make_ticket(session, assignee_id, status, ticket_no) -> Ticket:
+def _make_ticket(session, assignee_id, status, ticket_no, customer="New") -> Ticket:
     """插入一张测试工单（指定处理人与状态）。"""
     from datetime import datetime
 
@@ -59,6 +59,7 @@ def _make_ticket(session, assignee_id, status, ticket_no) -> Ticket:
         ticket_no=ticket_no,
         title=f"工单{ticket_no}",
         status=status,
+        extra_data={"external_field_mapping": {"customerExternalStatus": customer, "ticketStatus": "New"}},
         del_flag="0",
         current_assignee_id=assignee_id,
         current_assignee_name=f"user{assignee_id}",
@@ -130,23 +131,28 @@ class TestCountPendingByAssignees:
     """DAO 计数口径测试（真实 ORM）。"""
 
     def test_counts_by_assignee(self, sqlite_session):
-        """按处理人统计非终态数：wait_user 计入、终态不计。"""
-        _make_ticket(sqlite_session, 1, "pending", "INC1")
-        _make_ticket(sqlite_session, 1, "processing", "INC2")
-        _make_ticket(sqlite_session, 1, "wait_user", "INC3")
-        _make_ticket(sqlite_session, 1, "closed", "INC4")
-        _make_ticket(sqlite_session, 2, "processing", "INC5")
-        counts = TicketDao.count_pending_by_assignees(sqlite_session, assignee_ids=[1, 2, 3])
-        assert counts == {1: 3, 2: 1}
+        """内部状态与客户状态冲突时只看客户状态，缺失或转出时不能回退到原文。"""
+        for index, customer in enumerate(["Closed", "Resolved", "transfered", "", None, " In PROGRESS "]):
+            _make_ticket(sqlite_session, 1, "processing", f"INC{index}", customer)
+        _make_ticket(sqlite_session, 2, "closed", "INC9", "Open")
+        counts = TicketDao.count_pending_by_assignees(
+            sqlite_session, assignee_ids=[1, 2, 3],
+            customer_statuses=list(TicketAssignmentPoolService.DEFAULT_CUSTOMER_STATUSES)
+        )
+        assert counts == {1: 1, 2: 1}
 
     def test_custom_statuses(self, sqlite_session):
-        """自定义非终态清单覆盖内置默认。"""
-        _make_ticket(sqlite_session, 1, "handle_one", "INC1")
-        _make_ticket(sqlite_session, 1, "pending", "INC2")
-        counts = TicketDao.count_pending_by_assignees(
-            sqlite_session, assignee_ids=[1], non_terminal_statuses=["handle_one"]
-        )
-        assert counts == {1: 1}
+        """旧内部状态清单不占名额配置，显式客户状态清单覆盖默认值。"""
+        _make_ticket(sqlite_session, 1, "closed", "INC1", "New")
+        raw = {"mode": "pool", "members": [1], "cap": 1, "nonTerminalStatuses": ["processing"]}
+        pool = TicketSyncConfigService._normalize_assignment_person_pool(raw)
+        assert "customerStatuses" not in pool
+        assert TicketAssignmentPoolService.pick_from_pool(sqlite_session, pool=pool) is None
+        raw["customerStatuses"] = [" Assigned ", "", "Assigned"]
+        pool = TicketSyncConfigService._normalize_assignment_person_pool(raw)
+        assert pool["customerStatuses"] == ["Assigned"]
+        with patch.object(TicketAssignmentPoolService, "_load_user", return_value=_person(1)):
+            assert TicketAssignmentPoolService.pick_from_pool(sqlite_session, pool=pool) == _person(1)
 
     def test_deleted_and_empty_filtered(self, sqlite_session):
         """已删除单不计；成员列表为空返回空结果。"""
@@ -154,8 +160,8 @@ class TestCountPendingByAssignees:
         ticket = sqlite_session.query(Ticket).filter_by(ticket_no="INC1").one()
         ticket.del_flag = "1"
         sqlite_session.commit()
-        assert TicketDao.count_pending_by_assignees(sqlite_session, assignee_ids=[1]) == {}
-        assert TicketDao.count_pending_by_assignees(sqlite_session, assignee_ids=[]) == {}
+        assert TicketDao.count_pending_by_assignees(sqlite_session, assignee_ids=[1], customer_statuses=["New"]) == {}
+        assert TicketDao.count_pending_by_assignees(sqlite_session, assignee_ids=[], customer_statuses=["New"]) == {}
 
 
 class TestPickFromPool:

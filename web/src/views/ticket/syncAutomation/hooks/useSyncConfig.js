@@ -1217,7 +1217,7 @@ export function useSyncConfig(proxy) {
     form.internalStatusPolicy = payload.internalStatusPolicy || createDefaultForm().internalStatusPolicy
     const ticketAssignments = payload.ticketAssignments || {}
     const normalizeAssignmentSlot = (slot) => {
-      // 池形态：展开 members + 阈值/cap/兜底人，另加非终态清单便捷文本列（保存层解析回数组）
+      // 池形态：展开 members + 阈值/cap/兜底人，另加客户工单状态清单文本列（保存层解析回数组）
       if (slot?.mode === 'pool') {
         const fallbackSlot = slot.fallback && typeof slot.fallback === 'object' ? slot.fallback : {}
         const fallbackUserId = Number(fallbackSlot.userId) || 0
@@ -1229,8 +1229,8 @@ export function useSyncConfig(proxy) {
           cap: Number(slot.cap) || 0,
           sharedSelection: Boolean(slot.sharedSelection),
           nonTerminalStatuses: Array.isArray(slot.nonTerminalStatuses) ? slot.nonTerminalStatuses.map((item) => String(item || '').trim()).filter(Boolean) : [],
-          nonTerminalStatusesText: Array.isArray(slot.nonTerminalStatuses)
-            ? slot.nonTerminalStatuses.map((item) => String(item || '').trim()).filter(Boolean).join(',')
+          customerStatusesText: Array.isArray(slot.customerStatuses)
+            ? slot.customerStatuses.map((item) => String(item || '').trim()).filter(Boolean).join(',')
             : '',
           fallback: {
             mode: fallbackUserId ? 'user' : 'email',
@@ -2287,11 +2287,12 @@ export function useSyncConfig(proxy) {
             cap: Math.max(Number(slot.cap) || 0, 0),
             // 统一选人开关：开启时同一规则内多个池槽位只做一次真实池选，三槽位人员一致
             sharedSelection: Boolean(slot.sharedSelection),
-            // 非终态清单以文本列为准（逗号分隔，支持扩展状态码），去重保序
-            nonTerminalStatuses: Array.from(
+            // 旧内部状态仅保留规则摘要，计数使用独立的客户工单状态清单。
+            nonTerminalStatuses: slot.nonTerminalStatuses || [],
+            customerStatuses: Array.from(
               new Set(
-                String(slot.nonTerminalStatusesText || '')
-                  .split(',')
+                String(slot.customerStatusesText || '')
+                  .split(/[,，]/)
                   .map((item) => item.trim())
                   .filter(Boolean),
               ),
@@ -2893,7 +2894,7 @@ export function useSyncConfig(proxy) {
       highThreshold: 10,
       cap: 0,
       sharedSelection: false,
-      nonTerminalStatusesText: '',
+      customerStatusesText: '',
       fallback: { mode: 'user', userId: undefined, email: '' },
     }
   }
@@ -2928,7 +2929,7 @@ export function useSyncConfig(proxy) {
       if (slot.highThreshold === undefined) slot.highThreshold = 10
       if (slot.cap === undefined) slot.cap = 0
       if (slot.sharedSelection === undefined) slot.sharedSelection = false
-      if (slot.nonTerminalStatusesText === undefined) slot.nonTerminalStatusesText = ''
+      if (slot.customerStatusesText === undefined) slot.customerStatusesText = ''
       if (!slot.fallback || typeof slot.fallback !== 'object') slot.fallback = { mode: 'user', userId: undefined, email: '' }
     }
   }

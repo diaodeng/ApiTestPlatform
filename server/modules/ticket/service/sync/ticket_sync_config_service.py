@@ -2398,6 +2398,10 @@ class TicketSyncConfigService:
         cap = SyncUtil.safe_int(source.get("cap"))
         statuses = source.get("nonTerminalStatuses") if isinstance(source.get("nonTerminalStatuses"), list) else []
         normalized_statuses = [str(item or "").strip() for item in statuses if str(item or "").strip()]
+        customer = source.get("customerStatuses")
+        customer_statuses = list(dict.fromkeys(
+            item.strip() for item in customer if isinstance(item, str) and item.strip()
+        )) if isinstance(customer, list) else []
         return {
             "mode": "pool",
             "members": members,
@@ -2407,7 +2411,8 @@ class TicketSyncConfigService:
             "highThreshold": max(high or 0, 0),
             # 单人待处理上限：0=不启用 cap；>0 时达上限者退出选人、剩余空走兜底人
             "cap": max(cap or 0, 0),
-            # 非终态清单（计负载口径）：空则用选人时的内置默认（枚举六工作态）
+            # 旧字段只保留用于历史规则摘要，默认不加新键，避免升级后触发重派。
+            **({"customerStatuses": customer_statuses} if customer_statuses else {}),
             "nonTerminalStatuses": normalized_statuses,
             # 统一选人开关：开启时同一规则内多个池槽位只做一次真实池选（首槽位选人结果
             # 复用到其余池槽位），保证三槽位人员一致；关闭时各池槽位独立随机选人
