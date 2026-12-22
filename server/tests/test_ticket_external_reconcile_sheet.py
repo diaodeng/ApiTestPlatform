@@ -2,7 +2,9 @@
 
 from contextlib import nullcontext
 from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import parse_qs
 
+import httpx
 import pytest
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -119,21 +121,54 @@ def test_snow_only_sheet_original_first_then_fallback(db, dry):
 
 @pytest.mark.parametrize("dry", [True, False])
 def test_sg_sheet_only_and_leading_zero(db, dry):
-    """无窗清单中的基本号复用，原号不变且不创建内部单。"""
+    """db 为内存库，dry 控制演练。基础号确认缺失才转出，尾号保留原号，不建内部单。"""
     pull = {"handlingMode": "external", "reconcileEnabled": True, "host": "example", "timeoutSec": 3, "dryRun": dry}
     with (
-        patch.object(Sheet, "read_pending", return_value=frozenset({"001Ab", "002"})),
+        patch.object(Sheet, "read_pending", return_value=frozenset({"001Ab", "002", "003X"})),
         patch.object(TicketSgOtrsSessionService, "build_http_client", return_value=nullcontext(None)),
         patch.object(Search, "state_by_number", return_value=None) as probe,
         patch.object(Sheet, "write_confirmed", return_value=0) as writer,
     ):
         stats = Sg.run(db, pull=pull, config={}, cookie="", seen=set(), visible_states={"001": "Closed"})
-    assert stats["checked"] == 2 and stats["missing"] == 1 and stats["failed"] == 0
-    assert [c.args[-1] for c in probe.call_args_list] == ["001Ab", "002"]
+    assert stats["checked"] == 3 and stats["missing"] == 2 and stats["failed"] == 0
+    assert [c.args[-1] for c in probe.call_args_list] == ["001Ab", "002", "003X", "003"]
     if dry:
         writer.assert_not_called()
     else:
-        assert writer.call_args.args[1] == {"001Ab": "Closed"}
+        assert writer.call_args.args[1] == {"001Ab": "Closed", "002": "transfered"}
+    assert db.query(Ticket).count() == 0
+
+
+def test_sg_sheet_queue_filter_and_unknown(db):
+    """用内存库 db 验证按号查询及尾号补查均受队列限制，异常不判转出。"""
+    pull = {
+        "handlingMode": "external",
+        "reconcileEnabled": True,
+        "host": "example",
+        "timeoutSec": 3,
+        "dryRun": False,
+        "searchQueues": ["A", "B"],
+    }
+    client = MagicMock()
+    empty = httpx.Response(200, text="TicketNumber;State\n")
+    client.post.side_effect = [
+        empty,
+        httpx.Response(200, text="<html>Login</html>"),
+        empty,
+        httpx.Response(200, text="TicketNumber;State\n003;Open"),
+        httpx.ReadTimeout("timeout"),
+    ]
+    with (
+        patch.object(Sheet, "read_pending", return_value=frozenset({"001", "002", "003X", "004"})),
+        patch.object(TicketSgOtrsSessionService, "build_http_client", return_value=nullcontext(client)),
+        patch.object(Sheet, "write_confirmed", return_value=0) as writer,
+    ):
+        stats = Sg.run(db, pull=pull, config={}, cookie="", seen=set(), visible_states={})
+    requests = [parse_qs(c.kwargs["content"]) for c in client.post.call_args_list]
+    assert [r["TicketNumber"][0] for r in requests] == ["001", "002", "003X", "003", "004"]
+    assert all(r["Queues"] == ["A", "B"] for r in requests)
+    assert stats["missing"] == 1 and stats["failed"] == 2
+    assert writer.call_args.args[1] == {"001": "transfered", "003X": "Open"}
     assert db.query(Ticket).count() == 0
 
 

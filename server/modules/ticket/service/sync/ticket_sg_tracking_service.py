@@ -121,13 +121,25 @@ class TicketSgTrackingService:
             with TicketSgOtrsSessionService.build_http_client(timeout_sec=int(pull["timeoutSec"])) as client:
                 for entry in standalone:
                     try:
-                        state = cls.probe_state(client, cookie, pull["host"], entry.ticket_no, "", visible)
+                        # 仅表格单也必须限定队列，否则按号补查会重新命中已转出的工单。
+                        state = cls.probe_state(
+                            client, cookie, pull["host"], entry.ticket_no, "", visible,
+                            search_queues=sorted(search_queues),
+                        )
                         stats["checked"] += 1
                         if state:
                             sheet_states[entry.ticket_no] = state
-                        else:
+                        elif state is None:
                             stats["missing"] += 1
-                            logger.info(f"SG仅表格工单未找到，保留原值: no={entry.ticket_no}")
+                            # 仅可信空响应允许判转出，人工尾号无法确定归属时仍保留原值。
+                            if base_number(entry.ticket_no) != entry.ticket_no:
+                                logger.info(f"SG仅表格后缀工单补查未命中，保留原值: no={entry.ticket_no}")
+                            else:
+                                sheet_states[entry.ticket_no] = "transfered"
+                                logger.info(
+                                    f"SG仅表格工单范围内确认不可见，判定transfered: no={entry.ticket_no}, "
+                                    f"queueCount={len(search_queues)}, dryRun={pull.get('dryRun', True)}"
+                                )
                     except Exception as exc:
                         stats["failed"] += 1
                         logger.warning(f"SG仅表格工单核验失败: no={entry.ticket_no}, error={exc}")
