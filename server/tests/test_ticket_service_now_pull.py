@@ -85,7 +85,10 @@ class TestBuildServiceNowPullSyncObject:
         assert len(snow_meta["snapshotHash"]) == 64
         assert sync_object.source.system == "snow_pull"
         assert sync_object.source.record_id == "025e05cc3b7c4bd80b92eadc73e45a42"
-        assert "snow.example.com" in sync_object.ticket_url
+        # 链接为新版工作台（Now SOW）可编辑形态：/now/sow/record/{table}/{sys_id}
+        assert sync_object.ticket_url == (
+            "https://snow.example.com/now/sow/record/incident/025e05cc3b7c4bd80b92eadc73e45a42"
+        )
 
     def test_custom_mapping_overrides_default(self):
         """配置 fieldMappings 应覆盖默认映射的同名字段。"""

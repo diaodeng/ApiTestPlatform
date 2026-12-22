@@ -918,6 +918,8 @@ export default {
       standaloneAppSecretPlaceholder: '独立应用的 appSecret，与 appId 成对填写',
       userOpenId: '人员(open_id)',
       attachment: '附件',
+      urlHyperlink: '超链接',
+      linkTextPlaceholder: '超链接显示文本来源内部字段，如 ticket_no（留空显示链接本身）',
       attachmentValueDesc: '按来源将拉取附件幂等追加到附件列；无需配置内部字段、选项映射或邮箱字段',
       attachmentInternalFieldUnused: '附件类型无需内部字段',
       joinSeparator: '多值分隔符',

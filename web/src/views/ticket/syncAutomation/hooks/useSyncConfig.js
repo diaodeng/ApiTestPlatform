@@ -1084,6 +1084,8 @@ export function useSyncConfig(proxy) {
                 valueMap: valueMapEntries,
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
+                // 超链接显示文本来源内部字段（url 类型专用，如 ticket_no 显示工单号）
+                linkText: String(item?.linkText || '').trim(),
                 // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
                 fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                 // 空值清空开关：内部字段无值且目标列有值时清空表格单元格（解决时间 reopen 撤回口径）
@@ -1190,6 +1192,8 @@ export function useSyncConfig(proxy) {
                 valueMap: valueMapEntries,
                 valueMapText: valueMapEntries.map((row) => `${row.sourceValue}=${row.displayText}`).join(','),
                 emailField: String(item?.emailField || '').trim(),
+                // 超链接显示文本来源内部字段（url 类型专用，如 ticket_no 显示工单号）
+                linkText: String(item?.linkText || '').trim(),
                 // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
                 fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                 // 空值清空开关：内部字段无值且目标列有值时清空表格单元格（解决时间 reopen 撤回口径）
@@ -2153,6 +2157,8 @@ export function useSyncConfig(proxy) {
                     valueType: String(item?.valueType || 'text'),
                     valueMap,
                     emailField: String(item?.emailField || '').trim(),
+                    // 超链接显示文本来源内部字段（url 类型专用，保存透传后端归一化）
+                    linkText: String(item?.linkText || '').trim(),
                     // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
                     fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                     // 空值清空开关：内部字段无值且目标列有值时写 null 清空（解决时间 reopen 撤回口径）
@@ -2250,6 +2256,8 @@ export function useSyncConfig(proxy) {
                     valueType: String(item?.valueType || 'text'),
                     valueMap,
                     emailField: String(item?.emailField || '').trim(),
+                    // 超链接显示文本来源内部字段（url 类型专用，保存透传后端归一化）
+                    linkText: String(item?.linkText || '').trim(),
                     // 仅填空开关：目标列已有值时跳过写入（模块列等对端人工维护口径）
                     fillIfEmpty: item?.ticketField === 'resolved_at' || Boolean(item?.fillIfEmpty),
                     // 空值清空开关：内部字段无值且目标列有值时写 null 清空（解决时间 reopen 撤回口径）
@@ -2845,6 +2853,8 @@ export function useSyncConfig(proxy) {
       valueMap: [],
       valueMapText: '',
       emailField: '',
+      // 超链接显示文本来源内部字段（url 类型专用，新增行默认空=显示链接本身）
+      linkText: '',
       // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
       fillIfEmpty: false,
       // 空值清空开关（默认关）：内部字段无值且目标列有值时清空表格单元格
@@ -2871,6 +2881,8 @@ export function useSyncConfig(proxy) {
       valueMap: [],
       valueMapText: '',
       emailField: '',
+      // 超链接显示文本来源内部字段（url 类型专用，新增行默认空=显示链接本身）
+      linkText: '',
       // 仅填空开关（模块列等对端人工维护口径）：目标列已有值时跳过写入
       fillIfEmpty: false,
       // 空值清空开关（默认关）：内部字段无值且目标列有值时清空表格单元格

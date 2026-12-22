@@ -238,6 +238,100 @@ class TestValueConverters:
         """日期：不可解析文本返回 None（跳过该字段）。"""
         assert TicketSnowBitableWritebackService._convert_date("not-a-date") is None
 
+    def test_url_convert_builds_link_text_object(self):
+        """超链接：链接值转 {"link", "text"} 对象，linkText 指定显示文本来源。"""
+        ticket = _ticket(ticket_url="https://dfiretailgroup.service-now.com/now/sow/record/incident/abc")
+        result = TicketSnowBitableWritebackService._convert_url(
+            ticket.ticket_url, {"linkText": "ticket_no"}, ticket
+        )
+        assert result == {
+            "link": "https://dfiretailgroup.service-now.com/now/sow/record/incident/abc",
+            "text": "INC00002500001",
+        }
+
+    def test_url_convert_falls_back_to_link_text(self):
+        """超链接：未配置 linkText 时显示文本回退链接本身。"""
+        ticket = _ticket(ticket_url="https://helpdesk.example.com/otrs/index.pl?Action=AgentTicketZoom;TicketID=12203")
+        result = TicketSnowBitableWritebackService._convert_url(ticket.ticket_url, {}, ticket)
+        assert result["link"] == ticket.ticket_url
+        assert result["text"] == ticket.ticket_url
+
+    def test_url_convert_rejects_non_http_value(self):
+        """超链接：非 http/https 值返回 None（跳过留痕不写脏数据）。"""
+        ticket = _ticket(ticket_url="javascript:alert(1)")
+        assert TicketSnowBitableWritebackService._convert_url(ticket.ticket_url, {}, ticket) is None
+
+    @pytest.mark.asyncio
+    async def test_build_write_fields_url_type(self):
+        """端到端：url 映射行按对象契约写入，非链接值跳过留痕。"""
+        ticket = _ticket(
+            ticket_url="https://dfiretailgroup.service-now.com/now/sow/record/incident/abc",
+            title="not-a-link",
+        )
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "(IT)工单超链接",
+                    "ticketField": "ticket_url",
+                    "valueType": "url",
+                    "linkText": "ticket_no",
+                },
+                {
+                    "bitableField": "废弃链接列",
+                    "ticketField": "title",
+                    "valueType": "url",
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta={},
+        )
+        assert write_fields == {
+            "(IT)工单超链接": {
+                "link": "https://dfiretailgroup.service-now.com/now/sow/record/incident/abc",
+                "text": "INC00002500001",
+            }
+        }
+        assert any("废弃链接列" in note for note in notes)
+
+    @pytest.mark.asyncio
+    async def test_build_write_fields_upgrades_text_to_url_by_column_meta(self):
+        """列类型自动升级：目标列 ui_type=Url 时文本映射自动按超链写入。"""
+        ticket = _ticket(ticket_url="https://example.com/t/1")
+        field_meta = {"(IT)工单超链接": {"type": 15, "ui_type": "Url"}}
+        writeback = {
+            "fieldMappings": [
+                {
+                    "bitableField": "(IT)工单超链接",
+                    "ticketField": "ticket_url",
+                    "valueType": "text",
+                },
+            ]
+        }
+        write_fields, notes = await TicketSnowBitableWritebackService.build_write_fields_async(
+            db=None,
+            runtime_config={},
+            writeback=writeback,
+            ticket=ticket,
+            field_meta=field_meta,
+        )
+        assert write_fields == {"(IT)工单超链接": {"link": "https://example.com/t/1", "text": "https://example.com/t/1"}}
+        assert notes == []
+
+    def test_bitable_value_equal_compares_url_link_and_text(self):
+        """diff 比较：超链对象按 link+text 双键比较，链接变了文本没变必须判不等。"""
+        target = {"link": "https://new.example.com/a", "text": "INC1"}
+        same = {"link": "https://new.example.com/a", "text": "INC1", "type": "url"}
+        changed_link = {"link": "https://old.example.com/b", "text": "INC1", "type": "url"}
+        assert TicketSnowBitableWritebackService._bitable_value_equal(target, same) is True
+        assert TicketSnowBitableWritebackService._bitable_value_equal(target, changed_link) is False
+        assert TicketSnowBitableWritebackService._bitable_value_equal(target, None) is False
+        assert TicketSnowBitableWritebackService._bitable_value_equal(target, "INC1") is False
+
     @pytest.mark.asyncio
     async def test_user_open_id_key_camel_and_snake_compat(self):
         """人员：邮箱解析结果键名兼容（驼峰 openId / 下划线 open_id / user_id）。"""

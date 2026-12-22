@@ -919,6 +919,8 @@ export default {
       standaloneAppSecretPlaceholder: 'appSecret of the standalone app, filled in as a pair with appId',
       userOpenId: 'Person (open_id)',
       attachment: 'Attachment',
+      urlHyperlink: 'Hyperlink',
+      linkTextPlaceholder: 'Internal field for link display text, e.g. ticket_no (falls back to the URL itself when empty)',
       attachmentValueDesc: 'Idempotently appends pull-source attachments to the attachment column; no internal field, option mapping, or email field is required',
       attachmentInternalFieldUnused: 'No internal field required for attachments',
       joinSeparator: 'Multi-value separator',

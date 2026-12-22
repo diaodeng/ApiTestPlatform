@@ -914,7 +914,7 @@ class TicketSyncConfigService:
         # attachment：SG 拉取附件写入飞书附件列（现取现传 + 按文件名幂等追加）
         raw_mappings = merged.get("fieldMappings") if isinstance(merged.get("fieldMappings"), list) else []
         normalized_mappings: list[dict[str, Any]] = []
-        value_types = {"text", "single_select", "user", "date", "number", "attachment"}
+        value_types = {"text", "single_select", "user", "date", "number", "attachment", "url"}
         for item in raw_mappings:
             if not isinstance(item, dict):
                 continue
@@ -940,6 +940,8 @@ class TicketSyncConfigService:
                 "valueMap": value_map,
                 # 人员字段专用：open_id 解析用的邮箱来源内部字段（空则退回姓名匹配群成员缓存）
                 "emailField": str(item.get("emailField") or "").strip(),
+                # 超链接字段专用：显示文本来源内部字段（空则回退链接本身；常用 ticket_no 显示工单号）
+                "linkText": str(item.get("linkText") or "").strip(),
                 # 仅填空开关（默认关）：开启后目标列已有值时跳过写入（系统不覆盖表格人工值，
                 # 仅目标列为空时写系统值；模块列等对端人工维护口径使用）
                 "fillIfEmpty": ticket_field == "resolved_at" or SyncUtil.to_bool(item.get("fillIfEmpty"), False),

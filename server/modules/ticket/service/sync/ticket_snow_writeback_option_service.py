@@ -142,7 +142,8 @@ class TicketSnowWritebackOptionService:
     ]
 
     # 飞书字段类型 → 写入类型建议（与回写子服务支持的 valueType 枚举对齐；
-    # Attachment=飞书附件列 type=17，SG 拉取附件经现取现传写入）
+    # Attachment=飞书附件列 type=17，SG 拉取附件经现取现传写入；
+    # Url=超链接列 type=15，写入须对象形态（link+text），配合回写 _convert_url）
     FEISHU_TYPE_TO_VALUE_TYPE = {
         "Number": "number",
         "SingleSelect": "single_select",
@@ -153,6 +154,7 @@ class TicketSnowWritebackOptionService:
         "CreatedTime": "date",
         "ModifiedTime": "date",
         "Attachment": "attachment",
+        "Url": "url",
     }
 
     @classmethod

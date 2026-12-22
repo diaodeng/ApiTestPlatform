@@ -899,7 +899,10 @@ class TicketServiceNowPullService:
         if not ticket_no:
             logger.warning(f"ServiceNow 记录缺少工单号，跳过: table={table}, sys_id={sys_id}")
             return None
-        ticket_url = f"{instance_url}/nav_to.do?uri={table}.do?sys_id={sys_id}" if instance_url else ""
+        # 工单详情链接用新版工作台（Now SOW）可编辑形态：{instance}/now/sow/record/{table}/{sys_id}，
+        # incident 与 sc_task 表同构（用户 2026-12-21 实锤），浏览器 SSO 会话下打开即可直接处理；
+        # 旧 nav_to.do 形态打开是只读经典视图，用户拍板统一切换。回写超链列与飞书卡片均取此值。
+        ticket_url = f"{instance_url}/now/sow/record/{table}/{sys_id}" if instance_url else ""
         if ticket_url:
             payload["ticketUrl"] = payload.get("ticketUrl") or ticket_url
 

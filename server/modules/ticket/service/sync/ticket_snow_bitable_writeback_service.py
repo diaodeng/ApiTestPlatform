@@ -511,6 +511,10 @@ class TicketSnowBitableWritebackService:
             # 已有配置可能仍把数字列配置为文本。按真实列类型转换，避免整条回写被拒。
             if value_type == "text" and str((field_meta.get(bitable_field) or {}).get("type")) == "2":
                 value_type = "number"
+            # 超链接列（飞书 type=15/Url）同款自动升级：文本直写 URL 字符串不会变超链，
+            # 必须对象形态 {"link", "text"}，按真实列类型升级避免用户漏配写入类型。
+            if value_type == "text" and str((field_meta.get(bitable_field) or {}).get("ui_type") or "") == "Url":
+                value_type = "url"
             raw_value = cls._read_ticket_field_value(ticket, ticket_field)
             if ticket_field == "resolved_at" and sync_scene in ("snow_pull", "sg_pull"):
                 extra = ticket.extra_data or {}
@@ -573,6 +577,8 @@ class TicketSnowBitableWritebackService:
                     converted = int(raw_value)
                 elif value_type == "date":
                     converted = cls._convert_date(raw_value)
+                elif value_type == "url":
+                    converted = cls._convert_url(raw_value, mapping, ticket)
                 elif value_type == "attachment":
                     plan = TicketBitableAttachmentWritebackService.build_plan(
                         ticket, bitable_field, field_meta, (current_fields or {}).get(bitable_field)
@@ -815,6 +821,33 @@ class TicketSnowBitableWritebackService:
             return None
 
     @classmethod
+    def _convert_url(cls, raw_value: Any, mapping: dict[str, Any], ticket: Ticket) -> dict[str, str] | None:
+        """
+        超链接字段转换：内部链接值转飞书 Url 字段对象契约 {"link", "text"}。
+
+        实现过程：
+        1. 链接取映射内部字段值（ticket_url 等，SN 单=ServiceNow 详情页、SG 单=OTRS 详情页）；
+           非 http/https 开头的值视为非法链接返回 None（跳过留痕，不写脏数据）；
+        2. 显示文本按映射 linkText 指定的内部字段取值（如 ticket_no 显示工单号），
+           配置为空或取不到值时回退链接本身（飞书允显示文本与链接不同源）；
+        3. 返回 {"link": 链接, "text": 显示文本} 对象形态。
+
+        :param raw_value: 映射内部字段读出的原始链接值。
+        :param mapping: 字段映射行（linkText 指定显示文本来源内部字段）。
+        :param ticket: 工单 ORM 实体（回退取 ticket_no 展示）。
+        :return: 飞书超链接写入对象；链接非法时 None（调用方跳过留痕）。
+        """
+        link = str(raw_value or "").strip()
+        if not (link.startswith("http://") or link.startswith("https://")):
+            return None
+        link_text_field = str(mapping.get("linkText") or "").strip()
+        text = cls._read_ticket_field_text(ticket, link_text_field) if link_text_field else ""
+        if not text:
+            # 未配置显示文本来源或取不到值：回退链接本身，保证列内可读
+            text = link
+        return {"link": link, "text": text}
+
+    @classmethod
     def diff_fields(
         cls, write_fields: dict[str, Any], current_fields: dict[str, Any]
     ) -> dict[str, Any]:
@@ -837,6 +870,16 @@ class TicketSnowBitableWritebackService:
             return False
         if isinstance(target, (int, float)) and isinstance(current, (int, float)):
             return target == current
+        # 超链接字段：写入 {"link", "text"}、现值 {"link", "text", "type":"url"}。
+        # 必须按 link+text 双键比较——若走到下方标量归一化会只取 text 键（显示文本），
+        # 链接已变而显示文本未变时会被误判相等，导致超链永不更新。
+        if isinstance(target, dict) and "link" in target:
+            if not isinstance(current, dict):
+                return False
+            return (
+                str(target.get("link") or "").strip() == str(current.get("link") or "").strip()
+                and str(target.get("text") or "").strip() == str(current.get("text") or "").strip()
+            )
         # 人员字段：现值 [{"id": ...}]，与目标 [{"id": ...}] 按 id 集合比较
         if isinstance(target, list) and target and isinstance(target[0], dict) and "id" in target[0]:
             if not isinstance(current, list):

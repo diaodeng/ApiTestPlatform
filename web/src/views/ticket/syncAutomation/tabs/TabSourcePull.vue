@@ -1603,6 +1603,7 @@
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />
                             <el-option :label="$t('ticketSyncPanels.source.date')" value="date" />
                             <el-option :label="$t('ticketSyncPanels.source.integerSeconds')" value="number" />
+                            <el-option :label="$t('ticketSyncPanels.source.urlHyperlink')" value="url" />
                             <el-option :label="$t('ticketSyncPanels.source.attachment')" value="attachment" />
                           </el-select>
                         </template>
@@ -1618,6 +1619,11 @@
                             v-else-if="scope.row.valueType === 'user'"
                             v-model="scope.row.emailField"
                             :placeholder="$t('ticketSyncPanels.source.emailFieldPlaceholder')"
+                          />
+                          <el-input
+                            v-else-if="scope.row.valueType === 'url'"
+                            v-model="scope.row.linkText"
+                            :placeholder="$t('ticketSyncPanels.source.linkTextPlaceholder')"
                           />
                           <span v-else-if="scope.row.valueType === 'attachment'" class="mapping-desc">{{ $t('ticketSyncPanels.source.attachmentValueDesc') }}</span>
                           <span v-else class="mapping-desc">-</span>
@@ -2358,6 +2364,7 @@
                             <el-option :label="$t('ticketSyncPanels.source.userOpenId')" value="user" />
                             <el-option :label="$t('ticketSyncPanels.source.date')" value="date" />
                             <el-option :label="$t('ticketSyncPanels.source.integerSeconds')" value="number" />
+                            <el-option :label="$t('ticketSyncPanels.source.urlHyperlink')" value="url" />
                             <el-option :label="$t('ticketSyncPanels.source.attachment')" value="attachment" />
                           </el-select>
                         </template>
@@ -2373,6 +2380,11 @@
                             v-else-if="scope.row.valueType === 'user'"
                             v-model="scope.row.emailField"
                             :placeholder="$t('ticketSyncPanels.source.emailFieldPlaceholder')"
+                          />
+                          <el-input
+                            v-else-if="scope.row.valueType === 'url'"
+                            v-model="scope.row.linkText"
+                            :placeholder="$t('ticketSyncPanels.source.linkTextPlaceholder')"
                           />
                           <span v-else-if="scope.row.valueType === 'attachment'" class="mapping-desc">{{ $t('ticketSyncPanels.source.attachmentValueDesc') }}</span>
                           <span v-else class="mapping-desc">-</span>

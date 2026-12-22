@@ -5780,3 +5780,13 @@ updated: 2026-12-21
 - 改造：外部状态模式复用配置的客户待处理状态名单，读取 SN 无窗业务范围与表格服务端筛选的在办候选编号并取并集，追加本地在办及失败待补偿，原按号核验及回写规则继续使用；旧映射模式与强制订正保留历史复查。表格过滤按真实单选名称解析、少列投影，不修改编号。配置冲突、范围查询失败不当作空集合。
 - 教训：高频核验的业务范围应由当前外部处理事实决定，客户列与内部研发列分别维护。候选集合需要双侧覆盖，增量窗口只负责常规新变更发现，业务范围快照负责补漏。无结构变更，需更新 API、任务进程及前端说明。
 - 验证：客户列及单选配置匹配、编号后缀只读匹配、候选双侧并集、关闭单退出、近期回流及失败补偿、按列投影均有回归覆盖；工单域和任务契约 1897 个测试、12 个子测试通过，既有 AI 协程警告未变。Ruff 和中英文语言包语法检查通过。线上范围的只读试验确认可采用业务查询与表格状态筛选，新候选实现待部署核验。
+
+
+## 2026-12-22 工单号超链回写 + SN 链接切换新版工作台
+
+- 背景：用户要求飞书多维表格的工单号能以超链直达源系统工单详情（SN 单=可编辑页面、SG 单=OTRS 详情页）。两轮实验（12-21，实验表单条验证 SN INC00002401025 与 SG 00012204）定案：飞书超链字段（type=15/ui_type=Url）写入契约是对象 {"link", "text"}，文本列写 URL 字符串不会变超链；"链接只读"是 nav_to.do 旧门户形态的页面属性而非超链字段属性，浏览器 SSO 会话下 sow 新形态可直接编辑。
+- 修法：①回写服务 build_write_fields_async 新增 valueType=url 分支（_convert_url：link+text 对象，非 http/https 跳过留痕，linkText 指定显示文本来源内部字段、默认回退链接本身）；②diff 比较 _bitable_value_equal 补 dict 带 "link" 的 link+text 双键比较——存量标量归一化只取 text 键，链接变了文本没变会被误判相等永不更新；③目标列 ui_type=Url 时 text 映射自动升级 url（与数字列自动升级同款）；④配置归一化 value_types 加 url + 映射行新键 linkText（SN/SG 两段共用同一归一化函数）；⑤选项服务 FEISHU_TYPE_TO_VALUE_TYPE 加 "Url": "url" 字段预览自动建议；⑥SN 拉取链接拼接从 nav_to.do 切换 /now/sow/record/{table}/{sys_id}（incident/sc_task 同构，用户 SCTASK000000683604 实锤）；⑦前端 SN/SG 两段写入类型下拉加「超链接」+ 显示文本输入 + i18n 双语，useSyncConfig 行模型/保存 payload/新增行四处补 linkText。
+- 数据源零开发：ticket.ticket_url 列已按来源系统存好链接（SN 单=sow 新链接、SG 单=OTRS AgentTicketZoom），一条映射（超链列 ← ticket_url，写入类型=超链接，linkText=ticket_no）SN/SG 双段通用。
+- 教训：飞书超链字段回读比写入多带 "type":"url" 键，diff 比较必须按键取值不能整体相等；工单号列是回写反查 lookup 键绝不能改列类型，"工单号变超链"的正确形态=工单号列保持文本+新增独立超链列显示工单号。
+- 验证：回写+SN拉取 148 passed（新增 url 转换 3 例+端到端 2 例+类型升级 1 例+diff 比较 1 例+SN 链接断言改 sow 形态）；改动文件 ruff 净新增 0（sync_config_service I001/E501 与测试 954 行 E501 均为 stash 基线验证过的存量）；前端 build:prod 过。
+- 部署欠账：服务端重启（fastapi+celery-worker）+ dist 重建部署，无 SQL；上线后配置动作=目标表新建超链接列 + SN/SG 回写段各补一行映射（超链列 ← ticket_url，写入类型=超链接，显示文本来源=ticket_no），存量单随下轮 diff 自然补上；存量工单库内 ticket_url 仍是旧 nav_to 形态，如需刷成 sow 形态由用户自行执行存量 UPDATE（方案已给，不代跑）。

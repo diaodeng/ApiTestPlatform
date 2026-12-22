@@ -284,7 +284,7 @@ SN 同步产生的工单变更反向回写目标飞书多维表格：按自定�
 
 ### 14.3 类型感知写入与防环
 
-- text 直写；single_select 走 `valueMap`（内部值→选项文本），映射文本不在目标表选项集合（字段元数据校验）时跳过该字段并告警；user 解析顺序 = emailField 邮箱 → `query_feishu_user_by_email`（短 TTL 缓存）→ 姓名匹配群成员缓存（同步 DAO + `match_members_for_names` 纯函数，executor 包装防阻塞），都失败跳过该字段；date 转毫秒时间戳（datetime/数字/常见文本格式）；
+- text 直写；single_select 走 `valueMap`（内部值→选项文本），映射文本不在目标表选项集合（字段元数据校验）时跳过该字段并告警；user 解析顺序 = emailField 邮箱 → `query_feishu_user_by_email`（短 TTL 缓存）→ 姓名匹配群成员缓存（同步 DAO + `match_members_for_names` 纯函数，executor 包装防阻塞），都失败跳过该字段；date 转毫秒时间戳（datetime/数字/常见文本格式）；**url（2026-12-22 新增）转对象 `{"link", "text"}`**——`_convert_url` 读内部链接字段（如 `ticket_url`），显示文本按 `linkText` 指定的内部字段取值（空/取不到回退链接本身），非 http/https 值跳过留痕；目标列元数据 `ui_type=Url` 时 text 映射自动升级 url（与数字列 type=2 自动升级同款）；diff 比较对超链对象按 link+text 双键（`_bitable_value_equal` 专用分支，防"链接变了文本没变"被标量归一化误判相等）；
 - 更新前先读记录现值逐字段 diff，**无差异不写**（防环硬规则）：目标表若同时是 bitablePull 源表，INC/SCTASK 号段在 bitablePull 的 `skipNumberPrefixes` 内（即这些行本就约定由 SN 数据填充），不会形成回环；
 - dryRun：只算差异记 `wouldUpdate`/`wouldCreate`，零外发写请求；
 - 失败：仅告警进摘要，`condition` 表达式解析失败按不命中处理（防错误表达式放大写入面）。
