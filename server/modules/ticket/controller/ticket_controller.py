@@ -8,9 +8,11 @@ import json
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from fastapi import APIRouter, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from config.database import SessionLocal
 from config.get_db import async_get_db
+from modules.ticket.entity.vo.ticket_feishu_card_vo import FeishuCardCallback, FeishuCardResponse
 from modules.ticket.service.collaboration.ticket_feishu_card_action_service import (
     TicketFeishuCardActionService,
 )
@@ -44,8 +46,14 @@ async def receive_feishu_message_event(request: Request, query_db: AsyncSession 
         return ResponseUtil.error(msg=str(e))
 
 
-@ticketWebhookController.post("/feishu/card")
-async def receive_feishu_card_action(request: Request):
+@ticketWebhookController.post("/feishu/card", response_model_exclude_none=True)
+async def receive_feishu_card_action(payload: FeishuCardCallback) -> FeishuCardResponse:
+    """读取 HTTP 请求，回调的同步数据库访问与任务投递在工作线程执行。"""
+    result = await run_in_threadpool(process_card_callback, payload.model_dump(exclude_none=True))
+    return FeishuCardResponse.model_validate(result)
+
+
+def process_card_callback(payload: object) -> dict:
     """
     接收飞书卡片按钮回调（card.action.trigger）HTTP 通道。
 
@@ -60,12 +68,11 @@ async def receive_feishu_card_action(request: Request):
     - 未配置 Encrypt Key 时按明文 JSON 处理，并在 header.token 与已配置
       verification_token 间做可选校验。
 
-    :param request: 请求对象；飞书会推送 challenge 验证或卡片回调事件体。
+    :param payload: 飞书 challenge 验证或卡片回调事件体。
     :return: 直接返回飞书要求的 JSON 响应（challenge 或 {"toast": ...} 回调响应），
              不使用 ResponseUtil 包装（飞书按原始 JSON 解析回调响应）。
     """
     try:
-        payload = await request.json()
         if not isinstance(payload, dict):
             return {"code": 400, "msg": "请求体必须是 JSON 对象"}
 
@@ -76,12 +83,14 @@ async def receive_feishu_card_action(request: Request):
         encrypt_key = str(message_sync.get("feishuWsEncryptKey") or "").strip()
         verification_token = str(message_sync.get("feishuWsVerificationToken") or "").strip()
 
-        if isinstance(payload.get("encrypt"), str) and payload["encrypt"]:
+        encrypted = isinstance(payload.get("encrypt"), str) and bool(payload["encrypt"])
+        if encrypted:
             if not encrypt_key:
                 logger.warning("飞书卡片HTTP回调被拒: 请求体已加密但未配置 Encrypt Key")
                 return {"code": 403, "msg": "未配置加密密钥"}
             try:
-                payload = _decrypt_feishu_payload(payload["encrypt"], encrypt_key)
+                decoded = _decrypt_feishu_payload(payload["encrypt"], encrypt_key)
+                payload = FeishuCardCallback.model_validate(decoded).model_dump(exclude_none=True)
             except Exception as exc:
                 logger.warning(f"飞书卡片HTTP回调解密失败: error={exc}")
                 return {"code": 403, "msg": "解密失败"}
@@ -93,15 +102,16 @@ async def receive_feishu_card_action(request: Request):
             return {"challenge": challenge}
 
         # 可选验签：明文回调且配置了 verification_token 时校验 header.token
-        if verification_token and not isinstance(payload.get("encrypt"), str):
+        verified = encrypted
+        if verification_token and not encrypted:
             header = payload.get("header") if isinstance(payload.get("header"), dict) else {}
             token = str(header.get("token") or "")
             if token and token != verification_token:
                 logger.warning("飞书卡片HTTP回调被拒: verification token 校验失败")
                 return {"code": 403, "msg": "token 校验失败"}
 
-        # 卡片回调统一入口（内部自行做开关/白名单/幂等/两段确认）
-        return TicketFeishuCardActionService.handle_card_action_payload(payload)
+            verified = token == verification_token
+        return TicketFeishuCardActionService.handle_card_action_payload(payload, verified=verified)
     except Exception as e:
         logger.exception(f"飞书卡片HTTP回调处理异常: error={e}")
         return {"code": 500, "msg": str(e)}

@@ -43,16 +43,18 @@ from module_admin.entity.vo.user_vo import CurrentUserModel, UserInfoModel
 from modules.ticket.dao.ticket_feishu_stats_pending_dao import PENDING_EXPIRE_MINUTES
 from modules.ticket.entity.vo.ticket_vo import TicketStatusChangeModel
 from modules.ticket.enums.ticket_enums import TicketStatus
+from modules.ticket.service.collaboration.ticket_feishu_log_pull_execute_service import handle_log_pull_action
 from modules.ticket.service.collaboration.ticket_feishu_stats_execute_service import (
     TicketFeishuStatsExecuteService,
 )
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.util.feishu_card_util import is_chat_allowed
 from utils.log_util import logger
 
 # 按钮动作值契约：action.value 中必须携带的键名
 CARD_ACTION_TYPE = "cardAction"
-SUPPORTED_CARD_ACTIONS = ("ticket_status", "stats_execute")
+SUPPORTED_CARD_ACTIONS = ("ticket_status", "stats_execute", "log_pull")
 
 # 状态流转可快捷操作的合法目标状态（超出枚举的值直接拒绝）
 SUPPORTED_TARGET_STATUSES = {status.value for status in TicketStatus}
@@ -106,7 +108,7 @@ class TicketFeishuCardActionService:
             return {}
 
     @classmethod
-    def handle_card_action_payload(cls, payload: dict[str, Any]) -> dict[str, Any]:
+    def handle_card_action_payload(cls, payload: dict[str, Any], *, verified: bool = False) -> dict[str, Any]:
         """
         处理 HTTP 卡片回调请求体（v2 回调 JSON 结构，已解密为明文）。
 
@@ -121,11 +123,15 @@ class TicketFeishuCardActionService:
             operator = event.get("operator") if isinstance(event.get("operator"), dict) else {}
             context = event.get("context") if isinstance(event.get("context"), dict) else {}
             action = event.get("action") if isinstance(event.get("action"), dict) else {}
+            value = action.get("value") if isinstance(action.get("value"), dict) else {}
+            if str(value.get(CARD_ACTION_TYPE) or "").strip() == "log_pull" and not verified:
+                logger.warning("飞书日志确认拒绝未验证的 HTTP 回调")
+                return {"code": 403, "msg": "请配置并校验飞书回调凭证"}
             return cls.handle_card_action(
                 operator_open_id=str(operator.get("open_id") or ""),
                 message_id=str(context.get("open_message_id") or ""),
                 chat_id=str(context.get("open_chat_id") or ""),
-                action_value=action.get("value") if isinstance(action.get("value"), dict) else {},
+                action_value=value,
                 event_id=str(header.get("event_id") or ""),
             )
         except Exception as exc:
@@ -178,7 +184,7 @@ class TicketFeishuCardActionService:
                 f"飞书卡片回调被拒: 卡片快捷操作未启用, messageId={message_id}, operator={operator_open_id}"
             )
             return cls._toast("info", "卡片快捷操作未启用，请到平台操作")
-        if not cls._is_chat_allowed(sync_config, chat_id):
+        if not is_chat_allowed(sync_config, chat_id):
             logger.warning(
                 f"飞书卡片回调被拒: 群不在推送路由白名单, chat_id={chat_id}, "
                 f"messageId={message_id}, operator={operator_open_id}"
@@ -186,6 +192,8 @@ class TicketFeishuCardActionService:
             return cls._toast("error", "当前群不在工单推送路由内，请到平台操作")
 
         # 3) 按动作类型分派：工单状态快捷操作 / 统计确认执行
+        if action_type == "log_pull":
+            return handle_log_pull_action(sync_config, action_value, chat_id, message_id, operator_open_id)
         if action_type == "stats_execute":
             return cls._handle_stats_execute(action_value=action_value, chat_id=chat_id)
 
@@ -360,35 +368,6 @@ class TicketFeishuCardActionService:
             f"target={target_status}, operator={operator_name}"
         )
         return cls._toast("success", f"工单 {ticket_no or ticket_id} 已{target_label}（来自飞书卡片操作）")
-
-    @classmethod
-    def _is_chat_allowed(cls, sync_config: dict[str, Any], chat_id: str) -> bool:
-        """
-        校验回调所在群是否在群推送配置的白名单内。
-
-        实现过程：白名单 = groupPush.appChatIds + 所有优先级路由的 chatIds/appChatIds
-        的并集；chat_id 为空或不在白名单均视为不允许。
-        :param sync_config: 完整同步配置
-        :param chat_id: 回调所在群
-        :return: 是否允许
-        """
-        if not chat_id:
-            return False
-        group_config = sync_config.get("groupPush") if isinstance(sync_config.get("groupPush"), dict) else {}
-        allowed: set[str] = set()
-        for key in ("appChatIds", "chatIds"):
-            value = group_config.get(key)
-            if isinstance(value, list):
-                allowed.update(str(item or "").strip() for item in value if str(item or "").strip())
-        routes = group_config.get("priorityRoutes") if isinstance(group_config.get("priorityRoutes"), list) else []
-        for route in routes:
-            if not isinstance(route, dict):
-                continue
-            for key in ("chatIds", "appChatIds"):
-                value = route.get(key)
-                if isinstance(value, list):
-                    allowed.update(str(item or "").strip() for item in value if str(item or "").strip())
-        return chat_id in allowed
 
     @classmethod
     def _mark_event_seen(cls, event_id: str) -> bool:

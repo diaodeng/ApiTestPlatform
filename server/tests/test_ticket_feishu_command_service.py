@@ -2,11 +2,10 @@
 
 覆盖：总开关门控、未@机器人、意图识别失败/低置信度回帖候选、help 帮助卡片、
 analysis 触发（resume 透传）、stats 委托执行、chat 开关门控（开=自由问答/关=落评论）、
-自由问答独立 Provider 配置、logpull 参数准备（日期覆盖/待续析注入/无历史记录提示）、
+自由问答独立 Provider 配置、无工单指令门控（参数校验及确认见 test_ticket_feishu_log_pull）、
 友好异常文案映射、消息幂等。
 """
 
-import json
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -348,76 +347,25 @@ async def test_chat_intent_enabled_calls_free_command(monkeypatch):
     assert any("支付回调超时" in item.get("content", "") for item in sent)
 
 
-async def test_logpull_intent_creates_task_with_resume(monkeypatch):
-    """logpull 意图：重建参数覆盖日期 + resume 注入待续析标记并回帖确认。"""
+async def test_logpull_requires_confirmation_even_without_ticket(monkeypatch):
+    """无工单只允许进入拉日志申请，其他意图不可进入工单功能。"""
     config, sent = _patch_env(monkeypatch)
-    _patch_intent(
-        monkeypatch,
-        {
-            "intent": "logpull",
-            "confidence": 0.9,
-            "resume": True,
-            "date": "2026-12-11",
-            "instruction": "拉取11号的日志继续分析",
-        },
-    )
-    prepared: dict = {}
-
-    def fake_prepare(cls, **kwargs):
-        prepared.update(kwargs)
-        return {"ok": True, "beginTime": "2026-12-11 00:00:00", "endTime": "2026-12-11 23:59:59", "recordId": "9"}
-
-    monkeypatch.setattr(
-        TicketFeishuCommandService,
-        "_prepare_logpull_rebuild_sync",
-        classmethod(fake_prepare),
-    )
+    config["groupPush"]["chatIds"] = ["chat"]
+    _patch_intent(monkeypatch, {"intent": "logpull", "confidence": 1, "logPull": {}})
     result = await TicketFeishuCommandService.detect_and_dispatch_async(
-        None, sync_config=config, message_config=config["messageSync"], ticket=_ticket(),
-        text="@_user_1 拉取11号的日志继续分析", mentions=[{"key": "@_user_1", "openId": "ou_bot_1"}],
-        sender_open_id="ou_u", message_id="m_l", thread_id="ot_t1",
+        None, sync_config=config, message_config=config["messageSync"], ticket=None,
+        text="@_user_1 拉日志", mentions=[{"openId": "ou_bot_1"}], sender_open_id="u",
+        chat_id="chat", message_id="log", thread_id="",
     )
-    assert result["action"] == "logpull_command"
-    assert result["triggered"] is True
-    assert result["resume"] is True
-    assert prepared["date_text"] == "2026-12-11"
-    assert prepared["resume"] is True
-    assert any(
-        "已创建" in item.get("content", "")
-        and "自动复用上次会话继续分析" in item.get("content", "")
-        for item in sent
-    )
-
-
-async def test_logpull_intent_without_history_replies_hint(monkeypatch):
-    """无历史拉取记录：回帖提示先在工单详情页发起。"""
-    config, sent = _patch_env(monkeypatch)
-    _patch_intent(
-        monkeypatch,
-        {
-            "intent": "logpull",
-            "confidence": 0.9,
-            "resume": False,
-            "date": "2026-12-11",
-            "instruction": "拉取11号的日志",
-        },
-    )
-
-    def fake_prepare(cls, **kwargs):
-        return {"ok": False, "reason": "no_history_record", "message": "⚠️ 该工单还没有日志拉取记录"}
-
-    monkeypatch.setattr(
-        TicketFeishuCommandService,
-        "_prepare_logpull_rebuild_sync",
-        classmethod(fake_prepare),
-    )
+    assert result["skipped"] == "not_confirmed"
+    assert "卡片快捷操作" in sent[0]["content"]
+    _patch_intent(monkeypatch, {"intent": "analysis", "confidence": 1})
     result = await TicketFeishuCommandService.detect_and_dispatch_async(
-        None, sync_config=config, message_config=config["messageSync"], ticket=_ticket(),
-        text="@_user_1 拉取11号的日志", mentions=[{"key": "@_user_1", "openId": "ou_bot_1"}],
-        sender_open_id="ou_u", message_id="m_l2", thread_id="ot_t1",
+        None, sync_config=config, message_config=config["messageSync"], ticket=None,
+        text="@_user_1 分析", mentions=[{"openId": "ou_bot_1"}], sender_open_id="u",
+        chat_id="chat", message_id="other", thread_id="",
     )
-    assert result["triggered"] is False
-    assert any("还没有日志拉取记录" in item.get("content", "") for item in sent)
+    assert result is None
 
 
 def test_build_intent_user_prompt_injects_ticket_context():
@@ -448,85 +396,6 @@ def test_friendly_error_message_mapping():
     assert "Provider" in TicketFeishuCommandService.friendly_error_message(Exception("AI Provider 未配置"))
     assert "配额" in TicketFeishuCommandService.friendly_error_message(Exception("429 too many requests"))
     assert "执行失败" in TicketFeishuCommandService.friendly_error_message(Exception("未知错误xyz"))
-
-
-def test_prepare_logpull_rebuild_sync_overrides_day_range():
-    """同步参数准备（内存桩）：日期覆盖全天 + resume 注入待续析标记 + 提交参数透传。"""
-
-    class _FakeRecord:
-        id = 9
-        ticket_id = 1001
-        status = "success"
-        vendor_id = 1
-        store_id = ""
-        pos_no = None
-        command_data_type = 1
-        environment = "prod"
-        storage_mode = "local"
-        log_begin_time = None
-        log_end_time = None
-        command_content = json.dumps({"logBeginTime": "2026-12-10 00:00:00", "logEndTime": "2026-12-10 23:59:59"})
-
-    class _FakeQuery:
-        def options(self, *args, **kwargs):
-            return self
-
-        def filter(self, *args, **kwargs):
-            return self
-
-        def order_by(self, *args, **kwargs):
-            return self
-
-        def first(self):
-            return _FakeRecord()
-
-    class _FakeSession:
-        def query(self, *args, **kwargs):
-            return _FakeQuery()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-    captured: dict = {}
-
-    class _FakePayload:
-        def model_dump(self, exclude_unset=True):
-            return {
-                "vendorId": 1, "commandDataType": 1, "environment": "prod",
-                "storageMode": "local", "ticketId": 1001, "posNo": "001", "path": "/logs/app", "storeId": "333",
-                "logBeginTime": "2026-12-10 00:00:00", "logEndTime": "2026-12-10 23:59:59",
-                "_automation": {},
-            }
-
-    def fake_create(cls, db, tid, model, user, **kwargs):
-        captured["model"] = model
-        captured["kwargs"] = kwargs
-        return SimpleNamespace(is_success=True, message="ok")
-
-    with (
-        patch("config.database.SessionLocal", return_value=_FakeSession()),
-        patch(
-            "modules.ticket.service.log_pull.ticket_log_pull_service.TicketLogPullService._build_retry_payload",
-            classmethod(lambda cls, record: (_FakePayload(), "")),
-        ),
-        patch(
-            "modules.ticket.service.log_pull.ticket_log_pull_service.TicketLogPullService.create_log_pull_services",
-            classmethod(fake_create),
-        ),
-    ):
-        result = TicketFeishuCommandService._prepare_logpull_rebuild_sync(
-            ticket_id=1001, date_text="2026-12-11", instruction="拉取11号的日志继续分析",
-            resume=True, sender_open_id="ou_u", message_id="m_l", thread_id="ot_t1",
-        )
-    assert result["ok"] is True
-    assert result["beginTime"] == "2026-12-11 00:00:00"
-    assert result["endTime"] == "2026-12-11 23:59:59"
-    # 覆盖日期为当天全天（原 12-10 范围被替换）
-    assert captured["model"].log_begin_time == "2026-12-11 00:00:00"
-    assert captured["kwargs"]["pull_source_scene"] == "feishu_command"
 
 
 async def test_message_id_dedup(monkeypatch):

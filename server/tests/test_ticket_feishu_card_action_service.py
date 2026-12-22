@@ -18,6 +18,7 @@ from modules.ticket.service.collaboration.ticket_feishu_card_action_service impo
 )
 from modules.ticket.service.core.ticket_service import TicketService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
+from modules.ticket.util.feishu_card_util import is_chat_allowed
 
 
 def _base_sync_config(*, enabled: bool = True, chats: list[str] | None = None) -> dict:
@@ -184,11 +185,11 @@ def test_is_chat_allowed_union_of_routes():
             "priorityRoutes": [{"chatIds": ["oc_b"], "appChatIds": ["oc_c"]}],
         }
     }
-    assert TicketFeishuCardActionService._is_chat_allowed(config, "oc_a")
-    assert TicketFeishuCardActionService._is_chat_allowed(config, "oc_b")
-    assert TicketFeishuCardActionService._is_chat_allowed(config, "oc_c")
-    assert not TicketFeishuCardActionService._is_chat_allowed(config, "oc_x")
-    assert not TicketFeishuCardActionService._is_chat_allowed(config, "")
+    assert is_chat_allowed(config, "oc_a")
+    assert is_chat_allowed(config, "oc_b")
+    assert is_chat_allowed(config, "oc_c")
+    assert not is_chat_allowed(config, "oc_x")
+    assert not is_chat_allowed(config, "")
 
 
 def test_intent_ttl_constant_matches_toast_text():

@@ -76,6 +76,7 @@ from modules.ticket.service.log_pull.store_config_row_util import (
 from modules.ticket.service.log_pull.ticket_log_post_process_service import TicketLogPostProcessService
 from modules.ticket.service.log_pull.ticket_log_pull_agent_dispatch_service import TicketLogPullAgentDispatchService
 from modules.ticket.service.log_pull.ticket_log_pull_ai_convergence_service import TicketLogPullAiConvergenceService
+from modules.ticket.service.notification.ticket_feishu_log_pull_notification_service import reply_log_pull_result
 from modules.ticket.service.notification.ticket_notify_service import TicketNotifyService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.util.ticket_common_util import normalize_ticket_version_key
@@ -2798,6 +2799,8 @@ class TicketLogPullService:
             event_data={"record_id": record.id, "status": record.status, "stopped_at": now.isoformat()},
         )
         db.commit()
+        if getattr(record, "pull_source_scene", None) == "feishu_command":
+            reply_log_pull_result(record_id)
         return CrudResponseModel(
             is_success=True,
             message="已请求停止任务",
@@ -3186,6 +3189,8 @@ class TicketLogPullService:
                     status="failed",
                     reason=str(exc),
                 )
+            if getattr(record, "pull_source_scene", None) == "feishu_command":
+                reply_log_pull_result(record_id)
             cls._notify_log_pull_record(
                 db,
                 record,
@@ -3336,6 +3341,9 @@ class TicketLogPullService:
         pending_resume = record.command_content.get("_pendingResumeCommand") if isinstance(
             record.command_content, dict
         ) else None
+        # 仅信任由飞书确认链路写入的内部快照，普通网页请求不能借此绕过自动分析条件。
+        if getattr(record, "pull_source_scene", None) == "feishu_command" and isinstance(automation, dict):
+            pending_resume = automation.get("_pendingResumeCommand") or pending_resume
         pending_resume = pending_resume if isinstance(pending_resume, dict) else {}
         # 条件覆盖值优先：自动化链路复用记录时使用创建本次自动化时固化的条件，而非被复用记录快照的条件。
         auto_ai_condition = (
@@ -5074,6 +5082,8 @@ class TicketLogPullService:
             record = TicketLogPullDao.get_record_meta_by_id(db, record_id)
             if not record:
                 return
+            if getattr(record, "pull_source_scene", None) == "feishu_command":
+                reply_log_pull_result(record_id)
             TicketLogPullAiConvergenceService.converge_after_pull_failure(
                 db,
                 record,

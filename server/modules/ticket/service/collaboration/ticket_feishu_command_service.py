@@ -1,37 +1,7 @@
-"""飞书话题 @机器人 指令解析服务（AI 续析/统计/帮助/自由问答）。
-
-工单话题内用户 @机器人 发送以关键词开头（如「分析 xxx」「继续分析 xxx」）的
-消息时，解析指令并触发工单 AI 分析：@ 消息文本（剔除 @ 占位符）作为
-extraInstruction，「继续分析」前缀映射 resume=True 复用上次 AI 会话，
-并立即向话题回帖确认；终态结果复用现有 AI 结果卡回帖链路。
-
-- 帮助指令：@机器人 发送「help/?/？/帮助」（全等匹配，关键词可配置）时回帖
-  指令帮助（从当前配置渲染，含各指令关键词与用法）；
-- 自由问答：messageSync.aiFreeCommandEnabled 开启时，@机器人 发送非指令
-  关键词文本 → 组装工单上下文调用轻量 AI 回答并回帖话题（Provider/模型/超时
-  复用 AI 分类任务配置 resolve_task_settings("aiClassification")）；
-- 指令关键词可配置：messageSync.aiCommandKeywords 槽位（留空禁用对应指令），
-  默认值即原内置关键词；前缀匹配按关键词长度优先（避免"分析"吃掉"继续分析"）。
-
-接入点：TicketMessageSyncService.handle_feishu_message_event_async 在工单
-匹配成功后、落评论前调用本服务；命中指令时消息不再落评论（避免指令文本
-同时以 extraInstruction + 评论双份进入分析输入）。
-
-安全与防护：
-- 配置开关：messageSync.aiCommandEnabled / aiFreeCommandEnabled（默认 False，上线零行为变化）；
-- 群白名单：消息事件主链路已做 allowedChatIds 门禁，本服务不再重复校验；
-- 机器人识别：优先解析机器人 open_id（GET /bot/v3/info，响应体 bot.open_id 嵌套层，
-  按 appId 缓存），要求 @ 提及中包含机器人；open_id 解析失败时不触发
-  （2026-12-03 修复：不再降级为"任意 @ 触发"，避免 @ 同事误触发指令）；
-- 幂等/频控：按 message_id 去重（事件重发不重复触发）+ 同话题最小间隔限频。
-
-边界说明：
-- 本服务只做"消息 → 指令 → 触发 + 回帖确认"，不承载分析执行逻辑（分析由
-  TicketAiAnalysisService 现成链路完成）；
-- 全程使用异步方法（AsyncSession / 异步回帖 / 异步 httpx），不阻塞事件循环。
-"""
+"""飞书 @机器人统一意图入口，工单外仅开放需本人确认的日志拉取。"""
 
 import asyncio
+import re
 import threading
 import time
 from datetime import datetime
@@ -43,11 +13,14 @@ from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.entity.vo.user_vo import CurrentUserModel, UserInfoModel
 from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
 from module_admin.service.ai_provider_protocol_service import AiProviderProtocolService
+from modules.ticket.entity.vo.ticket_feishu_log_pull_vo import LogPullMessage
 from modules.ticket.entity.vo.ticket_vo import TicketAiAnalysisRequestModel
 from modules.ticket.service.ai.ticket_ai_analysis_service import TicketAiAnalysisService
 from modules.ticket.service.ai.ticket_light_ai_service import TicketLightAiService
+from modules.ticket.service.collaboration.ticket_feishu_log_pull_command_service import request_confirmation
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
-from modules.ticket.util.sync_util import SyncUtil
+from modules.ticket.util.feishu_card_util import is_chat_allowed
+from modules.ticket.util.feishu_log_pull_util import LogPullInputError
 from utils.log_util import logger
 
 # 统一意图识别的意图清单（轻量 AI 在其中做选择，替代关键词匹配——新增指令只改这里）：
@@ -101,6 +74,8 @@ class TicketFeishuCommandService:
         sender_open_id: str,
         message_id: str,
         thread_id: str,
+        chat_id: str = "",
+        sent_at: datetime | None = None,
     ) -> dict[str, Any] | None:
         """
         话题 @机器人 消息统一入口：轻量 AI 识别意图后分发执行。
@@ -116,16 +91,21 @@ class TicketFeishuCommandService:
         :param db: 异步数据库会话（消息同步主链路的会话）
         :param sync_config: 完整同步配置
         :param message_config: messageSync 配置块
-        :param ticket: 已匹配的工单 ORM 实体
+        :param ticket: 已匹配的工单 ORM 实体，未关联工单时仅开放日志申请
         :param text: 消息正文（含 @ 占位符）
         :param mentions: 归一化后的 mentions 列表（dict 形态）
         :param sender_open_id: 发送人 open_id
         :param message_id: 消息 ID
         :param thread_id: 话题 ID
+        :param chat_id: 消息所在群
+        :param sent_at: 消息原始发送时间
         :return: 指令处理摘要 dict；None=非指令消息（继续正常链路）
         """
         if not bool(message_config.get("aiCommandEnabled")):
             return None
+        if ticket is None and (not mentions or not is_chat_allowed(sync_config, chat_id)):
+            return None
+        ticket_id = getattr(ticket, "ticket_id", None)
         if not message_id or cls._mark_message_seen(message_id):
             # 同消息重复处理（事件重发）：直接当指令已处理消费掉，避免落重复评论
             if message_id:
@@ -135,15 +115,15 @@ class TicketFeishuCommandService:
 
         instruction = cls.strip_mention_placeholders(text)
 
-        if not cls._is_bot_mentioned(sync_config, mentions):
+        if not await asyncio.to_thread(cls._is_bot_mentioned, sync_config, mentions):
             logger.info(
-                f"飞书AI指令跳过: 未@机器人, ticket_id={ticket.ticket_id}, messageId={message_id}"
+                f"飞书AI指令跳过: 未@机器人, ticket_id={ticket_id}, messageId={message_id}"
             )
             return None
 
         if not cls._check_thread_rate_limit(thread_id):
             logger.warning(
-                f"飞书AI指令被限频跳过: ticket_id={ticket.ticket_id}, thread_id={thread_id}, "
+                f"飞书AI指令被限频跳过: ticket_id={ticket_id}, thread_id={thread_id}, "
                 f"minInterval={COMMAND_THREAD_MIN_INTERVAL_SEC}s"
             )
             return {"action": "ai_command", "skipped": "rate_limited"}
@@ -160,17 +140,21 @@ class TicketFeishuCommandService:
             confidence = 0.0
         resume = bool(intent.get("resume"))
         logger.info(
-            f"飞书AI意图识别完成: ticket_id={ticket.ticket_id}, ticket_no={ticket.ticket_no}, "
+            f"飞书AI意图识别完成: ticket_id={ticket_id}, ticket_no={getattr(ticket, 'ticket_no', '')}, "
             f"intent={intent_type!r}, confidence={confidence}, resume={resume}, "
             f"sender={sender_open_id}, instruction={instruction[:100]!r}"
         )
 
+        if ticket is None and intent_type != "logpull":
+            return None
+
         # 低置信度：回帖候选让用户改说法，不执行不落评论
-        if intent_type not in {kind for kind, _desc in INTENT_CATALOG} or confidence < INTENT_CONFIDENCE_THRESHOLD:
+        known_intents = {kind for kind, _desc in INTENT_CATALOG}
+        if intent_type not in known_intents or not INTENT_CONFIDENCE_THRESHOLD <= confidence <= 1:
             await cls._reply_command_ack_async(
                 sync_config,
                 message_id=message_id,
-                text=(
+                text="请明确环境、商家、门店、机台和时间后重新申请日志。" if ticket is None else (
                     "🤔 不太确定你的意图，请换个说法，例如：\n"
                     "• 分析下支付失败的原因（发起 AI 分析）\n"
                     "• 继续分析，重点看超时（复用上次会话追问）\n"
@@ -181,7 +165,7 @@ class TicketFeishuCommandService:
             )
             return {
                 "action": "intent_ambiguous",
-                "ticketId": ticket.ticket_id,
+                "ticketId": ticket_id,
                 "intentType": intent_type,
                 "confidence": confidence,
             }
@@ -191,17 +175,24 @@ class TicketFeishuCommandService:
             await cls._reply_help_card_async(sync_config, message_id=message_id, message_config=message_config)
             return {"action": "help_command", "ticketId": ticket.ticket_id, "ticketNo": ticket.ticket_no}
 
-        # 拉日志：找最近一条拉取记录重建参数覆盖日期，resume 时拉取完成后自动续析
+        # 所有日志指令（含仅换日期的重拉）只进入确认流程。
         if intent_type == "logpull":
-            return await cls._handle_logpull_intent_async(
-                sync_config=sync_config,
-                ticket=ticket,
-                intent=intent,
-                instruction=instruction,
-                sender_open_id=sender_open_id,
-                message_id=message_id,
-                thread_id=thread_id,
+            stamp = sent_at or datetime.now()
+            if stamp.tzinfo:
+                stamp = stamp.astimezone().replace(tzinfo=None)
+            message = LogPullMessage(
+                ticket_id, message_id, thread_id, chat_id, sender_open_id, instruction, stamp.replace(microsecond=0)
             )
+            try:
+                return await request_confirmation(message, intent, sync_config)
+            except LogPullInputError as exc:
+                note = str(exc)
+                logger.info(f"飞书拉日志预检未通过 message_id={message_id}, reason={note}")
+            except Exception:
+                logger.exception(f"飞书拉日志申请异常 message_id={message_id}")
+                note = "日志申请失败，请检查机器人和日志拉取配置后重试。"
+            await cls._reply_command_ack_async(sync_config, message_id=message_id, text=note)
+            return {"action": "logpull_command", "skipped": "not_confirmed"}
 
         # 统计：统一意图已识别出统计目标（类型/编号/变量），委托统计执行层
         if intent_type == "stats":
@@ -311,8 +302,10 @@ class TicketFeishuCommandService:
             "输出严格 JSON（不要多余文本）：\n"
             '{"intent": "analysis|stats|logpull|help|chat",\n'
             ' "confidence": 0到1之间的小数,\n'
-            ' "resume": true表示复用上次分析会话(继续分析/接着分析等), false表示全新, 仅analysis有,\n'
-            ' "date": "logpull 时的日志日期 YYYY-MM-DD（如"11号"按当前月份推断），其他意图为空,\n'
+            ' "resume": true表示复用上次分析会话，analysis或logpull明确要求继续分析时才为true,\n'
+            ' "logPull": {"environment":null,"vendor":null,"storeCode":null,"posNo":null,'
+            '"dateText":null,"timeText":null,"ambiguous":false},\n'
+            ' "ticketLogPull": null,\n'
             ' "instruction": "用户原话全文",\n'
             ' "statsTarget": {  仅 intent=stats 时输出，其他意图为 null,\n'
             '   "type": "profile|snippet",\n'
@@ -331,6 +324,11 @@ class TicketFeishuCommandService:
             "日期提取为 YYYYMMDD）；上下文里找不到时输出空字符串，绝不猜测编造；\n"
             "- statsTarget.source 只做语义到编码的映射（生产/线上→prod、测试→test 等，以候选数据源编码为准），"
             "用户没提环境/数据源时输出 null，绝不猜测；\n"
+            "- logpull 时 logPull 只逐字摘录【用户的话】，不能依据工单或默认值补全；未提到的字段必须为 null。"
+            "ticketLogPull 同结构，只摘录【工单上下文】中缺项的依据，无工单时为 null。所有编号用字符串，保留前导零。"
+            "环境取原词或分组:子环境，商家取名称或编号；storeCode 只取门店编号（默认 SAP），posNo 只取机台数字。"
+            "dateText 取日期原文如昨天、11号、2026-12-01；timeText 取时段原文如下午三点到四点、20:00左右、"
+            "最近半小时、23:00到次日01:00。不要转换日期或时间。多个门店、机台或有歧义时 ambiguous=true。\n"
             '- "重新拉取日志继续分析"= intent=logpull 且 resume=true；只说拉日志未提分析 = resume=false。'
         )
 
@@ -387,8 +385,10 @@ class TicketFeishuCommandService:
         )
 
         try:
-            profiles, snippets = await TicketFeishuStatsCommandService.load_stats_targets_async(db, sync_config)
-            candidates, _candidate_index = TicketFeishuStatsCommandService.build_intent_candidates(profiles, snippets)
+            candidates = []
+            if ticket is not None:
+                profiles, snippets = await TicketFeishuStatsCommandService.load_stats_targets_async(db, sync_config)
+                candidates, _ = TicketFeishuStatsCommandService.build_intent_candidates(profiles, snippets)
             provider, model_name, timeout_sec = await (
                 TicketFeishuStatsCommandService.resolve_provider_settings_async(db)
             )
@@ -403,6 +403,7 @@ class TicketFeishuCommandService:
                 text="⚙️ 指令识别未启用：请先在 AI 分类统计配置中选择 Provider（意图识别复用该配置）",
             )
             return None
+        fallback = "消息将按普通评论处理。" if ticket is not None else "未发起日志申请。"
         try:
             raw_text, _token_usage = await TicketLightAiService._call_model_api_async(
                 provider=provider,
@@ -417,7 +418,7 @@ class TicketFeishuCommandService:
             await cls._reply_command_ack_async(
                 sync_config,
                 message_id=message_id,
-                text=f"⚠️ 指令识别失败：{cls.friendly_error_message(exc)}\n消息已按普通评论保留。",
+                text=f"⚠️ 指令识别失败：{cls.friendly_error_message(exc)}\n{fallback}",
             )
             return None
         intent = TicketLightAiService.extract_json_object(raw_text)
@@ -426,7 +427,7 @@ class TicketFeishuCommandService:
             await cls._reply_command_ack_async(
                 sync_config,
                 message_id=message_id,
-                text="⚠️ 指令识别结果异常，请换个说法重试；消息已按普通评论保留。",
+                text=f"⚠️ 指令识别结果异常，请换个说法重试。{fallback}",
             )
             return None
         return intent
@@ -450,7 +451,8 @@ class TicketFeishuCommandService:
             "- 统计门店日活 dt=2026-12-01 —— 匹配常用 SQL 片段，确认后走导数任务发 ZIP",
             "",
             "**3. 日志拉取**",
-            "- 拉取11号的日志 —— 重新拉取当天全天日志（沿用原记录的日志类型与环境）",
+            "- 拉取11号的日志 —— 从当前工单补全参数，核对卡片并确认后拉取",
+            "- 无工单请写明环境、商家、门店（默认 SAP，内部编号写 org_no）、机台和时间",
             "- 拉取11号的日志继续分析 —— 拉完日志后自动复用上次会话继续分析",
             "",
             "**4. 其他**",
@@ -700,204 +702,14 @@ class TicketFeishuCommandService:
             }
 
     @classmethod
-    async def _handle_logpull_intent_async(
-        cls,
-        *,
-        sync_config: dict[str, Any],
-        ticket: Any,
-        intent: dict[str, Any],
-        instruction: str,
-        sender_open_id: str,
-        message_id: str,
-        thread_id: str,
-    ) -> dict[str, Any]:
-        """
-        拉日志意图：找工单最近一条日志拉取记录，重建参数并覆盖日期为指定当天全天，
-        重新提交拉取任务；意图含"继续分析"（resume=true）时，拉取完成后自动复用上次
-        会话续析（经日志拉取 automation 快照的待续析标记与 _trigger_auto_ai_analysis 串联）。
-
-        实现过程：
-        1. 日志拉取服务为同步 Session 链路：在 asyncio.to_thread 中用独立同步会话执行
-           （异步铁律：同步 IO 不上事件循环，不与 AsyncSession 混用）；
-        2. 无历史拉取记录 → 回帖提示先在工单详情页发起；
-        3. 原记录仍在执行中 → 回帖提示稍后再试；
-        4. 日期缺失/非法 → 回帖示例说法。
-        :return: 处理摘要 dict（外层 action=logpull_command）。
-        """
-        resume = bool(intent.get("resume"))
-        date_text = str(intent.get("date") or "").strip()
-        params = await asyncio.to_thread(
-            cls._prepare_logpull_rebuild_sync,
-            ticket_id=ticket.ticket_id,
-            date_text=date_text,
-            instruction=instruction,
-            resume=resume,
-            sender_open_id=sender_open_id,
-            message_id=message_id,
-            thread_id=thread_id,
-        )
-        if not params.get("ok"):
-            await cls._reply_command_ack_async(
-                sync_config, message_id=message_id, text=str(params.get("message") or "⚠️ 无法创建日志拉取任务")
-            )
-            return {
-                "action": "logpull_command",
-                "ticketId": ticket.ticket_id,
-                "triggered": False,
-                "reason": str(params.get("reason") or "prepare_failed"),
-            }
-        begin_text = str(params.get("beginTime") or "")
-        end_text = str(params.get("endTime") or "")
-        follow_text = "，完成后将自动复用上次会话继续分析" if resume else ""
-        await cls._reply_command_ack_async(
-            sync_config,
-            message_id=message_id,
-            text=(
-                f"🤖 日志拉取任务已创建（时间范围 {begin_text} ~ {end_text}，沿用原记录的日志类型与环境）"
-                f"{follow_text}。\n原话：{instruction or '（无）'}"
-            ),
-        )
-        return {
-            "action": "logpull_command",
-            "ticketId": ticket.ticket_id,
-            "ticketNo": ticket.ticket_no,
-            "resume": resume,
-            "recordId": params.get("recordId"),
-            "triggered": True,
-        }
-
-    @classmethod
-    def _prepare_logpull_rebuild_sync(
-        cls,
-        *,
-        ticket_id: Any,
-        date_text: str,
-        instruction: str,
-        resume: bool,
-        sender_open_id: str,
-        message_id: str,
-        thread_id: str,
-    ) -> dict[str, Any]:
-        """
-        同步执行拉日志任务的参数准备与提交（在线程内运行，独立同步会话）。
-
-        实现过程：
-        1. 取该工单最近一条日志拉取记录（含执行中的）；执行中 → 拒绝重提；
-        2. _build_retry_payload 重建提交参数，覆盖时间范围为指定当天全天
-           （logBeginTime=00:00:00 / logEndTime=23:59:59，同时清除事件中心模式字段）；
-        3. resume 时向 automation 快照注入 _pendingResumeCommand（拉取完成后由
-           _trigger_auto_ai_analysis 消费，复用上次会话续析）；
-        4. 调 create_log_pull_services 提交任务。
-        :return: {"ok", "beginTime", "endTime", "recordId", "message", "reason"}。
-        """
-        from config.database import SessionLocal
-        from modules.ticket.dao.ticket_log_pull_dao import TicketLogPullDao
-        from modules.ticket.entity.vo.ticket_log_pull_vo import TicketLogPullCreateModel
-        from modules.ticket.service.log_pull.ticket_log_pull_service import TicketLogPullService
-
-        if not date_text:
-            return {
-                "ok": False,
-                "reason": "date_missing",
-                "message": "⚠️ 未识别到日志日期，请说清楚要拉哪一天的日志，例如：拉取11号的日志",
-            }
-        try:
-            target_date = datetime.strptime(date_text, "%Y-%m-%d").date()
-        except ValueError:
-            return {
-                "ok": False,
-                "reason": "date_invalid",
-                "message": f"⚠️ 日志日期无法解析：{date_text}，请用类似\"拉取11号的日志\"的说法",
-            }
-        day_begin = f"{target_date.strftime('%Y-%m-%d')} 00:00:00"
-        day_end = f"{target_date.strftime('%Y-%m-%d')} 23:59:59"
-        with SessionLocal() as sync_db:
-            # 最近一条成功记录：重建参数以成功记录为基准才可靠（失败记录参数可能不完整）
-            record = TicketLogPullDao.get_latest_success_record_by_ticket_id(sync_db, ticket_id)
-            if record is None:
-                return {
-                    "ok": False,
-                    "reason": "no_history_record",
-                    "message": (
-                        "⚠️ 该工单还没有日志拉取记录，请先在工单详情页发起一次日志拉取，"
-                        "之后才能用本指令换日期重拉"
-                    ),
-                }
-            if str(record.status or "") in TicketLogPullService.ACTIVE_STATUSES:
-                return {
-                    "ok": False,
-                    "reason": "record_running",
-                    "message": "⚠️ 该工单最近的日志拉取任务仍在执行中，请等它结束后再重拉",
-                }
-            payload, payload_error = TicketLogPullService._build_retry_payload(record)
-            if payload is None:
-                reason = payload_error or "缺少可重建的原始参数"
-                return {
-                    "ok": False,
-                    "reason": "payload_invalid",
-                    "message": f"⚠️ 无法重建拉取参数：{reason}",
-                }
-            # 覆盖时间范围为指定当天全天（普通范围模式；清除事件中心模式字段防残留）
-            payload_dict = payload.model_dump(exclude_unset=True)
-            payload_dict["logBeginTime"] = day_begin
-            payload_dict["logEndTime"] = day_end
-            payload_dict.pop("logPointTime", None)
-            payload_dict.pop("rangeBeforeMinutes", None)
-            payload_dict.pop("rangeAfterMinutes", None)
-            if resume:
-                automation = (
-                    payload_dict.get("_automation")
-                    if isinstance(payload_dict.get("_automation"), dict)
-                    else {}
-                )
-                automation["_pendingResumeCommand"] = {
-                    "instruction": str(instruction or "").strip(),
-                    "senderOpenId": str(sender_open_id or ""),
-                    "messageId": str(message_id or ""),
-                    "threadId": str(thread_id or ""),
-                    "createdAt": SyncUtil.now_iso(),
-                }
-                payload_dict["_automation"] = automation
-            create_model = TicketLogPullCreateModel.model_validate(payload_dict)
-            current_user = CurrentUserModel(
-                permissions=[],
-                roles=[],
-                user=UserInfoModel(
-                    userName=f"feishu:{sender_open_id}" if sender_open_id else "feishu:unknown",
-                    nickName=f"feishu:{sender_open_id}" if sender_open_id else "feishu:unknown",
-                ),
-            )
-            result = TicketLogPullService.create_log_pull_services(
-                sync_db,
-                ticket_id,
-                create_model,
-                current_user,
-                pull_source="manual",
-                pull_source_scene="feishu_command",
-            )
-            if not result.is_success:
-                return {
-                    "ok": False,
-                    "reason": "create_failed",
-                    "message": f"⚠️ 日志拉取任务提交失败：{result.message}",
-                }
-            return {
-                "ok": True,
-                "beginTime": day_begin,
-                "endTime": day_end,
-                "recordId": str(getattr(record, "id", "") or ""),
-            }
-
-    @classmethod
     def strip_mention_placeholders(cls, text: str) -> str:
         """
         剔除消息文本中的 @ 占位符（@_user_N 形态）并修剪首尾空白。
 
         实现过程：飞书文本消息中 @ 人的位置以 @_user_N 占位，正文解析时
-        逐 token 剔除以 @_ 开头的 token 后重新拼接。
+        只移除占位符本身，保留与 @ 紧邻的参数以及原文中的换行。
         """
-        tokens = [t for t in str(text or "").split() if not t.startswith("@_")]
-        return " ".join(tokens).strip()
+        return re.sub(r"@_user_\d+", "", str(text or "")).strip()
 
     @classmethod
     def _is_bot_mentioned(cls, sync_config: dict[str, Any], mentions: list[Any]) -> bool:
@@ -906,8 +718,7 @@ class TicketFeishuCommandService:
 
         实现过程：
         - mentions 为空 → False（不 @ 人直接说"分析"不触发）；
-        - 解析机器人 open_id（缓存）：命中比较提及列表；解析失败降级为
-          "存在任意提及即视为 @ 机器人"，并记 warning 便于补配置。
+        - 仅在提及列表命中机器人 open_id 时触发，解析失败跳过并记录原因。
         """
         normalized_mentions = [m for m in (mentions or []) if isinstance(m, dict)]
         if not normalized_mentions:
@@ -935,9 +746,7 @@ class TicketFeishuCommandService:
         解析当前飞书应用的机器人 open_id（带缓存，同步 httpx）。
 
         实现过程：凭证从 feishuAuth + groupPush 解析（与群推送同源）；缓存 1 小时，
-        过期重取；失败返回空串（调用方降级），异常不向上抛。
-        注意：本方法在协程内被调用但使用同步 httpx —— 仅用于 ≤1 次/小时的
-        缓存未命中路径，请求超时 5 秒，阻塞时长可控；常态走缓存零请求。
+        过期后在工作线程重取，失败返回空串，异常不向上抛。
         """
 
         feishu_auth = sync_config.get("feishuAuth") if isinstance(sync_config.get("feishuAuth"), dict) else {}

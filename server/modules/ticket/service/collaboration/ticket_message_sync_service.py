@@ -1970,23 +1970,28 @@ class TicketMessageSyncService:
             thread_id=thread_id,
             text=text,
         )
-        if not ticket:
-            return {"skipped": True, "reason": "ticket_not_matched", "messageId": message_id}
-
-        # @机器人 AI 指令解析（messageSync.aiCommandEnabled 开关，默认关闭）：
-        # 命中指令时触发 AI 分析并回帖确认，消息不再落评论——避免指令文本同时以
-        # extraInstruction 与评论两份进入分析输入；返回 None 时继续正常落评论链路。
+        # 无工单时只开放日志确认申请，不能进入落评论、统计和分析分支。
+        external_created_at = cls._parse_datetime_value(
+            message.get("create_time")
+            or message.get("createTime")
+            or header.get("create_time")
+            or header.get("createTime")
+        )
         command_result = await TicketFeishuCommandService.detect_and_dispatch_async(
             db,
             sync_config=sync_config,
             message_config=message_config,
             ticket=ticket,
-            text=text,
+            text=text_bundle.get("rawText") or text,
             mentions=text_bundle.get("mentions") or [],
             sender_open_id=sender_open_id,
             message_id=message_id,
             thread_id=thread_id,
+            chat_id=chat_id,
+            sent_at=external_created_at,
         )
+        if not ticket and command_result is None:
+            return {"skipped": True, "reason": "ticket_not_matched", "messageId": message_id}
         if command_result is not None:
             await db.commit()
             return {
@@ -1998,12 +2003,6 @@ class TicketMessageSyncService:
         comment_action = "skipped"
         comment_id = None
         comment = None
-        external_created_at = cls._parse_datetime_value(
-            message.get("create_time")
-            or message.get("createTime")
-            or header.get("create_time")
-            or header.get("createTime")
-        )
         sender_display_name = ""
         if bool(message_config.get("syncFeishuCommentToTicket", True)):
             sender_display_name = await cls._resolve_sender_display_name_async(
