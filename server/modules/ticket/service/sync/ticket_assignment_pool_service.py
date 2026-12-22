@@ -1,8 +1,7 @@
 """
 工单人员池负载均衡选人服务（ticketAssignments 槽位池形态）。
 
-职责：池形态人员槽位（{"mode":"pool",...}）命中规则时的动态选人——按池内成员
-当前待处理（非终态）工单数分层随机分配，支持单人在手上限（cap）与兜底人。
+职责：所有人员池均按池成员作为一线人员的在手量分层随机选人，支持单人在手上限（cap）与兜底人。
 
 选人算法（用户拍板 2026-12-09）：
 1. 实时统计池内每人符合客户工单状态清单的在手量；
@@ -46,7 +45,7 @@ class TicketAssignmentPoolService:
 
         实现过程：
         1. 池成员为空时尝试兜底人；
-        2. 按客户工单状态统计每人在手量，清单为空时使用默认客户状态；
+        2. 按一线人员 ID 统计客户状态命中的工单，清单为空时使用默认客户状态；
         3. cap>0 时剔除 count>=cap 者；剩余为空走 fallback 兜底人（解析沿用静态槽位）；
         4. 分层随机选人：low 层 → high 层 → 全剩余；每层内随机打散避免固定顺序偏向。
 
@@ -68,7 +67,7 @@ class TicketAssignmentPoolService:
         # 未出现在统计结果中的成员计 0（无在手单）
         loads = {member: counts.get(member, 0) for member in members}
 
-        logger.info(f"人员池按客户工单状态统计: customerStatuses={statuses}, loads={loads}")
+        logger.info(f"人员池按一线人员统计在手量: customerStatuses={statuses}, loads={loads}")
         # cap 剔除：达上限者退出本轮选人
         cap = SyncUtil.safe_int(pool.get("cap")) or 0
         candidates = members

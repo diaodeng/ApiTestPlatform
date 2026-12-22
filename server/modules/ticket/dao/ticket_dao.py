@@ -617,19 +617,19 @@ class TicketDao:
         assignee_ids: list[int],
         customer_statuses: list[str],
     ) -> dict[int, int]:
-        """按当前处理人汇总未删除工单，仅匹配客户工单状态，缺失时不占用名额。"""
+        """按一线人员 ID 汇总客户状态命中的未删除工单，一线缺失时不回退到当前处理人。"""
         if not assignee_ids or not customer_statuses:
             return {}
         customer = Ticket.extra_data["external_field_mapping"]["customerExternalStatus"].as_string()
         statuses = [value.strip().lower() for value in customer_statuses if value.strip()]
         rows = (
-            db.query(Ticket.current_assignee_id, func.count(Ticket.ticket_id))
+            db.query(Ticket.first_line_assignee_id, func.count(Ticket.ticket_id))
             .filter(
                 Ticket.del_flag == "0",
-                Ticket.current_assignee_id.in_(assignee_ids),
+                Ticket.first_line_assignee_id.in_(assignee_ids),
                 func.lower(func.trim(customer)).in_(statuses),
             )
-            .group_by(Ticket.current_assignee_id)
+            .group_by(Ticket.first_line_assignee_id)
             .all()
         )
         return {int(row[0]): int(row[1] or 0) for row in rows if row[0] is not None}

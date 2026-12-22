@@ -389,11 +389,11 @@ export default {
         cap: 'WIP cap',
         customerStatusesLabel: 'Customer ticket status',
         customerStatusesPlaceholder: 'Comma-separated, blank for defaults',
-        customerStatusesHelp: 'Count all non-deleted tickets by current assignee. Customer ticket statuses match the list case-insensitively. Missing statuses are excluded. A custom list replaces the defaults of New, Open, Assigned, In Progress, Work in Progress and On Hold.',
+        customerStatusesHelp: 'Count non-deleted tickets by L1 Agent user ID. Reassigning the current handler does not change the L1 workload. Tickets without an L1 ID or customer status are excluded. Status matching ignores case and surrounding spaces. A custom list replaces the defaults of New, Open, Assigned, In Progress, Work in Progress and On Hold.',
         fallbackLabel: 'Fallback: ',
         fallbackUserPlaceholder: 'Fallback person',
         fallbackEmailPlaceholder: 'Fallback email',
-        poolHint: 'Randomized in tiers by pool members\' current open tickets: prefer below low threshold → then below high threshold → then random; when WIP cap > 0, members at cap are excluded and an all-capped pool falls back (0 = unlimited)',
+        poolHint: 'Pools for all roles use L1 Agent workloads. The system picks at random from members below the low threshold, then below the high threshold, then from all eligible members. Members at the cap are excluded. If everyone reaches the cap, the fallback assignee is used. A cap of 0 means unlimited.',
         sharedSelection: 'Shared selection',
         sharedSelectionHelp: 'When enabled, pool slots in the same rule share one real pool pick (all slots get the same person); when disabled, each pool slot picks independently at random'
       },

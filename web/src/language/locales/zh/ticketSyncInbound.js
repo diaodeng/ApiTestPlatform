@@ -389,11 +389,11 @@ export default {
         cap: '手上限',
         customerStatusesLabel: '客户工单状态',
         customerStatusesPlaceholder: '逗号分隔，留空用默认值',
-        customerStatusesHelp: '按当前处理人统计所有未删除工单，客户工单状态须命中清单，忽略大小写，缺失不计。自定义清单覆盖默认值。默认计入 New、Open、Assigned、In Progress、Work in Progress、On Hold。',
+        customerStatusesHelp: '按一线人员的系统用户 ID 统计未删除工单。转交后仍计入原一线人员名下，缺少一线 ID 或客户状态时不计。状态匹配忽略大小写和首尾空格。自定义清单会替换默认的 New、Open、Assigned、In Progress、Work in Progress、On Hold。',
         fallbackLabel: '兜底人：',
         fallbackUserPlaceholder: '兜底人',
         fallbackEmailPlaceholder: '兜底人邮箱',
-        poolHint: '按池成员当前待处理工单数分层随机：优先低于低阈值→次选低于高阈值→再随机；手上限>0 时达上限者退出选人、全员达上限走兜底人（0=不限）',
+        poolHint: '所有角色的人员池均按一线在手量分层随机选人。优先选低于低阈值的成员，其次选低于高阈值的成员，最后从其余候选人中随机选取。达到在手上限的成员不参与分配，全员达上限时使用兜底人。上限为 0 表示不限。',
         sharedSelection: '统一选人',
         sharedSelectionHelp: '开启后同一规则内多个池槽位只做一次真实池选（三槽位人员一致）；关闭时各池槽位独立随机选人'
       },

@@ -4,7 +4,7 @@ type: feature
 source_type: design
 status: implemented
 created: 2026-11-26
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 # 工单→人员映射（ticketAssignments）设计
@@ -37,7 +37,9 @@ SN/SG来源的外部人员字段保存为来源事实，不直接覆盖内部三
 - 邮箱，命中系统用户则用该身份，否则保留纯邮箱人员；
 - 人员池，复用在手量、阈值、上限和兜底选人。
 
-人员池按未删除工单的当前处理人分组，仅匹配 `extra_data.external_field_mapping.customerExternalStatus`，不回退外部原文或内部状态。槽位 `customerStatuses` 为空时由选人服务提供默认清单，DAO 仅执行去首尾空格、忽略大小写的匹配与聚合。保留旧 `nonTerminalStatuses` 以稳定历史规则摘要，未指定客户清单时归一化不增加新键。升级不主动重派，显式修改清单仍属于规则变更。
+三个角色的人员池共用 `TicketDao.count_pending_by_assignees`，从未删除工单中按 `first_line_assignee_id` 过滤池成员并分组。转交当前处理人不转移负载，一线人员变更后下次统计按新值计算。一线 ID 缺失时不按姓名、邮箱或当前处理人补算。仅匹配 `extra_data.external_field_mapping.customerExternalStatus`，不回退外部原文或内部状态。槽位 `customerStatuses` 为空时由选人服务提供默认清单，DAO 去首尾空格并忽略大小写匹配。
+
+SN/SG 拉取和模块回填重放都先按 `rolePolicies` 逐角色判断能否分派，默认 `fill_empty` 保留已有 ID、姓名或身份邮箱的角色，覆盖模块不会绕过该判断。只有实际池选才查询负载。统计字段不写入池配置或规则摘要，保留旧 `nonTerminalStatuses`，未指定客户清单时归一化不增加新键。升级不主动重派，显式修改清单仍属于规则变更。
 
 条件引擎复用 `evaluate_ticket_condition`。模块/项目/商家使用识别后值，SN外部事实条件读取标准字段；不要用已经被内部规则覆盖的姓名代替SN真实assigned_to。
 

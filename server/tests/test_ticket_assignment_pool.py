@@ -16,8 +16,10 @@ from sqlalchemy.orm import sessionmaker
 from config.database import Base
 from modules.ticket.dao.ticket_dao import TicketDao
 from modules.ticket.entity.do.ticket_do import Ticket
+from modules.ticket.service.sync.ticket_assignment_decision_service import TicketAssignmentDecisionService
 from modules.ticket.service.sync.ticket_assignment_identity_service import TicketAssignmentIdentityService
 from modules.ticket.service.sync.ticket_assignment_pool_service import TicketAssignmentPoolService
+from modules.ticket.service.sync.ticket_assignment_replay_service import TicketAssignmentReplayService
 from modules.ticket.service.sync.ticket_assignment_rule_service import TicketAssignmentRuleService
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 
@@ -51,8 +53,8 @@ def sqlite_session():
     session.close()
 
 
-def _make_ticket(session, assignee_id, status, ticket_no, customer="New") -> Ticket:
-    """插入一张测试工单（指定处理人与状态）。"""
+def _make_ticket(session, first_line_id, status, ticket_no, customer="New", *, current_id=None) -> Ticket:
+    """独立设置一线人员与当前处理人，避免两个角色相同时掩盖统计错误。"""
     from datetime import datetime
 
     ticket = Ticket(
@@ -61,8 +63,10 @@ def _make_ticket(session, assignee_id, status, ticket_no, customer="New") -> Tic
         status=status,
         extra_data={"external_field_mapping": {"customerExternalStatus": customer, "ticketStatus": "New"}},
         del_flag="0",
-        current_assignee_id=assignee_id,
-        current_assignee_name=f"user{assignee_id}",
+        first_line_assignee_id=first_line_id,
+        first_line_assignee_name=f"user{first_line_id}" if first_line_id else "",
+        current_assignee_id=current_id,
+        current_assignee_name=f"user{current_id}" if current_id else "",
         create_time=datetime(2026, 12, 9, 10, 0, 0),
     )
     session.add(ticket)
@@ -129,6 +133,40 @@ class TestPoolConfigNormalize:
 
 class TestCountPendingByAssignees:
     """DAO 计数口径测试（真实 ORM）。"""
+
+    def test_transfer_counts_only_first_line_member(self, sqlite_session):
+        """转交后仍计入一线，缺少一线 ID、只有姓名或一线不在池内均不回退到当前处理人。"""
+        _make_ticket(sqlite_session, 1, "processing", "TRANSFER", current_id=2)
+        _make_ticket(sqlite_session, None, "processing", "EMPTY", current_id=2)
+        named = _make_ticket(sqlite_session, None, "processing", "NAME", current_id=2)
+        named.first_line_assignee_name = "user1"
+        _make_ticket(sqlite_session, 3, "processing", "OUTSIDE", current_id=2)
+        assert TicketDao.count_pending_by_assignees(
+            sqlite_session, assignee_ids=[1, 2], customer_statuses=["New"],
+        ) == {1: 1}
+
+    @pytest.mark.parametrize("source", ["snow_pull", "sg_pull"])
+    def test_pull_and_replay_respect_first_line_cap_and_fill_empty(self, sqlite_session, source):
+        """新单选人和模块覆盖重放共用一线上限，重放仅补空角色，不改已转交的人员。"""
+        ticket = _make_ticket(sqlite_session, 1, "processing", "EXISTING", current_id=2)
+        ticket.extra_data = {**ticket.extra_data, "external_sync": {"sourceSystem": source}}
+        sqlite_session.commit()
+        pool = _pool(members=[1, 2], cap=1, sharedSelection=True)
+        rule = {"name": "共享池", "condition": "", "currentAssignee": pool, "firstLine": pool, "internalOwner": pool}
+        config = TicketSyncConfigService.normalize_ticket_assignments_config({"enabled": True, "rules": [rule]})
+        with patch.object(TicketAssignmentPoolService, "_load_user", side_effect=lambda db, uid: _person(uid)):
+            decision = TicketAssignmentDecisionService.decide(
+                sqlite_session, assignment_config=config, condition_fields={}, direct_pull=True,
+            )
+            assert {role: person["userId"] for role, person in decision.assignment["roles"].items()} == {
+                "currentAssignee": 2, "firstLine": 2, "internalOwner": 2,
+            }
+            replay = TicketAssignmentReplayService.replay_assignment_after_module_fill(
+                sqlite_session, ticket, config={"ticketAssignments": config}, full_recompute=True,
+            )
+        assert replay["changedRoles"] == ["internalOwner"]
+        sqlite_session.refresh(ticket)
+        assert (ticket.current_assignee_id, ticket.first_line_assignee_id, ticket.internal_owner_id) == (2, 1, 2)
 
     def test_counts_by_assignee(self, sqlite_session):
         """内部状态与客户状态冲突时只看客户状态，缺失或转出时不能回退到原文。"""
