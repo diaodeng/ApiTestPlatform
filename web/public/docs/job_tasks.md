@@ -213,6 +213,7 @@ SN 与 SG 均按来源的 `resolvedExternalStatuses` 识别终态，转出视为
 | windowOverlapMultiplier | 数字 | 窗口重叠倍数（覆盖调度间隔与时钟偏差） |
 | disableTimeWindow | 布尔 | 关闭时间窗全量拉取（全量补数用） |
 | searchStates | 字符串/数组 | 状态过滤覆盖（留空=全部状态进窗） |
+| searchQueues | 字符串/数组 | 队列白名单覆盖（留空=全部队列；配置后只拉取/核验白名单内 OTRS 队列的工单，主拉取、存量核验、倒计时刷新全链路生效，队列名须与 OTRS 显示名精确一致，多队列逗号分隔） |
 | maxRetries | 数字 | 瞬态错误最大尝试次数 |
 | retryDelaySec | 数字 | 瞬态错误基础退避秒数（等待=该值×尝试次数） |
 | conflictPolicy | 字符串 | 来源冲突策略：skip / overwrite |
@@ -225,6 +226,12 @@ SN 与 SG 均按来源的 `resolvedExternalStatuses` 识别终态，转出视为
 
 ```json
 {"enabled": true, "dryRun": false, "maxTickets": 50, "forceSync": false}
+```
+
+队列过滤示例（只处理两个队列，其余队列的工单不再拉取和核验）：
+
+```json
+{"searchQueues": "CSSVDR Dmall Support,CSS PGLS Dmall"}
 ```
 
 - **注意**：上线先保持 dryRun=true 跑一轮，核对 dryRunCandidates（工单号/是否新单/附件数）及模块/状态映射后再关闭演练；演练模式不会下载附件或上传附件素材。工单号幂等 + 快照哈希去重（含附件清单签名，OTRS 侧附件增删会触发重入库），重跑不重复建单；来源冲突策略默认让位跳过。附件回写入口见[工单同步配置](ticket-sync-automation.md)「SG 工单拉取」小节，附件映射行不要求填写 `ticketField`，目标列必须是附件列；回写演练只计算差异和附件计划，不读取附件字节、不上传素材。

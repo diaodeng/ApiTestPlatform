@@ -563,6 +563,7 @@ def _build_sg_otrs_pull_config_override(kwargs: dict[str, Any]) -> dict[str, Any
         "windowOverlapMultiplier": ("windowOverlapMultiplier", "window_overlap_multiplier"),
         "disableTimeWindow": ("disableTimeWindow", "disable_time_window"),
         "searchStates": ("searchStates", "search_states"),
+        "searchQueues": ("searchQueues", "search_queues"),
         "reconcileEnabled": ("reconcileEnabled", "reconcile_enabled"),
         "reconcileLimit": ("reconcileLimit", "reconcile_limit"),
         "maxRetries": ("maxRetries", "max_retries"),
@@ -610,6 +611,7 @@ def pull_sg_otrs_ticket_sync(
     | windowOverlapMultiplier | 数字 | 否 | 3 | 窗口重叠倍数，覆盖调度间隔与时钟偏差 |
     | disableTimeWindow | 布尔 | 否 | false | 关闭时间窗全量拉取（全量补数用，注意限量） |
     | searchStates | 字符串/数组 | 否 | 空（全部状态） | 状态过滤覆盖，如 "Closed" 或 ["Closed","Resolved"] |
+    | searchQueues | 字符串/数组 | 否 | 空（全部队列） | 队列白名单，如 "QueueA,QueueB"；只拉/核验白名单队列单 |
     | reconcileEnabled / reconcile_enabled | 布尔 | 否 | false | 合并库内和表格非终态工单向 SG 核验，沿用 dryRun |
     | reconcileLimit / reconcile_limit | 整数 | 否 | 50 | 存量核验和本地倒计时刷新的各自上限，范围 1–500 |
     | maxRetries | 数字 | 否 | 3 | 瞬态错误最大尝试次数 |

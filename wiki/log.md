@@ -5790,3 +5790,12 @@ updated: 2026-12-21
 - 教训：飞书超链字段回读比写入多带 "type":"url" 键，diff 比较必须按键取值不能整体相等；工单号列是回写反查 lookup 键绝不能改列类型，"工单号变超链"的正确形态=工单号列保持文本+新增独立超链列显示工单号。
 - 验证：回写+SN拉取 148 passed（新增 url 转换 3 例+端到端 2 例+类型升级 1 例+diff 比较 1 例+SN 链接断言改 sow 形态）；改动文件 ruff 净新增 0（sync_config_service I001/E501 与测试 954 行 E501 均为 stash 基线验证过的存量）；前端 build:prod 过。
 - 部署欠账：服务端重启（fastapi+celery-worker）+ dist 重建部署，无 SQL；上线后配置动作=目标表新建超链接列 + SN/SG 回写段各补一行映射（超链列 ← ticket_url，写入类型=超链接，显示文本来源=ticket_no），存量单随下轮 diff 自然补上；存量工单库内 ticket_url 仍是旧 nav_to 形态，如需刷成 sow 形态由用户自行执行存量 UPDATE（方案已给，不代跑）。
+
+## 2026-12-22 SG 工单提取队列白名单过滤（searchQueues）
+
+- 背景：12-21 16:12 起「SG 工单提取」任务每 10 分钟一轮连续 failed（全天 56 次），根因=单条工单 00011461（CSS SERVICE DESK RD SG 队列，bitable_pull 来源人工登记单）外部状态变 Rejected，客户状态回写校验位表 (客戶)工單狀態 单选 14 选项无 Rejected 被 reason=single_select_option_missing 拦截，failedCount=1 触发任务模板 RuntimeError（设计内告警，12-21 SN 对账 failed=5 同族）。用户决策：该队列整体不再由平台拉取（位表人工维护），按方案 A 做 sgPull 队列白名单过滤 + 存量精确清理。
+- 调研实证（阿里云只读实测）：SG 数据入口唯一=run_sg_pull_services（定时任务唯一调用方，无手动旁路）；OTRS AgentTicketSearch 原生支持 Queues 参数正向多值精确过滤（3h 窗 247→136 行、双队列 228、全量分队列 375/2000/1181 全部精确），负向 !队列名 语法实测返回 0 行不可用，只能正向白名单；该队列库内 49 单全部 sg_pull 来源、零 AI 任务、零跨源冲突，位表 49 号 49 行一一对应无重复无缺口，可精确清理。
+- 修法（方案 A，全链路一个配置前提）：①sgPull 配置新增 searchQueues（默认空=全部队列行为不变，归一化与 searchStates 同款：逗号分隔文本/数组、去空去重保序）；②_build_search_payload 追加 Queues 多值重复键（现有手动 urlencode 已兼容多值键）——主清单 CSV、tracking 无窗可见性快照（spread pull_config 自动携带）同时生效；③state_by_number 加 search_queues 参数透传（按号反查同受队列前提约束，防 tracking 旧单绕过 CSV 层过滤）；④tracking DAO 三处候选圈定按库内队列快照 external_field_mapping.ticketModle（默认映射即 OTRS Queue）剔除白名单外单：candidates 用 SQL 层 ticketModle IN 白名单 OR 空快照保守放行，external_candidates/visible_candidates 用 Python 层同口径，倒计时刷新 clock=True 圈定同样过滤；⑤任务参数别名 searchQueues/search_queues + docstring 补充（契约测试拦截）；⑥前端 TabSourcePull 状态过滤旁加「队列过滤」逗号分隔输入 + useSyncConfig defaults/回显/保存 payload 三处收编（保存 payload 白名单重建式，漏收编会被页面保存清空——历史三次前科重点防）+ zh/en 语言包 4 键。
+- 教训：数据来源前提类过滤必须下沉到唯一数据入口做公共收口，不能只做清单层（会话/按号反查/DB 候选每层都可能是绕过点）；OTRS 负向过滤语法不可用是实测结论，白名单语义虽要求新队列显式追加但确定性更强；空快照保守放行防止误杀历史单，首轮 CSV 命中补齐快照后自然归位。
+- 验证：改动文件 ruff 净新增 0（config service 14 处 E501 为 stash 基线验证过的存量）；test_ticket_external_lifecycle+test_ticket_service_now_pull 85 passed（新增队列白名单 2 例：payload 多值键+按号透传、DAO 四分支剔除含 clock）、全部 sg 相关 76 passed、job doc 契约 17 passed；前端 build:prod 过。
+- 部署欠账：服务端重启（fastapi+celery-worker 一起）+ dist 重建部署，无 SQL；配置动作=阿里云工单同步配置页 sgPull「队列过滤」填 "CSSVDR Dmall Support,CSS PGLS Dmall"（落库即时生效）；存量清理=该队列 49 单+位表 49 行删除脚本已备（server/scripts，含备份，用户自行执行）；00011461 在 49 单内，随清理闭环，位表补录 Rejected 不再需要。

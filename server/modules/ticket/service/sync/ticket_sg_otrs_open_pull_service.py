@@ -85,10 +85,12 @@ class TicketSgOtrsOpenPullService:
         实现过程：
         1. 基础参数：AgentTicketSearch/Subaction=Search/ResultForm=CSV/按 Age 倒序；
         2. 时间窗：disableTimeWindow=false 时加 ChangeTimeSearchType=TimePoint 及相对分钟窗口，按工单变更时间筛选；
-        3. 状态过滤：searchStates 非空时按 States 多值键逐个追加（空=全部状态进窗）。
+        3. 状态过滤：searchStates 非空时按 States 多值键逐个追加（空=全部状态进窗）；
+        4. 队列白名单：searchQueues 非空时按 Queues 多值键逐个追加（空=全部队列进窗，
+           正向白名单语义；OTRS 的 !队列名 负向语法实测返回 0 行不可用）。
 
         :param pull_config: 归一化后的 sgPull 配置。
-        :return: 表单键值对列表（States 多值用重复键表达）。
+        :return: 表单键值对列表（States/Queues 多值用重复键表达）。
         """
         payload: list[tuple[str, str]] = [
             ("Action", "AgentTicketSearch"),
@@ -108,12 +110,34 @@ class TicketSgOtrsOpenPullService:
                 ("TicketChangeTimePointStart", "Last"),
             ])
         payload.extend(("States", str(state)) for state in pull_config.get("searchStates") or [])
+        # 队列白名单多值键：与 States 同编码（重复键），urlencoded 后 OTRS 逐值 AND 过滤
+        payload.extend(("Queues", str(queue)) for queue in pull_config.get("searchQueues") or [])
         return payload
 
     @classmethod
-    def state_by_number(cls, client: httpx.Client, cookie: str, host: str, ticket_no: str) -> str | None:
-        """按号精确查当前账号可见性，无时间或状态限制。只接受合法 CSV 的明确结果。"""
-        body = cls._build_search_payload({"disableTimeWindow": True})
+    def state_by_number(
+        cls,
+        client: httpx.Client,
+        cookie: str,
+        host: str,
+        ticket_no: str,
+        search_queues: list[str] | None = None,
+    ) -> str | None:
+        """
+        按号精确查当前账号可见性，无时间或状态限制；队列白名单同主链路前提。
+
+        实现过程：无窗全量搜索 + TicketNumber 精确匹配；searchQueues 非空时
+        同步追加 Queues 键，被过滤队列的工单按号也查不到（与 CSV 清单同一
+        数据来源前提，防止 tracking 旧单按号反查绕过队列过滤）。
+
+        :param client: HTTP 客户端。
+        :param cookie: OTRS 会话 cookie。
+        :param host: OTRS 域名。
+        :param ticket_no: 显示工单号（零填充）。
+        :param search_queues: 队列白名单（空/None=不过滤，保持旧行为）。
+        :return: 状态文本；工单不可见返回 None。
+        """
+        body = cls._build_search_payload({"disableTimeWindow": True, "searchQueues": search_queues or []})
         body.append(("TicketNumber", ticket_no))
         response = client.post(
             f"https://{host}/otrs/index.pl", content=urlencode(body),
@@ -186,8 +210,9 @@ class TicketSgOtrsOpenPullService:
             else "全量（无时间窗）"
         )
         states_desc = ",".join(pull_config.get("searchStates") or []) or "全部状态"
+        queues_desc = ",".join(pull_config.get("searchQueues") or []) or "全部队列"
         logger.info(
-            f"SG 拉取搜索完成: {window_desc}, 状态={states_desc}, "
+            f"SG 拉取搜索完成: {window_desc}, 状态={states_desc}, 队列={queues_desc}, "
             f"csv_rows={len(rows)}, 去重后={len(entries)}"
         )
         return SgOtrsOpenPullResult(entries=entries, search_count=len(rows))

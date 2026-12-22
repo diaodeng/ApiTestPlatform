@@ -2235,6 +2235,10 @@ class TicketSyncConfigService:
             "disableTimeWindow": False,
             # 状态过滤覆盖（逗号分隔文本或数组）：空=全部状态进窗；如 ["Closed"] 只拉关闭单
             "searchStates": [],
+            # 队列白名单过滤（逗号分隔文本或数组）：空=全部队列（现行为）；
+            # 配置后只拉取/核验白名单内队列的工单，是 SG 链路的数据来源前提（CSV 搜索、
+            # 按号反查、存量核验候选、倒计时刷新全部生效）；队列名须与 OTRS 显示名精确一致
+            "searchQueues": [],
             # 瞬态网络错误重试次数与基础退避秒数（等待 = delay × attempt）
             "maxRetries": 3,
             "retryDelaySec": 2,
@@ -2297,6 +2301,16 @@ class TicketSyncConfigService:
         else:
             search_states = []
         config["searchStates"] = search_states
+        # 队列白名单归一化（与 searchStates 同款口径：逗号分隔文本或数组，去空保序去重）
+        raw_search_queues = config.get("searchQueues")
+        if isinstance(raw_search_queues, str):
+            search_queues = [item.strip() for item in raw_search_queues.split(",") if item.strip()]
+        elif isinstance(raw_search_queues, list):
+            search_queues = [str(item or "").strip() for item in raw_search_queues if str(item or "").strip()]
+        else:
+            search_queues = []
+        # 去重保序（OTRS Queues 参数多值重复键语义，重复值无意义）
+        config["searchQueues"] = list(dict.fromkeys(search_queues))
         config["maxRetries"] = min(max(SyncUtil.safe_int(config.get("maxRetries")) or 3, 1), 10)
         config["retryDelaySec"] = min(max(SyncUtil.safe_int(config.get("retryDelaySec")) or 2, 1), 30)
         # 冲突策略只允许 skip/overwrite，非法值回退 skip（保守默认防交叉覆盖，与 snowPull 同口径）

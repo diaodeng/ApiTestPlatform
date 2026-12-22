@@ -434,6 +434,9 @@ export function useSyncConfig(proxy) {
         reconcileEnabled: false,
         reconcileLimit: 50,
         searchStates: [],
+        // 队列白名单（逗号分隔输入框文本 + 数组两形态）：空=全部队列；与后端 searchQueues 同构
+        searchQueues: [],
+        searchQueuesText: '',
         maxRetries: 3,
         retryDelaySec: 2,
         conflictPolicy: 'skip',
@@ -1145,6 +1148,13 @@ export function useSyncConfig(proxy) {
       // 便捷文本列（一行一条逗号分隔），保存层解析回数组
       searchStatesText: Array.isArray(sgPull.searchStates)
         ? sgPull.searchStates.map((item) => String(item || '').trim()).filter(Boolean).join(',')
+        : '',
+      // 队列白名单回显（数组 + 便捷文本双形态，与 searchStates 同口径）
+      searchQueues: Array.isArray(sgPull.searchQueues)
+        ? sgPull.searchQueues.map((item) => String(item || '').trim()).filter(Boolean)
+        : [],
+      searchQueuesText: Array.isArray(sgPull.searchQueues)
+        ? sgPull.searchQueues.map((item) => String(item || '').trim()).filter(Boolean).join(',')
         : '',
       maxRetries: Number(sgPull.maxRetries || 3),
       retryDelaySec: Number(sgPull.retryDelaySec || 2),
@@ -2198,6 +2208,15 @@ export function useSyncConfig(proxy) {
         searchStates: Array.from(
           new Set(
             String(payload.sgPull?.searchStatesText ?? (Array.isArray(payload.sgPull?.searchStates) ? payload.sgPull.searchStates.join(',') : ''))
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean),
+          ),
+        ),
+        // 队列白名单以文本列为准（UI 编辑的临时真值），解析回数组去重（空=全部队列）
+        searchQueues: Array.from(
+          new Set(
+            String(payload.sgPull?.searchQueuesText ?? (Array.isArray(payload.sgPull?.searchQueues) ? payload.sgPull.searchQueues.join(',') : ''))
               .split(',')
               .map((item) => item.trim())
               .filter(Boolean),

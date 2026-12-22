@@ -43,6 +43,9 @@ class TicketSgTrackingService:
         """CSV 已见单批量核验状态，缺失的已跟踪活动单才按号反查。"""
         terminal = TicketSyncConfigService.default_resolved_statuses() + ["transfered"]
         limit = int(pull.get("reconcileLimit") or 50)
+        # 队列白名单是 SG 数据来源前提：白名单外队列的库内旧单不再进入核验候选，
+        # 防止按号反查绕过 CSV 层过滤继续回写（快照 ticketModle 即 OTRS Queue 映射值）。
+        search_queues = {str(q).strip() for q in (pull.get("searchQueues") or []) if str(q).strip()}
         stats = {"checked": 0, "missing": 0, "failed": 0, "refreshed": 0}
         if pull.get("reconcileEnabled"):
             visible = visible_states or {}
@@ -60,7 +63,9 @@ class TicketSgTrackingService:
                     logger.exception(f"SG表格范围读取失败，继续核验库内工单: error={exc}")
                 numbers = sheet_only_numbers(db, sheet)
                 db.rollback()
-                candidates = TicketSgTrackingDao.external_candidates(db, visible, sheet, terminal_states(pull), limit)
+                candidates = TicketSgTrackingDao.external_candidates(
+                    db, visible, sheet, terminal_states(pull), limit, search_queues=sorted(search_queues)
+                )
                 db.rollback()
                 standalone = TicketExternalReconcileSheetService.select_batch(numbers, rotation, limit, len(candidates))
                 candidates = candidates[: limit - len(standalone)]
@@ -72,9 +77,16 @@ class TicketSgTrackingService:
                     limit=max(1, limit // 5) if visible else limit,
                     seen=set(visible) if visible_states is not None else seen,
                     include_observed_legacy=True,
+                    search_queues=sorted(search_queues),
                 )
                 candidates = []
                 for ticket in absent:
+                    # 队列白名单前提：白名单外队列的旧单不入候选（快照非空才判，空快照保守放行）
+                    if search_queues:
+                        mapping = (ticket.extra_data or {}).get("external_field_mapping") or {}
+                        queue = str(mapping.get("ticketModle") or "").strip()
+                        if queue and queue not in search_queues:
+                            continue
                     source = ticket.extra_data.get("external_sync") or {}
                     record_id = str((ticket.extra_data.get("sg_otrs_pull") or {}).get("recordId") or "")
                     if (
@@ -101,6 +113,7 @@ class TicketSgTrackingService:
                         required_states=pull.get("requiredExternalStatuses") or [],
                         terminal=terminal,
                         limit=limit - len(candidates),
+                        search_queues=sorted(search_queues),
                     )
                 )
             db.rollback()
@@ -120,7 +133,10 @@ class TicketSgTrackingService:
                         logger.warning(f"SG仅表格工单核验失败: no={entry.ticket_no}, error={exc}")
                 for item in candidates:
                     try:
-                        state = cls.probe_state(client, cookie, pull["host"], item.number, item.record_id, visible)
+                        state = cls.probe_state(
+                            client, cookie, pull["host"], item.number, item.record_id, visible,
+                            search_queues=sorted(search_queues),
+                        )
                         if state is None:
                             stats["missing"] += 1
                             if base_number(item.number) != item.number or (
@@ -177,6 +193,7 @@ class TicketSgTrackingService:
                     limit=limit,
                     clock=True,
                     seen=seen,
+                    search_queues=sorted(search_queues),
                 )
             ]
             db.rollback()
@@ -191,12 +208,22 @@ class TicketSgTrackingService:
         return stats
 
     @staticmethod
-    def probe_state(client, cookie: str, host: str, number: str, record_id: str, visible: dict[str, str]) -> str | None:
+    def probe_state(
+        client,
+        cookie: str,
+        host: str,
+        number: str,
+        record_id: str,
+        visible: dict[str, str],
+        search_queues: list[str] | None = None,
+    ) -> str | None:
         """优先无窗 CSV 和精确原号；仅在合法空响应后去除人工后缀复查一次。"""
         for current in dict.fromkeys([number, base_number(number)]):
             if current != number:
                 logger.info(f"SG对账去字母后缀复查: no={number}")
-            state = visible.get(current) or TicketSgOtrsOpenPullService.state_by_number(client, cookie, host, current)
+            state = visible.get(current) or TicketSgOtrsOpenPullService.state_by_number(
+                client, cookie, host, current, search_queues=search_queues
+            )
             if state is None:
                 continue
             if state:

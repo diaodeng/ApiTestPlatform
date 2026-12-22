@@ -2103,6 +2103,14 @@
                   </el-form-item>
                 </el-col>
                 <el-col :xs="24" :md="12">
+                  <el-form-item :label="$t('ticketSyncPanels.source.queueFilterOptional')">
+                    <el-input v-model="form.sgPull.searchQueuesText" :placeholder="$t('ticketSyncPanels.source.queueFilterPlaceholder')" />
+                    <div class="switch-inline-desc__text">
+                      {{ $t('ticketSyncPanels.source.queueFilterDesc') }}
+                    </div>
+                  </el-form-item>
+                </el-col>
+                <el-col :xs="24" :md="12">
                   <el-form-item :label="$t('ticketSyncPanels.source.disableTimeWindow')">
                     <el-switch
                       v-model="form.sgPull.disableTimeWindow"

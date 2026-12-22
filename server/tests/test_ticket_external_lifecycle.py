@@ -338,6 +338,70 @@ def test_sg_window_and_cursor_use_actual_change_time():
         assert [row.ticket_no for row in TicketPullRotationService.select(entries, {}, 2)] == ["0003", "0002"]
 
 
+def test_sg_search_payload_queue_whitelist():
+    """队列白名单进 Queues 多值键；留空不追加任何队列参数。"""
+    payload = TicketSgOtrsOpenPullService._build_search_payload(
+        {"disableTimeWindow": True, "searchQueues": ["QueueA", "QueueB"], "searchStates": ["Closed"]}
+    )
+    pairs = payload
+    assert pairs.count(("Queues", "QueueA")) == 1 and pairs.count(("Queues", "QueueB")) == 1
+    assert ("States", "Closed") in pairs
+    # 按号反查同款参数透传：白名单队列在按号查询时同样生效
+    client = Mock()
+    client.post.return_value = httpx.Response(200, text="TicketNumber;State\n")
+    TicketSgOtrsOpenPullService.state_by_number(
+        client, "", "example.test", "001", search_queues=["QueueA"]
+    )
+    request = client.post.call_args.kwargs["content"]
+    assert "Queues=QueueA" in request and "TicketNumber=001" in request
+    # 留空/None=不过滤（现行为不变）
+    empty_payload = TicketSgOtrsOpenPullService._build_search_payload({"disableTimeWindow": True})
+    assert not [pair for pair in empty_payload if pair[0] == "Queues"]
+
+
+def test_sg_tracking_queue_whitelist_excludes_old_tickets(db):
+    """白名单外队列的库内旧单不进核验候选，白名单内与空快照单保留。"""
+    for no, queue in [("0001", "QueueA"), ("0002", "QueueB"), ("0003", "")]:
+        db.add(Ticket(
+            ticket_id=int(no), ticket_no=no, title=no, status="processing",
+            extra_data={
+                "external_sync": {"sourceSystem": "sg_pull", "revision": 1},
+                "external_field_mapping": {
+                    "ticketStatus": "Open", "customerExternalStatus": "Open", "ticketModle": queue},
+                "sg_otrs_pull": {"recordId": str(int(no) - 1)},
+            },
+        ))
+    db.commit()
+    # 无白名单：全部候选（行为不变）
+    rows = TicketSgTrackingDao.candidates(
+        db, terminal=[], limit=10, include_observed_legacy=False, search_queues=None
+    )
+    assert {row.ticket_no for row in rows} == {"0001", "0002", "0003"}
+    # 白名单 [QueueA]：QueueB 被剔除，空快照单保守放行
+    rows = TicketSgTrackingDao.candidates(
+        db, terminal=[], limit=10, include_observed_legacy=False, search_queues=["QueueA"]
+    )
+    assert {row.ticket_no for row in rows} == {"0001", "0003"}
+    # visible/external 两分支同口径
+    visible = TicketSgTrackingDao.visible_candidates(
+        db, visible_states={"0001": "Open", "0002": "Open", "0003": "Open"},
+        required_states=[], terminal=[], limit=10, search_queues=["QueueA"],
+    )
+    assert {item.number for item in visible} == {"0001", "0003"}
+    external = TicketSgTrackingDao.external_candidates(
+        db, visible={}, sheet=frozenset(), terminal=frozenset({"closed"}), limit=10,
+        search_queues=["QueueA"],
+    )
+    assert {item.number for item in external} == {"0001", "0003"}
+    # 倒计时圈定（clock=True）同样受白名单约束
+    for row in db.query(Ticket).all():
+        row.extra_data = {**row.extra_data, "external_field_mapping": {
+            **row.extra_data["external_field_mapping"], "slaDueAt": "2026-12-22T00:00:00+00:00"}}
+    db.commit()
+    rows = TicketSgTrackingDao.candidates(db, terminal=[], limit=10, clock=True, search_queues=["QueueA"])
+    assert {row.ticket_no for row in rows} == {"0001", "0003"}
+
+
 def test_sg_visible_legacy_status_without_full_pull(db):
     """历史多维表格来源单按 CSV 状态核验，保留原来源和人员且不逐号访问详情。"""
     ticket = Ticket(ticket_id=2, ticket_no="0002", title="t", status="processing",

@@ -546,6 +546,21 @@ class TestNormalizeServiceNowPullConfig:
             "design_as_expected", "user_misoperation", "duplicated",
         ]
 
+    def test_sg_search_queues_normalize(self):
+        """SG 队列白名单：逗号分隔文本与数组均归一化并去重，空=全部队列。"""
+        config = TicketSyncConfigService.normalize_sg_otrs_pull_config({})
+        assert config["searchQueues"] == []
+        config = TicketSyncConfigService.normalize_sg_otrs_pull_config(
+            {"searchQueues": "QueueA, QueueB , ,QueueA"}
+        )
+        assert config["searchQueues"] == ["QueueA", "QueueB"]
+        config = TicketSyncConfigService.normalize_sg_otrs_pull_config(
+            {"searchQueues": ["QueueA", "", "QueueB"]}
+        )
+        assert config["searchQueues"] == ["QueueA", "QueueB"]
+        config = TicketSyncConfigService.normalize_sg_otrs_pull_config({"searchQueues": 123})
+        assert config["searchQueues"] == []
+
 
 class TestCommentSegmentKey:
     """SN 评论幂等键测试（v2：本体字段拆条哈希口径）。"""
