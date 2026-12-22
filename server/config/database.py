@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from urllib.parse import quote_plus
 
@@ -228,6 +229,77 @@ JobAsyncSessionLocal = async_sessionmaker(
     expire_on_commit=False,
 )
 
+# ---------------------------------------------------------------------------
+# 循环感知会话工厂（注册制）：根治业务服务嵌套会话的跨事件循环复用
+#
+# 背景：aiomysql 连接与创建它的事件循环绑定（连接内 await 的 Future 属于
+# 该循环）。带连接池的引擎（QueuePool）绝不能跨循环共享——B 循环 checkout
+# 到 A 循环归还的空闲连接后，pool_pre_ping 在 B 循环 await A 循环的 Future，
+# 必抛 "Task got Future attached to a different loop"。三次线上实锤：
+# 2026-10-13 派发循环复用全局池、2026-12-17 celery 临时循环间交叉复用、
+# 2026-12-22 派发循环经业务服务嵌套的全局 AsyncSessionLocal 复用主循环池。
+#
+# 现有三套引擎（全局/Bridge/Job）本质是"长寿命循环专属池 + 临时循环
+# NullPool"的手工先例，但业务服务内部 `async with AsyncSessionLocal()` 的
+# 嵌套点写死全局工厂，哪条链路（派发循环/celery）调到就绑到主循环的池。
+#
+# 本机制把"按循环选池"下沉为唯一事实源：
+# - 常驻循环启动时调用 register_persistent_loop 登记专属工厂
+#   （主循环=全局工厂、派发循环=其 start_consumer 自建工厂，不新建引擎）；
+# - 业务嵌套点统一改用 loop_bound_session_factory()：调用方无需感知自己
+#   跑在哪个循环上，同一行业务代码被任何链路调用都取到正确的池；
+# - 未登记循环（celery 临时循环、同步桥接 asyncio.run 等）统一回退
+#   NullPool 工厂——NullPool 取用新建、归还即关，池内永不驻留连接，
+#   任何循环用都安全，物理上消除跨循环复用。
+# ---------------------------------------------------------------------------
+
+# 常驻事件循环登记表：id(loop) -> 该循环专属的会话工厂
+_persistent_loop_factories: dict[int, async_sessionmaker] = {}
+
+
+def register_persistent_loop(loop: asyncio.AbstractEventLoop, session_factory: async_sessionmaker) -> None:
+    """
+    登记常驻事件循环与其专属异步会话工厂。
+
+    实现过程：以 id(loop) 为键登记；循环是进程级长寿命对象，id 稳定；
+    重复登记同一循环时后者覆盖前者（允许工厂替换，如派发服务重建）。
+    :param loop: 常驻事件循环（主服务循环、飞书事件派发循环）
+    :param session_factory: 绑定该循环专属引擎的会话工厂
+    :return: 无
+    """
+    _persistent_loop_factories[id(loop)] = session_factory
+
+
+def unregister_persistent_loop(loop: asyncio.AbstractEventLoop) -> None:
+    """
+    取消常驻事件循环登记（循环关闭前调用，防止 id 复用后误命中）。
+
+    :param loop: 已登记的常驻事件循环
+    :return: 无
+    """
+    _persistent_loop_factories.pop(id(loop), None)
+
+
+def loop_bound_session_factory() -> async_sessionmaker:
+    """
+    返回当前运行事件循环所属的异步会话工厂（业务嵌套会话统一入口）。
+
+    实现过程：
+    1. 无运行中事件循环（同步上下文误用）→ 显式报错，提示改用同步 SessionLocal；
+    2. 当前循环已登记 → 返回其专属工厂（连接池复用，主循环=全局工厂）；
+    3. 未登记循环（celery 临时循环/同步桥接 asyncio.run）→ 返回 NullPool
+       共享工厂，连接即用即建、用完即关，杜绝跨循环复用。
+    :return: 当前循环可安全使用的 async_sessionmaker
+    """
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError as exc:
+        raise RuntimeError(
+            "loop_bound_session_factory 必须在异步上下文内调用；"
+            "同步链路请使用 SessionLocal（同步会话）"
+        ) from exc
+    return _persistent_loop_factories.get(id(loop), BridgeAsyncSessionLocal)
+
 if DATABASE_BACKEND == "sqlite":
     @event.listens_for(engine, "connect")
     def _register_sqlite_compatibility(dbapi_connection, connection_record):  # type: ignore[unused-ignore]
@@ -259,6 +331,9 @@ if DATABASE_BACKEND == "sqlite":
     _attach_async_sqlite_compat(async_engine.sync_engine)
     # 桥接引擎（NullPool）同样注册，保证 sqlite 测试环境下桥接链路行为一致
     _attach_async_sqlite_compat(bridge_async_engine.sync_engine)
+    # Job 引擎（NullPool）同 Bridge：loop_bound_session_factory 的临时循环
+    # 回退路径在 sqlite 测试环境同样需要排序规则与外键约束
+    _attach_async_sqlite_compat(job_async_engine.sync_engine)
 
 my_metadata = MetaData()
 

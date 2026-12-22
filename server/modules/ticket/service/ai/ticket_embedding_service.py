@@ -10,7 +10,7 @@ import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.database import AsyncSessionLocal, SessionLocal
+from config.database import SessionLocal, loop_bound_session_factory
 from context.request_context import trace_context
 from module_admin.dao.config_dao import ConfigDao
 from module_admin.entity.do.config_do import SysConfig
@@ -2599,7 +2599,11 @@ class TicketEmbeddingService:
         # 阶段一：独立短会话内完成配置读取与外部向量检索，结束后立即归还连接。
         # config 需要带出给装配阶段做阈值过滤，与评分使用同一份，保证一致性；
         # _dataSource 由评分阶段写入，用于结果标注实际数据来源（Qdrant 或回退后的本地库）。
-        async with AsyncSessionLocal() as search_db:
+        # 会话工厂走循环感知入口：本方法会被派发循环/celery 临时循环等链路调用，
+        # 硬编码全局 AsyncSessionLocal 会 checkout 到主循环归还的连接抛跨循环
+        # 错误（2026-12-22 @机器人分析失败实锤），按当前循环自动选池。
+        session_factory = loop_bound_session_factory()
+        async with session_factory() as search_db:
             scored, config = await cls._search_scored_ids_async(search_db, keyword, safe_limit)
         data_source = str(config.pop("_dataSource", "") or "")
         # 阶段二：外部 IO 已结束，用调用方会话装配结果（纯查库，不触碰外部服务）。
@@ -3346,7 +3350,8 @@ class TicketEmbeddingService:
                 "response_payload": {"vectorDimension": embedding_config.get("dimension") or None},
                 "token_usage": token_usage,
             }
-            async with AsyncSessionLocal() as audit_db:
+            # 审计写入走循环感知工厂：本方法可在派发/celery 循环上被检索链路间接触发
+            async with loop_bound_session_factory()() as audit_db:
                 result = await AiTaskExecutionService.add_ai_task_execution_services_async(audit_db, execution_data)
                 if result.is_success:
                     logger.info(
@@ -3785,7 +3790,8 @@ class TicketEmbeddingService:
                 await cls.rebuild_with_independent_session_async(payload)
             return
 
-        async with AsyncSessionLocal() as db:
+        # 后台重建入口：调用循环不固定（主循环/celery），走循环感知工厂自动选池
+        async with loop_bound_session_factory()() as db:
             ticket_ids, missing_ticket_nos = await cls.resolve_ticket_ids_for_rebuild_async(
                 db, getattr(payload, "ticket_nos", None), getattr(payload, "ticket_ids", None)
             )
@@ -3806,9 +3812,10 @@ class TicketEmbeddingService:
         在请求链路中直 await 重建工单向量并返回结果（异步主方法，语义与同步版一致）。
         使用独立数据库会话，替代原先 run_in_threadpool + 同步会话的桥接。
         :param payload: 工单向量重建请求参数
-        :return: 重建结果摘要
+        :return: 重建摘要结果
         """
-        async with AsyncSessionLocal() as db:
+        # 请求链路入口：调用循环不固定，走循环感知工厂自动选池
+        async with loop_bound_session_factory()() as db:
             ticket_ids, missing_ticket_nos = await cls.resolve_ticket_ids_for_rebuild_async(
                 db, getattr(payload, "ticket_nos", None), getattr(payload, "ticket_ids", None)
             )

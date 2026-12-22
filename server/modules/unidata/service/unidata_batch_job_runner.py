@@ -22,7 +22,7 @@ from pathlib import Path
 
 from fastapi.concurrency import run_in_threadpool
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from modules.storage.service.data_storage_service import DataStorageService
 from modules.storage.util.sftp_provider import SftpConfig, SftpProvider, validate_object_key
 from modules.unidata.dao.unidata_batch_job_dao import PENDING_ITEM_STATUSES, UnidataBatchJobDao
@@ -88,14 +88,14 @@ async def _guarded_run(job_id: int) -> None:
 
 async def _update_job(job_id: int, values: dict) -> None:
     """用独立短会话推进作业状态（执行协程不长期持有会话）。"""
-    async with AsyncSessionLocal() as db:
+    async with loop_bound_session_factory()() as db:
         await UnidataBatchJobDao.update_job(db, job_id, values)
         await db.commit()
 
 
 async def _update_item(item_id: int, values: dict) -> None:
     """用独立短会话推进实例状态。"""
-    async with AsyncSessionLocal() as db:
+    async with loop_bound_session_factory()() as db:
         await UnidataBatchJobDao.update_item(db, item_id, values)
         await db.commit()
 
@@ -104,7 +104,7 @@ async def run_job(job_id: int) -> None:
     """执行导数作业：逐实例 取数->写文件->投递。作业级异常落 FAILED，不向调用方抛出。"""
     client = None
     try:
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             job = await UnidataBatchJobDao.get_job(db, job_id)
             if job is None or job.status != "PENDING":
                 logger.warning(f"导数作业跳过执行: id={job_id} status={job.status if job else '不存在'}")
@@ -245,7 +245,7 @@ def _upload_via_sftp(config: SftpConfig, remote_key: str, csv_path: Path) -> Non
 
 async def _finalize(job_id: int) -> None:
     """作业收尾：按实例现状统计 -> local 渠道打包 ZIP -> 落终态。"""
-    async with AsyncSessionLocal() as db:
+    async with loop_bound_session_factory()() as db:
         job = await UnidataBatchJobDao.get_job(db, job_id)
         counts = await UnidataBatchJobDao.count_items_by_status(db, job_id)
         work_dir = job_dir_of(job_id)

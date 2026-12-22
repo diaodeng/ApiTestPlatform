@@ -89,7 +89,7 @@ def _patch_job_load(monkeypatch, job, items, updates):
     monkeypatch.setattr(UnidataBatchJobDao, "update_job", classmethod(fake_update_job))
     monkeypatch.setattr(UnidataBatchJobDao, "update_item", classmethod(fake_update_item))
     monkeypatch.setattr(UnidataBatchJobDao, "count_items_by_status", classmethod(fake_counts))
-    monkeypatch.setattr(runner, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(runner, "loop_bound_session_factory", lambda: (lambda: _FakeSession()))
 
 
 def _patch_grid_source(monkeypatch, fail_mids=()):

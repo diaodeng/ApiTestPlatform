@@ -5,7 +5,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 
-from config.database import build_async_engine
+from config.database import build_async_engine, register_persistent_loop, unregister_persistent_loop
 from modules.ticket.service.collaboration.ticket_message_sync_service import TicketMessageSyncService
 from utils.log_util import logger
 
@@ -32,6 +32,7 @@ class TicketFeishuEventDispatchService:
     _queue: asyncio.Queue | None = None
     _loop: asyncio.AbstractEventLoop | None = None
     _consumer_task: asyncio.Task | None = None
+    _consumer_thread: threading.Thread | None = None
     _thread_id: int | None = None
     _last_event_at: float | None = None
     _last_processed_at: float | None = None
@@ -45,10 +46,16 @@ class TicketFeishuEventDispatchService:
     def is_alive(cls) -> bool:
         """
         判断派发消费协程是否存活。
-        :return: 消费协程存在且未结束时返回 True
+        :return: 消费协程存在、未结束且所属事件循环未关闭时返回 True
         """
         task = cls._consumer_task
-        return bool(task is not None and not task.done())
+        if task is None or task.done():
+            return False
+        # 循环被 stop 后协程停留在 pending、任务永不 done；不校验循环状态会让
+        # is_alive 永真，看门狗/start_consumer 永远拉不起新循环（2026-12-22
+        # 测试序列实锤：循环关闭后 start_consumer 早退拿到死循环）。
+        loop = cls._loop
+        return bool(loop is not None and not loop.is_closed())
 
     @classmethod
     def health_snapshot(cls) -> dict[str, Any]:
@@ -95,13 +102,20 @@ class TicketFeishuEventDispatchService:
             if loop is None:
                 return
             asyncio.set_event_loop(loop)
+            # 派发循环登记为常驻循环（循环感知会话工厂）：本循环上执行的业务服务
+            # 嵌套会话（如相似工单检索）经 loop_bound_session_factory 取到本专属工厂，
+            # 不再误用主循环的全局池（2026-12-22 跨循环复用事故根因）
+            register_persistent_loop(loop, cls._session_factory)
             cls._consumer_task = loop.create_task(cls._consume_loop())
             try:
                 loop.run_forever()
             finally:
+                # 循环即将关闭：先取消登记再收尾，防止 id 复用后其他循环误命中本工厂
+                unregister_persistent_loop(loop)
                 loop.close()
 
         thread = threading.Thread(target=_run_loop, name="ticket-feishu-event-dispatch", daemon=True)
+        cls._consumer_thread = thread
         thread.start()
         logger.info(
             f"飞书事件派发服务已启动(专属DB引擎): queue_size={cls.MAX_QUEUE_SIZE}, "

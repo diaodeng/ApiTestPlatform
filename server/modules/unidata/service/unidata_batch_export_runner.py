@@ -19,7 +19,7 @@ import zipfile
 from datetime import datetime
 from pathlib import Path
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
 from modules.unidata.service.unidata_datasource_service import UnidataDatasourceService
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
@@ -135,7 +135,7 @@ async def _persist_to_agent(task_id: int) -> None:
 
 async def _update_task(task_id: int, values: dict) -> None:
     """用独立短会话推进任务进度/状态（执行协程不长期持有会话）。"""
-    async with AsyncSessionLocal() as db:
+    async with loop_bound_session_factory()() as db:
         await UnidataExportTaskDao.update_task(db, task_id, values)
         await db.commit()
 
@@ -157,7 +157,7 @@ async def run_task(task_id: int) -> None:
     engine = None
     try:
         # 数据源与执行器每个任务只构建一次（网关客户端/凭证跨批复用）
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             task = await UnidataExportTaskDao.get_task(db, task_id)
             if task is None or task.status != "PENDING":
                 logger.warning(f"批量导出任务跳过执行: id={task_id} status={task.status if task else '不存在'}")

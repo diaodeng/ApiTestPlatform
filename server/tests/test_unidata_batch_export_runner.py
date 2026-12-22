@@ -56,7 +56,7 @@ async def test_run_task_routes_each_query_to_agent(monkeypatch, tmp_path):
     """执行节点代理类型：COUNT / 取列 / 每批查询都经 Agent 代执行，服务端仍产出 CSV/ZIP。"""
     runner._CANCELLED_TASK_IDS.discard(99)
     monkeypatch.setattr(runner, "EXPORT_BASE_DIR", tmp_path)
-    monkeypatch.setattr(runner, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(runner, "loop_bound_session_factory", lambda: (lambda: _FakeSession()))
 
     async def fake_get_task(cls, db, task_id):
         return _Task()
@@ -125,7 +125,7 @@ async def test_run_task_uses_gateway_executor_when_not_proxy(monkeypatch, tmp_pa
     """非代理网关类型：沿用服务端直连 httpx 客户端，任务结束后关闭客户端。"""
     runner._CANCELLED_TASK_IDS.discard(99)
     monkeypatch.setattr(runner, "EXPORT_BASE_DIR", tmp_path)
-    monkeypatch.setattr(runner, "AsyncSessionLocal", lambda: _FakeSession())
+    monkeypatch.setattr(runner, "loop_bound_session_factory", lambda: (lambda: _FakeSession()))
 
     client = _FakeClient()
     source = SimpleNamespace(

@@ -54,14 +54,14 @@ class _Task:
 
 @pytest.fixture()
 def zip_file(tmp_path, monkeypatch):
-    """构造产物 ZIP 与 AsyncSessionLocal 桩，返回文件路径与写表捕获器。"""
+    """构造产物 ZIP 与会话工厂桩，返回文件路径与写表捕获器。"""
     file_path = tmp_path / "task_77.zip"
     file_path.write_bytes(b"PK\x03\x04" + b"x" * 2048)
     _Task.file_path = str(file_path)
     written = {}
     monkeypatch.setattr(
-        "modules.unidata.service.unidata_batch_export_persist_service.AsyncSessionLocal",
-        lambda: _FakeSession(),
+        "modules.unidata.service.unidata_batch_export_persist_service.loop_bound_session_factory",
+        lambda: (lambda: _FakeSession()),
     )
 
     async def fake_get_task(cls, db, task_id):

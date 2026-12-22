@@ -5,7 +5,7 @@
 服务端直连 Unidata 网关还是经在线 client_new 代执行。
 paramiko/网关 HTTP 等阻塞调用仍由各自 service 内部处理，本层不引入新 IO。
 """
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from modules.unidata.service.unidata_gateway_service import UnidataGatewayService
 from modules.unidata.service.unidata_grid_agent_service import UnidataGridAgentService
 
@@ -40,7 +40,7 @@ class AgentQueryExecutor:
 
     async def execute(self, sql: str, max_rows: int, timeout_seconds: int, engine: str | None) -> dict:
         """执行一批查询，返回与网关一致的结果结构。"""
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             data, _ = await UnidataGridAgentService.execute_query(
                 db,
                 self._source,

@@ -32,7 +32,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from module_qtr.service.agent_file_transfer_service import AgentFileTransferService
 from modules.unidata.dao.unidata_export_task_dao import UnidataExportTaskDao
 from modules.unidata.service.unidata_batch_export_config_service import UnidataBatchExportConfigService
@@ -68,7 +68,7 @@ class UnidataBatchExportPersistService:
         4. 终态写任务表 agent_persist JSON（resourceId/size/sha256/agentCode 等）。
         :param task_id: 导出任务主键
         """
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             task = await UnidataExportTaskDao.get_task(db, task_id)
             if task is None or task.status != "COMPLETED" or not task.file_path:
                 return

@@ -5,7 +5,8 @@
 - 复用生产链路的提示词渲染与结果归一化逻辑，保证测试结论对生产行为有参考性；
 - 不读取生产场景开关、不读写提取缓存、不回写工单业务字段；
 - 审计记录 task_type 统一追加 `_test` 后缀，与生产调用区分；
-- 审计写入经独立 AsyncSessionLocal 会话（与请求会话解耦，失败不影响测试执行）。
+- 审计写入经独立会话（loop_bound_session_factory 循环感知工厂，与请求会话
+  解耦，失败不影响测试执行）。
 """
 import json
 import time
@@ -13,7 +14,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
 from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
@@ -386,7 +387,8 @@ class TicketLightAiTestService:
         :return: 审计ID
         """
         try:
-            async with AsyncSessionLocal() as audit_db:
+            # 审计写入走循环感知工厂：测试链路调用循环不固定，独立会话防跨循环复用
+            async with loop_bound_session_factory()() as audit_db:
                 result = await AiTaskExecutionService.add_ai_task_execution_services_async(
                     audit_db,
                     TicketLightAiService._build_execution_payload(
@@ -429,7 +431,8 @@ class TicketLightAiTestService:
         :return: 无
         """
         try:
-            async with AsyncSessionLocal() as audit_db:
+            # 终态更新走循环感知工厂独立会话（与写入同口径）
+            async with loop_bound_session_factory()() as audit_db:
                 await AiTaskExecutionService.update_ai_task_execution_services_async(
                     audit_db,
                     execution_id,

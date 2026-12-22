@@ -21,7 +21,7 @@ import asyncio
 from pathlib import Path
 from typing import Any
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from modules.ticket.dao.ticket_feishu_stats_pending_dao import TicketFeishuStatsPendingDao
 from modules.ticket.service.sync.ticket_sync_config_service import TicketSyncConfigService
 from modules.ticket.service.sync.ticket_sync_notify_service import TicketSyncNotifyService
@@ -84,7 +84,7 @@ class TicketFeishuStatsExecuteService:
     @classmethod
     async def _create_task_async(cls, record: Any) -> dict[str, Any]:
         """在主循环内创建批量导数任务（owner 记 feishu:{open_id} 口径）。"""
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             max_rows = await UnidataBatchExportConfigService.get_max_target_rows_async(db)
             model = UnidataBatchExportCreateModel(
                 task_name=f"飞书统计_{record.snippet_name}"[:64],
@@ -138,7 +138,7 @@ class TicketFeishuStatsExecuteService:
         file_rows: int,
     ) -> None:
         """终态处理：发话题（ZIP 文件/失败原因）+ 回写待确认记录终态。"""
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             sync_config = await TicketSyncConfigService.load_sync_config(db)
         app_id, app_secret = cls._resolve_feishu_auth(sync_config)
         if not app_id or not app_secret:
@@ -225,7 +225,7 @@ class TicketFeishuStatsExecuteService:
         cls, record_id: int, *, final_status: str, summary: str, error: str, file_message_id: str
     ) -> None:
         """回写待确认记录终态（主循环全局会话）。"""
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             await TicketFeishuStatsPendingDao.finish_pending_main_loop_async(
                 db,
                 record_id,

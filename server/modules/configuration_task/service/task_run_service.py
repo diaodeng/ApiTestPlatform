@@ -19,7 +19,7 @@ from loguru import logger
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from module_admin.entity.vo.user_vo import CurrentUserModel
 from module_hrm.dao.agent_dao import AgentDao
 from module_hrm.enums.enums import AgentResponseEnum
@@ -420,7 +420,9 @@ class ConfigurationTaskRunService:
         confirm_run 在用户请求作用域内完成；普通运行等待最终响应落终态。
         """
         try:
-            async with AsyncSessionLocal() as bg_db:
+            # 独立会话走循环感知工厂：本方法在主循环（web 后台任务）与 celery
+            # 临时循环（内联等待）两种循环上执行，按当前循环自动选池
+            async with loop_bound_session_factory()() as bg_db:
                 run = await ConfigurationTaskRunDao.get_run(bg_db, task_run_id)
                 if not run:
                     logger.error(f"后台下发失败：运行记录不存在 task_run_id={task_run_id}")
@@ -503,7 +505,8 @@ class ConfigurationTaskRunService:
         except Exception as exc:  # noqa: BLE001 后台任务兜底：避免运行滞留 RUNNING
             logger.exception(f"配置任务运行后台执行异常，task_run_id={task_run_id}，error={exc}")
             try:
-                async with AsyncSessionLocal() as bg_db:
+                # 兜底落库同口径：循环感知工厂独立会话
+                async with loop_bound_session_factory()() as bg_db:
                     run = await ConfigurationTaskRunDao.get_run(bg_db, task_run_id)
                     if run and run.status == "RUNNING":
                         await cls._finalize_failure(bg_db, run, "BACKGROUND_ERROR", str(exc), operator)

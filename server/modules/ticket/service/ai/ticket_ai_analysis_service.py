@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
-from config.database import AsyncSessionLocal, SessionLocal
+from config.database import SessionLocal, loop_bound_session_factory
 from config.env import AppConfig
 from exceptions.exception import QTRBaseError
 from module_admin.dao.ai_provider_dao import AiProviderDao
@@ -7775,7 +7775,9 @@ class TicketAiAnalysisService:
         if not audit_execution_id:
             return 1
         try:
-            async with AsyncSessionLocal() as audit_db:
+            # 审计读取走循环感知工厂：本方法可能在派发循环（@机器人指令重试）等
+            # 非主循环上执行，硬编码全局 AsyncSessionLocal 会跨循环 checkout
+            async with loop_bound_session_factory()() as audit_db:
                 execution = await AiTaskExecutionDao.get_ai_task_execution_by_id_async(
                     audit_db, int(audit_execution_id)
                 )

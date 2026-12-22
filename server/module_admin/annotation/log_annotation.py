@@ -10,7 +10,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse, ORJSONResponse, UJSONResponse
 from user_agents import parse
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from module_admin.entity.vo.log_vo import LogininforModel, OperLogModel
 from module_admin.service.global_config_service import GlobalConfigService
 from module_admin.service.log_service import LoginLogService, OperationLogService
@@ -216,11 +216,12 @@ def log_decorator(title: str, business_type: int, log_type: str | None = "operat
 async def _record_login_log(page_object: LogininforModel) -> None:
     """
     记录登录日志：自开独立异步短会话落库，失败只告警不阻断登录响应。
+    独立会话走循环感知工厂：请求所在循环不固定，按当前循环自动选池。
     :param page_object: 登录日志数据
     :return: 无
     """
     try:
-        async with AsyncSessionLocal() as session:
+        async with loop_bound_session_factory()() as session:
             await LoginLogService.add_login_log_services(session, page_object)
     except Exception as exc:
         logger.warning(f"登录日志记录失败（不影响登录响应）: userName={page_object.user_name}, error={exc}")
@@ -271,7 +272,7 @@ async def _record_operation_log(
     :return: 无
     """
     try:
-        async with AsyncSessionLocal() as session:
+        async with loop_bound_session_factory()() as session:
             current_user = await LoginService.get_current_user(request, token, session)
             operation_log = OperLogModel(
                 title=title,

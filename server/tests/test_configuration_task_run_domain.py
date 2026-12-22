@@ -154,13 +154,13 @@ async def db_session(monkeypatch):
     # 后台执行任务使用独立会话：把服务的会话工厂指到测试引擎（SQLite 内存库）。
     from modules.configuration_task.service import task_run_service
 
-    monkeypatch_default = task_run_service.AsyncSessionLocal
-    task_run_service.AsyncSessionLocal = async_session_maker
+    monkeypatch_default = task_run_service.loop_bound_session_factory
+    task_run_service.loop_bound_session_factory = lambda: async_session_maker
     try:
         async with async_session_maker() as session:
             yield session
     finally:
-        task_run_service.AsyncSessionLocal = monkeypatch_default
+        task_run_service.loop_bound_session_factory = monkeypatch_default
     await engine.dispose()
 
 

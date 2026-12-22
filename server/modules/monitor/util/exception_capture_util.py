@@ -111,7 +111,7 @@ async def record_exception_async(
     try:
         error_type, message, stack = _extract_error_info(exc)
         logger.error(f"异常采集[异步] | module={module} | error_type={error_type} | trace_id={trace_id} | {message}")
-        from config.database import AsyncSessionLocal
+        from config.database import loop_bound_session_factory
         from modules.monitor.dao.exception_event_dao import ExceptionEventDao
 
         if db is not None:
@@ -125,7 +125,8 @@ async def record_exception_async(
             )
             return
 
-        async with AsyncSessionLocal() as own_db:
+        # 自建短会话走循环感知工厂：异常采集可能在任意循环（派发/celery）触发
+        async with loop_bound_session_factory()() as own_db:
             try:
                 await ExceptionEventDao.upsert_event(
                     own_db,

@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 
-from config.database import AsyncSessionLocal, SessionLocal
+from config.database import AsyncSessionLocal, SessionLocal, register_persistent_loop
 from config.env import AppConfig
 from config.get_db import init_create_table
 from config.get_redis import RedisUtil
@@ -137,6 +137,9 @@ async def lifespan(app: FastAPI):
             await UnidataBatchExportService.fail_stale_tasks(export_db)
         # 登记主事件循环：供同步线程（飞书卡片回调）经 run_coroutine_threadsafe 提交导数任务
         runner.set_main_loop(asyncio.get_running_loop())
+        # 主循环登记为常驻循环（循环感知会话工厂）：业务服务嵌套会话在主循环上
+        # 执行时取到全局工厂，行为与历史直接用 AsyncSessionLocal 完全一致
+        register_persistent_loop(asyncio.get_running_loop(), AsyncSessionLocal)
         # 大数据导数作业：同上，重启后遗留的进行中作业标记失败（可一键重试失败实例）
         async with AsyncSessionLocal() as job_db:
             await UnidataBatchJobService.fail_stale_jobs(job_db)

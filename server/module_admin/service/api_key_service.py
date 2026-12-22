@@ -324,10 +324,11 @@ class ApiKeyService:
         :param request_ip: 当前请求IP
         :return: 无
         """
-        from config.database import AsyncSessionLocal
+        from config.database import loop_bound_session_factory
 
         try:
-            async with AsyncSessionLocal() as audit_db:
+            # 审计写库走循环感知工厂：鉴权链路所在循环不固定，独立会话自动选池
+            async with loop_bound_session_factory()() as audit_db:
                 await ApiKeyDao.edit_api_key_dao(
                     audit_db,
                     api_key_id,

@@ -24,7 +24,7 @@ from typing import Any
 
 from loguru import logger
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from modules.configuration_task.dao.resource_dao import ResourceDao
 from modules.configuration_task.dao.stage_artifact_dao import (
     ConfigurationTaskStageDao,
@@ -71,7 +71,8 @@ class ConfigurationTaskReportService:
     ) -> ReportServiceResult:
         """生成运行报告并登记为产物；DB 段在事件循环内 await 完成。
 
-        报告是后台归档动作：使用独立 AsyncSessionLocal 会话，与请求事务解耦；
+        报告是后台归档动作：使用独立会话（loop_bound_session_factory 循环感知
+        工厂，web 主循环与 celery 临时循环双兼容），与请求事务解耦；
         文件写入保留在本地磁盘（快操作），飞书通知已异步化。
         """
         user = getattr(current_user, "user", None)
@@ -86,7 +87,8 @@ class ConfigurationTaskReportService:
     @classmethod
     async def _generate_report(cls, task_run_id: int, operator: str):
         """异步生成报告：读取运行/阶段/产物数据，写 Word 兼容文件并登记资源+产物。"""
-        async with AsyncSessionLocal() as db:
+        # 独立会话走循环感知工厂：调用循环不固定（web/celery），自动选池
+        async with loop_bound_session_factory()() as db:
             run = await ConfigurationTaskRunDao.get_run(db, task_run_id)
             if not run:
                 return "运行记录不存在"

@@ -17,7 +17,7 @@ import asyncio
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from module_admin.dao.sys_host_dao import SysHostDao
 from module_admin.entity.do.host_manage_do import SysHostEntry
 from module_admin.entity.vo.host_manage_vo import (
@@ -497,8 +497,9 @@ class HostManageService:
         """
         服务端启动时的本机增量恢复：把数据库中 target=server 的条目合并到 hosts 文件。
         使用独立数据库会话（启动钩子没有请求级会话），异常只记日志不影响启动。
+        会话走循环感知工厂：启动后台任务所在循环不固定，按当前循环自动选池。
         """
-        async with AsyncSessionLocal() as db:
+        async with loop_bound_session_factory()() as db:
             try:
                 rows = await SysHostDao.get_entries_by_target(db, TARGET_SERVER)
                 if not rows:

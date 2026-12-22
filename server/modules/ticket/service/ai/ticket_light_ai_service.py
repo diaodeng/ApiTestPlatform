@@ -8,7 +8,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
-from config.database import AsyncSessionLocal, SessionLocal
+from config.database import SessionLocal, loop_bound_session_factory
 from module_admin.dao.ai_provider_dao import AiProviderDao
 from module_admin.service.ai_prompt_template_service import AiPromptTemplateService
 from module_admin.service.ai_provider_capability_service import AiProviderCapabilityService
@@ -2395,11 +2395,13 @@ class TicketLightAiService:
         新增轻量 AI 审计记录（异步版）。
 
         使用独立异步短会话写审计，与调用方请求会话解耦；审计失败不阻断翻译主流程。
+        会话走循环感知工厂：本服务会被飞书指令（派发循环）等链路调用，
+        硬编码全局 AsyncSessionLocal 会跨循环 checkout 主循环池连接。
         :param execution_data: 审计数据
         :return: 审计ID，失败返回None
         """
         try:
-            async with AsyncSessionLocal() as audit_db:
+            async with loop_bound_session_factory()() as audit_db:
                 result = await AiTaskExecutionService.add_ai_task_execution_services_async(audit_db, execution_data)
                 if not result.is_success or not result.result:
                     return None
@@ -2435,7 +2437,8 @@ class TicketLightAiService:
         if not execution_id:
             return
         try:
-            async with AsyncSessionLocal() as audit_db:
+            # 终态更新与写入同口径：循环感知工厂独立会话
+            async with loop_bound_session_factory()() as audit_db:
                 await AiTaskExecutionService.update_ai_task_execution_services_async(
                     audit_db,
                     execution_id,

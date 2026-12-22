@@ -3,7 +3,7 @@ title: 操作日志
 type: log
 source_type: mixed
 created: 2026-05-20
-updated: 2026-12-21
+updated: 2026-12-22
 ---
 
 # 操作日志
@@ -5799,3 +5799,14 @@ updated: 2026-12-21
 - 教训：数据来源前提类过滤必须下沉到唯一数据入口做公共收口，不能只做清单层（会话/按号反查/DB 候选每层都可能是绕过点）；OTRS 负向过滤语法不可用是实测结论，白名单语义虽要求新队列显式追加但确定性更强；空快照保守放行防止误杀历史单，首轮 CSV 命中补齐快照后自然归位。
 - 验证：改动文件 ruff 净新增 0（config service 14 处 E501 为 stash 基线验证过的存量）；test_ticket_external_lifecycle+test_ticket_service_now_pull 85 passed（新增队列白名单 2 例：payload 多值键+按号透传、DAO 四分支剔除含 clock）、全部 sg 相关 76 passed、job doc 契约 17 passed；前端 build:prod 过。
 - 部署欠账：服务端重启（fastapi+celery-worker 一起）+ dist 重建部署，无 SQL；配置动作=阿里云工单同步配置页 sgPull「队列过滤」填 "CSSVDR Dmall Support,CSS PGLS Dmall"（落库即时生效）；存量清理=该队列 49 单+位表 49 行删除脚本已备（server/scripts，含备份，用户自行执行）；00011461 在 49 单内，随清理闭环，位表补录 Rejected 不再需要。
+
+
+## 2026-12-22 循环感知会话工厂根治跨事件循环复用（@机器人分析失败）
+
+- 背景：12-22 10:40 阿里云 @机器人「跟進一下A1的分析」回帖"⚠️ 分析发起失败：执行失败（Task <Task pending name='Task-11' coro=<TicketFeishuEventDispatchService._consume_loop()…>> got Future attached to a different loop"。日志堆栈逐帧实锤：飞书消息事件在派发线程专属循环上消费，意图识别成功（intent=analysis conf=0.87 resume=True）后走 create_analysis_task_services_async→_build_context_payload_async→TicketEmbeddingService.search_tickets_async，其"阶段一独立短会话"硬编码全局 AsyncSessionLocal（QueuePool 绑主循环）→ 派发循环 checkout 到主循环归还的空闲连接 → pool_pre_ping 在派发循环 await 主循环 Future 必炸。friendly_error_message 无匹配走兜底文案（error_text[:120] 截断）。偶发根因：全局池空时在当前循环新建连接正常，只有命中主循环热连接才炸；12-16 以来 analysis 意图首次命中（前 4 次全 chat/低置信度）。与 2026-10-13（派发循环复用全局池）、2026-12-17（celery 临时循环交叉复用）同族，本刀是第三次、也是"业务服务嵌套会话"这一漏网层的根治。
+- 方案（用户拍板方案A注册制）：config/database.py 新增 register_persistent_loop/unregister_persistent_loop/loop_bound_session_factory 三件套——常驻循环启动时登记专属工厂（主循环=全局工厂、派发循环=start_consumer 自建工厂，零新引擎）；业务嵌套会话统一改用 loop_bound_session_factory()：已登记循环返回专属工厂（保留池化），未登记循环（celery asyncio.run 临时循环/同步桥接）回退 BridgeAsyncSessionLocal（NullPool 即用即建物理免疫）。调用方无需感知自己跑在哪个循环，同一行业务代码被任何链路调用都取到正确的池。同步 SessionLocal（pymysql）不绑循环，纯同步链路零改动。SQLite 测试环境同步给 job_async_engine 补挂 compat 监听器。
+- 替换面（async with AsyncSessionLocal 全量清点后 15 处 service/controller 嵌套点）：embedding 相似检索阶段一（本次实锤）+ Embedding 审计 + 向量重建入口×2；AI 分析 attempt 序号读取；调用链审计 write_call_record/update_pos_pull_outcome（MCP 回调）；轻量 AI 审计写入/终态（飞书指令链路）；轻量测试工作台审计×2；配置任务运行后台下发+异常兜底+报告归档（web 主循环与 celery 内联双兼容）；监控异常采集自建会话；登录/操作日志注解；API Key 使用审计；hosts 启动恢复；unidata 批量导出 runner×2/作业 runner×4/产物留档/查询执行器；飞书统计导数 ZIP 链路×3（此前经 run_coroutine_threadsafe 在主循环执行本安全，统一收编后不再依赖人工判定执行循环）；agent_controller 事件分发+心跳监控会话。派发循环 finally 补 unregister 防 id 复用误命中。
+- 附带修复（测试序列实锤的存量缺陷）：TicketFeishuEventDispatchService.is_alive 只判 consumer task 未 done，循环 stop 后协程永 pending→is_alive 永真→start_consumer 早退复用死循环；补 loop.is_closed() 校验。同步记录 _consumer_thread 供测试 join 等待旧线程 close。
+- 教训：aiomysql 连接（不是"池"）才绑定事件循环，QueuePool 跨循环共享时 B 循环取到 A 循环归还连接即炸；三套手工引擎（全局/Bridge/Job）靠每条链路自觉选对，业务服务内嵌套点写死全局工厂就是漏网点，"按循环选池"必须下沉为唯一事实源；排查此类报错先看 error 文案里的 Task 名——它直接指出真正运行所在循环。
+- 验证：派发引擎回归 5 passed（新增 2 例：派发循环上工厂命中专属/未登记回退 NullPool、register/unregister 语义）；受影响 8 个测试文件 73 passed；关联回归（图片识别注入/模块守卫 26 passed）+ 任务 docstring 契约 17 passed；改动文件 ruff 全净；20 个改动文件编译冒烟过。
+- 部署欠账：服务端重启 fastapi + celery-worker（一起），无 SQL、无 dist、无 Agent 变更；@机器人分析链路复测需等部署后在阿里云话题里再发一次「继续分析」。

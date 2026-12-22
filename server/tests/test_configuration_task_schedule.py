@@ -129,13 +129,13 @@ async def db_session():
     # 后台执行任务使用独立会话：把服务的会话工厂指到测试引擎（SQLite 内存库）。
     import modules.configuration_task.service.task_run_service as run_module
 
-    original_local = run_module.AsyncSessionLocal
-    run_module.AsyncSessionLocal = maker
+    original_factory = run_module.loop_bound_session_factory
+    run_module.loop_bound_session_factory = lambda: maker
     try:
         async with maker() as session:
             yield session
     finally:
-        run_module.AsyncSessionLocal = original_local
+        run_module.loop_bound_session_factory = original_factory
     await engine.dispose()
 
 

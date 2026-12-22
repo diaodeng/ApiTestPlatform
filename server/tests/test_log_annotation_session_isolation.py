@@ -25,7 +25,7 @@ def test_record_operation_log_uses_independent_async_session():
     captured_sessions = []
 
     class FakeSession:
-        """AsyncSessionLocal 上下文桩，捕获实际传入鉴权与落库的会话。"""
+        """会话工厂上下文桩，捕获实际传入鉴权与落库的会话。"""
 
         async def __aenter__(self):
             session = MagicMock()
@@ -36,7 +36,7 @@ def test_record_operation_log_uses_independent_async_session():
             return False
 
     with (
-        patch("module_admin.annotation.log_annotation.AsyncSessionLocal", return_value=FakeSession()),
+        patch("module_admin.annotation.log_annotation.loop_bound_session_factory", return_value=FakeSession),
         patch(
             "module_admin.annotation.log_annotation.LoginService.get_current_user",
             new_callable=AsyncMock,
@@ -84,7 +84,7 @@ def test_record_operation_log_uses_independent_async_session():
 def test_record_operation_log_failure_does_not_raise():
     """鉴权或落库抛异常时只告警，不得向调用方（装饰器）传播异常。"""
     with (
-        patch("module_admin.annotation.log_annotation.AsyncSessionLocal", MagicMock()),
+        patch("module_admin.annotation.log_annotation.loop_bound_session_factory", MagicMock(return_value=MagicMock())),
         patch(
             "module_admin.annotation.log_annotation.LoginService.get_current_user",
             new_callable=AsyncMock,

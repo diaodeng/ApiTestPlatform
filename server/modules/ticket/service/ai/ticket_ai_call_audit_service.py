@@ -1,8 +1,9 @@
 """工单AI调用审计子服务：MCP 回调链路统一埋点写入与查询聚合。
 
 设计要点：
-1. 独立会话写入（AsyncSessionLocal）：审计记录不能随业务事务回滚丢失
-   （如拉取被预算拒绝时业务 rollback，但"被拒绝"这件事正是要审计的）；
+1. 独立会话写入（loop_bound_session_factory 循环感知工厂）：审计记录不能随
+   业务事务回滚丢失（如拉取被预算拒绝时业务 rollback，但"被拒绝"这件事正是
+   要审计的）；调用循环不固定，按当前事件循环自动选池防跨循环复用；
    审计写入失败只打日志，绝不反噬工具调用主流程。
 2. 只存摘要：request_digest 递归截断脱敏，result_summary 只保留标量关键字段，
    日志正文/知识正文一律不入库（原文在任务工作区与既有业务表）。
@@ -21,7 +22,7 @@ from typing import Any
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from config.database import AsyncSessionLocal
+from config.database import loop_bound_session_factory
 from modules.ticket.dao.ticket_ai_call_record_dao import TicketAiCallRecordDao
 from modules.ticket.entity.do.ticket_ai_call_record_do import TicketAiCallRecord
 from utils.log_util import logger
@@ -230,7 +231,8 @@ class TicketAiCallAuditService:
         :param call_seq: 显式序号（llm_turn 用轮次号续接）；缺省按任务已有条数自动递增
         """
         try:
-            async with AsyncSessionLocal() as session:
+            # 独立会话走循环感知工厂：MCP 回调可能在非主循环被触发
+            async with loop_bound_session_factory()() as session:
                 audit_execution_id = await cls._resolve_audit_execution_id(session, diagnosis_task_id)
                 if call_seq is None:
                     call_seq = await TicketAiCallRecordDao.count_by_task(session, diagnosis_task_id) + 1
@@ -465,7 +467,8 @@ class TicketAiCallAuditService:
         if not diagnosis_task_id:
             return
         try:
-            async with AsyncSessionLocal() as session:
+            # 独立会话走循环感知工厂：终态回填同理防跨循环复用
+            async with loop_bound_session_factory()() as session:
                 stmt = (
                     select(TicketAiCallRecord)
                     .where(

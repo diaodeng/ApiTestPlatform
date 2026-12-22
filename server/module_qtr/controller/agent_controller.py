@@ -11,7 +11,7 @@ from fastapi.encoders import jsonable_encoder
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.websockets import WebSocketDisconnect
 
-from config.database import AsyncSessionLocal, SessionLocal
+from config.database import SessionLocal, loop_bound_session_factory
 from config.get_db import async_get_db
 from module_hrm.entity.vo.agent_vo import AgentModel
 from module_hrm.enums.enums import TstepTypeEnum
@@ -343,7 +343,7 @@ async def _dispatch_configuration_task_event(
       未命中（或运行表无此 ID）时不再回退 Web 用例链路——运行 ID 在两表间本就
       可能冲突，归属判断由 handle_agent_run_event 的返回值决定是否继续。
     """
-    async with AsyncSessionLocal() as event_db:
+    async with loop_bound_session_factory()() as event_db:
         try:
             if message_type == "web_run_artifact":
                 payload = message_data.get("payload") or {}
@@ -730,7 +730,8 @@ class ConnectionManager:
                         continue
                     if now - heart_time > timedelta(seconds=HEARTBEAT_OFFLINE_SECONDS):
                         invalid_agent_key.append(k)
-                current_db = AsyncSessionLocal()
+                # 心跳协程由主循环 create_task 派发，会话走循环感知工厂自动选池
+                current_db = loop_bound_session_factory()()
                 try:
                     for agent in invalid_agent_key:
                         last_heart_time = (agent_status.get(agent) or {}).get("heart_time")

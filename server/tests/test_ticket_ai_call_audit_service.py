@@ -128,7 +128,7 @@ class TestTrackCallWrite:
     @pytest.mark.asyncio
     async def test_成功调用落库_带序号与摘要(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         async with TicketAiCallAuditService.track_call(1, "search_knowledge", {"query": "打印"}, "bearer x") as audit:
             audit.task_id = "9001"
@@ -148,7 +148,7 @@ class TestTrackCallWrite:
     @pytest.mark.asyncio
     async def test_未标记状态异常中断按failed兜底(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         with pytest.raises(RuntimeError):
             async with TicketAiCallAuditService.track_call(1, "pull_pos_logs", {"storeId": "333"}) as audit:
@@ -163,7 +163,7 @@ class TestTrackCallWrite:
     @pytest.mark.asyncio
     async def test_重复finish幂等(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         async with TicketAiCallAuditService.track_call(1, "get_module_info", {}, None) as audit:
             audit.task_id = "9003"
@@ -179,7 +179,7 @@ class TestTrackCallWrite:
             create_async_engine("sqlite+aiosqlite://"), expire_on_commit=False
         )
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", broken_factory
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: broken_factory
         )
         async with TicketAiCallAuditService.track_call(1, "query_datastore", {"sql": "select 1"}) as audit:
             audit.task_id = "9004"
@@ -193,7 +193,7 @@ class TestLlmTurnRecords:
     @pytest.mark.asyncio
     async def test_批量落库_序号与模型名(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         written = await TicketAiCallAuditService.write_llm_turn_records(
             ticket_id=1,
@@ -220,7 +220,7 @@ class TestLlmTurnRecords:
     @pytest.mark.asyncio
     async def test_重试轮偏移序号续接(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         await TicketAiCallAuditService.write_llm_turn_records(
             ticket_id=1, diagnosis_task_id="9102", llm_turns=[{"turnIndex": 1, "inputTokens": 10, "outputTokens": 5}]
@@ -238,7 +238,7 @@ class TestLlmTurnRecords:
     @pytest.mark.asyncio
     async def test_空列表与坏数据不落库不抛出(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         assert await TicketAiCallAuditService.write_llm_turn_records(1, "9103", []) == 0
         # 坏类型字段被跳过
@@ -324,7 +324,7 @@ class TestPosPullOutcome:
     @pytest.mark.asyncio
     async def test_终态失败回填状态与错误原因(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         # 先落一条成功的创建记录（摘要带 recordId）
         async with TicketAiCallAuditService.track_call(1, "pull_pos_logs", {"storeId": "333"}) as audit:
@@ -345,7 +345,7 @@ class TestPosPullOutcome:
     @pytest.mark.asyncio
     async def test_终态成功不改变状态只补终态说明(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         async with TicketAiCallAuditService.track_call(1, "pull_pos_logs", {"storeId": "333"}) as audit:
             audit.task_id = "9006"
@@ -362,7 +362,7 @@ class TestPosPullOutcome:
     @pytest.mark.asyncio
     async def test_recordId不匹配不误伤(self, audit_db, monkeypatch):
         monkeypatch.setattr(
-            "modules.ticket.service.ai.ticket_ai_call_audit_service.AsyncSessionLocal", audit_db
+            "modules.ticket.service.ai.ticket_ai_call_audit_service.loop_bound_session_factory", lambda: audit_db
         )
         async with TicketAiCallAuditService.track_call(1, "pull_pos_logs", {}) as audit:
             audit.task_id = "9007"
