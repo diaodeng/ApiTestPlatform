@@ -65,18 +65,21 @@
 
 ### 1.3 条件表达式
 
-`autoPushCondition` 支持 Python 表达式，可用的工单字段包括：
+`autoPushCondition` 为工单条件表达式（与群推送路由条件、圈人规则、人员映射规则同引擎），可用字段包括：
 
-- `status`、`statusName`：工单状态
-- `priority`、`priorityName`：优先级
-- `projectId`、`moduleId`：项目和模块ID
-- `ticketVender`：商家/供应商
-- `issueTypeId`：问题分类
+- `status`（内部状态码）、`status_name`（内部状态显示名）：工单状态
+- `internal_priority`、`severity`：优先级与严重等级
+- `module_id`/`module_name`、`project_id`、`merchant_name`：模块/项目/商家
+- `ticket_no`、`title`、`reporter_name` 等工单模型字段（snake_case）
+- **外部状态键（2026-12-23 起）**：`external_status_text`（外部系统状态原文，如 `Canceled`/`In Progress`）、`external_state_is_terminal`（外部终态标记：incident 为 Resolved/Closed/Canceled 等，sc_task 按 SN 服务单终态）、`source_system`（数据来源，如 `snow_pull`/`sg_pull`）——外部已取消/已解决但内部状态仍活跃的工单，可用这些键拦截，如 `external_status_text != 'Canceled'`
+- 函数：`has(字段)`（字段非空）、`contains(字段,'关键字')`（大小写不敏感子串）
 
 示例：
 ```python
-statusName == "处理中" and priorityName in ("高", "紧急")
+has(module_id) and status in ['pending','processing'] and external_status_text != 'Canceled'
 ```
+
+注意：手动创建等无外部快照的工单不注入外部状态键——引用缺失键时 `!=` 比较恒为真、`has()`/正向条件按无值处理，表达式仍可正常求值不会报错。
 
 ### 1.4 手动推送
 

@@ -242,5 +242,93 @@ class TicketConditionFieldsUtilTest(unittest.TestCase):
         self.assertEqual(fields["status_name"], "3. 待产研处理")
 
 
+class TicketConditionExternalFactsTest(unittest.TestCase):
+    """外部事实键注入测试：推送条件/路由条件/圈人规则应可按外部工单状态求值。
+
+    背景（2026-12-23 定案）：取消（Canceled）等外部终态只存在于外部状态快照，
+    不在内部 status 里；条件字段不注入外部事实键时，推送条件无法拦截外部已取消
+    但内部仍是活跃状态（如 wait_user）的工单，导致位表整表批量触碰后老取消单
+    被批量发话题。
+    """
+
+    def _build_external_ticket(self, external_status="Canceled", source="snow_pull", table="incident"):
+        """构造带外部状态快照的最小工单桩（复刻 INC00001421377 场景）。"""
+        return SimpleNamespace(
+            ticket_no="INC00001421377",
+            status="wait_user",
+            module_id=12,
+            module_name="POS-客户端",
+            extra_data={
+                "external_field_mapping": {"ticketStatus": external_status, "snowTable": table},
+                "external_sync": {"system": source},
+            },
+        )
+
+    def test_external_status_text_injected(self):
+        """外部状态原文应注入字段字典，推送条件可直接引用。"""
+        fields = ticket_to_condition_fields(self._build_external_ticket())
+        self.assertEqual(fields["external_status_text"], "Canceled")
+        self.assertEqual(fields["source_table"], "incident")
+        self.assertEqual(fields["source_system"], "snow_pull")
+
+    def test_external_terminal_flag_injected(self):
+        """外部终态标记应注入：Canceled 属 incident 终态。"""
+        fields = ticket_to_condition_fields(self._build_external_ticket())
+        self.assertTrue(fields["external_state_is_terminal"])
+
+    def test_external_terminal_sc_task_semantics(self):
+        """sc_task 表终态按服务单口径判定（Complete/Closed Complete 等）。"""
+        fields = ticket_to_condition_fields(self._build_external_ticket(external_status="Complete", table="sc_task"))
+        self.assertTrue(fields["external_state_is_terminal"])
+        # Canceled 不是 sc_task 终态，但 external_status_text 仍可精确比较
+        fields2 = ticket_to_condition_fields(self._build_external_ticket(table="sc_task"))
+        self.assertEqual(fields2["external_status_text"], "Canceled")
+        self.assertFalse(fields2["external_state_is_terminal"])
+
+    def test_push_condition_blocks_cancelled_external(self):
+        """推送条件表达式应能用外部状态拦截内部仍活跃的取消单。"""
+        fields = ticket_to_condition_fields(self._build_external_ticket())
+        # 组合条件：模块非空 + 内部状态白名单 + 外部状态非 Canceled
+        condition = (
+            "has(module_id) and status in ['pending','processing','wait_user'] "
+            "and external_status_text != 'Canceled'"
+        )
+        self.assertFalse(evaluate_ticket_condition(condition, fields))
+        # 外部终态守卫式条件同样应拦截
+        self.assertFalse(evaluate_ticket_condition("not external_state_is_terminal", fields))
+
+    def test_push_condition_allows_active_external(self):
+        """外部状态活跃的工单应正常通过外部状态条件。"""
+        fields = ticket_to_condition_fields(self._build_external_ticket(external_status="In Progress"))
+        self.assertFalse(fields["external_state_is_terminal"])
+        self.assertTrue(
+            evaluate_ticket_condition(
+                "has(module_id) and external_status_text != 'Canceled' and not external_state_is_terminal",
+                fields,
+            )
+        )
+
+    def test_no_external_snapshot_no_keys(self):
+        """无外部快照（手动创建等场景）不注入外部事实键。
+
+        字段缺失时 FieldNode 求值为 None，`!= 'Canceled'` 按 None != 'Canceled' 判为 True
+        （引擎原生语义，无值不等于已知值），因此排除式条件（!=）对手动单恒放行；
+        要对手动单也拦截须用 has()/终态守卫式正向条件。
+        """
+        ticket = _build_route_ticket()
+        fields = ticket_to_condition_fields(ticket)
+        self.assertNotIn("external_status_text", fields)
+        # 正向守卫条件（not terminal）对缺失键同样放行（None 取反为 True），
+        # 排除外状态靠条件另一侧的内部状态白名单兜底
+        self.assertTrue(evaluate_ticket_condition("external_status_text != 'Canceled'", fields))
+        self.assertTrue(evaluate_ticket_condition("not external_state_is_terminal", fields))
+
+    def test_extra_data_without_mapping(self):
+        """extra_data 存在但无 external_field_mapping 时同样不注入键。"""
+        ticket = SimpleNamespace(ticket_no="T1", status="pending", extra_data={"other": 1})
+        fields = ticket_to_condition_fields(ticket)
+        self.assertNotIn("external_status_text", fields)
+
+
 if __name__ == "__main__":
     unittest.main()

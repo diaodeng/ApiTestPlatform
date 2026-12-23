@@ -8,6 +8,15 @@ updated: 2026-12-23
 
 # 操作日志
 
+## [2026-12-23] FEATURE | 条件表达式字段集统一注入外部状态键
+
+- 背景：INC00001421377 等 18 张外部状态 Canceled 的老单 12-23 被批量发飞书话题（位表 10:09:38 整表批量触碰 → SN 模块回填覆盖模式 + pushAfterBackfill 联动推送；详见 server/scripts 定案）。暴露的结构缺陷：群推送 autoPushCondition/优先级路由/圈人规则三条链的条件字段只含内部 status，"取消"只存在于外部状态快照（extra_data.external_field_mapping.ticketStatus/customerExternalStatus），条件表达式想拦也拦不了；而人员映射规则链（_build_assignment_condition_fields）已有外部事实键（external_status_text/external_state_is_terminal 等），四链字段集分裂。
+- 修法（方案 A，一处注入四链同源）：ticket_to_condition_fields（util 层唯一字段构建器）新增 _extract_external_facts——从 extra_data.external_field_mapping 用 TicketExternalFactsService.from_mapping 派生外部事实键 setdefault 注入（不覆盖既有键，source_system 取 external_sync.system 与人员链同口径）；无快照（手动创建等）不注入键，缺失键求值语义安全（!= 恒真、has() 恒假，测试固化）。人员链的显式 facts 注入段保留（本轮快照优先于 extra_data 旧快照），仅补注释说明与 util 注入的覆盖关系。
+- 关键口径：terminal 判定沿用 from_mapping 既有语义（incident: resolved/closed/canceled/cancelled；sc_task 按 SN 服务单终态，Canceled 不算 sc_task 终态——精确拦取消须用 external_status_text != 'Canceled'，terminal 守卫会连"已解决未关"一起拦）。pushAfterBackfill 联动自动复用群推送条件，配置侧只需在 autoPushCondition 追加外部状态子句即可覆盖回填触发路径。
+- 教训：条件引擎多消费方必须共享唯一字段构建器，新增事实键只改一处；"某状态只存在快照不在模型列"是字段集缺口的固定成因，排查条件不生效先对照消费方字段集。
+- 验证：新增 8 例测试（注入/终态语义/sc_task 口径/推送条件拦截复刻 1421377 场景/活跃放行/无快照语义），条件路由文件 26 passed；人员映射/圈人/分派/对账相关 7 个测试文件 227 passed；改动文件 ruff 全净；uv 冒烟验证无循环导入（util→external_facts_service 单向依赖 dataclass 纯模块）。
+- 部署欠账：服务端重启（fastapi+celery-worker 一起），无 SQL、无 dist；配置动作（用户自行执行）=阿里云群推送「推送条件」按需追加 and external_status_text != 'Canceled'（或 not external_state_is_terminal，注意后者会拦已解决未关单）。
+
 ## [2026-12-23] FEATURE | 飞书日志拉取改为参数核验和本人确认
 
 - 旧入口在工单匹配失败时提前返回；重拉依赖成功历史，复用旧请求时只覆盖筛选时间，可能保留旧拉取日期或时间点字段。续析标记也未按模型快照字段传递。

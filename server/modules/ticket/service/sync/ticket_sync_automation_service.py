@@ -886,6 +886,10 @@ class TicketSyncAutomationService:
         if source_system and "sourceSystem" not in fields:
             fields["sourceSystem"] = source_system
         if isinstance(snapshot_keys, dict):
+            # 外部事实键（external_status_text 等）已在 ticket_to_condition_fields 内
+            # 从 extra_data.external_field_mapping 统一注入；此处保持旧签名兼容：
+            # 传入的 snapshot_keys 是本轮映射快照（可能与 extra_data 里的不同轮），
+            # 以本轮快照求值优先，覆盖 util 注入值。
             external_facts = TicketExternalFactsService.from_mapping(snapshot_keys, source_system)
             fields.update(external_facts.condition_fields())
         # 库内存量工单键：internal_ 前缀避免与本次载荷字段混淆；仅更新场景（有存量工单）注入，
